@@ -1,5 +1,5 @@
 // PaneLinkController (a classic script) with tile mode and slides: a tile-mode pane keeps its link group and takes a
-// linked scroll once, as any pane; a slide pane is never in a group. Loaded with vm like objects-kos.test.js loads its
+// linked scroll once, as any pane; a slide pane has a group too (pane-link-slides.test.js: what it links). Loaded with vm like objects-kos.test.js loads its
 // classic scripts; the plg*/fr* geometry it calls is stubbed with no geometry (plgResolvePaneBasis null), so a scroll
 // links by stack fraction.
 const test = require("node:test");
@@ -47,22 +47,11 @@ test("a tile-mode pane keeps its link group and receives a linked scroll once", 
   assert.deepEqual(tiles.calls, [["fraction", 0.25]]);
 });
 
-test("a slide pane is never in a link group", () => {
+test("a slide pane has a link group like any other pane, and keeps it while its slide loads", () => {
   const PLC = loadPaneLinkController();
   const links = new PLC({ controllers: [] });
-  assert.equal(links.groupOf(fakePane({ slideViewport: { active: true } })), null);
-});
-
-test("a pane whose series is a slide is out of link groups while the slide loads or after it failed, and keeps its stored group", () => {
-  const PLC = loadPaneLinkController();
-  const links = new PLC({ controllers: [] });
-  const pane = fakePane({ slideViewport: { active: false }, _slideOwnsPane: () => pane.slide });
-  pane.slide = false;
+  assert.equal(links.groupOf(fakePane({ slideViewport: { active: true } })), "A");
+  const pane = fakePane({ slideViewport: { active: false }, _slideOwnsPane: () => true });
   links.setPaneGroup(pane, "B");
-  assert.equal(links.groupOf(pane), "B");
-  pane.slide = true; // a slide selected, its layout still loading (or refused)
-  assert.equal(links.groupOf(pane), null);
-  links.setPaneGroup(pane, "C"); // a link-group choice does not apply to a slide: the stored group stays
-  pane.slide = false; // back to ordinary images: its own group again
   assert.equal(links.groupOf(pane), "B");
 });

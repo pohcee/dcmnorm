@@ -828,8 +828,8 @@ before("close" | "change-study", async () => boolean | string);   // false or a 
 - `annotations.list()` says where each is: `study`, `series`, `sop`, `frame`, `points` in image pixels and `patient` in mm. Each of its
   numbers is there twice: as measured, with a UCUM unit, and in `shown` as the label on the image has it, so that what a host
   writes is what the reader saw: `{ name: "length", value: 32.04, unit: "mm", shown: { text: "3.2 cm", value: 3.2, unit: "cm" } }`.
-- `presentationState` of an annotation is the SOP Instance UID of the presentation state it is saved in now, absent while it is
-  unsaved (also after a change, until the next save). One in a plane has `view`, the view it was drawn in, for `view.open({ view })`;
+- `presentationState` of an annotation is the SOP Instance UID of the presentation state it is saved in now (on a slide, of the
+  slide measurement SR), absent while it is unsaved (also after a change, until the next save). One in a plane has `view`, the view it was drawn in, for `view.open({ view })`;
   one on an image has `sop` and `frame`.
 - A number in `annotations.list()` is of the image that is here now. While it is waited for, or after it was withdrawn, replaced
   or failed, `state` says so and there is none; `value` stays the viewer's text. A replaced image goes from `"replaced"` to
@@ -911,8 +911,8 @@ finish(session);
 
 - It never rejects. The answer is `{ saved, reason?, message?, stored, queued, failed, skipped, cancelled? }`. The four in the middle
   are lists, empty when there is nothing of it: `stored` and `queued` the SOP Instance UIDs that the sink has stored or queued,
-  `failed` what was tried and not kept, `skipped` what can't be saved as it is (a distance measured in a reformatted plane or on a
-  slide). What is in `failed` or `skipped` is work that isn't in the study. `cancelled` is `true` or not there.
+  `failed` what was tried and not kept, `skipped` what can't be saved as it is (a distance measured in a reformatted plane, or
+  on a slide when the sink takes no `"sr"`: a slide's measurements are saved as a Comprehensive SR, kind `"sr"`). What is in `failed` or `skipped` is work that isn't in the study. `cancelled` is `true` or not there.
 - `saved` is `true` only with nothing in `failed` and `skipped` and not cancelled. Otherwise `reason` is one of `"failed"`,
   `"unsavable"`, `"reader"` (it needs the reader: no name was given, earlier unsaved work was brought in and has to be looked at, there are two
   reports to choose from), `"unavailable"` (no sink, or `allow.save` is off), `"not-open"` and `"changed"` (the reader goes on
@@ -998,7 +998,7 @@ to be a simple request (no header or method that asks for one).
 stored nor in a draft that the sink has confirmed nor one that it can take as the page goes, and a save that is under way. With
 `lastDraftMaxBytes` a change of a moment ago brings no question, unless the draft is larger than that (it has the objects that are on
 their way, too); without it, it does until its draft is written. Something deleted counts as a change: without a draft that knows of
-it, it would be there again. A measurement on a slide is kept by nothing, nor is any mark in a viewer without a sink: while there is one,
+it, it would be there again. A mark in a viewer without a sink is kept by nothing: while there is one,
 `unsaved()` is `true` and `drafted()` `false`. The same goes for work that is only in the draft of a sink whose `draftsOutlivePage` is
 `false` (its drafts go with the page, as those of `persistence: "none"`, §2). The browser's own store takes a last draft as long as the browser's storage can be reached. The host asks only when it is `true`:
 

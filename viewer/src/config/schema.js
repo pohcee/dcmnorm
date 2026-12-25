@@ -12,7 +12,7 @@
 const frozen = (list) => Object.freeze(list);
 
 /** The measuring tools, by their own name (src/viewer/measurements.js). Hiding "measure" hides them all. */
-export const MEASURE_TOOLS = frozen(["length", "angle", "cobb", "ellipse", "rect", "freehand", "arrow", "text"]);
+export const MEASURE_TOOLS = frozen(["length", "angle", "cobb", "ellipse", "rect", "freehand", "polygon", "arrow", "text", "count"]);
 
 /** What tools.hide takes: the toolbar's tools, as they are there, in the pane's menu and on the keyboard. */
 export const TOOL_IDS = frozen([
@@ -74,8 +74,11 @@ export const COMMANDS = Object.freeze({
   "measure-ellipse": ["E"],
   "measure-rect": ["X"],
   "measure-freehand": ["F"],
+  "measure-polygon": ["U"],
   "measure-arrow": ["Q"],
   "measure-text": ["T"],
+  "measure-count": ["D"],
+  "count-next-class": ["Shift+D"],
   "delete-measurement": ["Delete", "Backspace"],
   cancel: ["Escape"],
   "window-auto": ["A"],
@@ -87,6 +90,8 @@ export const COMMANDS = Object.freeze({
   "fusion-toggle": ["H"],
   "fusion-less": ["["],
   "fusion-more": ["]"],
+  "previous-slide": [","],
+  "next-slide": ["."],
 });
 export const COMMAND_IDS = frozen(Object.keys(COMMANDS));
 
@@ -95,6 +100,7 @@ export const COMMAND_TOOL = Object.freeze({
   ...Object.fromEntries(["scroll", "window", "zoom", "pan", "crosshair"].map((tool) => [`tool-${tool}`, tool])),
   ...Object.fromEntries(MEASURE_TOOLS.map((name) => [`measure-${name}`, `measure-${name}`])),
   "delete-measurement": "measure",
+  "count-next-class": "measure-count",
   "window-auto": "window",
   "window-default": "window",
   ...Object.fromEntries(Object.keys(PRESET_KEYS).map((id) => [id, "window"])),

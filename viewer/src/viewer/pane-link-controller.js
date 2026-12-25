@@ -33,6 +33,14 @@
  * depth onto that pane's new slice and keeps its in-plane position. Cleared when Link or its
  * crosshair aspect turns off, and when the study or the hanging changes (clearCrosshair).
  *
+ * Slides (docs/viewer.md "Two slides in step"): a pane showing a whole slide is in a link group like any other, but it
+ * links only with other slide panes, and only their view: centre, zoom and rotation, under the zoom/pan aspect (global
+ * and per pane). A slide never sends to or takes anything from a pane of other images (no scroll, W/L, crosshair or
+ * reference line either way), and the other panes link among themselves exactly as before. The mapping is slide-link.js's
+ * (micrometres, or the slide's width without PixelSpacing), with each pair's offset (`slideOffsets`, by the two base
+ * SOP Instance UIDs, session only): a slide moved alone (Alt held: detail.alone of the "slide-view" interaction) does not
+ * move the others, and the new relative position is that pair's offset; resetSlideAlignment drops a pane's offsets.
+ *
  * Every ViewportController fires onInteraction(controller, kind, detail) at its own natural
  * "the user just changed something" points (see viewport-controller.js) - handlePaneInteraction
  * is the single entry point that reacts to those. Applying a computed update to another pane goes
@@ -69,6 +77,8 @@ class PaneLinkController {
     // Per pane: its link group (absent = "A"; null = not linked) and the aspects it opted out of.
     this.paneGroups = new WeakMap();
     this.paneAspectsOff = new WeakMap();
+    // Two slides in step: pair key (DVSlideLink.pairKey) -> the offset of the pair's second slide against its first.
+    this.slideOffsets = new Map();
     this.registry = new DV.FrameRegistry();
     this.registration = typeof DV.PaneRegistration !== "undefined" ? new DV.PaneRegistration(this) : null;
     this.registry.onChange(() => {
@@ -106,16 +116,19 @@ class PaneLinkController {
 
   // ---- Link groups ----
 
-  // A slide pane is never in a link group (docs/viewer.md "Whole slide images"): null while it shows a slide, and while
-  // its selected series is one whose slide is still loading or could not open. Its stored group is kept for when it
-  // shows ordinary images again.
+  // A slide pane (it shows a slide, or its selected series is one whose slide is still loading or could not open) links
+  // only with other slide panes, and only their view (docs/viewer.md "Two slides in step").
   _slidePane(controller) {
     return !!(controller && ((controller.slideViewport && controller.slideViewport.active) || (typeof controller._slideOwnsPane === "function" && controller._slideOwnsPane())));
   }
 
   groupOf(controller) {
-    if (this._slidePane(controller)) return null;
     return this.paneGroups.has(controller) ? this.paneGroups.get(controller) : PLC_LINK_GROUPS[0];
+  }
+
+  // A pane that takes part in position linking (scroll, crosshair, reference lines): linked, and not a slide.
+  _positionPane(controller) {
+    return this.isPaneLinked(controller) && !this._slidePane(controller);
   }
 
   // Whether the pane takes part in linking at all right now.
@@ -127,7 +140,6 @@ class PaneLinkController {
   setPaneGroup(controller, group) {
     const next = group == null ? null : PLC_LINK_GROUPS.includes(group) ? group : null;
     if (group != null && next == null) return;
-    if (this._slidePane(controller)) return; // not for a slide: its stored group stays as it is
     if (this.groupOf(controller) === next) return;
     this.paneGroups.set(controller, next);
     this.crosshairs = this.crosshairs.filter((entry) => entry.source !== controller);
@@ -190,26 +202,32 @@ class PaneLinkController {
   }
 
   // The other panes `source` links with for `aspect` (a link* name, or null for position/crosshair, which group
-  // membership alone decides): same group, and for a per-pane aspect both panes have it on.
+  // membership alone decides): same group, and for a per-pane aspect both panes have it on. A slide pane's peers are
+  // slide panes, any other pane's are not.
   _peers(source, aspect = null) {
     const group = this.groupOf(source);
     if (group == null) return [];
     const perPane = aspect && PLC_PANE_ASPECTS.includes(aspect);
     if (perPane && !this.paneAspect(source, aspect)) return [];
-    return this.grid.controllers.filter((c) => c !== source && this.groupOf(c) === group && (!perPane || this.paneAspect(c, aspect)));
+    const slide = this._slidePane(source);
+    return this.grid.controllers.filter((c) => c !== source && this.groupOf(c) === group && this._slidePane(c) === slide
+      && (!perPane || this.paneAspect(c, aspect)));
   }
 
   // What the pane's HUD link chip and menus show (null: Link off or a single pane, no chip).
-  // -> { enabled, group, groups, paneCount, aspects: { linkWindowLevel: { all, pane }, linkZoomPan: { all, pane } } }
+  // -> { enabled, group, groups, paneCount, aspects: { linkWindowLevel: { all, pane }, linkZoomPan: { all, pane } },
+  //      slide: null, or on a slide pane { peers (slide panes it links with now), offset (one of them is offset) } }
   linkState(controller) {
     const aspects = {};
     PLC_PANE_ASPECTS.forEach((name) => { aspects[name] = { all: !!this[name], pane: this.paneAspect(controller, name) }; });
+    const slide = this._slidePane(controller) ? { peers: this._slidePeers(controller).length, offset: this.hasSlideOffset(controller) } : null;
     return {
       enabled: this.enabled,
       group: this.groupOf(controller),
       groups: PLC_LINK_GROUPS.slice(),
       paneCount: this.grid.controllers.length,
       aspects,
+      slide,
     };
   }
 
@@ -224,11 +242,111 @@ class PaneLinkController {
     }
     const peers = this._peers(controller).length;
     const linked = peers ? tn("linked with {n} other pane", "linked with {n} other panes", peers) : t("no other pane in this group");
-    return {
-      text: group,
-      group,
-      title: plain ? t("Link group {group}: {linked}", { group, linked }) : t("Link group {group}: {linked} (click to choose, L cycles)", { group, linked }),
-    };
+    const title = plain ? t("Link group {group}: {linked}", { group, linked }) : t("Link group {group}: {linked} (click to choose, L cycles)", { group, linked });
+    // A slide placed by hand against another: said on the chip, and how to undo it.
+    if (this._slidePane(controller) && this.hasSlideOffset(controller)) {
+      return {
+        text: t("{group} · offset", { group }),
+        group,
+        title: `${title}\n${t("This slide was moved by hand against the slides it is linked with (Alt+drag or Alt+wheel); Reset slide alignment in this menu matches them again")}`,
+      };
+    }
+    return { text: group, group, title };
+  }
+
+  // ---- Two slides in step ----
+
+  // The slide panes `controller` moves with now: Link on, its group, zoom/pan linked for both, both slides open.
+  _slidePeers(controller) {
+    if (!this.enabled || !this.linkZoomPan || !this._slidePane(controller) || !this._slideInfo(controller)) return [];
+    return this._peers(controller, "linkZoomPan").filter((c) => this._slideInfo(c));
+  }
+
+  _slideInfo(controller) {
+    const sv = controller && controller.slideViewport;
+    return sv && sv.active && sv.camera ? sv.linkInfo : null;
+  }
+
+  // The offset of `to`'s slide against `from`'s (DVSlideLink: zero when none was set).
+  _slideOffset(from, to) {
+    const L = DV.slideLink();
+    const { key, forward } = L.pairKey(from.sop, to.sop);
+    const stored = this.slideOffsets.get(key);
+    if (!stored) return L.ZERO_OFFSET;
+    return forward ? stored : L.invertOffset(stored);
+  }
+
+  _setSlideOffset(from, to, offset) {
+    const L = DV.slideLink();
+    const { key, forward } = L.pairKey(from.sop, to.sop);
+    const stored = forward ? offset : L.invertOffset(offset);
+    if (L.isZeroOffset(stored, L.pairMode(from, to))) this.slideOffsets.delete(key);
+    else this.slideOffsets.set(key, stored);
+  }
+
+  // Whether the slide of the pane is offset against one it links with now.
+  hasSlideOffset(controller) {
+    const info = this._slideInfo(controller);
+    if (!info || !DV.slideLink) return false;
+    const L = DV.slideLink();
+    return this._slidePeers(controller).some((peer) => {
+      const other = this._slideInfo(peer);
+      return other && other.sop !== info.sop && this.slideOffsets.has(L.pairKey(info.sop, other.sop).key);
+    });
+  }
+
+  // The source slide's view moved ("slide-view"): its peers follow it, or, moved alone, the pairs keep the new offset.
+  _slideViewChanged(source, detail) {
+    const peers = this._slidePeers(source);
+    if (!peers.length) return;
+    if (detail && detail.alone) {
+      const L = DV.slideLink();
+      const from = this._slideInfo(source);
+      const camera = source.slideViewport.camera;
+      peers.forEach((peer) => {
+        const to = this._slideInfo(peer);
+        if (to.sop === from.sop) return; // the same slide twice: nothing to offset
+        this._setSlideOffset(from, to, L.offsetBetween(from, camera, to, peer.slideViewport.camera, this._slideOffset(from, to)));
+      });
+      [source, ...peers].forEach((c) => {
+        if (typeof c.setLinkGroupHud === "function") c.setLinkGroupHud(this.hudLinkFor(c));
+      });
+      return;
+    }
+    this._followSlide(source, peers);
+  }
+
+  // Moves each target slide to where the source's view maps (its tiles are requested as for any view change).
+  _followSlide(source, targets) {
+    const L = DV.slideLink();
+    const from = this._slideInfo(source);
+    const camera = source.slideViewport.camera;
+    if (!from || !camera) return;
+    targets.forEach((target) => {
+      const to = this._slideInfo(target);
+      if (!to) return;
+      const next = L.followCamera(from, camera, to, target.slideViewport.camera, this._slideOffset(from, to));
+      this._guardApply(target, () => target.slideViewport.applyLinkedCamera(next));
+    });
+  }
+
+  // Reset slide alignment: the pane's slide matched again (centres in micrometres, same scale and turn) with the slides
+  // it links with now; it moves to the first of them. -> whether there was anything to reset.
+  resetSlideAlignment(controller) {
+    const info = this._slideInfo(controller);
+    if (!info) return false;
+    const L = DV.slideLink();
+    const peers = this._slidePeers(controller);
+    let had = false;
+    peers.forEach((peer) => {
+      const key = L.pairKey(info.sop, this._slideInfo(peer).sop).key;
+      if (this.slideOffsets.delete(key)) had = true;
+    });
+    if (peers.length) this._followSlide(peers[0], [controller]);
+    [controller, ...peers].forEach((c) => {
+      if (typeof c.setLinkGroupHud === "function") c.setLinkGroupHud(this.hudLinkFor(c));
+    });
+    return had;
   }
 
   // A new study or hanging: the point no longer refers to what is shown.
@@ -259,13 +377,18 @@ class PaneLinkController {
 
   // "crosshair-click" covers the press and every (rAF-throttled) move of a crosshair drag.
   handlePaneInteraction(sourceController, kind, detail) {
+    // A slide's view: other slides only, and nothing else to redraw (it comes with every pan and zoom of a slide).
+    if (kind === "slide-view") {
+      if (this.isPaneLinked(sourceController) && this._slidePane(sourceController)) this._slideViewChanged(sourceController, detail);
+      return;
+    }
     // Adjusting a registration: this pane's scroll moves only the offset, nothing follows.
     if (this.registration && this.registration.interceptInteraction(sourceController, kind, detail)) {
       this.refreshOverlays();
       return;
     }
-    // Only the pane's own link group takes part; a pane out of the link sends nothing.
-    if (this.isPaneLinked(sourceController)) {
+    // Only the pane's own link group takes part; a pane out of the link sends nothing, and a slide only its view (above).
+    if (this._positionPane(sourceController)) {
       const others = this._peers(sourceController);
       if (kind === "scroll" || kind === "mpr-scroll" || kind === "crosshair-click") this.lineSource = sourceController;
       if (kind === "scroll" || kind === "mpr-scroll") {
@@ -424,15 +547,15 @@ class PaneLinkController {
     // Registration first: stored/REG edges, the automatic estimate for an unregistered pair
     // (asynchronous: its result changes the registry, which refreshes again), the panes' HUD state.
     if (this.registration) this.registration.update();
-    if (this.lineSource && (!controllers.includes(this.lineSource) || !this.isPaneLinked(this.lineSource))) this.lineSource = null;
+    if (this.lineSource && (!controllers.includes(this.lineSource) || !this._positionPane(this.lineSource))) this.lineSource = null;
     // The pane whose lines show: the one last scrolled or clicked, else the active pane (also once the source left the
-    // link); with neither linked, every pane's.
+    // link); with neither linked, every pane's. A slide has no plane: never the source.
     const active = this.grid.activeController;
-    const lineSource = this.lineSource || (active && this.isPaneLinked(active) ? active : null);
+    const lineSource = this.lineSource || (active && this._positionPane(active) ? active : null);
     const showing = this.enabled && this.linkCrosshair;
-    // A pane out of the link draws no lines and is drawn in no other pane.
+    // A pane out of the link draws no lines and is drawn in no other pane; nor is a slide.
     const panes = controllers.map((controller) => {
-      const linked = showing && this.groupOf(controller) != null;
+      const linked = showing && this.groupOf(controller) != null && !this._slidePane(controller);
       return {
         controller,
         group: this.groupOf(controller),
@@ -493,6 +616,9 @@ function plcPlaneOf(basis) {
   const axis = n.indexOf(Math.max(...n));
   return ["sagittal", "coronal", "axial"][axis];
 }
+
+// slide-link.js: the browser's global, or the module under node.
+DV.slideLink = DV.slideLink || (() => globalThis.DVSlideLink || (typeof require === "function" ? require("./slide-link.js") : null));
 
 // What other files use.
 Object.assign(DV, { PaneLinkController });

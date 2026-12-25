@@ -783,7 +783,7 @@ test("a slide without PixelSpacing measures in pixels, never in µm", async ({ p
   expect(m.text).not.toMatch(/µm|mm/);
 });
 
-test("slide measurements are never saved, cleared when the slide closes, and not carried to the next slide", async ({ page }) => {
+test("slide measurements are the reader's work: in the working set, kept when the slide closes, drawn only on their slide", async ({ page }) => {
   await openFolder(page, folder("pair"));
   await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
   await openSeries(page, 1);
@@ -791,17 +791,19 @@ test("slide measurements are never saved, cleared when the slide closes, and not
   await clickBase(page, [[100, 100], [100, 300]]);
   const state = await page.evaluate(() => ({
     all: DV.viewportGrid.activeController.measureOverlay.store().list().filter((r) => r.space === "slide").length,
-    workspace: DVMeasurementSave.workspaceRecords().length,
     own: DVMeasurementSave.ownRecords().length,
   }));
-  expect(state).toEqual({ all: 1, workspace: 0, own: 0 });
+  expect(state).toEqual({ all: 1, own: 1 });
   await openSeries(page, 2);
   await page.evaluate(async () => { await DV.viewportGrid.activeController.slideViewport._idleForTest(); });
   const after = await page.evaluate(() => ({
     all: DV.viewportGrid.activeController.measureOverlay.store().list().filter((r) => r.space === "slide").length,
     drawn: DV.viewportGrid.activeController.measureOverlay.svg.querySelectorAll("line, polyline, text").length,
   }));
-  expect(after).toEqual({ all: 0, drawn: 0 });
+  expect(after).toEqual({ all: 1, drawn: 0 });
+  // Back on the first slide: drawn again.
+  await openSeries(page, 1);
+  await expect.poll(() => page.evaluate(() => DV.viewportGrid.activeController.measureOverlay.svg.querySelectorAll(".measure-line").length)).toBeGreaterThan(0);
 });
 
 test("a vertical and a horizontal length on a slide with non-square pixels each use their own spacing", async ({ page }) => {
@@ -814,7 +816,7 @@ test("a vertical and a horizontal length on a slide with non-square pixels each 
   expect((await lastMeasurement(page)).text).toBe("400 µm");
 });
 
-test("two panes on one slide share its measurements until the last one leaves it", async ({ page }) => {
+test("two panes on one slide share its measurements; they stay in the store when both leave it", async ({ page }) => {
   await openFolder(page, folder("pair"));
   await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
   await openSeries(page, 1);
@@ -845,13 +847,13 @@ test("two panes on one slide share its measurements until the last one leaves it
   await expect.poll(() => page.evaluate(() => DV.viewportGrid.controllers[0].slideViewport.slide.base.sop !== DV.viewportGrid.controllers[1].slideViewport.slide.base.sop)).toBe(true);
   const b = await page.evaluate(() => ({ store: DV.viewportGrid.controllers[1].measureOverlay.store().list().filter((r) => r.space === "slide").length, drawn: DV.viewportGrid.controllers[1].measureOverlay.svg.querySelectorAll(".measure-line").length > 0 }));
   expect(b).toEqual({ store: 1, drawn: true });
-  // B leaves too: gone.
+  // B leaves too: nothing drawn, the measurement kept.
   await page.evaluate(async () => {
     const c = DV.viewportGrid.controllers[1];
     await c._selectSeriesIndex(c.studyEntry.seriesList.findIndex((x) => x.seriesInstanceUID.endsWith(".2")));
   });
-  await expect.poll(() => page.evaluate(() => DV.viewportGrid.controllers[0].measureOverlay.store().list().filter((r) => r.space === "slide").length)).toBe(0);
-  expect(await page.evaluate(() => DV.viewportGrid.controllers[1].measureOverlay.svg.querySelectorAll(".measure-line").length)).toBe(0);
+  await expect.poll(() => page.evaluate(() => DV.viewportGrid.controllers[1].measureOverlay.svg.querySelectorAll(".measure-line").length)).toBe(0);
+  expect(await page.evaluate(() => DV.viewportGrid.controllers[0].measureOverlay.store().list().filter((r) => r.space === "slide").length)).toBe(1);
 });
 
 test("K on a slide marks the base instance and reopening the key image restores the view", async ({ page }) => {
@@ -1401,9 +1403,10 @@ test("a slide that could not open leaves no error in the status bar once the nex
   await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
   const indexes = await page.evaluate(() => DV.viewportGrid.activeController.studyEntry.seriesList.map((s, i) => (s.slide ? i : -1)).filter((i) => i >= 0));
   expect(indexes.length).toBe(2);
-  // The second slide's layout fails.
+  // The second slide's layout fails (and is not the one loaded ahead, which would open it without asking).
   await page.evaluate(async (i) => {
     const c = DV.viewportGrid.activeController;
+    c.slideViewport.setAhead([]);
     const src = c.source;
     const orig = src.wsRequest.bind(src);
     src.wsRequest = (action, params) => (action === "studies.wsiLayout" ? Promise.reject(new Error("layout broke")) : orig(action, params));
@@ -1536,9 +1539,10 @@ test("a slide that could not open leaves no error in the status bar once Shift+A
   await openFolder(page, folder("pair"));
   await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
   await openSeries(page, 1);
-  // Series 2's layout fails.
+  // Series 2's layout fails (and is not the one loaded ahead, which would open it without asking).
   await page.evaluate(async () => {
     const c = DV.viewportGrid.activeController;
+    c.slideViewport.setAhead([]);
     const src = c.source;
     const orig = src.wsRequest.bind(src);
     src.wsRequest = (action, params) => (action === "studies.wsiLayout" ? Promise.reject(new Error("layout broke")) : orig(action, params));

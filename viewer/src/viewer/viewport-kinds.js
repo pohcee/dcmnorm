@@ -34,7 +34,7 @@
  *   toolFallback(kind, mode, {monochrome})  the tool mode to switch to when `mode`'s control is hidden in the kind
  *
  * stack, mpr, 3d and document are today's toolbar, recorded by test/ui/toolbar-kinds.spec.js; slide and tiles are the
- * design's (docs/viewer.md): a slide has no scroll, MPR, crosshair, cine, histogram or link; tiles are a stack's tools
+ * design's (docs/viewer.md): a slide has no scroll, MPR, crosshair, cine or histogram (its link is another slide's view); tiles are a stack's tools
  * without MPR / 3D, crosshair, cine, histogram and the single-image saves. btn-tool-window-group is in the slide set
  * because it applies to a monochrome slide; on a colour slide it is hidden (controlAllowed with monochrome false).
  */
@@ -80,10 +80,11 @@
     document: new Set(),
   });
 
-  // Every measuring tool of DVMeasurements.TOOLS (measurements.js); a slide offers the first five (annotations and Cobb
-  // are not saved on a slide, and it has no use for them).
-  const MEASURE_TOOLS = Object.freeze(["length", "angle", "cobb", "ellipse", "rect", "freehand", "arrow", "text"]);
-  const SLIDE_MEASURE_TOOLS = Object.freeze(["length", "angle", "ellipse", "rect", "freehand"]);
+  // Every measuring tool of DVMeasurements.TOOLS (measurements.js). An image offers all but Count (points counted on a
+  // slide); a slide all but Cobb (it has no use for it).
+  const MEASURE_TOOLS = Object.freeze(["length", "angle", "cobb", "ellipse", "rect", "freehand", "polygon", "arrow", "text", "count"]);
+  const IMAGE_MEASURE_TOOLS = Object.freeze(MEASURE_TOOLS.filter((tool) => tool !== "count"));
+  const SLIDE_MEASURE_TOOLS = Object.freeze(["length", "angle", "ellipse", "rect", "freehand", "polygon", "arrow", "text", "count"]);
   const measure = (tools) => tools.map((tool) => `measure:${tool}`);
 
   const GLOBAL = ["btn-nav-group", "btn-info-select", "btn-show-metadata", "btn-layout-select", "btn-protocol-select"];
@@ -91,26 +92,28 @@
   // keys. Every kind but a slide (its frames are tiles: nothing to step through); the series steppers stay global.
   const IMAGE_NAV = "image-nav";
   const IMAGE_NAV_BUTTONS = Object.freeze(["btn-nav-instance-prev", "btn-nav-frame-prev", "btn-nav-frame-next", "btn-nav-instance-next"]);
+  // The previous / next slide keys (, and .) of the slide tray: a slide's only (its steppers show only with 2+ slides).
+  const SLIDE_NAV = "slide-nav";
 
   const TOOLS_BY_KIND = Object.freeze({
     stack: new Set([
       ...GLOBAL, "btn-tool-scroll", "btn-tool-window-group", "btn-tool-zoom-group", "btn-tool-pan", "btn-tool-measure-group",
       "btn-transform-select", "btn-tool-crosshair-group", "btn-link-select", "btn-tool-histogram", "btn-save-image",
       "btn-save-image-dicom", "multiframe-controls", "btn-mpr-select", "btn-overlay-select", "btn-save-movie",
-      "btn-zoom-fit", "btn-zoom-native-100", "key-image", IMAGE_NAV, ...measure(MEASURE_TOOLS),
+      "btn-zoom-fit", "btn-zoom-native-100", "key-image", IMAGE_NAV, ...measure(IMAGE_MEASURE_TOOLS),
     ]),
     tiles: new Set([
       ...GLOBAL, "btn-tool-scroll", "btn-tool-window-group", "btn-tool-zoom-group", "btn-tool-pan", "btn-tool-measure-group",
-      "btn-transform-select", "btn-link-select", "btn-zoom-fit", "btn-zoom-native-100", "key-image", IMAGE_NAV, ...measure(MEASURE_TOOLS),
+      "btn-transform-select", "btn-link-select", "btn-zoom-fit", "btn-zoom-native-100", "key-image", IMAGE_NAV, ...measure(IMAGE_MEASURE_TOOLS),
     ]),
     slide: new Set([
       ...GLOBAL, "btn-tool-window-group", "btn-tool-zoom-group", "btn-tool-pan", "btn-tool-measure-group", "btn-transform-select",
-      "btn-zoom-fit", "btn-zoom-native-100", "key-image", ...measure(SLIDE_MEASURE_TOOLS),
+      "btn-link-select", "btn-zoom-fit", "btn-zoom-native-100", "key-image", SLIDE_NAV, ...measure(SLIDE_MEASURE_TOOLS),
     ]),
     mpr: new Set([
       ...GLOBAL, "btn-tool-mpr-rotate", "btn-tool-window-group", "btn-tool-zoom-group", "btn-tool-pan", "btn-tool-measure-group",
       "btn-mpr-select", "btn-tool-crosshair-group", "btn-link-select", "btn-overlay-select", "btn-save-image", "btn-save-image-dicom",
-      "btn-zoom-fit", "btn-zoom-native-100", IMAGE_NAV, ...measure(MEASURE_TOOLS),
+      "btn-zoom-fit", "btn-zoom-native-100", IMAGE_NAV, ...measure(IMAGE_MEASURE_TOOLS),
     ]),
     "3d": new Set([
       ...GLOBAL, "btn-tool-mpr-rotate", "btn-tool-window-group", "btn-tool-zoom-group", "btn-tool-pan", "btn-mpr-select",
@@ -135,6 +138,8 @@
     f: "measure:freehand",
     q: "measure:arrow",
     t: "measure:text",
+    u: "measure:polygon",
+    d: "measure:count",
     a: "btn-tool-window-group", // auto window
     ...Object.fromEntries("0123456789".split("").map((digit) => [digit, "btn-tool-window-group"])), // window presets
     l: "btn-link-select", // cycle the pane's link group
@@ -143,6 +148,8 @@
     "[": "btn-overlay-select",
     "]": "btn-overlay-select",
     v: "btn-mpr-select",
+    ",": SLIDE_NAV,
+    ".": SLIDE_NAV,
     // Frame / instance navigation (Shift+Up/Down, series navigation, reaches shortcutAllowed as "shift+arrowup": no entry).
     ...Object.fromEntries(["arrowup", "arrowdown", "arrowleft", "arrowright", "pageup", "pagedown", "home", "end"].map((key) => [key, IMAGE_NAV])),
   });

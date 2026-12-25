@@ -15,15 +15,18 @@
  *                    _onLayerContextLost / _onLayerContextRestored), or null: the viewport makes and owns one
  *   open(seriesInfo, { slideView })  studies.wsiLayout -> DVSlideModel.buildSlide; the fitted camera (or slideView);
  *                                    requests the placeholder level. -> Promise<true>, false when closed meanwhile.
+ *                                    A slide loaded ahead (setAhead) opens from that: its layout is not asked again and
+ *                                    its tiles still in the cache are this slide's.
  *   close()                          cancels every request, drops this viewport's tiles (their textures released),
- *                                    unpins, hides the canvas, detaches its listeners
+ *                                    unpins, hides the canvas, detaches its listeners. What was loaded ahead stays (its
+ *                                    requests in flight are cancelled).
+ *   setAhead([seriesInfo, ...])      the slides to load ahead, first first ("Load ahead" below); [] drops them all
  *   destroy()                        close() and dispose of the tile layer if the viewport made it
  *   active, slide, camera, levelIndex, pinnedLevel, monochrome
  *   loading                          an open() is waiting for its layout (the slide is not shown yet)
  *   pendingSeries                    the series that open() is loading, while it loads (else null). A load that ends
- *                                    without opening it (closed, superseded, failed) clears that slide's measurements
- *                                    as a close of it would, unless another pane shows or loads it; a load that
- *                                    opens it with another base level clears those kept on its other levels the same way
+ *                                    without opening it (closed, superseded, failed) drops what the pane had half drawn,
+ *                                    as a close would; the slide's measurements stay in the store (they are saved)
  *   showLevel(indexOrNull)           pins the level and zooms to its own resolution (the level menu); null: automatic again
  *   setPinnedLevel(indexOrNull), setFocalPlane(i), setOpticalPath(i)   focalPlane, opticalPath: the selection
  *   centerOn(baseX, baseY)           the camera's centre moves there (scale, level and rotation kept)
@@ -41,8 +44,18 @@
  *   render()                         one draw on the next animation frame
  *   relayout()                       the pane changed size: the tiles the new view needs are requested, then a draw
  *   onChange(callback) -> unsubscribe   after every draw (HUD, measurement overlay)
+ *   linkInfo                         { sop, columns, rows, pixelSpacingMm } of the base level (slide-link.js), or null
+ *   applyLinkedCamera(camera)        another slide's view applied here (PaneLinkController, two slides in step): centre,
+ *                                    scale and rotation; it is not reported back
+ *
+ * Every camera change the reader makes (input, centerOn, zoomTo, rotate, flip, showLevel, applySlideView, resetView) is
+ * reported to the pane's link as controller._notifyLinkInteraction("slide-view", { alone }); `alone` is true while Alt is
+ * held (the last input event's, or an Alt key still down): the slide moves by itself and the pair's offset follows.
  *
  * camera is DVSlideModel's: { centerX, centerY, scale (CSS px per base px), rotation (radians), flipH, flipV }.
+ *
+ * initialTiles(slide, { width, height, dpr, maxTiles }) the tiles open() requests first for the fitted view of a pane that
+ * size: coarsest level first, then nearest the centre (the load-ahead plan).
  *
  * sharedCache(doc) is the document's TileCache; pinFor(cache, owner, keys) pins `owner`'s keys there, keeping every
  * other owner's (slide viewports and tile modes share the cache, and TileCache.pin alone replaces the pinned set).
@@ -62,6 +75,12 @@
  * (camera.scale * devicePixelRatio), so a HiDPI screen gets the level its pixels can show. Monochrome: the window of the first
  * tile that arrives, whatever its level, holds for every tile until setWindow.
  *
+ * Load ahead. setAhead's slides get their layout and the tiles of their fitted initial view in this pane (initialTiles:
+ * the same list open() then requests first, for the pane's size and devicePixelRatio), at most AHEAD_MAX_TILES each and
+ * AHEAD_IN_FLIGHT requests at a time, only while the slide on screen is drawn and needs nothing (a view change that needs
+ * tiles cancels them, and they are planned again). They are cached under the keys open() reads (`slide<id>/<sop>:<frame>`,
+ * this viewport's id: a tile loaded ahead is for this pane), unpinned, and a context loss drops them with the rest.
+ *
  * Input: wheel (and pinch, ctrl+wheel) zooms about the pointer by Math.exp(-deltaY * 0.0015); a primary drag pans in
  * the pan tool, zooms about the press point in the zoom tool and sets the window in the window tool (monochrome).
  */
@@ -78,6 +97,10 @@
   // At most this many tiles of one level are listed, requested or drawn for a view (a 4K screen at 1:1 shows about 150
   // 256 px tiles): a fine level zoomed far out gives way to a coarser one, else only the part about the centre is drawn.
   const MAX_VIEW_TILES = 1024;
+  // Load ahead (setAhead): at most this many tiles of a slide's initial view, this many requests (layouts and tiles) in
+  // flight, and only while the slide on screen needs nothing.
+  const AHEAD_MAX_TILES = 64;
+  const AHEAD_IN_FLIGHT = 2;
   const WHEEL_ZOOM_RATE = 0.0015;
   const DRAG_ZOOM_RATE = 0.005;
   // Zoom limits: a quarter of the fitted scale out, 32 CSS px per base pixel in.
@@ -105,6 +128,7 @@
           if (!value) return;
           if (value.layer) value.layer.release(value.gpuKey);
           if (value.owner) value.owner._ownKeys.delete(key);
+          if (value.owner && value.owner._aheadKeys) value.owner._aheadKeys.delete(key);
         },
       });
       cache._pinsByOwner = new Map();
@@ -124,8 +148,81 @@
     cache.pin(all);
   }
 
+  // ---- what a view needs (the viewport's requests and its load-ahead plan share it) ----
+
+  // Tiles a level has on a focal plane and optical path, without listing them.
+  function tileCountOf(level, focalPlane, opticalPath) {
+    if (level.sparse) {
+      const list = level.sparse.byPlanePath[`${focalPlane}|${opticalPath}`];
+      return list ? list.length : 0;
+    }
+    return model().tilesAcross(level) * model().tilesDown(level);
+  }
+
+  // The tiles of level `levelIndex` the base-px rect `view` shows, at most MAX_VIEW_TILES: the view's cells are bounded
+  // (boundedView) and so are the frames stacked on them (a sparse level's).
+  function viewTilesOf(slide, levelIndex, view, focalPlane, opticalPath) {
+    const level = slide.levels[levelIndex];
+    return model().visibleTiles(slide, levelIndex, model().boundedView(level, view, MAX_VIEW_TILES), focalPlane, opticalPath, MAX_VIEW_TILES);
+  }
+
+  // The level drawn: the coarsest whose pixels are no larger than a DEVICE pixel (camera.scale is per CSS px), or the pin;
+  // a pinned (or only) level with more tiles in view than the screen can show gives way to the finest coarser level that fits.
+  function viewLevelOf(slide, camera, size, dpr, pinned, focalPlane, opticalPath) {
+    const M = model();
+    const chosen = M.chooseLevel(slide, camera.scale * dpr, pinned, focalPlane, opticalPath);
+    const view = M.viewRect(camera, size.width, size.height);
+    if (M.viewCellCount(slide.levels[chosen], view) <= MAX_VIEW_TILES) return chosen;
+    for (let i = chosen + 1; i < slide.levels.length; i++) {
+      const level = slide.levels[i];
+      if (focalPlane >= (level.focalPlanes || 1) || opticalPath >= (level.opticalPaths || 1)) continue;
+      if (M.viewCellCount(level, view) <= MAX_VIEW_TILES) return i;
+    }
+    return chosen;
+  }
+
+  // The tiles a view needs, coarsest level first, then nearest the view centre first: the coarsest level's (all of them
+  // when it has at most PLACEHOLDER_PRELOAD_MAX_TILES, else those in view) and the chosen level's in view.
+  // -> [{ key: `${sop}:${frame}`, level, sop, frame, distance }]
+  function neededTilesOf(slide, camera, size, chosen, focalPlane, opticalPath) {
+    const M = model();
+    const view = M.viewRect(camera, size.width, size.height);
+    const coarsest = slide.levels.length - 1;
+    const needed = [];
+    const seen = new Set();
+    const add = (levelIndex, tiles) => {
+      const level = slide.levels[levelIndex];
+      for (const t of tiles) {
+        const key = `${level.sop}:${t.frame}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const dx = t.baseRect.x + t.baseRect.w / 2 - camera.centerX;
+        const dy = t.baseRect.y + t.baseRect.h / 2 - camera.centerY;
+        needed.push({ key, level: levelIndex, sop: level.sop, frame: t.frame, distance: dx * dx + dy * dy });
+      }
+    };
+    const whole = { x: 0, y: 0, w: slide.base.columns, h: slide.base.rows };
+    const preloadAll = tileCountOf(slide.levels[coarsest], focalPlane, opticalPath) <= M.PLACEHOLDER_PRELOAD_MAX_TILES;
+    add(coarsest, preloadAll ? M.visibleTiles(slide, coarsest, whole, focalPlane, opticalPath) : viewTilesOf(slide, coarsest, view, focalPlane, opticalPath));
+    if (chosen !== coarsest) add(chosen, viewTilesOf(slide, chosen, view, focalPlane, opticalPath));
+    needed.sort((a, b) => (b.level - a.level) || (a.distance - b.distance));
+    return needed;
+  }
+
+  /**
+   * The tiles open() requests first for `slide` in a pane of `width` x `height` CSS px on a screen of `dpr`: the fitted
+   * view's (focal plane 0, optical path 0, automatic level), in request order, at most `maxTiles`. The load-ahead plan.
+   */
+  function initialTiles(slide, { width, height, dpr = 1, maxTiles = AHEAD_MAX_TILES } = {}) {
+    const size = { width: Math.max(1, Number(width) || 1), height: Math.max(1, Number(height) || 1) };
+    const camera = model().fitCamera(slide, size.width, size.height);
+    const chosen = viewLevelOf(slide, camera, size, Number(dpr) > 0 ? Number(dpr) : 1, null, 0, 0);
+    return neededTilesOf(slide, camera, size, chosen, 0, 0).slice(0, Math.max(0, maxTiles));
+  }
+
   let viewportSeq = 0;
   let uploadSeq = 0;
+  let aheadSeq = 0;
 
   class SlideViewport {
     constructor({ controller, area, canvas, source, cache, layer = null }) {
@@ -141,6 +238,11 @@
       this._ownsLayer = false;
       this._listeners = new Set();
       this._uploading = 0; // uploadAsync calls under way (across closes: a stale one releases its own texture)
+      // Load ahead (setAhead): kept across close() and open(), which adopts the entry of the slide it opens.
+      this._ahead = new Map(); // `${study}|${series}` -> entry (_newAheadEntry)
+      this._aheadKeys = new Set(); // cache keys of tiles loaded ahead, not (yet) this viewport's own
+      this._aheadInflight = new Map(); // job id -> { id, entry, item (null: the layout), requestId }
+      this._aheadCancelled = 0;
       this._resetState();
       this._generation = 0;
       this._cancelled = 0;
@@ -148,6 +250,15 @@
       this._onMouseDown = (event) => this._handleMouseDown(event);
       this._onMouseMove = (event) => this._handleMouseMove(event);
       this._onMouseUp = () => this._endDrag();
+      // Alt held: this slide moves alone (two slides in step). Kept from every input event and the Alt key itself.
+      this._altHeld = false;
+      this._onAltKey = (event) => {
+        if (event.key === "Alt") this._altHeld = event.type === "keydown";
+      };
+      this._onWinBlur = () => {
+        this._altHeld = false;
+      };
+      this._applyingLinked = false;
     }
 
     _resetState() {
@@ -225,28 +336,17 @@
     /** The level drawn: the coarsest whose pixels are no larger than a DEVICE pixel (camera.scale is per CSS px), or the pin. */
     get levelIndex() {
       if (!this._slide) return null;
-      const M = model();
-      const slide = this._slide;
-      const chosen = M.chooseLevel(slide, this._camera.scale * this._dpr(), this._pinned, this._focalPlane, this._opticalPath);
-      // A pinned (or only) level with more tiles in view than the screen can show: the finest coarser level that fits.
-      const size = this._cssSize();
-      const view = M.viewRect(this._camera, size.width, size.height);
-      if (M.viewCellCount(slide.levels[chosen], view) <= MAX_VIEW_TILES) return chosen;
-      for (let i = chosen + 1; i < slide.levels.length; i++) {
-        const level = slide.levels[i];
-        if (this._focalPlane >= (level.focalPlanes || 1) || this._opticalPath >= (level.opticalPaths || 1)) continue;
-        if (M.viewCellCount(level, view) <= MAX_VIEW_TILES) return i;
-      }
-      return chosen;
+      return viewLevelOf(this._slide, this._camera, this._cssSize(), this._dpr(), this._pinned, this._focalPlane, this._opticalPath);
     }
 
     async open(seriesInfo, { slideView = null } = {}) {
       if (this._active || this._layoutRequestId || this._loading) this.close();
       const generation = ++this._generation;
-      const instance = ((seriesInfo && seriesInfo.instances) || []).find((inst) => inst && inst.studyInstanceUID);
-      const studyUid = (instance && instance.studyInstanceUID) || (this.controller && this.controller.studyEntry && this.controller.studyEntry.studyInstanceUID);
-      const request = this.source.wsRequest("studies.wsiLayout", { studyInstanceUID: studyUid, seriesInstanceUID: seriesInfo.seriesInstanceUID });
-      this._layoutRequestId = request.requestId || null;
+      const studyUid = this._studyUidOf(seriesInfo);
+      // Loaded ahead: its layout answer is not asked for again, and its tiles (still in the cache) are this slide's.
+      const pre = this._adoptAhead(studyUid, seriesInfo.seriesInstanceUID);
+      const request = pre && pre.answer ? Promise.resolve(pre.answer) : this.source.wsRequest("studies.wsiLayout", { studyInstanceUID: studyUid, seriesInstanceUID: seriesInfo.seriesInstanceUID });
+      this._layoutRequestId = (pre && pre.answer) ? null : request.requestId || null;
       this._loading = true;
       this._pendingSeries = seriesInfo;
       this._pendingStudy = studyUid;
@@ -261,7 +361,7 @@
             this._loading = false;
           }
         }
-        if (generation !== this._generation) return false; // close() cleared the pending slide's measurements
+        if (generation !== this._generation) return false; // close() already dropped what was half drawn
         slide = model().buildSlide(answer && answer.layout, { warn: (message) => console.warn(message) });
         if (!slide.levels.length) throw new Error("No slide image in this series");
       } catch (error) {
@@ -272,9 +372,9 @@
         }
         throw error;
       }
-      // The layout may make another level the base (a larger one added since another pane opened the slide): the
-      // measurements kept on the old base for this load go unless another pane still holds it.
-      this._clearPendingMeasurements(slide.base && slide.base.sop);
+      // The layout may make another level the base (a larger one added since another pane opened the slide): nothing
+      // half drawn on the old one stays.
+      this._clearPendingMeasurements();
       this._pendingSeries = null;
       this._pendingStudy = null;
       this._study = studyUid;
@@ -283,6 +383,10 @@
       this.canvas.classList.remove("hidden");
       this._active = true;
       this._drawn = false;
+      if (pre && pre.firstKey && this._ownKeys.has(pre.firstKey)) {
+        this._firstWindow = pre.firstWindow;
+        this._firstKey = pre.firstKey;
+      }
       this._attach();
       const size = this._cssSize();
       this._camera = model().fitCamera(slide, size.width, size.height);
@@ -297,6 +401,7 @@
       if (this._layoutRequestId) this.source.cancel([this._layoutRequestId]);
       const ids = [...this._inflight.values()].map((r) => r.requestId).filter(Boolean);
       if (ids.length) this.source.cancel(ids);
+      this._cancelAhead(); // what was loaded ahead stays (open() adopts it, setAhead drops it)
       if (this._raf) this.win.cancelAnimationFrame(this._raf);
       this._endDrag();
       this._detach();
@@ -312,32 +417,21 @@
       for (const resolve of waiters) resolve();
     }
 
-    // The slide's measurements live as long as the slide is open (never saved). A load that ends without opening its
-    // slide clears them too: another pane may have closed that slide, keeping them only because this one was loading it.
-    // Its base level is not known before the layout, so every instance of the slide's series is cleared.
+    // The slide closed, or a load ended without it: nothing half-drawn of the pane's stays (MeasurementOverlay.clearSlide).
+    // The slide's measurements stay in the store: they are saved and drafted as any other, and shown when it opens again.
     _clearMeasurements() {
       const overlay = this.controller && this.controller.measureOverlay;
-      if (!overlay) return;
-      if (this._slide && this._slide.base) {
-        overlay.clearSlide(this._study, this._slide.base.sop);
-        return;
-      }
-      this._clearPendingMeasurements(null);
+      if (overlay) overlay.clearSlide(this._study, this._slide && this._slide.base ? this._slide.base.sop : null);
     }
 
-    // clearSlide for every instance of the series being loaded but `keepSop` (the base it opened with, if any).
-    _clearPendingMeasurements(keepSop) {
+    // A load that opened with another base than asked for, or ended without its slide: as _clearMeasurements.
+    _clearPendingMeasurements() {
       const overlay = this.controller && this.controller.measureOverlay;
-      const series = this._pendingSeries;
-      if (!overlay || !series) return;
-      const g = series.slide;
-      const instances = g ? [...(g.levels || []), ...(g.members || []), g.label, g.overview] : series.instances || [];
-      const sops = new Set(instances.map((inst) => inst && inst.sopInstanceUID).filter(Boolean));
-      sops.delete(keepSop);
-      for (const sop of sops) overlay.clearSlide(this._pendingStudy, sop);
+      if (overlay && this._pendingSeries) overlay.clearSlide(this._pendingStudy, null);
     }
 
     destroy() {
+      this.setAhead([]);
       this.close();
       if (this._layer && this._ownsLayer) this._layer.dispose();
       this._layer = null;
@@ -358,6 +452,14 @@
     _onLayerContextLost() {
       for (const key of [...this._ownKeys]) this.cache.delete(key);
       this._ownKeys.clear();
+      this._cancelAhead();
+      for (const key of [...this._aheadKeys]) this.cache.delete(key);
+      this._aheadKeys.clear();
+      for (const entry of this._ahead.values()) {
+        entry.keys.clear();
+        entry.done.clear();
+        entry.queue = null;
+      }
     }
 
     _onLayerContextRestored() {
@@ -367,9 +469,21 @@
     _attach() {
       this.area.addEventListener("wheel", this._onWheel, { passive: false });
       this.area.addEventListener("mousedown", this._onMouseDown);
+      // A window without events (a test's stand-in) has no Alt to follow.
+      if (this.win && typeof this.win.addEventListener === "function") {
+        this.win.addEventListener("keydown", this._onAltKey, true);
+        this.win.addEventListener("keyup", this._onAltKey, true);
+        this.win.addEventListener("blur", this._onWinBlur);
+      }
     }
 
     _detach() {
+      this._altHeld = false;
+      if (this.win && typeof this.win.removeEventListener === "function") {
+        this.win.removeEventListener("keydown", this._onAltKey, true);
+        this.win.removeEventListener("keyup", this._onAltKey, true);
+        this.win.removeEventListener("blur", this._onWinBlur);
+      }
       if (!this.area) return;
       this.area.removeEventListener("wheel", this._onWheel, { passive: false });
       this.area.removeEventListener("mousedown", this._onMouseDown);
@@ -395,6 +509,41 @@
     _setCamera(camera) {
       this._camera = { ...camera, scale: this._clampScale(camera.scale) };
       this._viewChanged();
+      this._cameraMoved();
+    }
+
+    // The reader moved the view: the pane's link hears of it (not while a linked view is being applied here).
+    _cameraMoved() {
+      if (this._applyingLinked || !this._active) return;
+      const c = this.controller;
+      if (c && typeof c._notifyLinkInteraction === "function") c._notifyLinkInteraction("slide-view", { alone: !!this._altHeld });
+    }
+
+    /** The base level as the link of two slides sees it (slide-link.js), or null when no slide is open. */
+    get linkInfo() {
+      const slide = this._active ? this._slide : null;
+      if (!slide || !slide.base) return null;
+      return { sop: slide.base.sop, columns: slide.base.columns, rows: slide.base.rows, pixelSpacingMm: slide.pixelSpacingMm || null };
+    }
+
+    /** Another slide's view, mapped by the link: centre, scale and rotation (flips are this slide's own). Not reported back. */
+    applyLinkedCamera(camera) {
+      if (!this._active || !camera) return;
+      const num = (v, fallback) => (Number.isFinite(Number(v)) ? Number(v) : fallback);
+      const c = this._camera;
+      const scale = num(camera.scale, c.scale);
+      this._applyingLinked = true;
+      try {
+        this._setCamera({
+          ...c,
+          centerX: num(camera.centerX, c.centerX),
+          centerY: num(camera.centerY, c.centerY),
+          scale: scale > 0 ? scale : c.scale,
+          rotation: num(camera.rotation, c.rotation || 0),
+        });
+      } finally {
+        this._applyingLinked = false;
+      }
     }
 
     // The pane was resized: the camera keeps its centre and scale, and the view rect it now covers is requested.
@@ -479,6 +628,7 @@
       this._invert = false;
       this._camera = model().fitCamera(this._slide, size.width, size.height);
       this._viewChanged();
+      this._cameraMoved();
     }
 
     /** setWindow(null, null) drops the user's window: the first tile's holds again (Default, Auto). */
@@ -565,43 +715,15 @@
 
     // Tiles a level has on the current focal plane and optical path, without listing them.
     _tileCount(level) {
-      if (level.sparse) {
-        const list = level.sparse.byPlanePath[`${this._focalPlane}|${this._opticalPath}`];
-        return list ? list.length : 0;
-      }
-      return model().tilesAcross(level) * model().tilesDown(level);
+      return tileCountOf(level, this._focalPlane, this._opticalPath);
     }
 
     // A failed tile still needed is queued again here: it is tried again whenever the view changes (and so when it comes
     // back into view), never in a loop of its own.
     _updateRequests() {
       if (!this._active) return;
-      const M = model();
-      const slide = this._slide;
-      const size = this._cssSize();
-      const view = M.viewRect(this._camera, size.width, size.height);
-      const chosen = this.levelIndex;
-      const coarsest = slide.levels.length - 1;
-      const cx = this._camera.centerX;
-      const cy = this._camera.centerY;
-      const needed = [];
-      const seen = new Set();
-      const add = (levelIndex, tiles) => {
-        const level = slide.levels[levelIndex];
-        for (const t of tiles) {
-          const key = this._tileKey(level.sop, t.frame);
-          if (seen.has(key)) continue;
-          seen.add(key);
-          const dx = t.baseRect.x + t.baseRect.w / 2 - cx;
-          const dy = t.baseRect.y + t.baseRect.h / 2 - cy;
-          needed.push({ key, level: levelIndex, sop: level.sop, frame: t.frame, distance: dx * dx + dy * dy });
-        }
-      };
-      const whole = { x: 0, y: 0, w: slide.base.columns, h: slide.base.rows };
-      const preloadAll = this._tileCount(slide.levels[coarsest]) <= M.PLACEHOLDER_PRELOAD_MAX_TILES;
-      add(coarsest, preloadAll ? M.visibleTiles(slide, coarsest, whole, this._focalPlane, this._opticalPath) : this._viewTiles(coarsest, view));
-      if (chosen !== coarsest) add(chosen, this._viewTiles(chosen, view));
-      needed.sort((a, b) => (b.level - a.level) || (a.distance - b.distance));
+      const needed = neededTilesOf(this._slide, this._camera, this._cssSize(), this.levelIndex, this._focalPlane, this._opticalPath);
+      const seen = new Set(needed.map((item) => item.key));
       // A tile in flight that the view no longer needs is cancelled.
       const cancel = [];
       for (const [key, request] of this._inflight) {
@@ -613,6 +735,8 @@
       }
       if (cancel.length) this.source.cancel(cancel);
       this._queue = needed.filter((item) => !this._inflight.has(item.key) && !this.cache.has(this._cacheKey(item.key)));
+      // What is on screen comes first: loading ahead waits (its requests cancelled, planned again) until it is drawn.
+      if (this._queue.length) this._cancelAhead();
       this._pump();
     }
 
@@ -718,7 +842,9 @@
     }
 
     _checkIdle() {
-      if (this._queue.length || this._inflight.size || !this._idleWaiters || !this._idleWaiters.length) return;
+      if (this._queue.length || this._inflight.size) return;
+      this._pumpAhead();
+      if (!this._idleWaiters || !this._idleWaiters.length) return;
       const waiters = this._idleWaiters;
       this._idleWaiters = [];
       this._draw();
@@ -728,8 +854,196 @@
     // The tiles of level `levelIndex` the base-px rect `view` shows, at most MAX_VIEW_TILES: the view's cells are bounded
     // (boundedView) and so are the frames stacked on them (a sparse level's).
     _viewTiles(levelIndex, view) {
-      const level = this._slide.levels[levelIndex];
-      return model().visibleTiles(this._slide, levelIndex, model().boundedView(level, view, MAX_VIEW_TILES), this._focalPlane, this._opticalPath, MAX_VIEW_TILES);
+      return viewTilesOf(this._slide, levelIndex, view, this._focalPlane, this._opticalPath);
+    }
+
+
+    // ---- load ahead ----
+
+    _studyUidOf(seriesInfo) {
+      const instance = ((seriesInfo && seriesInfo.instances) || []).find((inst) => inst && inst.studyInstanceUID);
+      return (instance && instance.studyInstanceUID) || (this.controller && this.controller.studyEntry && this.controller.studyEntry.studyInstanceUID) || "";
+    }
+
+    /**
+     * setAhead([seriesInfo, ...]): the slides to load ahead of the one on screen, first first (the slide tray's next ones).
+     * For each, once the slide on screen has drawn and needs nothing: its layout (studies.wsiLayout), then the tiles of its
+     * fitted initial view in this pane (initialTiles), at most AHEAD_MAX_TILES, AHEAD_IN_FLIGHT requests at a time. They go
+     * into the document's TileCache under the keys open() uses, unpinned (evictable like any tile not on screen). A slide
+     * left out of the list is dropped (its requests cancelled, its tiles deleted); one kept keeps what it has. close()
+     * cancels what is in flight and keeps the rest; open() of one of them takes its layout and tiles as its own.
+     */
+    setAhead(list) {
+      const wanted = new Map();
+      for (const seriesInfo of Array.isArray(list) ? list : []) {
+        if (!seriesInfo || !seriesInfo.seriesInstanceUID) continue;
+        const study = this._studyUidOf(seriesInfo);
+        const key = `${study}|${seriesInfo.seriesInstanceUID}`;
+        if (!wanted.has(key)) wanted.set(key, this._ahead.get(key) || this._newAheadEntry(key, study, seriesInfo));
+      }
+      for (const [key, entry] of this._ahead) if (!wanted.has(key)) this._dropAhead(entry);
+      this._ahead = wanted;
+      this._pumpAhead();
+    }
+
+    _newAheadEntry(key, study, series) {
+      // answer: the layout answer; queue: the tiles still to load (planned once the layout is here, null before);
+      // done: tile keys loaded or failed (not asked for again); keys: cache keys of its tiles in the cache.
+      return { key, study, series, answer: null, slide: null, failed: false, layoutPending: false, queue: null, done: new Set(), keys: new Set(), firstWindow: null, firstKey: null };
+    }
+
+    _dropAhead(entry) {
+      this._cancelAhead(entry);
+      for (const key of entry.keys) {
+        this._aheadKeys.delete(key);
+        if (this.cache) this.cache.delete(key);
+      }
+      entry.keys.clear();
+    }
+
+    // open() of a slide loaded ahead: its entry leaves the list and its cached tiles become this viewport's own.
+    _adoptAhead(study, seriesUid) {
+      const key = `${study}|${seriesUid}`;
+      const entry = this._ahead.get(key);
+      if (!entry) return null;
+      this._cancelAhead(entry);
+      this._ahead.delete(key);
+      for (const cacheKey of entry.keys) {
+        this._aheadKeys.delete(cacheKey);
+        if (this.cache && this.cache.has(cacheKey)) this._ownKeys.add(cacheKey);
+      }
+      return entry;
+    }
+
+    // Cancels the load-ahead requests in flight (of `only`, else all): a tile is planned again, a layout asked again.
+    _cancelAhead(only = null) {
+      const ids = [];
+      for (const [id, job] of [...this._aheadInflight]) {
+        if (only && job.entry !== only) continue;
+        this._aheadInflight.delete(id);
+        if (job.requestId) ids.push(job.requestId);
+        if (job.item) {
+          if (job.entry.queue) job.entry.queue.unshift(job.item);
+        } else job.entry.layoutPending = false;
+        this._aheadCancelled++;
+      }
+      if (ids.length && this.source) this.source.cancel(ids);
+    }
+
+    // Only once the slide on screen is drawn and nothing of it is queued or in flight.
+    _pumpAhead() {
+      if (!this._ahead.size || !this._active || !this._drawn || this._loading || this._queue.length || this._inflight.size) return;
+      if (!this._layer || this._layer.disposed || !this.cache || !this.source) return;
+      while (this._aheadInflight.size < AHEAD_IN_FLIGHT) {
+        const job = this._nextAheadJob();
+        if (!job) return;
+        if (job.item) this._requestAheadTile(job);
+        else this._requestAheadLayout(job);
+      }
+    }
+
+    _nextAheadJob() {
+      for (const entry of this._ahead.values()) {
+        if (entry.failed) continue;
+        if (!entry.answer) {
+          if (entry.layoutPending) continue;
+          return { id: ++aheadSeq, entry, item: null, requestId: null };
+        }
+        if (!entry.queue) {
+          const size = this._cssSize();
+          entry.queue = initialTiles(entry.slide, { width: size.width, height: size.height, dpr: this._dpr() });
+        }
+        while (entry.queue.length) {
+          const item = entry.queue.shift();
+          if (entry.done.has(item.key) || this.cache.has(this._cacheKey(item.key))) continue;
+          return { id: ++aheadSeq, entry, item, requestId: null };
+        }
+      }
+      return null;
+    }
+
+    _requestAheadLayout(job) {
+      const { entry } = job;
+      entry.layoutPending = true;
+      const request = this.source.wsRequest("studies.wsiLayout", { studyInstanceUID: entry.study, seriesInstanceUID: entry.series.seriesInstanceUID });
+      job.requestId = request.requestId || null;
+      this._aheadInflight.set(job.id, job);
+      const current = () => this._aheadInflight.get(job.id) === job;
+      request.then(
+        (answer) => {
+          if (!current()) return;
+          this._aheadInflight.delete(job.id);
+          entry.layoutPending = false;
+          try {
+            const slide = model().buildSlide(answer && answer.layout, { warn: () => {} });
+            if (!slide.levels.length) throw new Error("No slide image in this series");
+            entry.slide = slide;
+            entry.answer = answer;
+          } catch {
+            entry.failed = true; // open() asks for it again and says why
+          }
+          this._pumpAhead();
+        },
+        () => {
+          if (!current()) return;
+          this._aheadInflight.delete(job.id);
+          entry.layoutPending = false;
+          entry.failed = true; // not this viewport's cancel (that one is no longer current): open() asks again
+          this._pumpAhead();
+        }
+      );
+    }
+
+    _requestAheadTile(job) {
+      const { entry, item } = job;
+      const promise = this.source.wsRequest("studies.wsiTile", { studyInstanceUID: entry.study, sopInstanceUID: item.sop, frameIndex: item.frame });
+      job.requestId = promise.requestId || null;
+      this._aheadInflight.set(job.id, job);
+      const current = () => this._aheadInflight.get(job.id) === job;
+      const finish = () => {
+        this._aheadInflight.delete(job.id);
+        entry.done.add(item.key);
+        this._pumpAhead();
+      };
+      promise.then(
+        async (response) => {
+          if (!current()) return;
+          const layer = this._layer;
+          if (!layer || layer.disposed) return finish();
+          const cacheKey = this._cacheKey(item.key);
+          const gpuKey = `${cacheKey}#${++uploadSeq}`;
+          let bytes;
+          this._uploading++;
+          try {
+            bytes = await layer.uploadAsync(gpuKey, response);
+          } catch (error) {
+            layer.release(gpuKey);
+            if (current()) finish(); // not tried again ahead: open() asks for it and reports it
+            return;
+          } finally {
+            this._uploading--;
+          }
+          // Cancelled meanwhile, dropped, or the tile is there already: this upload is released by its own key.
+          if (!current() || this._ahead.get(entry.key) !== entry || this.cache.has(cacheKey)) {
+            layer.release(gpuKey);
+            if (current()) finish();
+            return;
+          }
+          const meta = (response && response.texture) || {};
+          const tileWindow = meta.defaultWindowCenter != null && meta.defaultWindowWidth != null ? { center: Number(meta.defaultWindowCenter), width: Number(meta.defaultWindowWidth) } : null;
+          if (tileWindow && !entry.firstWindow) {
+            entry.firstWindow = tileWindow;
+            entry.firstKey = cacheKey;
+          }
+          entry.keys.add(cacheKey);
+          this._aheadKeys.add(cacheKey);
+          this.cache.set(cacheKey, { gpuKey, layer, owner: this, bytes, level: item.level, window: tileWindow }, bytes);
+          finish();
+        },
+        () => {
+          if (current()) finish();
+        }
+      );
     }
 
     // ---- drawing ----
@@ -818,6 +1132,7 @@
           console.warn("[slide-viewport] change listener failed", error);
         }
       }
+      this._pumpAhead();
     }
 
     // The overview inset: the matrix fitted into `canvas` (its own pixel size), white under the missing, then the coarsest
@@ -867,6 +1182,7 @@
     _handleWheel(event) {
       if (!this._active) return;
       event.preventDefault();
+      this._altHeld = !!event.altKey;
       const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? this._cssSize().height : 1;
       this._zoomAbout(Math.exp(-(Number(event.deltaY) || 0) * unit * WHEEL_ZOOM_RATE), this._pointer(event));
     }
@@ -901,6 +1217,7 @@
       const startWindow = this._window || this._firstWindow;
       if (mode === "window" && !startWindow) return;
       event.preventDefault();
+      this._altHeld = !!event.altKey;
       const { x, y } = DV.ownPoint(event, this.win.document);
       this._drag = { mode, x, y, start: this._pointer(event), startX: x, startY: y, window: startWindow };
       this.win.addEventListener("mousemove", this._onMouseMove);
@@ -911,6 +1228,7 @@
       const drag = this._drag;
       if (!drag || !this._active) return;
       if (event.buttons === 0) return this._endDrag();
+      this._altHeld = !!event.altKey;
       const { x, y } = DV.ownPoint(event, this.win.document);
       const dx = x - drag.x;
       const dy = y - drag.y;
@@ -986,6 +1304,16 @@
       return this._cancelled;
     }
 
+    /** What is loaded ahead: per slide (first first) its series, whether its layout is here, its tiles in the cache. */
+    get _aheadForTest() {
+      return {
+        slides: [...this._ahead.values()].map((e) => ({ series: e.series.seriesInstanceUID, layout: !!e.answer, failed: e.failed,
+          tiles: [...e.keys].filter((key) => this.cache && this.cache.has(key)).length, planned: e.queue ? e.queue.length + e.done.size : null })),
+        inflight: this._aheadInflight.size,
+        cancelled: this._aheadCancelled,
+      };
+    }
+
     /** The base-pixel rects of the failed tiles outlined by the last draw. */
     get _failedRectsForTest() {
       return this._failedRects.map((r) => ({ ...r }));
@@ -1004,7 +1332,9 @@
 
   SlideViewport.MAX_IN_FLIGHT_TILES = MAX_IN_FLIGHT_TILES;
   SlideViewport.MAX_VIEW_TILES = MAX_VIEW_TILES;
+  SlideViewport.AHEAD_MAX_TILES = AHEAD_MAX_TILES;
+  SlideViewport.AHEAD_IN_FLIGHT = AHEAD_IN_FLIGHT;
   SlideViewport.ERROR_COLOUR = ERROR_COLOUR;
 
-  return Object.freeze({ MAX_IN_FLIGHT_TILES, ERROR_COLOUR, SlideViewport, sharedCache, pinFor });
+  return Object.freeze({ MAX_IN_FLIGHT_TILES, AHEAD_MAX_TILES, AHEAD_IN_FLIGHT, ERROR_COLOUR, SlideViewport, sharedCache, pinFor, initialTiles });
 });

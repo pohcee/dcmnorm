@@ -63,3 +63,26 @@ test("a colour slide's pane menu offers Invert on its own, ticked from the slide
   assert.equal(flat(CM.buildItems(mono)).filter((i) => i.action && i.action.run === "invert").length, 1);
   assert.ok(CM.buildItems(mono).some((i) => i.id === "window-level"));
 });
+
+test("slideTrayItems: previous / next (disabled at the ends), every slide with the shown one ticked, and the tray", () => {
+  const tray = (current, shown = true) => ({ slide: { levels: [{ scaleX: 1 }], tray: { shown, slides: [
+    { seriesIndex: 0, text: "Part A · H&E", current: current === 0 },
+    { seriesIndex: 2, text: "B1 · Ki-67 antibody", current: current === 1 },
+  ] } } });
+  const items = CM.slideTrayItems(tray(0));
+  const ids = items.map((x) => x.id || x.type);
+  assert.deepEqual(ids, ["slide-prev", "slide-next", "separator", "slide-open-0", "slide-open-1", "separator", "slide-tray"]);
+  assert.equal(items[0].disabled, true);
+  assert.equal(items[1].disabled, false);
+  assert.deepEqual(items[1].action, { run: "slideStep", delta: 1 });
+  assert.equal(items[1].key, ".");
+  assert.deepEqual(items.filter((x) => x.checkable).map((x) => [x.label, x.checked]), [["Part A · H&E", true], ["B1 · Ki-67 antibody", false], ["Show the slide tray", true]]);
+  assert.deepEqual(items[4].action, { run: "slideOpen", seriesIndex: 2 });
+  const last = CM.slideTrayItems(tray(1, false));
+  assert.equal(last[0].disabled, false);
+  assert.equal(last[1].disabled, true);
+  assert.equal(last.at(-1).checked, false);
+  // One slide, or none: no menu (and no "Slides" submenu in the pane menu).
+  assert.deepEqual(CM.slideTrayItems({ slide: { tray: { shown: true, slides: [{ seriesIndex: 0, text: "x", current: true }] } } }), []);
+  assert.deepEqual(CM.slideTrayItems({}), []);
+});

@@ -790,6 +790,10 @@ class ViewportController {
     this.slideViewport = null;
     // Its overlay (src/viewer/slide-hud.js): made with an open slide, gone with it.
     this.slideHud = null;
+    // The slide tray (src/viewer/slide-tray.js), made when the pane first shows a slide of a study with 2+; whether this
+    // pane shows it (toggleSlideTray) is the pane's own setting.
+    this.slideTray = null;
+    this.slideTrayShown = true;
     // Tile mode (src/viewer/tile-mode.js), made when this pane first shows a grid (setTileGrid). The window every gray
     // cell is drawn with is this.tileMode.window: the reader's, else null (each image's own default).
     this.tileMode = null;
@@ -896,6 +900,20 @@ class ViewportController {
     $("#btn-nav-frame-next").prop("disabled", frameCount <= 1 || this.selectedFrameIndex >= frameLast);
     // A slide (also while it loads, before its kind hides them): no frame or instance to step to.
     if (this._slideOwnsPane()) $("#btn-nav-instance-prev, #btn-nav-instance-next, #btn-nav-frame-prev, #btn-nav-frame-next").prop("disabled", true);
+    this._paintSlideToolbar();
+  }
+
+  // The previous / next slide and slide tray buttons (#btn-nav-group): only while the pane shows a slide of a study with
+  // 2+ slides (slideTrayState).
+  _paintSlideToolbar() {
+    if (!this.isActivePane) return;
+    const tray = this.slideTrayState();
+    const $buttons = $("#btn-nav-slide-prev, #btn-slide-tray, #btn-nav-slide-next");
+    $buttons.css("display", tray ? "" : "none");
+    if (!tray) return;
+    $("#btn-nav-slide-prev").prop("disabled", tray.position <= 0);
+    $("#btn-nav-slide-next").prop("disabled", tray.position >= tray.slides.length - 1);
+    $("#btn-slide-tray").toggleClass("active", !!this.slideTrayShown).attr("aria-pressed", this.slideTrayShown ? "true" : "false");
   }
 
   // The instance record of the level the open slide uses as its base: the layout can leave out the largest instance (its
@@ -1166,6 +1184,8 @@ class ViewportController {
   // The study changed: `changed` (SOP Instance UIDs) came, failed or have other content; null: anything may have.
   arrivalChanged(changed) {
     if (this.destroyed || !this.selectedSeries || !this.studyEntry) return;
+    // A slide's tray: a slide (or its thumbnail) that arrived since.
+    if (this.slideTray && this.slideTray.shown) this._updateSlideTray();
     const series = this.selectedSeries;
     const mpr = this.mprController;
     const all = this.studyStore.seriesArrived(this.studyEntry.studyInstanceUID, series);
@@ -1522,7 +1542,8 @@ class ViewportController {
     // a page may hold, so it is freed deterministically on pane teardown, not by garbage collection.
     if (this.mprController) this.mprController.disposeGpuRenderer();
     if (this.slideHud) this.slideHud.destroy();
-    if (this.slideViewport) this.slideViewport.destroy(); // its tiles, requests and tile layer
+    if (this.slideTray) this.slideTray.destroy();
+    if (this.slideViewport) this.slideViewport.destroy(); // its tiles, requests and tile layer (and what was loaded ahead)
     if (this.tileMode) this.tileMode.destroy(); // the same for tile mode
     if (this._tileLayer) this._tileLayer.dispose(); // the layer both drew with
     this._tileLayer = null;
@@ -1885,6 +1906,8 @@ class ViewportController {
     }
     this.setViewerToolMode("browse");
     this.resetViewerImageState();
+    // The tray stays (and keeps its room) from one slide of the study to the next; anything else hides it.
+    this._updateSlideTray();
   }
 
   // The rate that an instance's header or its video stream gives, or null.
@@ -4072,8 +4095,8 @@ class ViewportController {
         return false;
       }
       if (byReader) this.claimForReader();
-      // The slide this pane already shows is not reopened: that would close it, and its measurements (never saved)
-      // would go with it when no other pane shows it. Only its view is restored, below.
+      // The slide this pane already shows is not reopened: that would close it and drop what is half drawn on it. Only
+      // its view is restored, below.
       const targetSlide = seriesList[seriesIndex] && seriesList[seriesIndex].slide;
       const openSv = this.slideViewport;
       const sameSlide = !!(targetSlide && targetSlide.levels.length && this.selectedSeries && this.selectedSeries.slide
@@ -6990,6 +7013,8 @@ class ViewportController {
       this.showLoadFailure(t("This source can't show whole slide images"));
       return;
     }
+    // The tray first, so the slide is fitted to the room the tray leaves it.
+    this._updateSlideTray();
     if (!this.slideViewport) {
       const canvas = this.$root.find(".viewer-tile-canvas")[0];
       this.slideViewport = new DVSlideViewport.SlideViewport({
@@ -7025,13 +7050,135 @@ class ViewportController {
       root: this.$root[0], slideViewport: this.slideViewport, source: this.source,
       studyUid: this.studyEntry && this.studyEntry.studyInstanceUID, seriesUid: series.seriesInstanceUID,
       isLossy: (sop) => DV.isLossyImage(this.findInstanceMetadataBySop(series.seriesInstanceUID, sop)),
+      countState: () => {
+        const overlay = this.measureOverlay;
+        const state = overlay && typeof overlay.countState === "function" ? overlay.countState() : null;
+        return state && { ...state, active: this.viewerToolMode === "measure-count" };
+      },
+      trayLine: () => this.slideTrayLine(),
     });
+    // The next slide of the tray is loaded ahead (once this one is drawn), so "next" shows it at once.
+    const tray = this.slideTrayState();
+    this.slideViewport.setAhead(tray && typeof DVSlideTrayModel !== "undefined" ? DVSlideTrayModel.aheadOf(tray.slides, this.seriesIndex) : []);
+    this._updateSlideTray();
     // No image line: a slide has no stack to move through, and its level line is the overlay's (slide-hud.js).
     this._setHud(DV.getSeriesDisplayLabel(series), "");
     // A tool a slide can't use (scroll, crosshair, W/L on a colour slide, ...) becomes Pan (ViewportKinds.toolFallback),
     // also in a pane that is not active: its first drag pans.
     this._applyToolFallback();
     this.paintToolbar();
+  }
+
+  // ---- Slide tray (src/viewer/slide-tray.js, slide-tray-model.js; docs/viewer.md "Whole slide images") ----
+
+  // The slides of the study when this pane shows one of them (its own series, not a key object selection's slide) and
+  // the study has 2+: { slides: [{ seriesIndex, series, text, title, current }], position } (tray order: the study's
+  // series order), else null.
+  slideTrayState() {
+    const entry = this.studyEntry;
+    if (!entry || typeof DVSlideTrayModel === "undefined" || !this.selectedSeries) return null;
+    if (entry.seriesList[this.seriesIndex] !== this.selectedSeries) return null;
+    const slides = DVSlideTrayModel.traySlides(entry.seriesList);
+    const position = DVSlideTrayModel.positionOf(slides, this.seriesIndex);
+    if (slides.length < 2 || position < 0) return null;
+    return {
+      position,
+      slides: slides.map((x, i) => ({ ...x, ...this._slideLabelOf(x.series, i + 1), current: i === position })),
+    };
+  }
+
+  // What a slide is called: its base level's specimen and stain (DVSlideTrayModel.slideLabel). Kept per series record
+  // and metadata object (a metadata reload is a new one).
+  _slideLabelOf(series, number) {
+    const base = series.slide.levels[0];
+    const metadata = base ? this.findInstanceMetadataBySop(series.seriesInstanceUID, base.sopInstanceUID) : null;
+    if (!this._slideLabels) this._slideLabels = new WeakMap();
+    const known = this._slideLabels.get(series);
+    if (known && known.metadata === metadata && known.number === number) return known.label;
+    const label = DVSlideTrayModel.slideLabel(metadata, { seriesDescription: series.seriesDescription || "", number });
+    this._slideLabels.set(series, { metadata, number, label });
+    return label;
+  }
+
+  // The slide line of the slide overlay ("Slide 2/5 · H&E"; a click opens the slide menu), or null without a tray. The
+  // overlay asks on every draw: this is what _updateSlideTray worked out last.
+  slideTrayLine() {
+    return this._slideTrayLine || null;
+  }
+
+  _trayLineOf(tray) {
+    if (!tray) return null;
+    const slide = tray.slides[tray.position];
+    const text = t("Slide {index}/{count} · {name}", { index: tray.position + 1, count: tray.slides.length, name: slide.text });
+    return { text, title: `${slide.title}\n${t("Slides of this study: previous, next, one of them, the slide tray (click)")}` };
+  }
+
+  // The slide `delta` on in the tray (no wrap). -> whether there is one (it opens).
+  stepSlide(delta) {
+    const tray = this.slideTrayState();
+    if (!tray) return false;
+    const target = DVSlideTrayModel.stepSlide(tray.slides, this.seriesIndex, delta);
+    return target == null ? false : this.openSlideSeries(target);
+  }
+
+  // Opens the slide of series `seriesIndex` of the study in this pane (the tray, its menu). -> whether it is one.
+  openSlideSeries(seriesIndex) {
+    const tray = this.slideTrayState();
+    const index = Number(seriesIndex);
+    if (!tray || !tray.slides.some((x) => x.seriesIndex === index)) return false;
+    if (index === this.seriesIndex) return true;
+    this._selectSeriesIndex(index, { byReader: true }).catch((error) => {
+      console.error(error);
+      this.setStatusText(error.message || t("Series navigation failed"));
+    });
+    return true;
+  }
+
+  setSlideTrayShown(on) {
+    this.slideTrayShown = !!on;
+    this._updateSlideTray();
+  }
+
+  toggleSlideTray() {
+    this.setSlideTrayShown(!this.slideTrayShown);
+  }
+
+  // The tray strip, the overlay's slide line and the toolbar's slide buttons follow the pane; without a tray nothing is
+  // loaded ahead.
+  _updateSlideTray() {
+    const tray = this.slideTrayState();
+    this._slideTrayLine = this._trayLineOf(tray);
+    if (!tray && this.slideViewport) this.slideViewport.setAhead([]);
+    if (!this.slideTray && tray && typeof DVSlideTray !== "undefined" && this.$root.find(".slide-tray").length) {
+      this.slideTray = new DVSlideTray.SlideTray({
+        root: this.$root[0],
+        onPick: (seriesIndex) => this.openSlideSeries(seriesIndex),
+        onHide: () => this.setSlideTrayShown(false),
+      });
+    }
+    if (this.slideTray) {
+      const study = this.studyEntry ? this.studyEntry.studyInstanceUID : null;
+      if (this._slideTrayStudy !== study) {
+        this._slideTrayStudy = study;
+        this.slideTray.reset();
+      }
+      if (tray && this.slideTrayShown) {
+        this.slideTray.show(tray.slides.map((x) => ({ seriesIndex: x.seriesIndex, text: x.text, title: x.title, current: x.current })), {
+          picture: (seriesIndex) => this._slideTrayPicture(seriesIndex),
+        });
+      } else this.slideTray.hide();
+    }
+    if (this.slideHud) this.slideHud.update();
+    this._paintSlideToolbar();
+  }
+
+  // A tray item's picture: the series' thumbnail as the series panel has it (the slide's THUMBNAIL or smallest level,
+  // never the LABEL or OVERVIEW), or null.
+  _slideTrayPicture(seriesIndex) {
+    const entry = this.studyEntry;
+    const series = entry && entry.seriesList[seriesIndex];
+    if (!series || !this.studyStore || typeof this.studyStore.loadThumbnail !== "function") return Promise.resolve(null);
+    return this.studyStore.loadThumbnail(entry, series).then((result) => (result && result.imageSrc) || null, () => null);
   }
 
   // The slide's window (monochrome) is the pane's current window: its W/L readout, the W/L menu and the toolbar's sliders.
@@ -7790,7 +7937,7 @@ if (DV.studyViews) {
   DV.studyViews.register({
     name: "the panes",
     shows: [
-      ".viewer-image", ".viewer-gpu-canvas", ".viewer-tile-canvas", ".tile-labels", ".viewer-pdf", ".viewer-sr", ".viewer-kos-caption", ".slide-hud",
+      ".viewer-image", ".viewer-gpu-canvas", ".viewer-tile-canvas", ".tile-labels", ".viewer-pdf", ".viewer-sr", ".viewer-kos-caption", ".slide-hud", ".slide-tray",
       ".viewer-pr-annotations", ".viewport-crosshair-overlay", ".viewer-measurements", ".viewport-probe-value", ".viewport-orientation-cube", ".viewport-hud",
     ],
     replaced: ({ grid, studyUid, sops }) => DV.eachPane(panesOf(grid, studyUid), "objects were replaced", (pane) => pane.followReplaced(sops)),

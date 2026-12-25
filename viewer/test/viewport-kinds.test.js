@@ -16,11 +16,15 @@ test("a shortcut for a hidden tool is not allowed; unknown keys are", () => {
   assert.equal(K.shortcutAllowed("slide", "o"), false); // cobb is not a slide tool
   assert.equal(K.shortcutAllowed("stack", "q"), true);
 });
-test("a slide offers length, angle and area tools only; stack and tiles every measuring tool", () => {
+test("a slide offers every measuring tool but Cobb, Count among them; stack and tiles every one but Count", () => {
   const slide = [...K.TOOLS_BY_KIND.slide].filter((id) => id.startsWith("measure:")).sort();
-  assert.deepEqual(slide, ["measure:angle", "measure:ellipse", "measure:freehand", "measure:length", "measure:rect"]);
-  const all = Object.keys(require("../src/viewer/measurements.js").TOOLS).map((t) => `measure:${t}`).sort();
-  for (const kind of ["stack", "tiles"]) assert.deepEqual([...K.TOOLS_BY_KIND[kind]].filter((id) => id.startsWith("measure:")).sort(), all, kind);
+  assert.deepEqual(slide, ["measure:angle", "measure:arrow", "measure:count", "measure:ellipse", "measure:freehand", "measure:length", "measure:polygon", "measure:rect", "measure:text"]);
+  const all = Object.keys(require("../src/viewer/measurements.js").TOOLS).filter((t) => t !== "count").map((t) => `measure:${t}`).sort();
+  for (const kind of ["stack", "tiles", "mpr"]) assert.deepEqual([...K.TOOLS_BY_KIND[kind]].filter((id) => id.startsWith("measure:")).sort(), all, kind);
+  assert.equal(K.shortcutAllowed("slide", "d"), true);
+  assert.equal(K.shortcutAllowed("stack", "d"), false);
+  assert.equal(K.shortcutAllowed("stack", "u"), true);
+  assert.equal(K.shortcutAllowed("slide", "o"), false);
 });
 test("every measuring key and every kind is covered; document and 3D have no measuring, scroll or pan shortcut where hidden", () => {
   assert.deepEqual([...K.KINDS], ["stack", "tiles", "slide", "mpr", "3d", "document"]);
@@ -45,13 +49,19 @@ test("viewportKindOf reads the controller's modes", () => {
   assert.equal(K.shortcutAllowed(K.viewportKindOf(null), "m"), false);
 });
 
-test("every SHORTCUT_CONTROL value is a toolbar control, a measuring tool of DVMeasurements.TOOL_KEYS, or key-image", () => {
+test("every SHORTCUT_CONTROL value is a toolbar control, a measuring tool of DVMeasurements.TOOL_KEYS, key-image, image or slide navigation", () => {
   const M = require("../src/viewer/measurements.js");
   const measuring = new Set(Object.values(M.TOOL_KEYS).map((tool) => `measure:${tool}`));
   for (const [key, id] of Object.entries(K.SHORTCUT_CONTROL)) {
-    assert.ok(K.TOOLBAR_CONTROLS.includes(id) || measuring.has(id) || id === "key-image" || id === "image-nav", `${key} -> ${id}`);
+    assert.ok(K.TOOLBAR_CONTROLS.includes(id) || measuring.has(id) || id === "key-image" || id === "image-nav" || id === "slide-nav", `${key} -> ${id}`);
   }
   for (const [key, tool] of Object.entries(M.TOOL_KEYS)) assert.equal(K.SHORTCUT_CONTROL[key], `measure:${tool}`, key);
+});
+test("the slide tray's previous / next keys (, and .) are a slide's only", () => {
+  for (const key of [",", "."]) {
+    assert.equal(K.shortcutAllowed("slide", key), true, key);
+    for (const kind of ["stack", "tiles", "mpr", "3d", "document"]) assert.equal(K.shortcutAllowed(kind, key), false, `${kind} ${key}`);
+  }
 });
 test("frame and instance navigation (arrows, Page Up/Down, Home/End and the four steppers) is not a slide's; series navigation is", () => {
   for (const key of ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "PageUp", "PageDown", "Home", "End"]) {
@@ -74,7 +84,7 @@ test("frame and instance navigation (arrows, Page Up/Down, Home/End and the four
   assert.deepEqual(ids.filter((id) => els.get(id).style.display === "none"), []);
 });
 test("window, auto window, presets and link-group keys follow their controls", () => {
-  assert.equal(K.shortcutAllowed("slide", "l"), false);
+  assert.equal(K.shortcutAllowed("slide", "l"), true); // a slide links with other slides
   assert.equal(K.shortcutAllowed("document", "a"), false);
   assert.equal(K.shortcutAllowed("document", "5"), false);
   assert.equal(K.shortcutAllowed("stack", "0"), true);
@@ -122,7 +132,7 @@ test("every letter and digit key the viewport-grid handler recognises has a SHOR
 function fakeToolbar() {
   const make = (id) => ({ id, style: { display: "" }, attrs: {}, setAttribute(k, v) { this.attrs[k] = v; }, removeAttribute(k) { delete this.attrs[k]; }, hasAttribute(k) { return k in this.attrs; }, getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; } });
   const els = new Map(K.TOOLBAR_CONTROLS.map((id) => [id, make(id)]));
-  const measure = new Map(["length", "angle", "cobb", "ellipse", "rect", "freehand", "arrow", "text"].map((tool) => {
+  const measure = new Map(["length", "angle", "cobb", "ellipse", "rect", "freehand", "polygon", "arrow", "text", "count"].map((tool) => {
     const el = make(`measure-${tool}`);
     el.attrs["data-measure-tool"] = tool;
     return [tool, el];
@@ -154,11 +164,12 @@ test("the measure submenu's tools a kind can't use are hidden and come back", ()
   const { measure, doc } = fakeToolbar();
   measure.get("text").style.display = "none"; // hidden for another reason: left alone
   K.applyToolbarKind(doc, "slide");
-  for (const tool of ["cobb", "arrow"]) assert.equal(measure.get(tool).style.display, "none", tool);
-  for (const tool of ["length", "angle", "ellipse", "rect", "freehand"]) assert.equal(measure.get(tool).style.display, "", tool);
+  assert.equal(measure.get("cobb").style.display, "none");
+  for (const tool of ["length", "angle", "ellipse", "rect", "freehand", "polygon", "arrow", "count"]) assert.equal(measure.get(tool).style.display, "", tool);
   assert.equal(measure.get("text").hasAttribute("data-kind-hidden"), false);
   K.applyToolbarKind(doc, "stack");
-  for (const tool of ["cobb", "arrow", "length"]) assert.equal(measure.get(tool).style.display, "", tool);
+  for (const tool of ["cobb", "arrow", "length", "polygon"]) assert.equal(measure.get(tool).style.display, "", tool);
+  assert.equal(measure.get("count").style.display, "none");
   assert.equal(measure.get("text").style.display, "none");
 });
 test("applying the same kind twice changes nothing and a missing control is skipped", () => {
@@ -204,10 +215,11 @@ test("isKindControl: a toolbar control or a measure button, nothing else", () =>
   assert.equal(K.isKindControl(el({ id: "viewer-zoom-range" })), false);
   assert.equal(K.isKindControl(null), false);
 });
-test("a selected slide whose layout is loading or failed is still the slide kind: no stack tools, no L", () => {
+test("a selected slide whose layout is loading or failed is still the slide kind: no stack tools, L for its link group", () => {
   const failed = { slideViewport: { active: false }, selectedSeries: { slide: { levels: [{}] } }, isImageSelectionActive: () => true };
   assert.equal(K.viewportKindOf(failed), "slide");
-  assert.equal(K.shortcutAllowed(K.viewportKindOf(failed), "l"), false);
+  assert.equal(K.shortcutAllowed(K.viewportKindOf(failed), "s"), false);
+  assert.equal(K.shortcutAllowed(K.viewportKindOf(failed), "l"), true);
   // A series of only a LABEL and an OVERVIEW (no level) is not opened as a slide.
   assert.equal(K.viewportKindOf({ selectedSeries: { slide: { levels: [] } }, isImageSelectionActive: () => false }), "document");
 });

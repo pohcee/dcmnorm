@@ -82,6 +82,8 @@ const KEY_HINTS = [
   ["#btn-nav-series-next", "next-series"],
   ["#btn-nav-instance-prev", "previous-instance"],
   ["#btn-nav-instance-next", "next-instance"],
+  ["#btn-nav-slide-prev", "previous-slide"],
+  ["#btn-nav-slide-next", "next-slide"],
   ["#btn-tool-scroll", "tool-scroll"],
   ["#btn-tool-window", "tool-window"],
   ["#btn-tool-zoom", "tool-zoom"],

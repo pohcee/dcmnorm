@@ -1141,7 +1141,8 @@ config: {
 
 - **`tools.hide`** takes a tool from the toolbar, the pane's menu and the keyboard: `scroll`, `window`, `zoom`, `pan`,
   `rotate`, `crosshair`, `measure` (all of them) or one of `measure-length`, `measure-angle`, `measure-cobb`,
-  `measure-ellipse`, `measure-rect`, `measure-freehand`, `measure-arrow`, `measure-text`; `navigate`, `cine`,
+  `measure-ellipse`, `measure-rect`, `measure-freehand`, `measure-polygon`, `measure-arrow`, `measure-text`,
+  `measure-count`; `navigate`, `cine`,
   `transform`, `mpr`, `link`, `fusion`, `overlay`, `tiles`, `metadata`, `histogram`, `save-image`, `save-image-dicom`,
   `save-movie`, `layout`, `protocol`. The keys that move through the images stay.
 - **`tools.mouse`**: `left` is the tool a pane starts with and goes back to (a drag tool, `measure` or `measure-...`);
@@ -1161,14 +1162,18 @@ config: {
   | `previous-page`, `next-page` | PageUp, PageDown | `measure-ellipse` | E |
   | `first-image`, `last-image` | Home, End | `measure-rect` | X |
   | `tool-scroll` | S | `measure-freehand` | F |
-  | `tool-window` | W | `measure-arrow` | Q |
-  | `tool-zoom` | Z | `measure-text` | T |
-  | `tool-pan` | P | `delete-measurement` | Delete, Backspace |
-  | `tool-crosshair` | C | `cancel` | Escape |
-  | `window-auto`, `window-default` | A, 0 | `key-image` | K |
-  | `window-preset-1` to `window-preset-9` | 1 to 9 | `link-group` | L |
-  | `fusion-toggle` | H | `volume-3d` | V |
-  | `fusion-less`, `fusion-more` | [, ] | | |
+  | `tool-window` | W | `measure-polygon` | U |
+  | `tool-zoom` | Z | `measure-arrow` | Q |
+  | `tool-pan` | P | `measure-text` | T |
+  | `tool-crosshair` | C | `measure-count` | D |
+  | `window-auto`, `window-default` | A, 0 | `count-next-class` | Shift+D |
+  | `window-preset-1` to `window-preset-9` | 1 to 9 | `delete-measurement` | Delete, Backspace |
+  | `fusion-toggle` | H | `cancel` | Escape |
+  | `fusion-less`, `fusion-more` | [, ] | `key-image` | K |
+  | `volume-3d` | V | `link-group` | L |
+  | `previous-slide`, `next-slide` | Comma, Period (`,`, `.`) | | |
+
+  Enter closes a polygon being drawn; it is no command and can't be given another key.
 
 - **`windowPresets`** replaces the viewer's own windows of a modality. The windows in the image itself always come first.
 - **`panels`**: `series`, `findings`, `report`, `documents`. `open` is the tab the sidebar starts with, the first of the
@@ -1434,14 +1439,14 @@ and `value`, the viewer's own text for it, and:
 
 | | |
 | --- | --- |
-| `kind` | `"measurement"` (length, angles), `"region"` (ellipse, rectangle, freehand) or `"mark"` (arrow, text). |
+| `kind` | `"measurement"` (length, angles), `"region"` (ellipse, rectangle, freehand, polygon) or `"mark"` (arrow, text, a count point on a slide: `type: "count"`, its class's name as `text`, no values). |
 | `state` | `"ready"`, or why there are no numbers: `"waiting"`, `"withdrawn"`, `"replaced"`, `"failed"`. |
 | `values` | `[{ name: "length" \| "angle" \| "area", value, unit, shown }]`, not rounded, with UCUM units: `mm`, `mm2`, `deg`; `um` and `um2` on a slide; `{pixels}` and `{square pixels}` without a pixel spacing. With `atDetector: true` they are known to be sizes on the detector, larger than in the patient. Without it they are by the spacing that the image states; of a projection image that isn't always a size in the patient. `shown` is the number as the label on the image has it, rounded and in the label's unit: `{ text: "3.2 cm", value: 3.2, unit: "cm" }` beside `value: 32.04, unit: "mm"`. |
 | `statistics` | Of a region: `{ state: "ready", mean, sd, min, max, count, unit, shown }`. In the unit that the viewer shows: `[hnsf'U]` (HU) for a CT, `g/ml{SUVbw}` for a PET whose SUV can be worked out, else the PET's stored unit (`Bq/ml`, ...), and `null` where none is known: the numbers are the image's own. `approximate: true`: of a reduced or lossy image, or not of every pixel of the region. `clipped: true`: part of the region is outside the image, and only the rest has values; `values` has the area of all of it. `shown` has them as the label does, as texts: `{ mean: "42.0", sd: "5.1", min: "10.0", max: "80.0", unit: "HU" }`, with `""` for a unit that isn't known. Otherwise only `state`, `"unavailable"` when there will be none. |
 | `points` | `[[column, row], ...]` on the image, in pixels from the outer corner of its first one (its centre is `[0.5, 0.5]`); on a slide of its largest level. A region's outline, or the points it was made of: the same ones as in `patient`, in the same order. Absent in a plane, and without numbers. |
 | `patient` | `{ frameOfReference, points: [[x, y, z], ...] }` in mm: a region's outline, or the points it was made of. Absent without a frame of reference. |
 | `view` | Of one in a plane: the [view](#extensions-keep-a-view) it was drawn in, or last moved in. `view.open({ view })` shows that plane again. Absent on an image, which has `sop` and `frame`, and without numbers. |
-| `presentationState` | The SOP Instance UID of the presentation state it is saved in now. Absent while it is unsaved: before the first save, after a change until the next one, and always in a plane or on a slide, which aren't saved in one. It is there as soon as the sink took the object (`stored` or `queued`), and goes if that fails later. |
+| `presentationState` | The SOP Instance UID of the presentation state it is saved in now (on a slide: of the slide measurement SR). Absent while it is unsaved: before the first save, after a change until the next one, and always in a plane, which isn't saved in one. It is there as soon as the sink took the object (`stored` or `queued`), and goes if that fails later. |
 
 Write down `shown` and the report says what the reader saw; calculate with `value`.
 
@@ -1727,6 +1732,7 @@ re-opens it as editable work.
 | What | Object | Series (number, description) |
 | --- | --- | --- |
 | Measurements | Grayscale Softcopy Presentation State, ContentLabel `DV_MEASURE`; one per image series per save | 9907 "Measurements" |
+| Measurements on a slide | Comprehensive SR (TID 1500 Imaging Measurement Report); one per slide series per save | 9909 "Slide Measurements" |
 | Key images | Key Object Selection (TID 2010) | the series of a key image object this viewer saved before (one carrying its marker), else a new 9903 "Key Images"; never another key image series of the study |
 | Save as DICOM (the shown image) | Secondary Capture, RGB | 9904 "Saved Images" |
 | A registration | Spatial Registration (REG) | 9908 "Registration" |
@@ -1947,6 +1953,7 @@ old one. Only your own objects are superseded, never another user's.
 
 **What can't be saved.** Measurements on an MPR or 3D view (no source image), on colour images (no grayscale pipeline
 for a GSPS), on an image of unknown SOP class, and on an image whose size (Rows, Columns) is unknown stay in the draft.
+So do a slide's when the sink takes no SR (its capabilities have no `"sr"`): "on a slide: this storage takes no SR".
 A key image the study doesn't have is reported the same way. The Save badge counts them and the status line says how many weren't saved and why.
 Saving never tries them again by itself.
 If the viewer can't work out what changed in your measurements, key images or report, that counts as one unsaved change: the question
@@ -1985,7 +1992,8 @@ stack, tile mode, a slide, MPR, 3D and a document.
 - A tool that was active and is hidden in the new viewport falls back: to Pan on a slide, to Rotate in MPR and 3D,
   to Scroll elsewhere.
 - Window/Level is hidden on a colour slide, with its keys (W, A, 0-9).
-- A slide is never in a link group: L does nothing there, and linked panes never move it.
+- A slide has a link group (L, the Link control, its HUD chip) but links only with other slides, and only their view
+  (see Two slides in step under [Whole slide images](#whole-slide-images)); linked panes of other images never move it.
 - Fit and 1:1 in the zoom panel zoom a slide through its own viewport (1:1 is one base-level pixel per device pixel).
 - On a slide every control the toolbar shows acts on the slide: Transform, Reset view, Fit and 1:1, the W/L presets and
   their keys, Default and Auto, and Invert.
@@ -1995,19 +2003,22 @@ stack, tile mode, a slide, MPR, 3D and a document.
 | Tool | Stack | Tiles | Slide | MPR | 3D | Document |
 |---|---|---|---|---|---|---|
 | Series navigation (Shift+↑/↓, the series steppers) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Slide navigation and the slide tray (, and ., the slide steppers) | – | – | ✓ (2+ slides in the study) | – | – | – |
 | Instance and frame navigation (←/→, ↑/↓, Page Up/Down, Home/End, the instance and frame steppers) | ✓ | ✓ | – | ✓ | ✓ | ✓ |
 | Scroll (S) | ✓ | ✓ | – | – | – | ✓ |
 | Rotate (the MPR plane) | – | – | – | ✓ | ✓ | – |
 | Window/Level (W) | ✓ | ✓ | ✓ (monochrome slides) | ✓ | ✓ | – |
 | Zoom (Z), including Fit and 1x | ✓ | ✓ | ✓ | ✓ | ✓ (no Fit or 1x) | – |
 | Pan (P) | ✓ | ✓ | ✓ | ✓ | ✓ | – |
-| Measure: length, angle, ellipse, rectangle, freehand (M G E X F) | ✓ | ✓ | ✓ | ✓ | – | – |
-| Measure: Cobb angle, arrow, text (O Q T) | ✓ | ✓ | – | ✓ | – | – |
+| Measure: length, angle, ellipse, rectangle, freehand, polygon (M G E X F U) | ✓ | ✓ | ✓ | ✓ | – | – |
+| Measure: arrow, text (Q T) | ✓ | ✓ | ✓ | ✓ | – | – |
+| Measure: Cobb angle (O) | ✓ | ✓ | – | ✓ | – | – |
+| Count (D; Shift+D the next class) | – | – | ✓ | – | – | – |
 | Cine controls | ✓ (multi-frame) | – | – | – | – | – |
 | Transform | ✓ | ✓ | ✓ | – | – | – |
 | MPR / 3D (V) | ✓ (a volume) | – | – | ✓ | ✓ | – |
 | Crosshair (C) | ✓ | – | – | ✓ | – | – |
-| Link | ✓ | ✓ | – | ✓ | ✓ | ✓ |
+| Link | ✓ | ✓ | ✓ (with other slides) | ✓ | ✓ | ✓ |
 | Overlay (fusion; H [ ]) | ✓ (a fusion series) | – | – | ✓ (a fusion series) | – | – |
 | Info: Metadata | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | Info: Histogram | ✓ | – | – | – | – | – |
@@ -2167,6 +2178,25 @@ the percentage readout of other images is not shown on a slide. Frame and
 instance navigation (the arrow keys, Page Up/Down, Home/End and the frame and instance steppers) does not apply to a
 slide and is hidden; Shift+↑/↓ and the series steppers change series as usual.
 
+**Two slides in step.** Slides side by side (an H&E beside an IHC of the same block, say) move together while Link is
+on, they share a link group and zoom/pan linking is on (for every pane, and for both panes in their HUD zoom menu): a
+pan, a zoom (wheel, pinch, drag, Fit, 1:1, a level choice, the overview inset) or a turn of one moves the others.
+- They are matched in micrometres: the other slide's centre goes to the same point in µm, its zoom to the same CSS px
+  per µm (the same magnification), its turn to the same angle. When either slide has no PixelSpacing, the pair is
+  matched by the share of each slide's width instead (the same fraction across, the same fraction of the width on
+  screen).
+- Flips are each slide's own. While only one of the two is mirrored, a turn of one does not turn the other.
+- A slide links with slides only: a pane of other images in the same group neither moves it nor is moved by it (no
+  scroll, W/L, crosshair or reference line either way), and those panes link among themselves as before. Window/Level
+  and invert are not linked between slides.
+- **Alt** held while dragging, wheeling or zooming (or pressing a Transform button) moves that slide alone. Its new
+  place against each slide it is linked with is kept as that pair's offset (position, turn and zoom, per pair of slides
+  by their base level's SOP Instance UID, for the session) and they move on together with it. The link chip then reads
+  "A · offset" on both.
+- **Reset slide alignment** (the link chip's menu and the pane menu's Link group submenu) drops the pane's offsets: it
+  moves onto the first slide it is linked with, centres matched in µm again.
+- The two can be the same slide (two panes on one series): they follow each other with no offset.
+
 **Window/Level** works on a monochrome slide: the window comes from the first tile that arrives and holds for every
 level until you change it, with the W/L drag, a preset (the toolbar list, the W/L menu, the 1–9 keys) or a window set
 from elsewhere. Default (0) and Auto (A) both go back to the first tile's window: there is no histogram pass over a
@@ -2176,13 +2206,33 @@ hidden.
 
 **Colour.** ICC profiles are applied, using the selected optical path's profile.
 
-**Measurements.** Length, angle, ellipse, rectangle and freehand work on a slide. They are always computed in base-level
-pixels and the base level's pixel spacing, whatever level is on screen, and shown in µm or mm (in pixels when the slide
-has no PixelSpacing). They stay on their tissue through pan, zoom, rotation and flips. Slide measurements are never
-saved: the measurement save does not include them. They are shared by the panes showing the same slide and cleared when
-the last pane leaves it. A pane still loading the slide counts as showing it; if that load is cancelled, replaced or fails,
-or opens the slide with another base level (a larger level added since), the measurements on the old base are cleared
-then, unless another pane holds it.
+**Measurements.** Length, angle, ellipse, rectangle, freehand, polygon, arrow and text work on a slide (Cobb angle does
+not). They are always computed in base-level pixels and the base level's pixel spacing, whatever level is on screen, and
+shown in µm or mm (in pixels when the slide has no PixelSpacing). They stay on their tissue through pan, zoom, rotation and
+flips, are shared by the panes showing the same slide and kept when a pane leaves it: they are the reader's work, in the
+draft and saved like any other measurement, and shown again when a pane shows the slide.
+
+- **Polygon ROI** (U, also on images): click the corners; a double-click or Enter closes it (three corners at least),
+  Esc drops it. Its area is shown as a freehand region's.
+- **Count** (D): each click places a point of the class in use; a click on a point picks it up to move it, Delete removes
+  the selected one. There are four classes, each with its own colour, named "Class 1" to "Class 4" until renamed. The class
+  in use is chosen in the measure panel's count section, the pane menu's **Measure > Count class** and the slide overlay's
+  count line, "Count: 12 · 3 · 0 · 0" (each class's points, the one in use underlined; shown once the slide has a point or
+  Count is in use), whose menu also renames a class ("Rename...", the name your points of it carry on every slide of the
+  study) and clears a class's points, or every class's. Shift+D takes the next class.
+- A closed region (rectangle, ellipse, freehand, polygon) on a slide lists the count points of each class inside it, with
+  their density per mm² when the slide has a pixel spacing: "Class 1: 12 (340/mm²)".
+
+**Saving them.** A slide series' measurements are saved together as one Comprehensive SR (TID 1500 Imaging Measurement
+Report) in the series 9909 "Slide Measurements", which any DICOM viewer reads: per measurement a Measurement Group
+(DCM 125007) with its Tracking Identifier (DCM 112039) and a Tracking Unique Identifier (DCM 112040) made once for it and
+kept from save to save, the shape as an SCOORD selected from the base level with Pixel Origin Interpretation (0048,0301)
+`VOLUME` (coordinates in its Total Pixel Matrix), Length (SCT 410668003) in `um` or `mm`, Area (SCT 42798000) in `um2` or
+`mm2`, and per class the count of the points inside a region with its density (`{count}/mm2`); per count class a group with
+its points as a MULTIPOINT and their number. Counts, densities and classes use the private scheme `99DV`. The viewer's own
+records are in the object's private block, so it re-opens them as editable work (another reader's are read-only, theirs);
+the next save of the series supersedes it, and deleting them all writes an empty SR in its place. They are not written as
+DICOM Microscopy Bulk Simple Annotations, and stay out of the report's references and the Findings panel's measurement links.
 
 **Key images.** K on a slide marks the base-level instance with no frame; the key image object stays standard. The
 view (centre, zoom, level, focal plane and optical path) is kept only in the viewer's draft, and opening the key image
@@ -2212,11 +2262,36 @@ images, those are shown and the slide opens from its own series; the status line
   comes back into view). Only a slide whose layout can't be read shows an error in place of the slide.
 - Decoded tiles are textures in a cache of 256 MiB per document, evicted least recently used first; the tiles on screen
   are never evicted. The cache is per viewport within that document: two panes on the same slide decode and hold its
-  tiles separately, and a slide shown again after another series fetches its tiles again.
+  tiles separately, and a slide shown again after another series fetches its tiles again (but the slide loaded ahead,
+  see **Load ahead** below).
 - `viewer/bench` has a smoke check on a synthetic 100,000 × 100,000 slide that asserts fewer than 200 tile requests while
   opening it and zooming to the base level (see [`viewer/bench/README.md`](../viewer/bench/README.md)).
 
-A slide is never in a link group, and tile mode is not offered on one.
+**Slide tray.** When the study a pane shows has two slides or more and the pane shows one of them, a strip docked at
+the pane's foot (below the slide, which shrinks to make room: never over the tissue) has a thumbnail of each slide, in
+the study's series order: the series' own thumbnail, as the series panel has it, never the LABEL or the OVERVIEW. Each
+is named from its base level's Specimen module: the specimen's Specimen Short Description (else its Specimen
+Identifier) and the stain, the Code Meanings (or Text Values) of its preparation steps' "Using substance" items
+(SCT 424361007); hematoxylin with eosin is "H&E". A slide without them is its Container Identifier, else its series
+description, else "Slide N"; the tooltip has every one of these. The slide shown is marked; a click opens another in the
+pane. `,` and `.` go to the previous and next slide (the series between them that are not slides are passed over; no
+wrap at the ends). The tray, previous and next are in the toolbar (the slide steppers and the tray button, after the
+series steppers), in the pane menu's **Slides** submenu and in the overlay's slide line ("Slide 2/5 · H&E", above the
+level line), whose menu also lists the slides with the one shown ticked. Whether the tray shows is the pane's own
+setting (on by default; also its strip's own hide button). No tray, slide line or slide steppers on a pane that does not
+show a slide (a key object selection's slide too), or in a study of one slide. Labels and order:
+`src/viewer/slide-tray-model.js`; the strip: `src/viewer/slide-tray.js`.
+
+**Load ahead.** While a slide of the tray is shown, the next one (one slide; `DVSlideTrayModel.AHEAD_SLIDES`) is
+loaded ahead in that pane: its layout, then the tiles of its fitted initial view for this pane's size and device pixel
+ratio (every tile of a coarsest level of at most 64 tiles, then the automatic level's in view, nearest the centre first:
+what opening it would request first), at most 64 tiles, two requests at a time, and only once the slide on screen is
+drawn and needs nothing; a view change that needs tiles cancels them until it is drawn again. They are cached in the
+document's tile cache like any tile not on screen (evictable). Opening that slide in the pane (next, its thumbnail, its
+menu entry) asks for neither its layout nor those tiles again. Moving on cancels what is still in flight; what arrived
+is kept only for the slides still ahead, and a pane that leaves the slides keeps nothing.
+
+Tile mode is not offered on a slide.
 
 ### Vendor slide files
 
