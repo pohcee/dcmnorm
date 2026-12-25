@@ -66,7 +66,7 @@ agy plugin install "$PWD/dcmnorm-plugin"
 ```
 
 The skill itself is also at [`skills/dcmnorm/`](../skills/dcmnorm/), a copy of the plugin's (checked in CI),
-where skill indexers look. The `claude-plugin` branch holds just `plugin/` and is rebuilt on every release; each release also
+where skill indexers look. The `claude-plugin` branch holds just `plugin/` and is rebuilt by each release that changes more than its version numbers; each release also
 attaches it as `<platform>.dcmnorm.tar.gz`, which is what Gemini CLI installs. The install scripts
 below also put the skill into Claude Code, Gemini CLI and Codex CLI.
 
