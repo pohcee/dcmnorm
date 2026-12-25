@@ -276,6 +276,16 @@ export declare function checkDicom(filePath: string): Promise<unknown>
 export declare function computeHistogram(filePath: string, options?: HistogramOptions | undefined | null): Promise<unknown>
 
 /**
+ * Converts a vendor slide file to DICOM VL Whole Slide Microscopy Image files in `outputDir`
+ * (level-0.dcm ..., label.dcm, overview.dcm, thumbnail.dcm), copying JPEG / JPEG 2000 tiles
+ * without recompressing them. `attrsJson` is a JSON object of DICOM attributes for every
+ * instance (keyword, tag or path to value); the package's `convertSlideFile` also takes an
+ * object. `rawEncoding` ("native", "jpeg2000", "htj2k") is how uncompressed / LZW / deflate
+ * tiles are written. Resolves to `{ format, instances: [{ path, sopInstanceUid, kind, ... }] }`.
+ */
+export declare function convertSlideFileNative(path: string, outputDir: string, attrsJson?: string | undefined | null, rawEncoding?: string | undefined | null, includeExtras?: boolean | undefined | null): Promise<unknown>
+
+/**
  * Internal (see `dcmnorm.js` `toDicomJson`): DICOM JSON of an encoded data set, bulk data from
  * its source path/bytes in inline mode.
  */
@@ -308,6 +318,13 @@ export declare function datasetWrite(document: Buffer, sourcePath?: string | und
  * from its source path/bytes.
  */
 export declare function datasetWriteHeader(document: Buffer, sourcePath: string | undefined | null, sourceBytes: Buffer | undefined | null, zeroPreamble: boolean): Promise<unknown>
+
+/**
+ * The layout of a vendor slide file (Aperio SVS, tiled pyramidal TIFF, OME-TIFF, Philips TIFF,
+ * Leica SCN, Ventana BIF, Hamamatsu NDPI): `describeWsiLayout`'s JSON plus `vendor` (format, scanner, MPP,
+ * objective power, properties). Reads the file's directories only.
+ */
+export declare function describeSlideFile(path: string): Promise<unknown>
 
 /**
  * Describes the pyramid formed by whole slide image files (reading headers only): the levels,
@@ -707,6 +724,13 @@ export interface IndexFramesOptions {
    */
   useOffsetTables?: boolean
 }
+
+/**
+ * Cheap detection from a file's first bytes and its name: the slide format id
+ * (`"aperio-svs"`, `"tiff"`, `"ome-tiff"`, `"philips-tiff"`, `"leica-scn"`, `"ventana-bif"`, `"hamamatsu-ndpi"`)
+ * or `null`.
+ */
+export declare function isSlideFile(head: Buffer, name: string): string | null
 
 /** The standard keyword of a tag (`0x0020000D` -> `"StudyInstanceUID"`), or null. */
 export declare function keywordOf(tag: number): string | null
@@ -1553,10 +1577,10 @@ export interface TranslationEstimate {
    * Most wrong answers stay below, but not for short scans taken at different heights (about 50
    * to 110 mm long, sharing little or nothing): there more than half of the answers with 0.3 or
    * more can be wrong, some with 1.0, so don't use the estimate alone. A wrong answer can also
-   * have more when a small `maxShiftMm` left out the right one. Always below 0.3 when the search
-   * was too narrow to tell: nothing tried 20 mm from the answer, or the answer within 10 mm of
-   * the last shift tried. Often low across modalities even when right: the body's outline alone
-   * may not tell one height from another.
+   * have more when a small `maxShiftMm` left out the right one. Always below 0.3 when the
+   * search was too narrow to tell: nothing tried 20 mm from the answer, or the answer within 10
+   * mm of the last shift tried. Often low across modalities even when right: the body's outline
+   * alone may not tell one height from another.
    */
   confidence: number
   peakCorrelation: number

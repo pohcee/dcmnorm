@@ -2342,6 +2342,134 @@ pub fn describe_wsi_layout(file_paths: Vec<String>) -> AsyncTask<DescribeWsiLayo
 }
 
 // ---------------------------------------------------------------------------------------------
+// Vendor whole slide files (Aperio SVS, tiled TIFF, OME-TIFF, Philips TIFF, Leica SCN, Ventana BIF, Hamamatsu NDPI)
+// ---------------------------------------------------------------------------------------------
+
+pub struct DescribeSlideFileTask {
+    path: PathBuf,
+}
+
+impl Task for DescribeSlideFileTask {
+    type Output = String;
+    type JsValue = ParsedJson;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        guarded(|| {
+            let slide = dcmnorm::slide::open_slide_file(&self.path).map_err(to_napi_err)?;
+            Ok(dcmnorm::slide::slide_layout_json(&slide).to_string())
+        })
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(ParsedJson(output))
+    }
+}
+
+/// The layout of a vendor slide file (Aperio SVS, tiled pyramidal TIFF, OME-TIFF, Philips TIFF,
+/// Leica SCN, Ventana BIF, Hamamatsu NDPI): `describeWsiLayout`'s JSON plus `vendor` (format, scanner, MPP,
+/// objective power, properties). Reads the file's directories only.
+#[napi]
+pub fn describe_slide_file(path: String) -> AsyncTask<DescribeSlideFileTask> {
+    AsyncTask::new(DescribeSlideFileTask {
+        path: PathBuf::from(path),
+    })
+}
+
+/// Cheap detection from a file's first bytes and its name: the slide format id
+/// (`"aperio-svs"`, `"tiff"`, `"ome-tiff"`, `"philips-tiff"`, `"leica-scn"`, `"ventana-bif"`, `"hamamatsu-ndpi"`)
+/// or `null`.
+#[napi]
+pub fn is_slide_file(head: Buffer, name: String) -> Option<String> {
+    dcmnorm::slide::detect_slide_format(&head, &name).map(str::to_string)
+}
+
+pub struct ConvertSlideFileTask {
+    path: PathBuf,
+    output_dir: PathBuf,
+    attrs_json: Option<String>,
+    raw_encoding: Option<String>,
+    include_extras: bool,
+}
+
+impl Task for ConvertSlideFileTask {
+    type Output = String;
+    type JsValue = ParsedJson;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        guarded(|| {
+            use dcmnorm::slide::{
+                convert::attributes_from_json, convert_slide, open_slide_file, DirectorySink,
+                RawTileEncoding, SlideConvertOptions,
+            };
+            let encoding = match self.raw_encoding.as_deref() {
+                None => RawTileEncoding::Native,
+                Some(text) => RawTileEncoding::parse(text).ok_or_else(|| {
+                    Error::from_reason(format!(
+                        "rawEncoding {text:?}: expected native, jpeg2000 or htj2k"
+                    ))
+                })?,
+            };
+            let slide = open_slide_file(&self.path).map_err(to_napi_err)?;
+            let mut sink = DirectorySink::new(&self.output_dir).map_err(to_napi_err)?;
+            let new_uid = dcmnorm::dicom_io::generate_uid;
+            let mut options = SlideConvertOptions::new(&new_uid);
+            options.attributes = attributes_from_json(self.attrs_json.as_deref().unwrap_or(""))
+                .map_err(to_napi_err)?;
+            options.raw_encoding = encoding;
+            options.include_extras = self.include_extras;
+            let written = convert_slide(&slide, &options, &mut sink).map_err(to_napi_err)?;
+            let instances: Vec<serde_json::Value> = written
+                .iter()
+                .zip(&sink.files)
+                .map(|(instance, path)| {
+                    serde_json::json!({
+                        "path": path.display().to_string(),
+                        "sopInstanceUid": instance.info.sop_instance_uid,
+                        "kind": instance.info.kind,
+                        "levelIndex": instance.info.level_index,
+                        "extraIndex": instance.info.extra_index,
+                        "transferSyntaxUid": instance.info.transfer_syntax_uid,
+                        "numberOfFrames": instance.info.number_of_frames,
+                        "bytesWritten": instance.bytes_written,
+                    })
+                })
+                .collect();
+            Ok(
+                serde_json::json!({ "format": slide.format.as_str(), "instances": instances })
+                    .to_string(),
+            )
+        })
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(ParsedJson(output))
+    }
+}
+
+/// Converts a vendor slide file to DICOM VL Whole Slide Microscopy Image files in `outputDir`
+/// (level-0.dcm ..., label.dcm, overview.dcm, thumbnail.dcm), copying JPEG / JPEG 2000 tiles
+/// without recompressing them. `attrsJson` is a JSON object of DICOM attributes for every
+/// instance (keyword, tag or path to value); the package's `convertSlideFile` also takes an
+/// object. `rawEncoding` ("native", "jpeg2000", "htj2k") is how uncompressed / LZW / deflate
+/// tiles are written. Resolves to `{ format, instances: [{ path, sopInstanceUid, kind, ... }] }`.
+#[napi(js_name = "convertSlideFileNative")]
+pub fn convert_slide_file_native(
+    path: String,
+    output_dir: String,
+    attrs_json: Option<String>,
+    raw_encoding: Option<String>,
+    include_extras: Option<bool>,
+) -> AsyncTask<ConvertSlideFileTask> {
+    AsyncTask::new(ConvertSlideFileTask {
+        path: PathBuf::from(path),
+        output_dir: PathBuf::from(output_dir),
+        attrs_json,
+        raw_encoding,
+        include_extras: include_extras.unwrap_or(true),
+    })
+}
+
+// ---------------------------------------------------------------------------------------------
 // Histogram: one bin-count array per frame, over the same modality-LUT-applied grayscale
 // values render_frame/renderMovie decode from (so bins line up with what the viewer's hover
 // probe already reports for the same frame - see dcmnorm::dicom_io::histogram's own doc).

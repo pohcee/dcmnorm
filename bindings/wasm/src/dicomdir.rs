@@ -207,7 +207,7 @@ fn entries_from_js(entries: &JsValue) -> Result<Vec<DicomdirEntry>, JsError> {
 }
 
 /// A 2.25 UID (PS3.5 B.2) from 128 random bits of `crypto.getRandomValues`, shaped as a UUID v4.
-fn random_uid() -> Result<String, JsError> {
+pub(crate) fn random_uid() -> Result<String, JsError> {
     let crypto = Reflect::get(&js_sys::global(), &JsValue::from_str("crypto"))
         .ok()
         .filter(|c| c.is_object())

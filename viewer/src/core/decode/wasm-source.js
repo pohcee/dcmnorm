@@ -74,6 +74,7 @@ import { DEFAULT_MAX_VOLUME_BYTES, checkVolumeBytes, checkVolumeImages, volumeTe
 import { WORKERS_UNAVAILABLE } from "../../errors.js";
 import { readRange } from "../providers/worker-readable.js";
 import { LocalVideos, VIDEO_TRANSFER_SYNTAXES, isVideo } from "./video-source.js";
+import { slideMessage } from "../index/slide-file.js";
 
 export { VIDEO_TRANSFER_SYNTAXES };
 
@@ -678,7 +679,10 @@ export class WasmStudySource {
     const key = `${record.id}:${k}:${opts.output}:${opts.targetMaxDim ?? ""}:${opts.icc}`;
     let job = this._inflight.get(key);
     if (!job) {
-      const run = this._pool.run("frame", frameMessage(record, k, { ...opts, wholeReadMaxBytes: this.wholeReadMaxBytes }), { priority: entry.priority });
+      // A vendor slide file's tile: read from the file and decoded in the worker as a frame of its transfer syntax.
+      const run = record.slide
+        ? this._pool.run("slideFrame", this._slideMessage(record, k, opts), { priority: entry.priority })
+        : this._pool.run("frame", frameMessage(record, k, { ...opts, wholeReadMaxBytes: this.wholeReadMaxBytes }), { priority: entry.priority });
       job = { key, id: run.jobId, index: record.frameIndex, holders: new Set(), promise: null };
       const forget = () => {
         if (this._inflight.get(key) === job) this._inflight.delete(key);
@@ -706,6 +710,13 @@ export class WasmStudySource {
     job.holders.add(entry);
     entry.jobs.push(job.id);
     return job;
+  }
+
+  // The slideFrame / slideRender message of frame k of a vendor slide file's instance; a frame it hasn't is refused.
+  _slideMessage(record, k, extra) {
+    const msg = slideMessage(record, k, extra);
+    if (!msg) throw coded("LOCAL_FRAME_OUT_OF_RANGE", `there is no frame ${k} in slide instance ${record.sop}`);
+    return msg;
   }
 
   // A part of `entry`'s work that can be stopped alone (cancel()); it stops with the request too. Its jobs are the request's
@@ -795,6 +806,8 @@ export class WasmStudySource {
     const meta = record.metadata || {};
     const fits = targetMaxDim != null && targetMaxDim >= Math.max(Number(meta.Rows) || Infinity, Number(meta.Columns) || Infinity);
     const opts = { output, targetMaxDim: targetMaxDim == null || fits ? undefined : targetMaxDim, icc };
+    // A vendor slide file has no frame index to re-read.
+    if (record.slide) return this._frameJob(entry, record, frameIndex, opts).promise;
     return this._withReindex(record, () => {
       const job = this._frameJob(entry, record, frameIndex, opts);
       return { promise: job.promise, index: job.index };
@@ -994,6 +1007,7 @@ export class WasmStudySource {
 
   // {mimeType, width, height, dataBytes} of one frame by the worker's `render`; `options`: renderOptions'.
   _renderFrame(entry, record, k, options) {
+    if (record.slide) return this._job(entry, "slideRender", this._slideMessage(record, k, { options }));
     return this._withReindex(record, () => {
       const index = record.frameIndex;
       return { promise: this._job(entry, "render", renderMessage(record, k, options, this.wholeReadMaxBytes)), index };
@@ -1435,6 +1449,15 @@ export class WasmStudySource {
     if (!series) throw new Error("Requested series is not present in study metadata");
     const instances = this._seriesInstances(loaded, series);
     const records = instances.map((instance) => this._recordOf(this._file(loaded, instance.filePath).id));
+    // A vendor slide file's series: its layout is the file's own, read with its header (slide-file.js); no job.
+    const vendor = records.length && records.every((r) => r.slide && r.slide.file === records[0].slide.file) ? records[0].slide.file : null;
+    if (vendor) {
+      const answer = { layout: vendor.layout, sopByInputIndex: [...vendor.layout.levels.map((l) => l.level.sopInstanceUid), ...vendor.layout.extras.map((e) => e.sopInstanceUid)] };
+      if (this._wsiClosed || (this._wsiGenerations.get(studyUid) || 0) !== generation) return answer;
+      if (!this._wsiLayouts.has(studyUid)) this._wsiLayouts.set(studyUid, new Map());
+      this._wsiLayouts.get(studyUid).set(seriesUid, answer);
+      return answer;
+    }
     const { wholeReadMaxBytes } = this;
     const message = { files: headerFiles(records), seriesInstanceUid: seriesUid, wholeReadMaxBytes };
     const run = this._job(entry, "wsiLayout", message);

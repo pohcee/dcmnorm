@@ -318,11 +318,88 @@ def test_describe_wsi_layout():
         raise AssertionError("expected DcmnormError")
 
 
+def tiled_rgb_tiff(width, height, tile):
+    """A little-endian uncompressed tiled RGB TIFF (one IFD), built here so no slide file is
+    checked in. Pixel (x, y) = (x, y, x ^ y) & 0xff."""
+    import struct
+
+    across, down = -(-width // tile), -(-height // tile)
+    tiles = []
+    for ty in range(down):
+        for tx in range(across):
+            data = bytearray()
+            for y in range(ty * tile, ty * tile + tile):
+                for x in range(tx * tile, tx * tile + tile):
+                    data += bytes((x & 0xFF, y & 0xFF, (x ^ y) & 0xFF))
+            tiles.append(bytes(data))
+    count = len(tiles)
+    entries = 11
+    ifd_offset = 8
+    ifd_size = 2 + entries * 12 + 4
+    extra = ifd_offset + ifd_size
+    bits_offset = extra
+    offsets_offset = bits_offset + 6
+    counts_offset = offsets_offset + 4 * count
+    data_offset = counts_offset + 4 * count
+    tile_offsets = [data_offset + i * len(tiles[0]) for i in range(count)]
+    out = bytearray(b"II*\x00" + struct.pack("<I", ifd_offset))
+
+    def entry(tag, kind, n, value):
+        return struct.pack("<HHI", tag, kind, n) + value
+
+    short = lambda v: struct.pack("<HH", v, 0)
+    long_ = lambda v: struct.pack("<I", v)
+    out += struct.pack("<H", entries)
+    out += entry(256, 4, 1, long_(width))
+    out += entry(257, 4, 1, long_(height))
+    out += entry(258, 3, 3, long_(bits_offset))
+    out += entry(259, 3, 1, short(1))
+    out += entry(262, 3, 1, short(2))
+    out += entry(277, 3, 1, short(3))
+    out += entry(284, 3, 1, short(1))
+    out += entry(322, 4, 1, long_(tile))
+    out += entry(323, 4, 1, long_(tile))
+    out += entry(324, 4, count, long_(offsets_offset))
+    out += entry(325, 4, count, long_(counts_offset))
+    out += struct.pack("<I", 0)
+    out += struct.pack("<HHH", 8, 8, 8)
+    out += b"".join(struct.pack("<I", o) for o in tile_offsets)
+    out += b"".join(struct.pack("<I", len(t)) for t in tiles)
+    out += b"".join(tiles)
+    return bytes(out)
+
+
+def test_slide_file():
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "slide.tif")
+        with open(path, "wb") as f:
+            f.write(tiled_rgb_tiff(48, 32, 16))
+        layout = dcmnorm.describe_slide_file(path)
+        assert layout["vendor"]["format"] == "tiff", layout["vendor"]
+        assert len(layout["levels"]) == 1
+        out = os.path.join(tmp, "dicom")
+        result = dcmnorm.convert_slide_file(path, out, {"PatientID": "SLIDE1"}, "htj2k")
+        assert result["format"] == "tiff"
+        assert len(result["instances"]) == 1
+        instance = result["instances"][0]
+        assert instance["kind"] == "VOLUME", instance
+        assert instance["numberOfFrames"] == 6, instance
+        assert instance["transferSyntaxUid"] == "1.2.840.10008.1.2.4.201", instance
+        dicom = dcmnorm.describe_wsi_layout([instance["path"]])
+        assert len(dicom["levels"]) == 1
+        try:
+            dcmnorm.convert_slide_file(path, out, None, "webp")
+        except dcmnorm.DcmnormError:
+            pass
+        else:
+            raise AssertionError("expected DcmnormError")
+
+
 def main():
     for name, test in sorted(globals().items()):
         if name.startswith("test_") and callable(test):
             test()
-    print("frame, registration and WSI layout tests passed")
+    print("frame, registration, WSI layout and slide file tests passed")
 
 
 if __name__ == "__main__":

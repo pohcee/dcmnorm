@@ -94,6 +94,8 @@ dcmnorm-encoding = { path = "crates/dcmnorm-encoding", version = "=0.41.1" }
 dcmnorm-object = { path = "crates/dcmnorm-object", version = "=0.41.1" }
 dcmnorm-transcode = { path = "crates/dcmnorm-transcode", version = "=0.41.1", default-features = false, features = ["native", "deflate", "jpeg2000"] }
 dcmnorm-jpeg2000 = { path = "crates/dcmnorm-jpeg2000", version = "=0.41.1" }
+# Decodes JPEG tiles of slide files when a label or overview is stored as several tiles (slide::).
+dcmnorm-jpeg = { path = "crates/dcmnorm-jpeg", version = "=0.41.1", features = ["platform_independent"] }
 dcmnorm-jpegls = { path = "crates/dcmnorm-jpegls", version = "=0.41.1", optional = true }
 dcmnorm-video = { path = "crates/dcmnorm-video", version = "=0.41.1", optional = true, default-features = false }
 image = { version = "0.25", optional = true, default-features = false, features = ["jpeg", "png"] }
@@ -177,6 +179,8 @@ opt-level = 2
 
 [dev-dependencies]
 openjph-core = "0.1.0"
+# Builds the JPEG tiles of the synthetic slide files the slide:: tests write.
+jpeg-encoder = "0.6"
 
 [build-dependencies]
 cc = "1.2"

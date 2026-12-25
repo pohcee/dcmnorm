@@ -166,6 +166,10 @@ Frames (see [Index the frames of a file](#index-the-frames-of-a-file-with---inde
 - `--index-frames-scan`
 - `--wsi-layout` (see [Describe a slide's tile layout](#describe-a-slides-tile-layout-with---wsi-layout))
 
+Vendor slide files (see [Vendor slide files](#vendor-slide-files-svs-tiff-ome-tiff-scn-bif-ndpi)):
+
+- `dcmnorm wsi convert SLIDE -o DIR [--attrs FILE|JSON] [--raw-encoding native|jpeg2000|htj2k] [--no-extras]`
+
 ### JSON conversion defaults
 
 DICOM to JSON defaults to:
@@ -527,8 +531,10 @@ for reading). Compare layouts as parsed JSON, not as text.
   `opticalPath`. A position need not be on the tile grid, and a position no frame covers has no
   tile. On a level with several optical paths, a frame whose optical path identifier matches none
   of the declared paths is left out; a frame with no identifier at all makes the level `skipped`.
-- `extras`: the LABEL and OVERVIEW images (ImageType value 3), with their size, in input order.
-  A LABEL or OVERVIEW given alone gives a layout with no levels.
+- `extras`: the LABEL, OVERVIEW and THUMBNAIL images (ImageType value 3), with their size, in
+  input order. A LABEL or OVERVIEW given alone gives a layout with no levels. (A DICOM THUMBNAIL
+  instance is a small pyramid level, so it is listed in `levels`; only a vendor slide file's
+  thumbnail, below, is an extra.)
 - `skipped`: level candidates that couldn't be described (a missing total pixel matrix, sparse
   frames that can't be placed, optical paths that aren't the base level's in the base level's
   order, or - a sparse level beside a sparse base - focal planes whose Z offsets aren't the base
@@ -537,6 +543,119 @@ for reading). Compare layouts as parsed JSON, not as text.
   i is taken to be the base's plane i.
 - `opticalPaths`: the base level's optical paths in order, with `description` and
   `objectiveLensPower` when present and whether the path has an ICC profile.
+
+### Vendor slide files (SVS, TIFF, OME-TIFF, SCN, BIF, NDPI)
+
+dcmnorm reads the TIFF-based whole slide formats scanners write and converts them to DICOM VL Whole
+Slide Microscopy Image instances (SOP class `1.2.840.10008.5.1.4.1.1.77.1.6`), one per pyramid
+level plus the label, overview (macro) and thumbnail images.
+
+| Format | Detected by | `vendor.format` |
+| --- | --- | --- |
+| Aperio SVS | ImageDescription starting `Aperio` | `aperio-svs` |
+| Philips TIFF | ImageDescription holding Philips DP XML (`DPUfsImport`) | `philips-tiff` |
+| Leica SCN | ImageDescription holding Leica SCN XML | `leica-scn` |
+| Ventana BIF | XMP holding `iScan` | `ventana-bif` |
+| Hamamatsu NDPI | NDPI format tag (65420), or a `.ndpi` name | `hamamatsu-ndpi` |
+| OME-TIFF | ImageDescription holding OME-XML | `ome-tiff` |
+| Generic tiled pyramidal TIFF | any other tiled TIFF (levels in SubIFDs or in later tiled IFDs) | `tiff` |
+
+Classic TIFF and BigTIFF, either byte order, are read, and NDPI's 64-bit variant of classic TIFF
+(offsets past 4 GiB: an 8-byte first and next directory offset, and the high 32 bits of every
+entry's value or offset stored after each directory). Tiles may be JPEG (with or without shared
+JPEGTables), JPEG 2000 (Aperio 33003/33005 and 34712), uncompressed, LZW, deflate or PackBits (with
+or without the horizontal predictor, chunky or planar). Only the bytes the file's directories and
+the requested tiles need are read, so multi-gigabyte slides are opened in milliseconds.
+
+`--wsi-layout` accepts one slide file in place of DICOM instances and prints the same layout JSON
+(levels, extras, optical paths), plus a `vendor` object: `format`, `vendor`, `scanner`,
+`scannerSerial`, `software`, `acquisitionDateTime`, `mppX` / `mppY` (µm per pixel at the base level),
+`objectivePower` and `properties` (the vendor's own key/value metadata). There `inputIndex` is the
+level's index, or the extra's index among the extras.
+
+```bash
+dcmnorm --wsi-layout CMU-1.svs
+dcmnorm wsi convert CMU-1.svs -o CMU-1/
+dcmnorm wsi convert slide.tif -o out/ --attrs attrs.json --raw-encoding htj2k
+dcmnorm --wsi CMU-1/*.dcm thumb.png --scale-max-size 1024     # render the result
+```
+
+`dcmnorm wsi convert SLIDE -o DIR` writes `level-0.dcm` (the base), `level-1.dcm`, ...,
+`label.dcm`, `overview.dcm` and `thumbnail.dcm` (numbered when a kind repeats) into `DIR` (created
+if missing), and prints a JSON summary: `{"format", "instances": [{"path", "sopInstanceUid",
+"kind", "levelIndex", "transferSyntaxUid", "numberOfFrames", "bytes"}]}`. Each file is written
+under a temporary name and renamed when complete, and tiles are streamed: memory use is about one
+tile, not one level.
+
+- JPEG and JPEG 2000 tiles are copied as they are (no recompression): each tile is one frame of an
+  encapsulated JPEG Baseline / Extended / Lossless or JPEG 2000 (lossless when the codestream is
+  reversible) instance. Shared JPEGTables are merged into every tile, and an RGB JPEG (no JFIF,
+  TIFF Photometric RGB, as Aperio writes) gets an Adobe APP14 marker so decoders don't convert it
+  from YCbCr.
+- Aperio 33003 tiles hold YCbCr coded without the JPEG 2000 colour transform. When the chroma is at
+  full resolution the codestream's MCT flag is set, which makes it decode to RGB unchanged, and the
+  instance is `YBR_ICT`. With the chroma subsampled inside the codestream (what Aperio usually
+  writes) no flag can do that: the tiles stay as they are and the instance is `YBR_FULL`, which
+  PS3.5 allows for JPEG 2000 but the VL Whole Slide Microscopy IOD does not list.
+- Hamamatsu NDPI stores each level as one JPEG with restart markers. It is cut into tiles without
+  recompression: a tile is a rectangle of whole restart intervals (about 512 x 512), written as a
+  complete baseline JPEG (the level's tables, a frame header of the tile's size, the intervals with
+  their restart markers renumbered). Tiles at the right and bottom edges are completed with flat
+  padding MCUs coded with the level's own Huffman tables. The interval positions come from the
+  file's McuStarts tags, checked against the restart markers; when they are missing or wrong the
+  level's JPEG is scanned for its markers once. A level without restart markers (or whose
+  intervals don't divide its MCU rows evenly) is decoded whole, when it is at most 64 Mi pixels,
+  and written as 512 x 512 native tiles (or `--raw-encoding`); a larger one is left out. The macro
+  image is the overview (NDPI has no label); other focal planes and the focus map are left out.
+  The µm per pixel come from X/YResolution, the objective power from the source lens tag, and the
+  scanner's property map, reference and slide offsets go into `properties`.
+- Uncompressed, LZW, deflate and PackBits tiles are decoded and written as native pixels (Explicit
+  VR Little Endian, default), or as lossless JPEG 2000 / HTJ2K with `--raw-encoding jpeg2000|htj2k`.
+- A tiled level whose file leaves tiles out (offset or byte count 0, as Philips writes for
+  background) becomes a TILED_SPARSE instance listing only the tiles present.
+- Label, overview and thumbnail images (stripped or tiled) are single-frame instances with Image
+  Type `ORIGINAL\PRIMARY\LABEL|OVERVIEW|THUMBNAIL\NONE`.
+- All instances share a new Study, Series, Frame of Reference and specimen (Container Identifier =
+  the end of the Series Instance UID), pixel spacing from the file's µm per pixel, the objective
+  power, the file's ICC profile (sRGB for a colour slide whose file has none), and an optical path
+  (brightfield, or one per channel for a fluorescence OME-TIFF).
+- The IOD's conditional attributes are written: Lossy Image Compression Ratio (the stored tiles'
+  size against the uncompressed frames), Imaged Volume Depth and Slice Thickness (0: slide files
+  don't record them), Rescale Slope / Intercept for MONOCHROME2, and the empty Label Text and
+  Barcode Value of a label. Imaged Volume Width / Height and Pixel Spacing need the file's µm per
+  pixel; a file that doesn't give it gets none.
+- `--attrs` (a JSON file or inline JSON object: keyword, tag `"00100020"` or a path such as
+  `"SpecimenDescriptionSequence[0].SpecimenIdentifier"` to a value) sets attributes on every
+  instance, after the defaults: patient and study identity, accession number, the container and
+  specimen identifiers and so on. SOP Class and SOP Instance UIDs, File Meta Information and the
+  attributes that describe the pixel data (Rows, Columns, Samples per Pixel, Photometric
+  Interpretation, bits, Number of Frames, Total Pixel Matrix size) can't be set, by any spelling.
+- `--no-extras` leaves out the label, overview and thumbnail (the label often shows identifying
+  text).
+
+The bindings do the same: Node `describeSlideFile(path)` / `convertSlideFile(path, outDir, attrs,
+options)`, Python `describe_slide_file` / `convert_slide_file`, and the wasm build reads a slide
+through a `readAt(offset, length)` callback (`slideOpen`, `isSlideFile`, `convertSlide` streaming
+each instance into a sink), so a browser converts a local file without loading it whole.
+
+Not supported, or only in part:
+
+- 3DHISTECH MRXS and Zeiss CZI (not read).
+- Hamamatsu NDPI: only focal plane 0 (the other planes are listed as left out); the older
+  Hamamatsu VMS/VMU formats are not read.
+- Old-style JPEG (compression 6), floating-point or signed samples, compressed tiles stored one
+  sample plane at a time, and WebP, JPEG XL or Zstandard tiles.
+- Ventana BIF: tile overlaps (`TileJointInfo`) are ignored, so tiles sit on the plain grid. The
+  `Label Image` / `Label_Image` directory is a photograph of the whole slide, so it becomes the
+  overview; `Thumbnail` the thumbnail.
+- Trestle TIFF (MedScan; tiles overlap by `OverlapsXY`) is refused: laid on the TIFF grid the slide
+  would come out too large, with repeated strips at the tile edges.
+- Leica SCN: the largest image of the collection is the slide; further regions are not converted.
+- OME-TIFF: the first image (series); with several Z planes or time points only the first plane.
+  Channels stored as separate grey images become optical paths.
+- Philips TIFF: level sizes are the TIFF's (padded to whole tiles).
+- A native (uncompressed) level over 4 GiB can't be written (no Extended Offset Table); use
+  `--raw-encoding jpeg2000` or `htj2k`.
 
 ### Override type detection with `--input-type` / `--output-type`
 

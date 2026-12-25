@@ -160,6 +160,9 @@ pub struct WsiRenderOutput {
 pub enum WsiExtraKind {
     Label,
     Overview,
+    /// A small whole-slide image a vendor file keeps beside its pyramid. Only slide files
+    /// ([`crate::slide`]) report it as an extra: a DICOM THUMBNAIL instance is a level.
+    Thumbnail,
 }
 
 impl WsiExtraKind {
@@ -167,11 +170,12 @@ impl WsiExtraKind {
         match self {
             Self::Label => "LABEL",
             Self::Overview => "OVERVIEW",
+            Self::Thumbnail => "THUMBNAIL",
         }
     }
 }
 
-/// A LABEL or OVERVIEW image of the slide.
+/// A LABEL or OVERVIEW image of the slide (or, for a slide file, its THUMBNAIL).
 #[derive(Clone, Debug, PartialEq)]
 pub struct WsiExtraImage {
     pub kind: WsiExtraKind,

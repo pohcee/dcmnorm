@@ -782,7 +782,7 @@ struct Cli {
     #[arg(
         long,
         action = ArgAction::SetTrue,
-        help = "Print the tile layout of a whole slide image as JSON, instead of the default DICOM/JSON conversion: the paths are the slide's FILES (its pyramid levels, LABEL and OVERVIEW images) and an optional OUTPUT, the last path when it ends in .json (else stdout); an existing OUTPUT is replaced only when it is a previous layout. Lists each level (base first) with its tile grid (TILED_FULL: tiles across and down plus the frame order rule) or every frame's position (TILED_SPARSE), the LABEL/OVERVIEW extras, the instances left out and why, and the optical paths. Reads only each file's header",
+        help = "Print the tile layout of a whole slide image as JSON, instead of the default DICOM/JSON conversion: the paths are the slide's FILES (its pyramid levels, LABEL and OVERVIEW images), or one vendor slide file (Aperio SVS, tiled TIFF, OME-TIFF, Philips TIFF, Leica SCN, Ventana BIF, Hamamatsu NDPI; its layout then also has a vendor object: format, scanner, MPP, objective power, properties), and an optional OUTPUT, the last path when it ends in .json (else stdout); an existing OUTPUT is replaced only when it is a previous layout. Lists each level (base first) with its tile grid (TILED_FULL: tiles across and down plus the frame order rule) or every frame's position (TILED_SPARSE), the LABEL/OVERVIEW extras, the instances left out and why, and the optical paths. Reads only each file's header",
         help_heading = "Frames",
         display_order = 77
     )]
@@ -1115,6 +1115,120 @@ impl From<PatientFoldersArg> for PatientFolders {
             PatientFoldersArg::Never => PatientFolders::Never,
         }
     }
+}
+
+/// `dcmnorm wsi convert SLIDE -o DIR`: a separate command line, dispatched on the first two
+/// arguments before the main CLI parses (as `dcmnorm dicomdir`).
+#[derive(Parser, Debug)]
+#[command(name = "dcmnorm wsi convert", bin_name = "dcmnorm wsi convert")]
+#[command(
+    about = "Convert a vendor whole slide image file to DICOM VL Whole Slide Microscopy Image instances"
+)]
+#[command(
+    long_about = "Reads SLIDE (Aperio SVS, generic tiled pyramidal TIFF, OME-TIFF, Philips TIFF, Leica SCN, Ventana BIF or Hamamatsu NDPI) and writes one DICOM VL Whole Slide Microscopy Image instance per pyramid level (TILED_FULL, or TILED_SPARSE where the file leaves tiles out) plus one per label, overview (macro) and thumbnail image, all in one series, into DIR: level-0.dcm (the base), level-1.dcm, ..., label.dcm, overview.dcm, thumbnail.dcm. JPEG and JPEG 2000 tiles are copied as they are (never recompressed); uncompressed, LZW, deflate and PackBits tiles become native pixel data, or lossless JPEG 2000 / HTJ2K with --raw-encoding. The output is written one tile at a time, so memory use doesn't grow with the slide. Patient, study and series attributes come from --attrs (a JSON object of keyword, tag or path to value, e.g. {\"PatientID\": \"123\", \"StudyInstanceUID\": \"1.2.3\", \"AccessionNumber\": \"A1\"}); UIDs not given are generated, patient attributes left empty. Prints what was written as JSON."
+)]
+struct WsiConvertCli {
+    #[arg(value_name = "SLIDE", help = "The slide file")]
+    input: PathBuf,
+
+    #[arg(
+        short = 'o',
+        long = "output",
+        value_name = "DIR",
+        help = "Directory to write the DICOM files to (created if missing)"
+    )]
+    output: PathBuf,
+
+    #[arg(
+        long,
+        value_name = "ATTRS_JSON",
+        help = "DICOM attributes for every instance (keyword, tag or path to value): a JSON file, or a JSON object given inline (starting with '{')"
+    )]
+    attrs: Option<String>,
+
+    #[arg(
+        long,
+        value_name = "ENCODING",
+        default_value = "native",
+        help = "How tiles stored without JPEG / JPEG 2000 compression are written: native (Explicit VR Little Endian), jpeg2000 (lossless) or htj2k (lossless)"
+    )]
+    raw_encoding: String,
+
+    #[arg(long, action = ArgAction::SetTrue, help = "Leave out the label, overview and thumbnail images")]
+    no_extras: bool,
+}
+
+fn run_wsi_command(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn std::error::Error>> {
+    use dcmnorm::slide::{
+        convert::attributes_from_json, convert_slide, open_slide_file, DirectorySink,
+        RawTileEncoding, SlideConvertOptions,
+    };
+    let usage = "usage: dcmnorm wsi convert SLIDE -o DIR [--attrs ATTRS_JSON] [--raw-encoding native|jpeg2000|htj2k] [--no-extras]";
+    match args.get(1).and_then(|a| a.to_str()) {
+        Some("convert") => {}
+        Some("-h") | Some("--help") | None => {
+            println!("{usage}\n\nRun `dcmnorm wsi convert --help` for details. `dcmnorm --wsi-layout SLIDE` prints a slide file's layout.");
+            return Ok(());
+        }
+        Some(other) => {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                format!("unknown wsi command {other:?}; {usage}"),
+            )
+            .into());
+        }
+    }
+    let mut parse_args = vec![std::ffi::OsString::from("dcmnorm wsi convert")];
+    parse_args.extend(args.into_iter().skip(2));
+    let cli = WsiConvertCli::parse_from(parse_args);
+    let encoding = RawTileEncoding::parse(&cli.raw_encoding).ok_or_else(|| {
+        io::Error::new(
+            ErrorKind::InvalidInput,
+            format!(
+                "--raw-encoding {:?}: expected native, jpeg2000 or htj2k",
+                cli.raw_encoding
+            ),
+        )
+    })?;
+    let attributes = match &cli.attrs {
+        Some(text) if text.trim_start().starts_with('{') => attributes_from_json(text)?,
+        Some(path) => attributes_from_json(
+            &fs::read_to_string(path)
+                .map_err(|error| io::Error::new(error.kind(), format!("{path}: {error}")))?,
+        )?,
+        None => Vec::new(),
+    };
+    let slide = open_slide_file(&cli.input)?;
+    let mut sink = DirectorySink::new(&cli.output)?;
+    let new_uid = dcmnorm::dicom_io::generate_uid;
+    let mut options = SlideConvertOptions::new(&new_uid);
+    options.attributes = attributes;
+    options.raw_encoding = encoding;
+    options.include_extras = !cli.no_extras;
+    let written = convert_slide(&slide, &options, &mut sink)?;
+    let instances: Vec<serde_json::Value> = written
+        .iter()
+        .zip(&sink.files)
+        .map(|(instance, path)| {
+            serde_json::json!({
+                "path": path.display().to_string(),
+                "sopInstanceUid": instance.info.sop_instance_uid,
+                "kind": instance.info.kind,
+                "levelIndex": instance.info.level_index,
+                "transferSyntaxUid": instance.info.transfer_syntax_uid,
+                "numberOfFrames": instance.info.number_of_frames,
+                "bytes": instance.bytes_written,
+            })
+        })
+        .collect();
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::json!({
+            "format": slide.format.as_str(),
+            "instances": instances,
+        }))?
+    );
+    Ok(())
 }
 
 /// The pre-0.18 `dcmnorm register FIXED MOVING [--reg PATH]` form, kept as a deprecated alias of
@@ -1757,6 +1871,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         .is_some_and(|arg| arg == "register")
     {
         return run_register_command(std::env::args_os().skip(1));
+    }
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "wsi") {
+        return run_wsi_command(std::env::args_os().skip(1).collect());
     }
     // Hashing the running binary means reading all of it (tens of MB),
     // which used to cost ~30ms on every invocation - only pay that when the version is actually
@@ -5178,6 +5295,24 @@ fn validate_wsi_layout_flags(cli: &Cli) -> Result<(), Box<dyn std::error::Error>
 
 /// `--wsi-layout`'s paths: the slide's files, and OUTPUT when the last path ends in .json (a lone
 /// .json path is OUTPUT with no files, which [`validate_wsi_layout_flags`] refuses).
+/// Whether `path` starts like a TIFF / BigTIFF (a vendor slide file), not a DICOM file.
+fn is_slide_file_path(path: &Path) -> bool {
+    use std::io::Read;
+    // 132 bytes: a dual-personality DICOM-TIFF file (TIFF header in the preamble, DICM at 128)
+    // is DICOM.
+    let mut head = Vec::with_capacity(132);
+    fs::File::open(path)
+        .and_then(|file| file.take(132).read_to_end(&mut head))
+        .map(|n| {
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            dcmnorm::slide::detect_slide_format(&head[..n], &name).is_some()
+        })
+        .unwrap_or(false)
+}
+
 fn wsi_layout_paths(cli: &Cli) -> (&[PathBuf], Option<&Path>) {
     let is_json = |path: &Path| {
         path.extension()
@@ -5240,8 +5375,15 @@ fn run_wsi_layout(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
         }
         refuse_output_over_other_json(output)?;
     }
-    let layout = describe_wsi_layout_files(inputs)?;
-    let text = serde_json::to_string_pretty(&wsi_layout_json(&layout))?;
+    // A vendor slide file (SVS, TIFF, SCN, BIF, ...) is described by the slide reader, in the
+    // same shape plus its vendor metadata.
+    let value = match inputs {
+        [single] if is_slide_file_path(single) => {
+            dcmnorm::slide::slide_layout_json(&dcmnorm::slide::open_slide_file(single)?)
+        }
+        _ => wsi_layout_json(&describe_wsi_layout_files(inputs)?),
+    };
+    let text = serde_json::to_string_pretty(&value)?;
     match output {
         Some(path) => fs::write(path, text + "\n")?,
         None => println!("{text}"),

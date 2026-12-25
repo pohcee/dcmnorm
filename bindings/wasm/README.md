@@ -137,6 +137,33 @@ All functions operate synchronously on in-memory `Uint8Array` buffers after `awa
   const roi = renderWsi(levels, { format: "png", region: { x: 600, y: 450, width: 400, height: 300 }, scaleMaxSize: 200 });
   console.log(roi.level.index, roi.width, roi.height);
   ```
+- Vendor slide files (Aperio SVS, tiled pyramidal TIFF, OME-TIFF, Philips TIFF, Leica SCN,
+  Ventana BIF, Hamamatsu NDPI), read through a synchronous `readAt(offset, length) => Uint8Array` callback so a
+  multi-gigabyte `File` is never loaded whole (in a worker, `FileReaderSync`):
+  - `isSlideFile(head: Uint8Array, name: string): string | null` — the format (`"aperio-svs"`,
+    `"tiff"`, `"ome-tiff"`, `"philips-tiff"`, `"leica-scn"`, `"ventana-bif"`,
+    `"hamamatsu-ndpi"`) from the first bytes (64 KiB is plenty) and the name, or `null`.
+  - `slideOpen(readAt, size: number, name: string): SlideHandle` — reads the file's directories.
+    `handle.format`; `handle.layout(): SlideLayout` (the `describeWsiLayout` shape plus `vendor`:
+    scanner, µm per pixel, objective power, vendor properties); `handle.readTile(levelIndex,
+    column, row, opticalPath?): { data, transferSyntax }` — the tile as one DICOM frame of that
+    transfer syntax (JPEG with its tables merged, a JPEG 2000 codestream, or native pixels), so it
+    decodes like a DICOM WSI frame; `handle.hasTile(...)` (false for a tile a sparse level leaves
+    out); `handle.readExtra(index): { data, transferSyntax, columns, rows, samplesPerPixel,
+    photometricInterpretation, bitsAllocated }` for the label / overview / thumbnail;
+    `handle.free()`.
+  - `convertSlide(readAt, size, name, attrsJson: string | null, sink, options?: { rawEncoding?,
+    includeExtras? }): ConvertedSlideInstance[]` — converts the slide to DICOM VL Whole Slide
+    Microscopy instances (as the CLI's `dcmnorm wsi convert`), streaming each into `sink`:
+    `begin({ sopInstanceUid, kind, levelIndex?, extraIndex?, transferSyntaxUid, numberOfFrames })`,
+    `write(chunk: Uint8Array)` (many times), `end()`. Memory use is about one tile.
+
+  ```js
+  const readAt = (offset, length) => new Uint8Array(new FileReaderSync().readAsArrayBuffer(file.slice(offset, offset + length)));
+  const slide = slideOpen(readAt, file.size, file.name);
+  const { levels } = slide.layout();
+  const { data, transferSyntax } = slide.readTile(levels.length - 1, 0, 0);
+  ```
 - `new DicomInstance(bytes: Uint8Array)` — parses once for fast repeated multi-frame rendering:
   - `metadata(): InstanceMetadata` (detects Cine FPS / `FrameTimeVector`, WSI tile layout, and volumetric MPR eligibility)
   - `renderFrameRgba(options?: RenderFrameOptions): RenderedRgba` (8-bit RGBA pixels directly for `<canvas>` Cine playback and WSI tiling)

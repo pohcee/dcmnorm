@@ -211,6 +211,17 @@ of instances at decreasing resolution in one series. These stitch the tiles back
   files (levels, LABEL, OVERVIEW; headers only), as a dict with the camelCase keys of the wasm
   and Node `describeWsiLayout` and the CLI's `--wsi-layout` ([docs/cli.md](../../docs/cli.md)):
   `{"levels": [{"level", "tiles"}], "extras", "skipped", "opticalPaths"}`.
+- `describe_slide_file(path: str) -> dict` - the same layout for a vendor slide file (Aperio
+  SVS, tiled pyramidal TIFF, OME-TIFF, Philips TIFF, Leica SCN, Ventana BIF, Hamamatsu NDPI), plus `"vendor"`
+  (`format`, `scanner`, `mppX`/`mppY`, `objectivePower`, `properties`).
+- `convert_slide_file(path: str, output_dir: str, attrs: dict | str | None = None,
+  raw_encoding: str | None = None, include_extras: bool = True) -> dict` - converts a vendor slide
+  file to DICOM VL Whole Slide Microscopy files (`level-0.dcm`, ..., `label.dcm`, `overview.dcm`,
+  `thumbnail.dcm`) in `output_dir`, as `dcmnorm wsi convert` does. JPEG and JPEG 2000 tiles are
+  copied without recompression; `raw_encoding` (`"native"`, `"jpeg2000"`, `"htj2k"`) is for
+  uncompressed / LZW / deflate tiles. `attrs` sets DICOM attributes on every instance (keyword
+  or tag to value). Returns `{"format", "instances": [{"path", "sopInstanceUid", "kind",
+  "levelIndex", "extraIndex", "transferSyntaxUid", "numberOfFrames", "bytesWritten"}]}`.
 - `describe_wsi(file_paths: list[str]) -> list[WsiLevel]` - the pyramid formed by `file_paths`
   (one file per level; only headers are read), sorted base (largest) level first. `WsiLevel` is
   `{index, input_index, total_columns, total_rows, tile_columns, tile_rows, number_of_frames,

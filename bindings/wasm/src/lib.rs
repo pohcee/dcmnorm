@@ -5,6 +5,7 @@ mod dicomdir;
 mod frames;
 mod movie;
 mod registration;
+mod slide;
 mod texture;
 mod video;
 
@@ -100,9 +101,9 @@ export interface WsiLevelLayout {
   tiles: WsiFullTiles | WsiSparseTiles;
 }
 
-/** A LABEL or OVERVIEW image of the slide. */
+/** A LABEL or OVERVIEW image of the slide (a vendor slide file's layout also has THUMBNAIL). */
 export interface WsiExtraImage {
-  kind: "LABEL" | "OVERVIEW";
+  kind: "LABEL" | "OVERVIEW" | "THUMBNAIL";
   inputIndex: number;
   sopInstanceUid: string;
   columns: number;

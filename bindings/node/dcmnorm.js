@@ -603,6 +603,20 @@ async function decodeFrame(source, frame = 0, options = {}) {
   return { width: result.width, height: result.height, sampleFormat: result.sampleFormat, data: result.data };
 }
 
+// ---------------------------------------------------------------------------------------------
+// Vendor whole slide files
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * Converts a vendor slide file (SVS, tiled TIFF, OME-TIFF, Philips TIFF, Leica SCN, Ventana BIF, Hamamatsu NDPI)
+ * to DICOM VL Whole Slide Microscopy Image files in `outputDir`. `attrs` is an object (or JSON
+ * text) of DICOM attributes for every instance: keyword, tag or path to value.
+ */
+function convertSlideFile(path, outputDir, attrs, options = {}) {
+  const attrsJson = attrs == null ? null : typeof attrs === "string" ? attrs : JSON.stringify(attrs);
+  return native.convertSlideFileNative(path, outputDir, attrsJson, options.rawEncoding ?? null, options.includeExtras ?? null);
+}
+
 module.exports = {
   ...native,
   ...constants,
@@ -625,5 +639,6 @@ module.exports = {
   transcodeTo,
   indexFrames,
   decodeFrame,
+  convertSlideFile,
   sopClassName: (uid) => SOP_CLASS_NAMES[uid] ?? null,
 };
