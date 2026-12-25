@@ -32,7 +32,7 @@ Done:
 - **The directory tracks the `claude-plugin` branch** (added after v0.9.0): the directory downloads a whole ref and
   rejects archives over 50 MiB compressed, which this repository is (committed binding binaries, fixtures), so a plugin
   path alone doesn't help. The branch's tree is just `plugin/`, rebuilt by `scripts/update-plugin-branch.sh` on every
-  tag (release job `plugin-branch`).
+  tag that changes more than the plugin's version numbers (release job `plugin-branch`).
 - **No SessionStart hook.** The skill's Setup section covers a missing binary when it's actually needed; a hook
   would add a line to every session and is a review risk.
 

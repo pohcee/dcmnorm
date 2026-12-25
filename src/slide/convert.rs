@@ -14,6 +14,27 @@
 //! Patient, study and series identity come from the caller's attributes (keyword, tag or path
 //! to value, as `--set` takes them); what is not given is generated (UIDs) or left empty (type
 //! 2 patient and study attributes).
+//!
+//! What the output conforms to (PS3.3 A.32.8, C.8.12.4):
+//! - Photometric Interpretation is one the IOD allows: lossy JPEG of YCbCr is YBR_FULL_422
+//!   whatever its chroma subsampling (4:4:4 included: the stream's frame header governs
+//!   decoding, PS3.5 8.2.1), RGB JPEG gets an Adobe marker and is RGB, JPEG 2000 is YBR_ICT /
+//!   YBR_RCT / RGB / MONOCHROME2, native is RGB or MONOCHROME2 (MinIsWhite samples are inverted
+//!   exactly). A level coded any other way (lossless JPEG of YCbCr) is refused, but for JPEG 2000
+//!   YCbCr with subsampled chroma (Aperio 33003), which is copied as YBR_FULL (see
+//!   `wsi_photometric_allowed`); a label, overview or thumbnail coded so is decoded to native RGB.
+//! - Pixel Spacing and Imaged Volume Width / Height are type 1: they come from the file's
+//!   microns per pixel, or from a `PixelSpacing` attribute the caller gives (the base level's,
+//!   in mm, `row\column`); a slide with neither is refused, since no value could be written
+//!   that is both present and true.
+//! - Every tile of a level must be coded as its first: same size (the tile size), codec,
+//!   components, precision and subsampling. A file that mixes them is refused.
+//! - An encapsulated level of more than one frame gets an Extended Offset Table (7FE0,0001 /
+//!   7FE0,0002; the Basic Offset Table stays empty), so that a reader finds every frame without
+//!   walking the fragments, past 4 GiB too. A sink that can [`SlideSink::patch`] gets it for
+//!   free (the values are written after the frames); otherwise a level of at least
+//!   [`EOT_PREPASS_MIN_FRAMES`] frames, or of 4 GiB or more, whose frames are copied as they
+//!   are stored is read twice (once for the frame lengths), and other levels go without it.
 
 use std::collections::HashMap;
 use std::io;
@@ -25,19 +46,40 @@ use dcmnorm_dictionary::tags;
 use dcmnorm_object::{DefaultDicomObject, FileMetaTableBuilder, InMemDicomObject};
 
 use super::codec::{TS_EXPLICIT_VR_LITTLE_ENDIAN, TS_JPEG2000_LOSSLESS};
-use super::{Slide, SlideError, SlidePixelFormat};
+use super::{Slide, SlideError, SlideExtraImage, SlidePixelFormat};
 use crate::dicom_io::WsiExtraKind;
 
 pub const VL_WHOLE_SLIDE_MICROSCOPY_IMAGE_STORAGE: &str = "1.2.840.10008.5.1.4.1.1.77.1.6";
 const TS_HTJ2K_LOSSLESS: &str = "1.2.840.10008.1.2.4.201";
 
 /// Receives the converted instances, one after another: `begin`, any number of `write`s (the
-/// bytes of a DICOM Part 10 file in order), `end`.
+/// bytes of a DICOM Part 10 file in order), maybe `patch`es, `end`.
 pub trait SlideSink {
     fn begin(&mut self, info: &SlideInstanceInfo) -> io::Result<()>;
     fn write(&mut self, chunk: &[u8]) -> io::Result<()>;
     fn end(&mut self) -> io::Result<()>;
+
+    /// Whether [`SlideSink::patch`] works. A sink that can rewrite bytes it was given lets the
+    /// converter write a level's Extended Offset Table after its frames, at no extra cost.
+    fn can_patch(&self) -> bool {
+        false
+    }
+
+    /// Overwrites `bytes` at `offset` (from the first byte of the current instance) of what was
+    /// already written; never past the end. Called only when [`SlideSink::can_patch`] is true,
+    /// before `end`.
+    fn patch(&mut self, offset: u64, bytes: &[u8]) -> io::Result<()> {
+        let _ = (offset, bytes);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "this sink can't rewrite what it was given",
+        ))
+    }
 }
+
+/// Without a sink that can patch, the fewest frames a level must have for the converter to read
+/// its tiles twice to write an Extended Offset Table (levels of 4 GiB or more always get one).
+pub const EOT_PREPASS_MIN_FRAMES: usize = 1024;
 
 /// What instance is about to be written.
 #[derive(Clone, Debug, PartialEq)]
@@ -141,7 +183,11 @@ pub(crate) fn is_protected_attribute(key: &str) -> bool {
             tags::NUMBER_OF_FRAMES,
             tags::TOTAL_PIXEL_MATRIX_COLUMNS,
             tags::TOTAL_PIXEL_MATRIX_ROWS,
+            tags::EXTENDED_OFFSET_TABLE,
+            tags::EXTENDED_OFFSET_TABLE_LENGTHS,
             tags::PIXEL_DATA,
+            // the base level's spacing, which the converter writes per level (pixel_spacing_of)
+            tags::PIXEL_SPACING,
         ]
         .contains(&tag)
 }
@@ -193,6 +239,51 @@ struct Shared {
     specimen_uid: String,
     content_datetime: Option<String>,
     attributes: HashMap<String, String>,
+    /// Micrometres per pixel of the base level, (x along a row, y down a column).
+    base_mpp: (f64, f64),
+}
+
+/// The base level's micrometres per pixel: the caller's `PixelSpacing` attribute (mm,
+/// `row\column` or one value for both) if given, else the file's. `None` when neither says.
+fn base_mpp(
+    slide: &Slide,
+    attributes: &[(String, String)],
+) -> Result<Option<(f64, f64)>, SlideError> {
+    let given = attributes
+        .iter()
+        .rev()
+        .find(|(key, _)| {
+            crate::dicom_io::parse_tag_key(key.trim()).ok() == Some(tags::PIXEL_SPACING)
+                && !key.contains(['.', '['])
+        })
+        .map(|(_, value)| value.trim())
+        .filter(|value| !value.is_empty());
+    if let Some(text) = given {
+        let values: Vec<f64> = text
+            .split('\\')
+            .map(|v| v.trim().parse::<f64>())
+            .collect::<Result<_, _>>()
+            .map_err(|_| SlideError::Format(format!("PixelSpacing {text:?}: not numbers")))?;
+        let (row, column) = match values.as_slice() {
+            [both] => (*both, *both),
+            [row, column] => (*row, *column),
+            _ => {
+                return Err(SlideError::Format(format!(
+                    "PixelSpacing {text:?}: expected row\\column spacing in mm"
+                )))
+            }
+        };
+        if !(row.is_finite() && column.is_finite() && row > 0.0 && column > 0.0) {
+            return Err(SlideError::Format(format!(
+                "PixelSpacing {text:?}: spacing must be positive"
+            )));
+        }
+        return Ok(Some((column * 1000.0, row * 1000.0)));
+    }
+    Ok(match (slide.vendor.mpp_x, slide.vendor.mpp_y) {
+        (Some(x), Some(y)) if x > 0.0 && y > 0.0 && x.is_finite() && y.is_finite() => Some((x, y)),
+        _ => None,
+    })
 }
 
 fn given<'a>(attributes: &'a [(String, String)], keyword: &str) -> Option<&'a str> {
@@ -233,7 +324,16 @@ pub fn convert_slide(
                 .rev()
                 .collect()
         });
+    let base_mpp = base_mpp(slide, attrs)?.ok_or_else(|| {
+        SlideError::Unsupported(
+            "the file doesn't record its pixel size (microns per pixel), and the VL Whole Slide \
+             Microscopy IOD requires Pixel Spacing and the imaged size: give the base level's \
+             PixelSpacing in mm (row\\column) as an attribute"
+                .into(),
+        )
+    })?;
     let shared = Shared {
+        base_mpp,
         study_uid,
         series_uid,
         frame_of_reference_uid,
@@ -555,6 +655,12 @@ struct Header<'a> {
     /// Bytes of the lossy-compressed data as stored in the slide file (for Lossy Image
     /// Compression Ratio); `None` when not known.
     stored_bytes: Option<u64>,
+    /// The ICC profile of a colour image (type 1C): the level's or the extra's own; sRGB when
+    /// `None`.
+    icc_profile: Option<Vec<u8>>,
+    /// Zero-filled Extended Offset Table and Lengths of this many frames, for the converter
+    /// to fill in.
+    extended_offset_table: Option<usize>,
 }
 
 fn build_header(
@@ -768,17 +874,8 @@ fn build_header(
         put_ds(o, tags::RESCALE_INTERCEPT, &[0.0]);
         put_ds(o, tags::RESCALE_SLOPE, &[1.0]);
     }
-    if pixels.photometric.starts_with("MONOCHROME") {
-        put_str(
-            o,
-            tags::PRESENTATION_LUT_SHAPE,
-            VR::CS,
-            if pixels.photometric == "MONOCHROME1" {
-                "INVERSE"
-            } else {
-                "IDENTITY"
-            },
-        );
+    if pixels.photometric == "MONOCHROME2" {
+        put_str(o, tags::PRESENTATION_LUT_SHAPE, VR::CS, "IDENTITY");
     }
     if let Some([row, column]) = header.spacing_mm {
         put_f32(
@@ -880,7 +977,7 @@ fn build_header(
             if color {
                 // Type 1C for colour images: the file's profile, else sRGB (what any viewer
                 // assumes for an untagged image)
-                if let Some(icc) = slide.icc_profile.clone().or_else(srgb_icc_profile) {
+                if let Some(icc) = header.icc_profile.clone().or_else(srgb_icc_profile) {
                     let mut bytes = icc;
                     if bytes.len() % 2 == 1 {
                         bytes.push(0);
@@ -896,6 +993,18 @@ fn build_header(
         })
         .collect();
     put_seq(o, tags::OPTICAL_PATH_SEQUENCE, path_items);
+    if let Some(frames) = header.extended_offset_table {
+        for tag in [
+            tags::EXTENDED_OFFSET_TABLE,
+            tags::EXTENDED_OFFSET_TABLE_LENGTHS,
+        ] {
+            o.put(DataElement::new(
+                tag,
+                VR::OV,
+                PrimitiveValue::U64(vec![0u64; frames].into()),
+            ));
+        }
+    }
     // Specimen
     put_str(
         o,
@@ -1053,15 +1162,66 @@ fn build_header(
     Ok(object)
 }
 
-/// Writes the header (everything before Pixel Data) and the Pixel Data element header.
+/// Where the values of a header's Extended Offset Table and Lengths are in the instance's bytes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct EotPositions {
+    offsets: u64,
+    lengths: u64,
+}
+
+/// The value positions of the (7FE0,0001) and (7FE0,0002) elements of `frames` entries in a
+/// serialized header (Explicit VR Little Endian: tag, `OV`, 2 reserved bytes, 4-byte length).
+fn find_eot(bytes: &[u8], frames: usize) -> Option<EotPositions> {
+    let find = |element: u8| -> Option<u64> {
+        let mut pattern = vec![0xE0, 0x7F, element, 0x00, b'O', b'V', 0, 0];
+        pattern.extend_from_slice(&u32::try_from(frames * 8).ok()?.to_le_bytes());
+        let at = bytes
+            .windows(pattern.len())
+            .rposition(|window| window == pattern.as_slice())?;
+        Some((at + pattern.len()) as u64)
+    };
+    Some(EotPositions {
+        offsets: find(0x01)?,
+        lengths: find(0x02)?,
+    })
+}
+
+/// The Extended Offset Table and Lengths of frames of these lengths: each frame is one item
+/// (8-byte header, value padded to even length) after the empty Basic Offset Table; offsets
+/// count from the first byte of the first frame's item (PS3.5 A.4), lengths are the frames'
+/// own (unpadded).
+fn eot_values(lengths: &[u64]) -> (Vec<u64>, Vec<u64>) {
+    let mut offsets = Vec::with_capacity(lengths.len());
+    let mut at = 0u64;
+    for &length in lengths {
+        offsets.push(at);
+        at += 8 + length + length % 2;
+    }
+    (offsets, lengths.to_vec())
+}
+
+fn le_bytes(values: &[u64]) -> Vec<u8> {
+    values.iter().flat_map(|v| v.to_le_bytes()).collect()
+}
+
+/// Writes the header (everything before Pixel Data) and the Pixel Data element header. Returns
+/// the bytes written and, when the header has an Extended Offset Table of `eot_frames`
+/// entries, where its values are.
 fn begin_instance(
     object: &mut DefaultDicomObject,
     pixels: &FramePixels,
     native_length: u64,
+    eot_frames: Option<usize>,
     sink: &mut dyn SlideSink,
-) -> Result<u64, SlideError> {
+) -> Result<(u64, Option<EotPositions>), SlideError> {
     let bytes = crate::dicom_io::write_dicom_bytes(object)
         .map_err(|error| SlideError::Format(format!("writing the DICOM header: {error}")))?;
+    let eot = match eot_frames {
+        Some(frames) => Some(find_eot(&bytes, frames).ok_or_else(|| {
+            SlideError::Format("the Extended Offset Table is not where it was written".into())
+        })?),
+        None => None,
+    };
     sink.write(&bytes).map_err(io_error)?;
     let mut element = Vec::with_capacity(12);
     element.extend_from_slice(&[0xE0, 0x7F, 0x10, 0x00]);
@@ -1081,7 +1241,119 @@ fn begin_instance(
         element.extend_from_slice(&length.to_le_bytes());
     }
     sink.write(&element).map_err(io_error)?;
-    Ok(bytes.len() as u64 + element.len() as u64)
+    Ok((bytes.len() as u64 + element.len() as u64, eot))
+}
+
+/// Whether the VL Whole Slide Microscopy IOD allows this photometric interpretation with this
+/// transfer syntax (PS3.3 C.8.12.4.1.5).
+///
+/// One exception, for levels only (`level`): YBR_FULL JPEG 2000, Aperio 33003 tiles whose chroma
+/// is subsampled inside the codestream (what Aperio usually writes). No flag makes them decode to
+/// RGB and re-coding them wouldn't be lossless, so they are copied and described as they are
+/// (PS3.5 allows YBR_FULL for JPEG 2000), rather than leave those slides unconvertible.
+fn wsi_photometric_allowed(pixels: &FramePixels, level: bool) -> bool {
+    use super::codec::{TS_JPEG2000, TS_JPEG_BASELINE, TS_JPEG_EXTENDED};
+    let ts = pixels.transfer_syntax_uid.as_str();
+    match pixels.photometric.as_str() {
+        "MONOCHROME2" => pixels.samples_per_pixel == 1,
+        "RGB" => pixels.samples_per_pixel == 3,
+        "YBR_FULL_422" => ts == TS_JPEG_BASELINE || ts == TS_JPEG_EXTENDED,
+        "YBR_ICT" => ts == TS_JPEG2000,
+        "YBR_RCT" => ts == TS_JPEG2000_LOSSLESS || ts == TS_HTJ2K_LOSSLESS,
+        "YBR_FULL" => level && (ts == TS_JPEG2000 || ts == TS_JPEG2000_LOSSLESS),
+        _ => false,
+    }
+}
+
+/// How a tile is coded, from its own header: what must be the same for every tile of a level.
+#[derive(Clone, Debug, PartialEq)]
+enum TileCoding {
+    Jpeg {
+        sof: u8,
+        precision: u8,
+        width: u32,
+        height: u32,
+        /// (horizontal, vertical) sampling of each component.
+        sampling: Vec<(u8, u8)>,
+    },
+    Jpeg2000 {
+        width: u32,
+        height: u32,
+        precisions: Vec<u8>,
+        signed: Vec<bool>,
+    },
+    Native {
+        bytes: usize,
+    },
+}
+
+impl TileCoding {
+    fn of(data: &[u8], transfer_syntax_uid: &str) -> Option<Self> {
+        if transfer_syntax_uid == TS_EXPLICIT_VR_LITTLE_ENDIAN {
+            return Some(Self::Native { bytes: data.len() });
+        }
+        if let Some(info) = super::codec::jpeg_info(data) {
+            return Some(Self::Jpeg {
+                sof: info.sof,
+                precision: info.precision,
+                width: u32::from(info.width),
+                height: u32::from(info.height),
+                sampling: info.components.iter().map(|c| (c.1, c.2)).collect(),
+            });
+        }
+        let siz = dcmnorm_jpeg2000::codestream::read_siz(super::codec::j2k_codestream(data))?;
+        Some(Self::Jpeg2000 {
+            width: siz.width,
+            height: siz.height,
+            precisions: siz.precisions,
+            signed: siz.signed,
+        })
+    }
+
+    /// Why a level's first tile doesn't fit the level's frame size and pixel format, if it
+    /// doesn't.
+    fn misfit(&self, columns: u32, rows: u32, format: &SlidePixelFormat) -> Option<String> {
+        let samples = usize::from(format.samples_per_pixel);
+        let (width, height, components, precision) = match self {
+            Self::Native { bytes } => {
+                let expected = columns as usize
+                    * rows as usize
+                    * samples
+                    * usize::from(format.bits_allocated.div_ceil(8));
+                return (*bytes != expected)
+                    .then(|| format!("{bytes} bytes of samples, not {expected}"));
+            }
+            Self::Jpeg {
+                width,
+                height,
+                sampling,
+                precision,
+                ..
+            } => (*width, *height, sampling.len(), u16::from(*precision)),
+            Self::Jpeg2000 {
+                width,
+                height,
+                precisions,
+                ..
+            } => (
+                *width,
+                *height,
+                precisions.len(),
+                u16::from(precisions.iter().copied().max().unwrap_or(0)),
+            ),
+        };
+        if (width, height) != (columns, rows) {
+            Some(format!(
+                "{width} x {height}, not the {columns} x {rows} tile size"
+            ))
+        } else if components != samples {
+            Some(format!("{components} components, not {samples}"))
+        } else if precision != format.bits_stored {
+            Some(format!("{precision}-bit, not {}-bit", format.bits_stored))
+        } else {
+            None
+        }
+    }
 }
 
 fn write_frame(
@@ -1156,35 +1428,83 @@ fn write_level(
             "level {level_index} has no stored tile"
         )));
     }
-    let mut pixels = FramePixels::from_format(&level.pixel_format);
+    let stored = FramePixels::from_format(&level.pixel_format);
+    if !wsi_photometric_allowed(&stored, true) {
+        return Err(SlideError::Unsupported(format!(
+            "level {level_index}: {} tiles in transfer syntax {} have no photometric \
+             interpretation the VL Whole Slide Microscopy IOD allows",
+            stored.photometric, stored.transfer_syntax_uid
+        )));
+    }
     let raw_encoding = options.raw_encoding;
-    let read = |cell: (usize, u32, u32)| -> Result<Vec<u8>, SlideError> {
-        let tile = slide.read_tile(level_index, cell.1, cell.2, cell.0)?;
-        if level.pixel_format.transfer_syntax_uid == TS_EXPLICIT_VR_LITTLE_ENDIAN
-            && raw_encoding != RawTileEncoding::Native
-        {
-            encode_raw_frame(
-                &tile.data,
-                tw,
-                th,
-                &FramePixels::from_format(&level.pixel_format),
-                raw_encoding,
-            )
+    let reencoded = !stored.encapsulated && raw_encoding != RawTileEncoding::Native;
+    // every tile must be coded as the first, which must fit the level's frame size and format
+    let mut first_coding: Option<TileCoding> = None;
+    let mut read = |cell: (usize, u32, u32)| -> Result<Vec<u8>, SlideError> {
+        let (path, column, row) = cell;
+        let tile = slide.read_tile(level_index, column, row, path)?;
+        let coding = TileCoding::of(&tile.data, tile.transfer_syntax_uid).ok_or_else(|| {
+            SlideError::Format(format!(
+                "level {level_index} tile ({column}, {row}) has no readable codestream header"
+            ))
+        })?;
+        match &first_coding {
+            None => {
+                if let Some(why) = coding.misfit(tw, th, &level.pixel_format) {
+                    return Err(SlideError::Format(format!(
+                        "level {level_index} tile ({column}, {row}) is {why}"
+                    )));
+                }
+                first_coding = Some(coding);
+            }
+            Some(first) if *first != coding => {
+                return Err(SlideError::Unsupported(format!(
+                    "level {level_index} mixes tile codings (tile ({column}, {row}) is \
+                     {coding:?}, the first {first:?}): one DICOM instance can't hold them"
+                )));
+            }
+            Some(_) => {}
+        }
+        if reencoded {
+            encode_raw_frame(&tile.data, tw, th, &stored, raw_encoding)
         } else {
             Ok(tile.data)
         }
     };
+    let stored_bytes = cells
+        .iter()
+        .map(|&(path, column, row)| slide.stored_tile_bytes(level_index, column, row, path))
+        .fold(0u64, u64::saturating_add);
+    // the Extended Offset Table: patched in after the frames, or from a first read of them
+    let frames = cells.len();
+    let prepass = stored.encapsulated
+        && !sink.can_patch()
+        && frames > 1
+        && (frames >= EOT_PREPASS_MIN_FRAMES || stored_bytes >= 1 << 32);
+    let prepass_lengths: Option<Vec<u64>> = if prepass {
+        let mut lengths = Vec::with_capacity(frames);
+        for &cell in &cells {
+            lengths.push(read(cell)?.len() as u64);
+        }
+        Some(lengths)
+    } else {
+        None
+    };
     let first = read(cells[0])?;
-    pixels = encoded_pixels(pixels, raw_encoding, &first);
+    let pixels = encoded_pixels(
+        FramePixels::from_format(&level.pixel_format),
+        raw_encoding,
+        &first,
+    );
+    let patch_eot = pixels.encapsulated && frames > 1 && sink.can_patch();
+    let with_eot = patch_eot || prepass_lengths.is_some();
     let base_width = slide.levels[0].width();
     let base_height = slide.levels[0].height();
-    let spacing_mm = match (slide.vendor.mpp_x, slide.vendor.mpp_y) {
-        (Some(x), Some(y)) => Some([
-            y * f64::from(base_height) / f64::from(level.height()) / 1000.0,
-            x * f64::from(base_width) / f64::from(level.width()) / 1000.0,
-        ]),
-        _ => None,
-    };
+    let (x, y) = shared.base_mpp;
+    let spacing_mm = Some([
+        y * f64::from(base_height) / f64::from(level.height()) / 1000.0,
+        x * f64::from(base_width) / f64::from(level.width()) / 1000.0,
+    ]);
     let header = Header {
         kind: "VOLUME",
         image_type: super::level_image_type(level_index),
@@ -1192,7 +1512,7 @@ fn write_level(
         total_rows: level.height(),
         columns: tw,
         rows: th,
-        number_of_frames: cells.len(),
+        number_of_frames: frames,
         pixels: &pixels,
         spacing_mm,
         sparse_positions: level.sparse.then(|| {
@@ -1203,12 +1523,12 @@ fn write_level(
         }),
         optical_paths: paths,
         instance_number,
-        stored_bytes: Some(
-            cells
-                .iter()
-                .map(|&(path, column, row)| slide.stored_tile_bytes(level_index, column, row, path))
-                .fold(0u64, u64::saturating_add),
-        ),
+        stored_bytes: Some(stored_bytes),
+        icc_profile: level.images[0]
+            .icc_profile
+            .clone()
+            .or_else(|| slide.icc_profile.clone()),
+        extended_offset_table: with_eot.then_some(frames),
     };
     let sop_instance_uid = (options.new_uid)();
     let info = SlideInstanceInfo {
@@ -1217,20 +1537,62 @@ fn write_level(
         level_index: Some(level_index),
         extra_index: None,
         transfer_syntax_uid: pixels.transfer_syntax_uid.clone(),
-        number_of_frames: cells.len(),
+        number_of_frames: frames,
     };
     let mut object = build_header(slide, shared, &header, &sop_instance_uid)?;
+    if let Some(lengths) = &prepass_lengths {
+        let (offsets, lengths) = eot_values(lengths);
+        object.put(DataElement::new(
+            tags::EXTENDED_OFFSET_TABLE,
+            VR::OV,
+            PrimitiveValue::U64(offsets.into()),
+        ));
+        object.put(DataElement::new(
+            tags::EXTENDED_OFFSET_TABLE_LENGTHS,
+            VR::OV,
+            PrimitiveValue::U64(lengths.into()),
+        ));
+    }
     sink.begin(&info).map_err(io_error)?;
     let frame_bytes = u64::from(tw)
         * u64::from(th)
         * u64::from(pixels.samples_per_pixel)
         * u64::from(pixels.bits_allocated / 8);
-    let native_length = frame_bytes * cells.len() as u64;
-    let mut written = begin_instance(&mut object, &pixels, native_length, sink)?;
-    written += write_frame(&first, &pixels, sink)?;
-    for &cell in &cells[1..] {
+    let native_length = frame_bytes * frames as u64;
+    let (mut written, eot_at) = begin_instance(
+        &mut object,
+        &pixels,
+        native_length,
+        patch_eot.then_some(frames),
+        sink,
+    )?;
+    let mut lengths = Vec::with_capacity(if with_eot { frames } else { 0 });
+    let mut put = |index: usize, frame: &[u8], sink: &mut dyn SlideSink| {
+        if let Some(expected) = prepass_lengths.as_ref().map(|l| l[index]) {
+            if expected != frame.len() as u64 {
+                return Err(SlideError::Io(format!(
+                    "tile {index} of level {level_index} read {} bytes, {expected} the first time",
+                    frame.len()
+                )));
+            }
+        }
+        if patch_eot {
+            lengths.push(frame.len() as u64);
+        }
+        write_frame(frame, &pixels, sink)
+    };
+    written += put(0, &first, sink)?;
+    drop(first);
+    for (index, &cell) in cells.iter().enumerate().skip(1) {
         let frame = read(cell)?;
-        written += write_frame(&frame, &pixels, sink)?;
+        written += put(index, &frame, sink)?;
+    }
+    if let Some(at) = eot_at {
+        let (offsets, lengths) = eot_values(&lengths);
+        sink.patch(at.offsets, &le_bytes(&offsets))
+            .map_err(io_error)?;
+        sink.patch(at.lengths, &le_bytes(&lengths))
+            .map_err(io_error)?;
     }
     written += finish_instance(&pixels, native_length, sink)?;
     Ok(ConvertedInstance {
@@ -1248,7 +1610,12 @@ fn write_extra(
     instance_number: usize,
 ) -> Result<ConvertedInstance, SlideError> {
     let extra = &slide.extras[extra_index];
-    let image = slide.read_extra(extra_index)?;
+    let mut image = slide.read_extra(extra_index)?;
+    if !wsi_photometric_allowed(&FramePixels::from_format(&image.pixel_format), false) {
+        // coded in a way the IOD has no photometric interpretation for (JPEG 2000 YCbCr with no
+        // component transformation, lossless JPEG of YCbCr): decoded to native RGB
+        image = decode_extra_to_rgb(image)?;
+    }
     if image.columns > 65535 || image.rows > 65535 {
         return Err(SlideError::Unsupported(format!(
             "the {} image is {} x {}, larger than one DICOM frame",
@@ -1280,16 +1647,15 @@ fn write_extra(
     .iter()
     .map(|s| s.to_string())
     .collect();
-    let spacing_mm = if thumbnail {
-        match (slide.vendor.mpp_x, slide.vendor.mpp_y, slide.levels.first()) {
-            (Some(x), Some(y), Some(base)) => Some([
+    let spacing_mm = match (thumbnail, slide.levels.first()) {
+        (true, Some(base)) => {
+            let (x, y) = shared.base_mpp;
+            Some([
                 y * f64::from(base.height()) / f64::from(image.rows) / 1000.0,
                 x * f64::from(base.width()) / f64::from(image.columns) / 1000.0,
-            ]),
-            _ => None,
+            ])
         }
-    } else {
-        None
+        _ => None,
     };
     let header = Header {
         kind,
@@ -1310,6 +1676,14 @@ fn write_extra(
         },
         instance_number,
         stored_bytes: slide.stored_extra_bytes(extra_index),
+        // its own profile; else a thumbnail (a reduced copy of the scan) has the slide's, and a
+        // label or overview (a separate photograph, by another camera) none: sRGB
+        icc_profile: match &extra.source {
+            super::SlideExtraSource::Image(tiff_image) => tiff_image.icc_profile.clone(),
+            super::SlideExtraSource::Encoded { .. } => None,
+        }
+        .or_else(|| thumbnail.then(|| slide.icc_profile.clone()).flatten()),
+        extended_offset_table: None,
     };
     let sop_instance_uid = (options.new_uid)();
     let info = SlideInstanceInfo {
@@ -1323,12 +1697,41 @@ fn write_extra(
     let mut object = build_header(slide, shared, &header, &sop_instance_uid)?;
     sink.begin(&info).map_err(io_error)?;
     let native_length = frame.len() as u64;
-    let mut written = begin_instance(&mut object, &pixels, native_length, sink)?;
+    let (mut written, _) = begin_instance(&mut object, &pixels, native_length, None, sink)?;
     written += write_frame(&frame, &pixels, sink)?;
     written += finish_instance(&pixels, native_length, sink)?;
     Ok(ConvertedInstance {
         info,
         bytes_written: written,
+    })
+}
+
+/// An extra image's frame decoded to 8-bit native RGB (or MONOCHROME2).
+fn decode_extra_to_rgb(image: SlideExtraImage) -> Result<SlideExtraImage, SlideError> {
+    let ts = image.pixel_format.transfer_syntax_uid;
+    let ycbcr = image
+        .pixel_format
+        .photometric_interpretation
+        .starts_with("YBR");
+    let (data, samples) = if ts == super::codec::TS_JPEG2000 || ts == TS_JPEG2000_LOSSLESS {
+        let (data, samples, _, _) = super::codec::decode_j2k_pixels(&image.data, ycbcr)?;
+        (data, samples)
+    } else {
+        let (data, samples, _, _) = super::codec::decode_jpeg_pixels(&image.data, !ycbcr)?;
+        (data, samples)
+    };
+    Ok(SlideExtraImage {
+        data,
+        columns: image.columns,
+        rows: image.rows,
+        pixel_format: SlidePixelFormat {
+            transfer_syntax_uid: TS_EXPLICIT_VR_LITTLE_ENDIAN,
+            samples_per_pixel: samples,
+            photometric_interpretation: if samples == 3 { "RGB" } else { "MONOCHROME2" },
+            bits_allocated: 8,
+            bits_stored: 8,
+            lossy_method: image.pixel_format.lossy_method,
+        },
     })
 }
 
@@ -1397,6 +1800,27 @@ impl SlideSink for DirectorySink {
             Some((writer, _, _)) => writer.write_all(chunk),
             None => Err(io::Error::other("write before begin")),
         }
+    }
+
+    fn can_patch(&self) -> bool {
+        true
+    }
+
+    fn patch(&mut self, offset: u64, bytes: &[u8]) -> io::Result<()> {
+        use std::io::{Seek, SeekFrom, Write};
+        let Some((writer, _, _)) = &mut self.current else {
+            return Err(io::Error::other("patch before begin"));
+        };
+        writer.flush()?;
+        let file = writer.get_mut();
+        let end = file.stream_position()?;
+        if offset.saturating_add(bytes.len() as u64) > end {
+            return Err(io::Error::other("patch past what was written"));
+        }
+        file.seek(SeekFrom::Start(offset))?;
+        file.write_all(bytes)?;
+        file.seek(SeekFrom::Start(end))?;
+        Ok(())
     }
 
     fn end(&mut self) -> io::Result<()> {

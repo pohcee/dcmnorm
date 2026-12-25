@@ -617,6 +617,11 @@ fn build_dataset(
     }
 
     elements.sort_by_key(|e| e.tag());
+    if in_item {
+        // a sequence may hold tens of thousands of items (the per-frame functional groups of
+        // a whole slide level): none keeps the spare capacity of the pushes that built it
+        elements.shrink_to_fit();
+    }
     Ok(InMemDicomObject { elements })
 }
 

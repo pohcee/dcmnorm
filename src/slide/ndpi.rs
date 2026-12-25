@@ -714,6 +714,7 @@ fn strip_level(
         new_subfile_type: 0,
         description: ifd.description(),
         icc_profile: ifd.bytes(super::tiff::TAG_ICC_PROFILE).map(<[u8]>::to_vec),
+        channel: None,
     };
     if can_cut {
         let intervals_per_row = mcus_per_row / restart;
