@@ -16,11 +16,15 @@ test("a shortcut for a hidden tool is not allowed; unknown keys are", () => {
   assert.equal(K.shortcutAllowed("slide", "o"), false); // cobb is not a slide tool
   assert.equal(K.shortcutAllowed("stack", "q"), true);
 });
-test("a slide offers length, angle and area tools only; stack and tiles every measuring tool", () => {
+test("a slide offers every measuring tool but Cobb, Count among them; stack and tiles every one but Count", () => {
   const slide = [...K.TOOLS_BY_KIND.slide].filter((id) => id.startsWith("measure:")).sort();
-  assert.deepEqual(slide, ["measure:angle", "measure:ellipse", "measure:freehand", "measure:length", "measure:rect"]);
-  const all = Object.keys(require("../src/viewer/measurements.js").TOOLS).map((t) => `measure:${t}`).sort();
-  for (const kind of ["stack", "tiles"]) assert.deepEqual([...K.TOOLS_BY_KIND[kind]].filter((id) => id.startsWith("measure:")).sort(), all, kind);
+  assert.deepEqual(slide, ["measure:angle", "measure:arrow", "measure:count", "measure:ellipse", "measure:freehand", "measure:length", "measure:polygon", "measure:rect", "measure:text"]);
+  const all = Object.keys(require("../src/viewer/measurements.js").TOOLS).filter((t) => t !== "count").map((t) => `measure:${t}`).sort();
+  for (const kind of ["stack", "tiles", "mpr"]) assert.deepEqual([...K.TOOLS_BY_KIND[kind]].filter((id) => id.startsWith("measure:")).sort(), all, kind);
+  assert.equal(K.shortcutAllowed("slide", "d"), true);
+  assert.equal(K.shortcutAllowed("stack", "d"), false);
+  assert.equal(K.shortcutAllowed("stack", "u"), true);
+  assert.equal(K.shortcutAllowed("slide", "o"), false);
 });
 test("every measuring key and every kind is covered; document and 3D have no measuring, scroll or pan shortcut where hidden", () => {
   assert.deepEqual([...K.KINDS], ["stack", "tiles", "slide", "mpr", "3d", "document"]);
@@ -122,7 +126,7 @@ test("every letter and digit key the viewport-grid handler recognises has a SHOR
 function fakeToolbar() {
   const make = (id) => ({ id, style: { display: "" }, attrs: {}, setAttribute(k, v) { this.attrs[k] = v; }, removeAttribute(k) { delete this.attrs[k]; }, hasAttribute(k) { return k in this.attrs; }, getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; } });
   const els = new Map(K.TOOLBAR_CONTROLS.map((id) => [id, make(id)]));
-  const measure = new Map(["length", "angle", "cobb", "ellipse", "rect", "freehand", "arrow", "text"].map((tool) => {
+  const measure = new Map(["length", "angle", "cobb", "ellipse", "rect", "freehand", "polygon", "arrow", "text", "count"].map((tool) => {
     const el = make(`measure-${tool}`);
     el.attrs["data-measure-tool"] = tool;
     return [tool, el];
@@ -154,11 +158,12 @@ test("the measure submenu's tools a kind can't use are hidden and come back", ()
   const { measure, doc } = fakeToolbar();
   measure.get("text").style.display = "none"; // hidden for another reason: left alone
   K.applyToolbarKind(doc, "slide");
-  for (const tool of ["cobb", "arrow"]) assert.equal(measure.get(tool).style.display, "none", tool);
-  for (const tool of ["length", "angle", "ellipse", "rect", "freehand"]) assert.equal(measure.get(tool).style.display, "", tool);
+  assert.equal(measure.get("cobb").style.display, "none");
+  for (const tool of ["length", "angle", "ellipse", "rect", "freehand", "polygon", "arrow", "count"]) assert.equal(measure.get(tool).style.display, "", tool);
   assert.equal(measure.get("text").hasAttribute("data-kind-hidden"), false);
   K.applyToolbarKind(doc, "stack");
-  for (const tool of ["cobb", "arrow", "length"]) assert.equal(measure.get(tool).style.display, "", tool);
+  for (const tool of ["cobb", "arrow", "length", "polygon"]) assert.equal(measure.get(tool).style.display, "", tool);
+  assert.equal(measure.get("count").style.display, "none");
   assert.equal(measure.get("text").style.display, "none");
 });
 test("applying the same kind twice changes nothing and a missing control is skipped", () => {

@@ -244,6 +244,17 @@ class ViewportGrid {
       const id = event.currentTarget.getAttribute("data-measure-delete");
       dispatch((c) => c.measureOverlay && c.measureOverlay.deleteById(id));
     });
+    // The count section (slides): a class button makes it the pane's, Rename... names it, Clear deletes its points.
+    $("#measure-tool-panel").on("click", "[data-count-class]", (event) => {
+      const cls = Number(event.currentTarget.getAttribute("data-count-class"));
+      dispatch((c) => {
+        if (!c.measureOverlay) return;
+        c.measureOverlay.setCountClass(cls);
+        if (c.viewerToolMode !== "measure-count" && c.isMeasureToolAvailable()) c.toggleMeasureTool("count");
+      });
+    });
+    $("#measure-tool-panel").on("click", "[data-count-rename]", () => dispatch((c) => c.measureOverlay && c.measureOverlay.promptRenameCountClass()));
+    $("#measure-tool-panel").on("click", "[data-count-clear]", () => dispatch((c) => c.measureOverlay && c.measureOverlay.clearCount(c.measureOverlay.countClass)));
     $("#measure-delete-all").on("click", () => dispatch((c) => c.measureOverlay && c.measureOverlay.deleteAllVisible()));
 
     $("#btn-transform-rotate-cw").on("click", (event) => {
@@ -586,6 +597,12 @@ class ViewportGrid {
       }
       // An extension's: none of the viewer's, which its registration was refused (src/extensions/registry.js).
       if (DV.viewerExtensions && DV.viewerExtensions.key(pressed)) return;
+      // Enter closes a polygon being drawn (no command's key: it only means something while one is).
+      if (!modified && pressed.key === "Enter") {
+        const overlay = this.activeController && this.activeController.measureOverlay;
+        if (overlay && typeof overlay.finishPolygon === "function" && overlay.finishPolygon()) pressed.preventDefault();
+        return;
+      }
       // From here on the keys are the commands' own: what the host's config gave a command stands for it.
       const event = DV.viewerConfig ? DV.viewerConfig.command(pressed) : pressed;
       if (!event) return;
@@ -678,13 +695,22 @@ class ViewportGrid {
         return void (DV.KeyImages.toggleActive({ cell: ViewportGrid.tileUnderPointer(this.activeController) }), event.preventDefault());
       }
       // Measurements: Delete/Backspace removes the selected one, Esc cancels drawing or deselects, and
-      // M G O E X F Q T pick a measuring tool (again: back to the default tool). Not A (auto W/L), R (report),
+      // M G O E X F U Q T D pick a measuring tool (again: back to the default tool). Not A (auto W/L), R (report),
       // K (key image), S/W/Z/P/C (tools).
       if (event.key === "Delete" || event.key === "Backspace" || event.key === "Escape") {
         const c = this.activeController;
         const overlay = c && c.measureOverlay;
         const done = overlay && (event.key === "Escape" ? overlay.cancel() : overlay.deleteSelected());
         if (done) event.preventDefault();
+        return;
+      }
+      // Shift+D: the next count class of the active slide pane (new count points get it).
+      if (event.shiftKey && event.key.toLowerCase() === "d") {
+        const overlay = this.activeController && this.activeController.measureOverlay;
+        if (overlay && overlay.countState()) {
+          overlay.nextCountClass();
+          event.preventDefault();
+        }
         return;
       }
       const measureTool = typeof DVMeasurements !== "undefined" && !event.shiftKey ? DVMeasurements.TOOL_KEYS[event.key.toLowerCase()] : null;

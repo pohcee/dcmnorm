@@ -1,7 +1,9 @@
 /**
  * Measurement and annotation toolkit.
  *
- * Tools: length, angle, Cobb angle, ellipse / rectangle / freehand ROI (area + pixel statistics), arrow, text.
+ * Tools: length, angle, Cobb angle, ellipse / rectangle / freehand / polygon ROI (area + pixel statistics), arrow, text, and on
+ * a slide count points (type "count", record.cls its class 0-3, record.text the class's own name, "" for the default one).
+ * A region on a slide shows how many count points of each class are inside it and their density per mm² (countLines).
  * Every pane has one untransformed SVG overlay (.viewer-measurements) drawn in the pane's CSS pixels; shapes are
  * stored in image space and projected through the pane's zoom/pan/rotation/flip on every repaint, so they follow the
  * image and their text stays upright. Records live in the StudyStore (getMeasurementStore) while the study is open,
@@ -67,14 +69,72 @@
     ellipse: Object.freeze({ get label() { return tr("Ellipse ROI"); }, key: "E", points: 2, kind: "roi", refType: "ellipse" }),
     rect: Object.freeze({ get label() { return tr("Rectangle ROI"); }, key: "X", points: 2, kind: "roi", refType: "rect" }),
     freehand: Object.freeze({ get label() { return tr("Freehand ROI"); }, key: "F", points: 0, kind: "roi", refType: "freehand" }),
+    // A polygon: a click per vertex, double-click or Enter closes it, Esc drops it (points: no number closes it by itself).
+    // Its reference is a freehand outline's.
+    polygon: Object.freeze({ get label() { return tr("Polygon ROI"); }, key: "U", points: Infinity, kind: "roi", refType: "freehand" }),
     arrow: Object.freeze({ get label() { return tr("Arrow"); }, key: "Q", points: 2, kind: null, refType: null }),
     text: Object.freeze({ get label() { return tr("Text"); }, key: "T", points: 1, kind: null, refType: null }),
+    // A count point of the pane's count class (a slide only): one click, one point.
+    count: Object.freeze({ get label() { return tr("Count"); }, key: "D", points: 1, kind: null, refType: null }),
   });
   const TOOL_NAMES = Object.freeze(Object.keys(TOOLS));
   // Lower-case key -> tool (viewport-grid.js's shortcut handler).
   const TOOL_KEYS = Object.freeze(TOOL_NAMES.reduce((out, name) => ({ ...out, [TOOLS[name].key.toLowerCase()]: name }), {}));
-  const ROI_TYPES = Object.freeze(["ellipse", "rect", "freehand"]);
+  const ROI_TYPES = Object.freeze(["ellipse", "rect", "freehand", "polygon"]);
   const isRoi = (type) => ROI_TYPES.includes(type);
+  // A region whose outline is its points (not the box of two of them).
+  const isPath = (type) => type === "freehand" || type === "polygon";
+
+  // ---- count classes ------------------------------------------------------------------------------------------------
+
+  // Four classes, each with its own colour. A class's name is the one the user gave it (in the records of its points, text),
+  // else "Class n" in the viewer's language; what is saved of a default name is "" (an SR names it "Class n").
+  const COUNT_CLASSES = 4;
+  const COUNT_COLORS = Object.freeze(["#ff6b6b", "#4fc3f7", "#aed581", "#ffd54f"]);
+  const classNames = new Array(COUNT_CLASSES).fill(""); // renamed in this page, before a point of it carried the name
+  const classOf = (record) => (Number.isInteger(record && record.cls) && record.cls >= 0 && record.cls < COUNT_CLASSES ? record.cls : 0);
+  /** The own name of class `cls` (records: count records that may carry it), "" when it has the default one. */
+  function countClassText(cls, records) {
+    const named = (records || []).find((r) => r && r.type === "count" && classOf(r) === cls && String(r.text || "").trim());
+    return named ? String(named.text).trim() : classNames[cls] || "";
+  }
+  /** The name of class `cls` as it is shown. */
+  const countClassName = (cls, records) => countClassText(cls, records) || tr("Class {n}", { n: cls + 1 });
+  /** Of `points` (count records), how many of each class are inside region `region`: [n per class]. */
+  function countsIn(region, points) {
+    const out = new Array(COUNT_CLASSES).fill(0);
+    if (!region || !isRoi(region.type) || !Array.isArray(region.points)) return out;
+    const need = isPath(region.type) ? 3 : 2;
+    if (region.points.length < need) return out;
+    const inside = roiContains(region.type, region.points);
+    for (const p of points || []) {
+      if (!p || p.type !== "count" || !p.points || !p.points[0]) continue;
+      if (inside(p.points[0][0], p.points[0][1])) out[classOf(p)] += 1;
+    }
+    return out;
+  }
+  /**
+   * The lines a region on a slide adds for the count points inside it: "Class 1: 12 (340/mm²)" per class that has any (the
+   * density only with a spacing). `points`: the slide's count records.
+   */
+  function countLines(region, points) {
+    const counts = countsIn(region, points);
+    if (!counts.some((n) => n > 0)) return [];
+    const values = computeValues(region);
+    const mm2 = values && values.calibrated ? (values.unit === "um2" ? values.value / 1e6 : values.unit === "mm2" ? values.value : null) : null;
+    const lines = [];
+    counts.forEach((n, cls) => {
+      if (!n) return;
+      const name = countClassName(cls, points);
+      if (!(mm2 > 0)) {
+        lines.push(tr("{name}: {n}", { name, n }));
+        return;
+      }
+      const d = n / mm2;
+      lines.push(tr("{name}: {n} ({density}/mm²)", { name, n, density: d < 10 ? d.toFixed(1) : `${Math.round(d)}` }));
+    });
+    return lines;
+  }
   const isMeasurable = (type) => !!(TOOLS[type] && TOOLS[type].refType);
 
   // One palette for the SVG overlay and the snapshot canvas, so a report picture looks like the pane.
@@ -90,6 +150,7 @@
     lineHeight: 15,
     font: "12px -apple-system, 'Segoe UI', Roboto, Arial, sans-serif",
     handleRadius: 4,
+    dotRadius: 4,
   });
   const FREEHAND_MAX_POINTS = 500;
   const MIN_DRAG_PX = 4; // screen pixels a press must move to count as a drag (else it is a click)
@@ -347,6 +408,7 @@
         return { ...base, value: area * areaScale, unit: areaUnit };
       }
       case "freehand":
+      case "polygon":
         if (pts.length < 3) return null;
         return { ...base, value: polygonArea(pts) * cal.colMm * cal.rowMm * areaScale, unit: areaUnit };
       default:
@@ -450,6 +512,11 @@
       const text = String(record.text || "");
       return { short: text, shown: text, lines: text ? [text] : [], aria: tr("Text annotation: {text}", { text }) };
     }
+    if (record.type === "count") {
+      // A dot of its class's colour: no label on the slide; the list and the HUD's count line name the class.
+      const name = countClassName(classOf(record), [record]);
+      return { short: name, shown: name, lines: [], aria: tr("Count point: {name}", { name }) };
+    }
     if (record.type === "arrow") {
       return {
         short: record.text ? `Arrow: ${record.text}` : "Arrow",
@@ -523,7 +590,7 @@
       if (rx <= 0 || ry <= 0) return () => false;
       return (x, y) => ((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2 <= 1;
     }
-    if (type === "freehand") return (x, y) => pointInPolygon(x, y, pts);
+    if (isPath(type)) return (x, y) => pointInPolygon(x, y, pts);
     return () => false;
   }
 
@@ -552,7 +619,7 @@
     if (!(imageWidth > 0) || !(imageHeight > 0) || !(texWidth > 0) || !(texHeight > 0) || typeof read !== "function") return null;
     const sx = texWidth / imageWidth;
     const sy = texHeight / imageHeight;
-    const b = bounds(type === "freehand" ? pts : pts.slice(0, 2));
+    const b = bounds(isPath(type) ? pts : pts.slice(0, 2));
     const x0 = Math.max(0, Math.floor(b.minX * sx));
     const y0 = Math.max(0, Math.floor(b.minY * sy));
     const x1 = Math.min(texWidth, Math.ceil(b.maxX * sx));
@@ -653,6 +720,16 @@
   }
 
   // ---- in-memory store ----------------------------------------------------------------------------------------------
+
+  // A slide record's Tracking Unique Identifier (the slide SR's, src/core/objects/slide-sr.js): 2.25. and a random 128-bit
+  // number, minted once with the record and kept with it through every version, draft and save.
+  function newTrackingUid() {
+    const b = new Uint8Array(16);
+    globalThis.crypto.getRandomValues(b);
+    let n = 0n;
+    for (const x of b) n = (n << 8n) | BigInt(x);
+    return `2.25.${n.toString()}`;
+  }
 
   let idCounter = 0;
   function newMeasurementId() {
@@ -816,6 +893,9 @@
         return pts.length >= 2 ? [{ pts: ellipsePolygon(pts[0], pts[1]), closed: true, fill: true }] : [];
       case "freehand":
         return pts.length >= 2 ? [{ pts, closed: true, fill: true }] : [];
+      case "polygon":
+        // Being drawn with two vertices: a line; from three on, the closed outline.
+        return pts.length >= 3 ? [{ pts, closed: true, fill: true }] : pts.length === 2 ? [{ pts }] : [];
       default:
         return [];
     }
@@ -831,6 +911,7 @@
       return [[pts[0][0], cy], [pts[1][0], cy], [cx, pts[0][1]], [cx, pts[1][1]]];
     }
     if (type === "freehand") return [];
+    if (type === "count") return pts.slice(0, 1);
     return pts.slice();
   }
 
@@ -872,7 +953,7 @@
    * -> groups [{id, type, selected, aria, polys: [{pts, closed, fill}], ticks: [[a, b]], heads: [[tip, l, r]],
    *             label: {x, y, anchor, lines} | null, handles: [[x, y]]}]
    */
-  // noteOf(record): a line more for its label, or "".
+  // noteOf(record): a line more for its label, or "", or several lines. A count point is a dot of its class's colour (dots).
   function buildDisplayList(entries, { project, areaWidth = Infinity, areaHeight = Infinity, selectedId = null, noteOf = null } = {}) {
     return entries.map(({ record, imgPts }) => {
       const polys = shapePolylines(record.type, imgPts).map((poly) => ({ ...poly, pts: poly.pts.map(project) }));
@@ -900,8 +981,9 @@
         }
       }
       const desc = describe(record);
-      const note = noteOf ? noteOf(record) : "";
-      if (note) Object.assign(desc, { lines: [...desc.lines, note], aria: `${desc.aria}, ${note}` });
+      const notes = [].concat((noteOf && noteOf(record)) || []).filter(Boolean);
+      if (notes.length) Object.assign(desc, { lines: [...desc.lines, ...notes], aria: `${desc.aria}, ${notes.join(", ")}` });
+      const dots = record.type === "count" && imgPts.length ? [{ at: project(imgPts[0]), color: COUNT_COLORS[classOf(record)] }] : [];
       const screenPts = polys.reduce((acc, poly) => acc.concat(poly.pts), []);
       let label = null;
       if (record.type === "text" && imgPts.length) {
@@ -933,6 +1015,7 @@
         polys,
         ticks,
         heads,
+        dots,
         label,
         handles: handlePoints(record.type, imgPts).map(project),
       };
@@ -947,6 +1030,7 @@
       polys: g.polys.map((poly) => ({ ...poly, pts: poly.pts.map(at) })),
       ticks: g.ticks.map((t) => t.map(at)),
       heads: g.heads.map((h) => h.map(at)),
+      dots: (g.dots || []).map((d) => ({ ...d, at: at(d.at) })),
       label: g.label ? { ...g.label, x: g.label.x + dx, y: g.label.y + dy } : null,
       handles: g.handles.map(at),
     }));
@@ -1036,6 +1120,12 @@
         }
       }
       for (const h of g.heads) el.appendChild(svgEl(doc, "polygon", { points: ptsAttr(h), fill: color, stroke: STYLE.halo, "stroke-width": 1, class: "measure-head" }));
+      for (const d of g.dots || []) {
+        el.appendChild(svgEl(doc, "circle", {
+          cx: d.at[0].toFixed(1), cy: d.at[1].toFixed(1), r: g.selected ? STYLE.dotRadius + 1.5 : STYLE.dotRadius, fill: d.color,
+          stroke: g.selected ? STYLE.selected : STYLE.halo, "stroke-width": g.selected ? 2 : 1.5, class: "measure-dot",
+        }));
+      }
       if (g.label && g.label.lines.length) {
         const text = svgEl(doc, "text", {
           x: g.label.x.toFixed(1),
@@ -1057,7 +1147,7 @@
         el.appendChild(text);
       }
       // A text annotation shows selection by colour only (a handle would sit on its first letter); drag the text.
-      if (showHandles && g.selected && g.type !== "text") {
+      if (showHandles && g.selected && g.type !== "text" && g.type !== "count") {
         for (const h of g.handles) {
           el.appendChild(svgEl(doc, "circle", { cx: h[0].toFixed(1), cy: h[1].toFixed(1), r: STYLE.handleRadius, fill: "#111", stroke: STYLE.selected, "stroke-width": 1.5, class: "measure-handle" }));
         }
@@ -1098,6 +1188,15 @@
         ctx.fillStyle = STYLE.stroke;
         ctx.fill();
       }
+      for (const d of g.dots || []) {
+        ctx.beginPath();
+        ctx.arc(d.at[0], d.at[1], STYLE.dotRadius, 0, 2 * Math.PI);
+        ctx.fillStyle = d.color;
+        ctx.fill();
+        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = STYLE.halo;
+        ctx.stroke();
+      }
       if (g.label && g.label.lines.length) {
         ctx.font = STYLE.font;
         ctx.textAlign = g.label.anchor === "end" ? "right" : "left";
@@ -1124,6 +1223,8 @@
     ellipse: '<ellipse cx="8" cy="8" rx="6.5" ry="4.5"/>',
     rect: '<rect x="2" y="3.5" width="12" height="9"/>',
     freehand: '<path d="M3 9c-1-4 3-6 6-5s5 3 3 6-5 4-7 3-1.5-2-2-4z"/>',
+    polygon: '<path d="M3 4 11 2.5 14 9 8 13.5 2 10z"/>',
+    count: '<circle cx="4.5" cy="5" r="1.6"/><circle cx="11" cy="4" r="1.6"/><circle cx="7.5" cy="11.5" r="1.6"/>',
     arrow: '<path d="M13.5 13.5 3 3M3 3h5M3 3v5"/>',
     text: '<path d="M3 3h10M8 3v10M6 13h4"/>',
   });
@@ -1134,6 +1235,7 @@
   // ---- the per-pane overlay (browser only) --------------------------------------------------------------------------
 
   let overlaySeq = 0; // unique clip-path ids per overlay (tile mode)
+  const WSM_SOP_CLASS = "1.2.840.10008.5.1.4.1.1.77.1.6"; // VL Whole Slide Microscopy Image Storage
   const globalFn = (name) => (typeof DV[name] === "function" ? DV[name] : null);
 
   class MeasurementOverlay {
@@ -1163,6 +1265,7 @@
       this.drag = null; // an existing shape being moved/edited
       this.textInput = null;
       this.lastTool = "length";
+      this.countClass = 0; // the class this pane's count points get
       this.groups = [];
       this.ctx = null;
       const store = this.store();
@@ -1221,12 +1324,17 @@
         // A slide: points are base-level pixels, mapped to the pane by the slide viewport's camera (whatever level is drawn).
         const slide = sv.slide;
         const sp = slide.pixelSpacingMm;
+        const g = c.selectedSeries.slide;
+        const baseInstance = g ? [...(g.levels || []), ...(g.members || [])].find((inst) => inst && inst.sopInstanceUID === slide.base.sop) : null;
         return {
           mode: "slide",
           rect,
           studyUid: sv._study || c.studyEntry.studyInstanceUID,
           seriesUid: c.selectedSeries.seriesInstanceUID,
+          seriesNumber: c.selectedSeries.seriesNumber,
+          modality: "SM",
           sopUid: slide.base.sop,
+          sopClass: (baseInstance && baseInstance.sopClassUID) || WSM_SOP_CLASS,
           imageWidth: slide.base.columns,
           imageHeight: slide.base.rows,
           projection: { toScreen: (p) => sv.baseToScreen(p), toImage: (q) => sv.screenToBase(q), scale: sv.camera.scale },
@@ -1412,7 +1520,7 @@
         geom: 1,
       };
       if (ctx.mode === "slide") {
-        Object.assign(record, { sopUid: ctx.sopUid, frameIndex: 0, cal: this._calibrate(ctx, imgPts) });
+        Object.assign(record, { sopUid: ctx.sopUid, sopClass: ctx.sopClass, frameIndex: 0, cal: this._calibrate(ctx, imgPts), uid: newTrackingUid() });
       } else if (ctx.mode === "2d") {
         Object.assign(record, { sopUid: ctx.sopUid, sopClass: ctx.sopClass, frameIndex: ctx.frameIndex, frameCount: ctx.frameCount, instanceNumber: ctx.instanceNumber, cal: this._calibrate(ctx, imgPts) });
       } else {
@@ -1453,9 +1561,19 @@
         return { record, imgPts: record.points.map(ctx.toImage) };
       });
       if (this.pending) entries.push({ record: this.pending.record, imgPts: this.pending.record.points.map(ctx.toImage) });
-      this.groups = buildDisplayList(entries, { project: ctx.projection.toScreen, areaWidth: ctx.rect.width, areaHeight: ctx.rect.height, selectedId: this.selectedId, noteOf: this._versionNotes() });
+      this.groups = buildDisplayList(entries, { project: ctx.projection.toScreen, areaWidth: ctx.rect.width, areaHeight: ctx.rect.height, selectedId: this.selectedId, noteOf: this._notesOf(ctx, records) });
       drawGroupsSvg(this.svg, this.groups);
       this._paintPanel(ctx, records);
+      if (ctx.mode === "slide" && this.c.slideHud && typeof this.c.slideHud.updateCount === "function") this.c.slideHud.updateCount();
+    }
+
+    // The lines a label gets besides its value: of a measurement in several versions, which one; of a region on a slide, the
+    // count points inside it (countLines). null: none.
+    _notesOf(ctx, records) {
+      const versions = this._versionNotes();
+      const points = ctx && ctx.mode === "slide" ? records.filter((r) => r.type === "count") : [];
+      if (!points.length) return versions;
+      return (r) => [...(versions ? [versions(r)] : []), ...(isRoi(r.type) ? countLines(r, points) : [])];
     }
 
     // record.outdated: its image was replaced or withdrawn since (viewer-main.js). On the one that is there now the reader
@@ -1570,7 +1688,7 @@
       if (!ctx) return;
       const entries = this.visibleRecords(ctx).map((record) => ({ record, imgPts: record.points.map(ctx.toImage) }));
       if (!entries.length) return;
-      drawGroupsCanvas(ctx2d, buildDisplayList(entries, { project: ctx.projection.toScreen, areaWidth: ctx.rect.width, areaHeight: ctx.rect.height, noteOf: this._versionNotes() }));
+      drawGroupsCanvas(ctx2d, buildDisplayList(entries, { project: ctx.projection.toScreen, areaWidth: ctx.rect.width, areaHeight: ctx.rect.height, noteOf: this._notesOf(ctx, entries.map((e) => e.record)) }));
     }
 
     // ---- ROI statistics from the resident GPU texture ----
@@ -1627,7 +1745,7 @@
           read: (x, y, w, h) => renderer.readRegion(source.kind, x, y, w, h, source.layer),
         });
         if (meta.width < ctx.imageWidth || meta.height < ctx.imageHeight) approximate = true;
-        clipped = leaves(bounds(record.type === "freehand" ? record.points : record.points.slice(0, 2)), ctx.imageWidth, ctx.imageHeight);
+        clipped = leaves(bounds(isPath(record.type) ? record.points : record.points.slice(0, 2)), ctx.imageWidth, ctx.imageHeight);
       } else if (ctx.mode === "mpr" && source.kind === "volume") {
         const sampled = this._sampleVolume(ctx, record, source);
         if (!sampled) return null;
@@ -1650,7 +1768,7 @@
       const meta = source.meta;
       const imgPts = record.points.map(ctx.toImage);
       const contains = roiContains(record.type, imgPts);
-      const b = bounds(record.type === "freehand" ? imgPts : imgPts.slice(0, 2));
+      const b = bounds(isPath(record.type) ? imgPts : imgPts.slice(0, 2));
       const x0 = Math.max(0, Math.floor(b.minX));
       const y0 = Math.max(0, Math.floor(b.minY));
       const x1 = Math.min(ctx.imageWidth, Math.ceil(b.maxX));
@@ -1681,27 +1799,10 @@
       return { values: out, clipped, stride };
     }
 
-    // The slide in the pane closed: nothing half-drawn stays, and its measurements (never saved) go with the last pane showing it.
-    // Panes showing the same slide share its measurements: they go only when no other pane still shows it.
-    clearSlide(studyUid, sopUid) {
-      const store = this.store();
-      // Another pane of a live controller (a controller whose destroy() threw part-way can leave its overlay registered)
-      // that shows the slide, or whose slide viewport is still asking for the layout of the series that holds it.
-      const holds = (series) => {
-        const g = series && series.slide;
-        return !!(g && [...(g.levels || []), ...(g.members || []), g.label, g.overview].some((inst) => inst && inst.sopInstanceUID === sopUid && (!inst.studyInstanceUID || inst.studyInstanceUID === studyUid)));
-      };
-      const shown = Array.from(MeasurementOverlay.instances).some((o) => {
-        const sv = o !== this && o.c && !o.c.destroyed && o.c.slideViewport;
-        if (!sv) return false;
-        if (sv.active && sv.slide && sv.slide.base && sv.slide.base.sop === sopUid && sv._study === studyUid) return true;
-        return !!(sv.loading && holds(sv.pendingSeries || o.c.selectedSeries));
-      });
-      if (store && !shown) {
-        for (const r of store.list({ studyUid })) {
-          if (r.space === "slide" && r.sopUid === sopUid) store.remove(r.id);
-        }
-      }
+    // The slide in the pane closed (or its load ended without it): nothing half-drawn stays. Its measurements stay in the
+    // store: they are the reader's work, saved as a slide SR and drafted as any other (measurement-save.js), and are shown
+    // again when a pane shows the slide.
+    clearSlide() {
       this.pending = null;
       this.drag = null;
       this.selectedId = null;
@@ -1748,6 +1849,9 @@
       const list = $list[0];
       const listDoc = list.ownerDocument;
       while (list.firstChild) list.removeChild(list.firstChild);
+      this._paintCountPanel(ctx && ctx.mode === "slide" ? records : null, listDoc);
+      // Count points are listed by class (the count section), not one by one.
+      records = records.filter((r) => r.type !== "count");
       if (!ctx) {
         const li = listDoc.createElement("li");
         li.className = "measure-list-empty";
@@ -1796,6 +1900,159 @@
         list.appendChild(li);
       }
       $("#measure-delete-all").prop("disabled", !records.some((r) => !r.readOnly)); // eslint-disable-line no-undef
+    }
+
+    // The measure panel's count section: on a slide, a button per class (its colour, name and count; pressed: the pane's
+    // class), Rename... and Clear for the class in use. records: the slide's, or null (not a slide: the section is hidden).
+    _paintCountPanel(records, doc) {
+      const box = doc.getElementById("measure-count-panel");
+      if (!box) return;
+      box.hidden = !records;
+      if (!records) return;
+      const state = this.countState(records);
+      const row = box.querySelector(".measure-count-classes");
+      if (!row) return;
+      while (row.firstChild) row.removeChild(row.firstChild);
+      for (const c of state.classes) {
+        const b = doc.createElement("button");
+        b.type = "button";
+        b.className = `btn btn-default btn-xs measure-count-class${c.current ? " active" : ""}`;
+        b.setAttribute("data-count-class", String(c.index));
+        b.setAttribute("aria-pressed", c.current ? "true" : "false");
+        b.title = tr("Count points of {name}", { name: c.name });
+        const dot = doc.createElement("span");
+        dot.className = "measure-count-dot";
+        dot.style.background = c.color;
+        const text = doc.createElement("span");
+        text.textContent = `${c.name}: ${c.n}`;
+        b.append(dot, text);
+        row.appendChild(b);
+      }
+      const current = state.classes[state.current];
+      const rename = box.querySelector("[data-count-rename]");
+      const clear = box.querySelector("[data-count-clear]");
+      if (rename) rename.textContent = tr("Rename {name}…", { name: current.name });
+      if (clear) {
+        clear.textContent = tr("Clear {name}", { name: current.name });
+        clear.disabled = !current.own;
+      }
+    }
+
+    // ---- count points ----
+
+    // The count points the pane's slide shows (everyone's), or null when it shows no slide.
+    _slideCounts(records) {
+      const ctx = this.ctx && this.ctx.mode === "slide" ? this.ctx : this.context();
+      if (!ctx || ctx.mode !== "slide") return null;
+      return (records || this.visibleRecords(ctx)).filter((r) => r.type === "count");
+    }
+
+    /**
+     * The count of the pane's slide: {classes: [{index, name, color, n (everyone's points), own (the reader's points),
+     * current}], current, total}, or null when the pane shows no slide. The HUD's count line, the pane menu and the panel.
+     */
+    countState(records) {
+      const points = this._slideCounts(records);
+      if (!points) return null;
+      const current = classOf({ cls: this.countClass });
+      const classes = Array.from({ length: COUNT_CLASSES }, (_, index) => {
+        const of = points.filter((r) => classOf(r) === index);
+        return { index, name: countClassName(index, points), color: COUNT_COLORS[index], n: of.length, own: of.filter((r) => !r.readOnly).length, current: index === current };
+      });
+      return { classes, current, total: points.length };
+    }
+
+    // The class new count points get, in this pane.
+    setCountClass(cls) {
+      const n = Number(cls);
+      if (!Number.isInteger(n) || n < 0 || n >= COUNT_CLASSES) return false;
+      this.countClass = n;
+      this.render();
+      const state = this.countState();
+      if (state) this.announce(tr("Count class: {name}", { name: state.classes[n].name }));
+      return true;
+    }
+
+    nextCountClass() {
+      return this.setCountClass((classOf({ cls: this.countClass }) + 1) % COUNT_CLASSES);
+    }
+
+    // Names class `cls` (empty: its default name back): the reader's points of it on every slide of the study carry it.
+    renameCountClass(cls, name) {
+      const n = Number(cls);
+      if (!Number.isInteger(n) || n < 0 || n >= COUNT_CLASSES) return false;
+      const text = String(name == null ? "" : name).normalize("NFC").replace(/[\u0000-\u001F\u007F-\u009F]/g, " ").trim().slice(0, 64);
+      classNames[n] = text;
+      const store = this.store();
+      const studyUid = this.ctx ? this.ctx.studyUid : this.c.studyEntry && this.c.studyEntry.studyInstanceUID;
+      if (store) {
+        for (const r of store.list({ studyUid })) {
+          if (r.type === "count" && !r.readOnly && classOf(r) === n && (r.text || "") !== text) store.update(r.id, { text });
+        }
+      }
+      this.render();
+      return true;
+    }
+
+    // Asks for a name of class `cls` (the pane's when none) and renames it.
+    promptRenameCountClass(cls) {
+      const n = cls == null ? classOf({ cls: this.countClass }) : Number(cls);
+      const state = this.countState();
+      const was = state ? state.classes[n] : null;
+      if (!was || typeof this.win.prompt !== "function") return false;
+      const given = this.win.prompt(tr("A name for {name}:", { name: was.name }), countClassText(n, this._slideCounts() || []));
+      if (given == null) return false;
+      return this.renameCountClass(n, given);
+    }
+
+    // Deletes the reader's count points of class `cls` on the pane's slide (null: of every class). -> how many
+    clearCount(cls) {
+      const store = this.store();
+      const points = this._slideCounts();
+      if (!store || !points) return 0;
+      const gone = points.filter((r) => !r.readOnly && (cls == null || classOf(r) === Number(cls)));
+      gone.forEach((r) => store.remove(r.id));
+      if (gone.length) this.announce(tn("{n} count point deleted", "{n} count points deleted", gone.length));
+      return gone.length;
+    }
+
+    // A count point where the reader clicked, of the pane's class.
+    _placeCount(ctx, img) {
+      const store = this.store();
+      if (!store || ctx.mode !== "slide") return;
+      const record = this._newRecord(ctx, "count", [img]);
+      record.cls = classOf({ cls: this.countClass });
+      record.text = countClassText(record.cls, this._slideCounts() || []);
+      const added = store.add(record);
+      this.render();
+      this.announce(describe(added).aria);
+    }
+
+    // Enter, a double-click: a polygon being drawn is closed (at least three vertices; fewer: it is dropped). true when one was.
+    finishPolygon() {
+      const p = this.pending;
+      if (!p || p.tool !== "polygon") return false;
+      const ctx = this.ctx || this.context();
+      if (!ctx) return false;
+      // A double-click's second press added its own vertex at the same place: vertices within 3 px of the one before go.
+      const kept = [];
+      for (const img of p.fixed) {
+        const prev = kept[kept.length - 1];
+        if (prev) {
+          const [a, b] = [ctx.projection.toScreen(prev), ctx.projection.toScreen(img)];
+          if (Math.hypot(a[0] - b[0], a[1] - b[1]) < 3) continue;
+        }
+        kept.push(img);
+      }
+      if (kept.length < 3 || !p.record) {
+        this.pending = null;
+        this.render();
+        return true;
+      }
+      p.record.points = kept.map(ctx.fromImage);
+      if (ctx.mode !== "mpr") p.record.cal = this._calibrate(ctx, kept);
+      this._commitPending(ctx);
+      return true;
     }
 
     // ---- editing API (toolbar, keys, list) ----
@@ -1919,6 +2176,12 @@
       this._editTarget = tiles ? { sopUid: ctx.sopUid, frameIndex: ctx.frameIndex } : null;
       const hit = hitTest(tiles ? this.groups.filter((g) => g.cell === cell) : this.groups, s[0], s[1], this.byFinger ? FINGER_HIT : undefined);
       const store = this.store();
+      // Counting, a click inside a region places a point there: only a count point itself is picked up (to move it).
+      if (tool === "count" && hit && store && store.get(hit.id) && store.get(hit.id).type !== "count") {
+        this.selectedId = null;
+        this._placeCount(ctx, img);
+        return true;
+      }
       if (hit && store && store.get(hit.id) && !store.get(hit.id).readOnly) {
         const record = store.get(hit.id);
         this.selectedId = hit.id;
@@ -1928,6 +2191,10 @@
       }
       this.selectedId = null;
       this.lastTool = tool;
+      if (tool === "count") {
+        this._placeCount(ctx, img);
+        return true;
+      }
       if (tool === "text") {
         this._openTextInput(ctx, s, img, null);
         return true;
@@ -2059,8 +2326,8 @@
       const imgPts = record.points.map(ctx.toImage);
       const screen = imgPts.map(ctx.projection.toScreen);
       const extent = screen.length ? (({ minX, minY, maxX, maxY }) => Math.max(maxX - minX, maxY - minY))(bounds(screen)) : 0;
-      const roiTooSmall = isRoi(record.type) && (record.type === "freehand" ? polygonArea(screen) < 9 : Math.min(...[0, 1].map((k) => Math.abs(screen[1][k] - screen[0][k]))) < 2);
-      if (extent < 2 || roiTooSmall || (record.type === "freehand" && imgPts.length < 3)) {
+      const roiTooSmall = isRoi(record.type) && (isPath(record.type) ? polygonArea(screen) < 9 : Math.min(...[0, 1].map((k) => Math.abs(screen[1][k] - screen[0][k]))) < 2);
+      if (extent < 2 || roiTooSmall || (isPath(record.type) && imgPts.length < 3)) {
         this.render();
         return;
       }
@@ -2132,6 +2399,11 @@
 
     _handleDblClick(event) {
       if (!this.tool() || !this.ctx) return;
+      if (this.pending && this.pending.tool === "polygon") {
+        event.preventDefault();
+        this.finishPolygon();
+        return;
+      }
       const s = this._local(event);
       const tiles = this._tiles();
       const cell = tiles ? tiles.cellAt(s) : null;
@@ -2146,7 +2418,7 @@
       this._openTextInput(ctx, ctx.projection.toScreen(r.points.map(ctx.toImage)[0]), null, r.id);
     }
   }
-  // Every live overlay: panes showing one slide share its measurements (clearSlide).
+  // Every live overlay.
   MeasurementOverlay.instances = new Set();
 
   return {
@@ -2154,6 +2426,14 @@
     TOOL_NAMES,
     TOOL_KEYS,
     ROI_TYPES,
+    COUNT_CLASSES,
+    COUNT_COLORS,
+    countClassName,
+    countClassText,
+    countsIn,
+    countLines,
+    isPath,
+    newTrackingUid,
     STYLE,
     UNCALIBRATED,
     isRoi,

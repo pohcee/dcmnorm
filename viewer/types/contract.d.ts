@@ -250,7 +250,7 @@ export interface StationScreen {
 // The IDs: docs/viewer.md "Configuration" says what each is. The viewer's own lists are src/config/schema.js.
 export type MeasureToolId =
   | "measure-length" | "measure-angle" | "measure-cobb" | "measure-ellipse" | "measure-rect" | "measure-freehand"
-  | "measure-arrow" | "measure-text";
+  | "measure-polygon" | "measure-arrow" | "measure-text" | "measure-count";
 /** What a drag can do. */
 export type DragToolId = "scroll" | "window" | "zoom" | "pan" | "rotate" | "crosshair";
 export type ToolId = DragToolId | MeasureToolId
@@ -260,7 +260,8 @@ export type CommandId = MeasureToolId | `window-preset-${1 | 2 | 3 | 4 | 5 | 6 |
   | "previous-series" | "next-series" | "previous-page" | "next-page" | "previous-image" | "next-image"
   | "previous-instance" | "next-instance" | "first-image" | "last-image" | "tool-scroll" | "tool-window"
   | "tool-zoom" | "tool-pan" | "tool-crosshair" | "delete-measurement" | "cancel" | "window-auto"
-  | "window-default" | "key-image" | "link-group" | "volume-3d" | "fusion-toggle" | "fusion-less" | "fusion-more";
+  | "window-default" | "key-image" | "link-group" | "volume-3d" | "fusion-toggle" | "fusion-less" | "fusion-more"
+  | "count-next-class";
 export type PanelId = "series" | "findings" | "report" | "documents";
 export type PatientField = "name" | "id" | "sex" | "birthDate" | "accession";
 /** The first four are the pane's own values, the others plain text. */
@@ -597,7 +598,7 @@ export interface ViewReference {
 /** A measurement or an annotation of the opened study. */
 export interface AnnotationSummary {
   id: string;
-  /** "length", "angle", "cobb", "ellipse", "rect", "freehand", "arrow", "text". */
+  /** "length", "angle", "cobb", "ellipse", "rect", "freehand", "polygon", "arrow", "text", "count" (a point counted on a slide). */
   type: string;
   study: string;
   series: string;
@@ -635,8 +636,8 @@ export interface AnnotationSummary {
    */
   view?: SavedView;
   /**
-   * The SOP Instance UID of the presentation state it is saved in, as it is now. Absent while it is unsaved: before the first
-   * save, after a change until the next one, and always in a plane or on a slide. A sink that answered "queued" has it already;
+   * The SOP Instance UID of the presentation state it is saved in, as it is now (on a slide: of the slide measurement SR).
+   * Absent while it is unsaved: before the first save, after a change until the next one, and always in a plane. A sink that answered "queued" has it already;
    * it goes again if that fails.
    */
   presentationState?: string;

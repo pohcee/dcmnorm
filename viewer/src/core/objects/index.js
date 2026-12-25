@@ -9,18 +9,19 @@ import { buildKos, resolveKosReferences } from "./kos.js";
 import { buildSecondaryCapture } from "./sc.js";
 import { buildRegistration, regSetOf } from "./reg.js";
 import { buildReportSr } from "./sr.js";
+import { buildSlideSr, slideMeasurementSkip, countsIn, regionContains, SLIDE_SET } from "./slide-sr.js";
 import { renderReportPdf, buildEncapsulatedPdf } from "./pdf.js";
 
 globalThis.DVObjects = {
   initObjects, encodeObject, studyFacts, latestOwn, ownInForce, ownObjects, replacedOwn, forgetScan, markerOf,
   recordsOf, seriesUidFor, nextInstanceNumber, planMeasurementGsps, measurementGspsSkip, measurementShapes,
   measurementText, buildKos, resolveKosReferences, buildSecondaryCapture, buildRegistration, regSetOf, buildReportSr, renderReportPdf,
-  buildEncapsulatedPdf,
+  buildEncapsulatedPdf, buildSlideSr, slideMeasurementSkip, countsIn, regionContains, SLIDE_SET,
 };
 
 export {
   initObjects, encodeObject, studyFacts, latestOwn, ownInForce, ownObjects, replacedOwn, forgetScan, markerOf,
   recordsOf, seriesUidFor, nextInstanceNumber, planMeasurementGsps, measurementGspsSkip, measurementShapes,
   measurementText, buildKos, resolveKosReferences, buildSecondaryCapture, buildRegistration, regSetOf, buildReportSr, renderReportPdf,
-  buildEncapsulatedPdf,
+  buildEncapsulatedPdf, buildSlideSr, slideMeasurementSkip, countsIn, regionContains, SLIDE_SET,
 };

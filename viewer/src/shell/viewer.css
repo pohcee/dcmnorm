@@ -2979,6 +2979,11 @@
 .dv-viewer:not(#_) .measure-tool-grid .btn span { flex: 1; }
 .dv-viewer:not(#_) .measure-tool-grid kbd, .dv-viewer:not(#_) .measure-help kbd { font-size: 12px; padding: 0 4px; }
 .dv-viewer:not(#_) .measure-tool-grid .btn.active { background: color-mix(in srgb, var(--primary-color) 25%, transparent); border-color: var(--primary-color); color: #fff; }
+.dv-viewer:not(#_) .measure-count-classes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; margin-top: 4px; }
+.dv-viewer:not(#_) .measure-count-classes .btn { display: flex; align-items: center; gap: 6px; text-align: left; overflow: hidden; }
+.dv-viewer:not(#_) .measure-count-classes .btn span:last-child { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dv-viewer:not(#_) .measure-count-classes .btn.active { background: color-mix(in srgb, var(--primary-color) 25%, transparent); border-color: var(--primary-color); color: #fff; }
+.dv-viewer:not(#_) .measure-count-dot { flex: 0 0 auto; width: 10px; height: 10px; border-radius: 50%; border: 1px solid rgba(0, 0, 0, 0.6); }
 .dv-viewer:not(#_) .measure-list { list-style: none; margin: 4px 0 0; padding: 0; max-height: 160px; overflow-y: auto; font-size: 14px; }
 .dv-viewer:not(#_) .measure-list-row { display: flex; align-items: center; gap: 4px; }
 .dv-viewer:not(#_) .measure-list-row.selected .measure-list-item { background: rgba(255, 224, 102, 0.15); }
@@ -3166,6 +3171,8 @@
 .dv-viewer:not(#_) .slide-hud-value, .dv-viewer:not(#_) .slide-extra-btn { pointer-events: auto; padding: 0; border: none; background: none; color: inherit; font: inherit; text-shadow: inherit; text-align: right; white-space: nowrap; cursor: pointer; }
 .dv-viewer:not(#_) .slide-hud-value { color: #cfd8e6; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .dv-viewer:not(#_) .slide-hud-value:hover, .dv-viewer:not(#_) .slide-hud-value:focus-visible, .dv-viewer:not(#_) .slide-extra-btn:hover, .dv-viewer:not(#_) .slide-extra-btn:focus-visible { text-decoration: underline; }
+.dv-viewer:not(#_) .slide-count-n { font-weight: 600; }
+.dv-viewer:not(#_) .slide-count-n.current { text-decoration: underline; }
 .dv-viewer:not(#_) .slide-extras { display: flex; gap: 6px; margin-top: 2px; }
 .dv-viewer:not(#_) .slide-extra-btn { padding: 1px 6px; border: 1px solid rgba(255, 255, 255, 0.35); border-radius: 3px; background: rgba(0, 0, 0, 0.55); text-decoration: none; }
 .dv-viewer:not(#_) .slide-scalebar { position: absolute; left: 8px; bottom: 28px; box-sizing: content-box; min-width: 1px; padding-bottom: 2px; border-bottom: 2px solid #fff; font-size: 10px; line-height: 1.2; white-space: nowrap; text-align: center; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.8); }

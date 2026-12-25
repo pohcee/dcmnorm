@@ -196,7 +196,7 @@
   }
   function records() {
     const s = store();
-    // A slide's measurements (space "slide") are the pane's own: never listed here, never offered to a report.
+    // A slide's measurements (space "slide") are saved with the slide (a slide SR) but not listed here nor offered to a report.
     return s ? s.list({ studyUid: ctx.studyUid }).filter((r) => r.space !== "slide") : [];
   }
 

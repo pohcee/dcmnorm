@@ -1141,7 +1141,8 @@ config: {
 
 - **`tools.hide`** takes a tool from the toolbar, the pane's menu and the keyboard: `scroll`, `window`, `zoom`, `pan`,
   `rotate`, `crosshair`, `measure` (all of them) or one of `measure-length`, `measure-angle`, `measure-cobb`,
-  `measure-ellipse`, `measure-rect`, `measure-freehand`, `measure-arrow`, `measure-text`; `navigate`, `cine`,
+  `measure-ellipse`, `measure-rect`, `measure-freehand`, `measure-polygon`, `measure-arrow`, `measure-text`,
+  `measure-count`; `navigate`, `cine`,
   `transform`, `mpr`, `link`, `fusion`, `overlay`, `tiles`, `metadata`, `histogram`, `save-image`, `save-image-dicom`,
   `save-movie`, `layout`, `protocol`. The keys that move through the images stay.
 - **`tools.mouse`**: `left` is the tool a pane starts with and goes back to (a drag tool, `measure` or `measure-...`);
@@ -1161,14 +1162,17 @@ config: {
   | `previous-page`, `next-page` | PageUp, PageDown | `measure-ellipse` | E |
   | `first-image`, `last-image` | Home, End | `measure-rect` | X |
   | `tool-scroll` | S | `measure-freehand` | F |
-  | `tool-window` | W | `measure-arrow` | Q |
-  | `tool-zoom` | Z | `measure-text` | T |
-  | `tool-pan` | P | `delete-measurement` | Delete, Backspace |
-  | `tool-crosshair` | C | `cancel` | Escape |
-  | `window-auto`, `window-default` | A, 0 | `key-image` | K |
-  | `window-preset-1` to `window-preset-9` | 1 to 9 | `link-group` | L |
-  | `fusion-toggle` | H | `volume-3d` | V |
-  | `fusion-less`, `fusion-more` | [, ] | | |
+  | `tool-window` | W | `measure-polygon` | U |
+  | `tool-zoom` | Z | `measure-arrow` | Q |
+  | `tool-pan` | P | `measure-text` | T |
+  | `tool-crosshair` | C | `measure-count` | D |
+  | `window-auto`, `window-default` | A, 0 | `count-next-class` | Shift+D |
+  | `window-preset-1` to `window-preset-9` | 1 to 9 | `delete-measurement` | Delete, Backspace |
+  | `fusion-toggle` | H | `cancel` | Escape |
+  | `fusion-less`, `fusion-more` | [, ] | `key-image` | K |
+  | `volume-3d` | V | `link-group` | L |
+
+  Enter closes a polygon being drawn; it is no command and can't be given another key.
 
 - **`windowPresets`** replaces the viewer's own windows of a modality. The windows in the image itself always come first.
 - **`panels`**: `series`, `findings`, `report`, `documents`. `open` is the tab the sidebar starts with, the first of the
@@ -1434,14 +1438,14 @@ and `value`, the viewer's own text for it, and:
 
 | | |
 | --- | --- |
-| `kind` | `"measurement"` (length, angles), `"region"` (ellipse, rectangle, freehand) or `"mark"` (arrow, text). |
+| `kind` | `"measurement"` (length, angles), `"region"` (ellipse, rectangle, freehand, polygon) or `"mark"` (arrow, text, a count point on a slide: `type: "count"`, its class's name as `text`, no values). |
 | `state` | `"ready"`, or why there are no numbers: `"waiting"`, `"withdrawn"`, `"replaced"`, `"failed"`. |
 | `values` | `[{ name: "length" \| "angle" \| "area", value, unit, shown }]`, not rounded, with UCUM units: `mm`, `mm2`, `deg`; `um` and `um2` on a slide; `{pixels}` and `{square pixels}` without a pixel spacing. With `atDetector: true` they are known to be sizes on the detector, larger than in the patient. Without it they are by the spacing that the image states; of a projection image that isn't always a size in the patient. `shown` is the number as the label on the image has it, rounded and in the label's unit: `{ text: "3.2 cm", value: 3.2, unit: "cm" }` beside `value: 32.04, unit: "mm"`. |
 | `statistics` | Of a region: `{ state: "ready", mean, sd, min, max, count, unit, shown }`. In the unit that the viewer shows: `[hnsf'U]` (HU) for a CT, `g/ml{SUVbw}` for a PET whose SUV can be worked out, else the PET's stored unit (`Bq/ml`, ...), and `null` where none is known: the numbers are the image's own. `approximate: true`: of a reduced or lossy image, or not of every pixel of the region. `clipped: true`: part of the region is outside the image, and only the rest has values; `values` has the area of all of it. `shown` has them as the label does, as texts: `{ mean: "42.0", sd: "5.1", min: "10.0", max: "80.0", unit: "HU" }`, with `""` for a unit that isn't known. Otherwise only `state`, `"unavailable"` when there will be none. |
 | `points` | `[[column, row], ...]` on the image, in pixels from the outer corner of its first one (its centre is `[0.5, 0.5]`); on a slide of its largest level. A region's outline, or the points it was made of: the same ones as in `patient`, in the same order. Absent in a plane, and without numbers. |
 | `patient` | `{ frameOfReference, points: [[x, y, z], ...] }` in mm: a region's outline, or the points it was made of. Absent without a frame of reference. |
 | `view` | Of one in a plane: the [view](#extensions-keep-a-view) it was drawn in, or last moved in. `view.open({ view })` shows that plane again. Absent on an image, which has `sop` and `frame`, and without numbers. |
-| `presentationState` | The SOP Instance UID of the presentation state it is saved in now. Absent while it is unsaved: before the first save, after a change until the next one, and always in a plane or on a slide, which aren't saved in one. It is there as soon as the sink took the object (`stored` or `queued`), and goes if that fails later. |
+| `presentationState` | The SOP Instance UID of the presentation state it is saved in now (on a slide: of the slide measurement SR). Absent while it is unsaved: before the first save, after a change until the next one, and always in a plane, which isn't saved in one. It is there as soon as the sink took the object (`stored` or `queued`), and goes if that fails later. |
 
 Write down `shown` and the report says what the reader saw; calculate with `value`.
 
@@ -1727,6 +1731,7 @@ re-opens it as editable work.
 | What | Object | Series (number, description) |
 | --- | --- | --- |
 | Measurements | Grayscale Softcopy Presentation State, ContentLabel `DV_MEASURE`; one per image series per save | 9907 "Measurements" |
+| Measurements on a slide | Comprehensive SR (TID 1500 Imaging Measurement Report); one per slide series per save | 9909 "Slide Measurements" |
 | Key images | Key Object Selection (TID 2010) | the series of a key image object this viewer saved before (one carrying its marker), else a new 9903 "Key Images"; never another key image series of the study |
 | Save as DICOM (the shown image) | Secondary Capture, RGB | 9904 "Saved Images" |
 | A registration | Spatial Registration (REG) | 9908 "Registration" |
@@ -1947,6 +1952,7 @@ old one. Only your own objects are superseded, never another user's.
 
 **What can't be saved.** Measurements on an MPR or 3D view (no source image), on colour images (no grayscale pipeline
 for a GSPS), on an image of unknown SOP class, and on an image whose size (Rows, Columns) is unknown stay in the draft.
+So do a slide's when the sink takes no SR (its capabilities have no `"sr"`): "on a slide: this storage takes no SR".
 A key image the study doesn't have is reported the same way. The Save badge counts them and the status line says how many weren't saved and why.
 Saving never tries them again by itself.
 If the viewer can't work out what changed in your measurements, key images or report, that counts as one unsaved change: the question
@@ -2002,8 +2008,10 @@ stack, tile mode, a slide, MPR, 3D and a document.
 | Window/Level (W) | ✓ | ✓ | ✓ (monochrome slides) | ✓ | ✓ | – |
 | Zoom (Z), including Fit and 1x | ✓ | ✓ | ✓ | ✓ | ✓ (no Fit or 1x) | – |
 | Pan (P) | ✓ | ✓ | ✓ | ✓ | ✓ | – |
-| Measure: length, angle, ellipse, rectangle, freehand (M G E X F) | ✓ | ✓ | ✓ | ✓ | – | – |
-| Measure: Cobb angle, arrow, text (O Q T) | ✓ | ✓ | – | ✓ | – | – |
+| Measure: length, angle, ellipse, rectangle, freehand, polygon (M G E X F U) | ✓ | ✓ | ✓ | ✓ | – | – |
+| Measure: arrow, text (Q T) | ✓ | ✓ | ✓ | ✓ | – | – |
+| Measure: Cobb angle (O) | ✓ | ✓ | – | ✓ | – | – |
+| Count (D; Shift+D the next class) | – | – | ✓ | – | – | – |
 | Cine controls | ✓ (multi-frame) | – | – | – | – | – |
 | Transform | ✓ | ✓ | ✓ | – | – | – |
 | MPR / 3D (V) | ✓ (a volume) | – | – | ✓ | ✓ | – |
@@ -2196,13 +2204,33 @@ hidden.
 
 **Colour.** ICC profiles are applied, using the selected optical path's profile.
 
-**Measurements.** Length, angle, ellipse, rectangle and freehand work on a slide. They are always computed in base-level
-pixels and the base level's pixel spacing, whatever level is on screen, and shown in µm or mm (in pixels when the slide
-has no PixelSpacing). They stay on their tissue through pan, zoom, rotation and flips. Slide measurements are never
-saved: the measurement save does not include them. They are shared by the panes showing the same slide and cleared when
-the last pane leaves it. A pane still loading the slide counts as showing it; if that load is cancelled, replaced or fails,
-or opens the slide with another base level (a larger level added since), the measurements on the old base are cleared
-then, unless another pane holds it.
+**Measurements.** Length, angle, ellipse, rectangle, freehand, polygon, arrow and text work on a slide (Cobb angle does
+not). They are always computed in base-level pixels and the base level's pixel spacing, whatever level is on screen, and
+shown in µm or mm (in pixels when the slide has no PixelSpacing). They stay on their tissue through pan, zoom, rotation and
+flips, are shared by the panes showing the same slide and kept when a pane leaves it: they are the reader's work, in the
+draft and saved like any other measurement, and shown again when a pane shows the slide.
+
+- **Polygon ROI** (U, also on images): click the corners; a double-click or Enter closes it (three corners at least),
+  Esc drops it. Its area is shown as a freehand region's.
+- **Count** (D): each click places a point of the class in use; a click on a point picks it up to move it, Delete removes
+  the selected one. There are four classes, each with its own colour, named "Class 1" to "Class 4" until renamed. The class
+  in use is chosen in the measure panel's count section, the pane menu's **Measure > Count class** and the slide overlay's
+  count line, "Count: 12 · 3 · 0 · 0" (each class's points, the one in use underlined; shown once the slide has a point or
+  Count is in use), whose menu also renames a class ("Rename...", the name your points of it carry on every slide of the
+  study) and clears a class's points, or every class's. Shift+D takes the next class.
+- A closed region (rectangle, ellipse, freehand, polygon) on a slide lists the count points of each class inside it, with
+  their density per mm² when the slide has a pixel spacing: "Class 1: 12 (340/mm²)".
+
+**Saving them.** A slide series' measurements are saved together as one Comprehensive SR (TID 1500 Imaging Measurement
+Report) in the series 9909 "Slide Measurements", which any DICOM viewer reads: per measurement a Measurement Group
+(DCM 125007) with its Tracking Identifier (DCM 112039) and a Tracking Unique Identifier (DCM 112040) made once for it and
+kept from save to save, the shape as an SCOORD selected from the base level with Pixel Origin Interpretation (0048,0301)
+`VOLUME` (coordinates in its Total Pixel Matrix), Length (SCT 410668003) in `um` or `mm`, Area (SCT 42798000) in `um2` or
+`mm2`, and per class the count of the points inside a region with its density (`{count}/mm2`); per count class a group with
+its points as a MULTIPOINT and their number. Counts, densities and classes use the private scheme `99DV`. The viewer's own
+records are in the object's private block, so it re-opens them as editable work (another reader's are read-only, theirs);
+the next save of the series supersedes it, and deleting them all writes an empty SR in its place. They are not written as
+DICOM Microscopy Bulk Simple Annotations, and stay out of the report's references and the Findings panel's measurement links.
 
 **Key images.** K on a slide marks the base-level instance with no frame; the key image object stays standard. The
 view (centre, zoom, level, focal plane and optical path) is kept only in the viewer's draft, and opening the key image

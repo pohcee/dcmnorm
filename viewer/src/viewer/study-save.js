@@ -58,8 +58,8 @@
  *   discardFailed() -> number   gives up what failed after it was sent and is no part's, and what the storage of a host without
  *     onStatus has all the same (the Save menu's Discard..., which asks first). -> how many
  *   unsavedText({onlyLost?}) -> string   what leaving the study would leave unsaved, for the question before it ("": nothing)
- *   wouldLose() -> boolean   whether the page's end, now, would lose work (session.unsaved()); a slide's marks, and without a
- *                            sink every mark, are kept nowhere and count. A host may tell
+ *   wouldLose() -> boolean   whether the page's end, now, would lose work (session.unsaved()); without a sink every mark
+ *                            is kept nowhere and counts (a slide's are saved and drafted as any other). A host may tell
  *                            this version by its name: it stays, with this meaning (else FEATURES of src/index.js)
  *   drafted() -> Promise<boolean>   what was changed so far is written now; once that is over: whether all of it is kept (session.drafted())
  *   keepDraft({ms?}) -> Promise   writes a pending draft and waits for it (5 s; no answer: failed), before onlyLost
@@ -127,8 +127,8 @@
  * Before a save the draft is read again for what other windows wrote (meetBeforeSave), and the study for what they
  * saved. A report is saved only when it was edited in this window, or with the Report tab's own Save report.
  *
- * Measurements: planned by DVMeasurementSave.planSeriesSave against the user's own stored GSPS (DVObjects.ownInForce),
- * built by DVObjects.planMeasurementGsps. A series whose measurements can no longer have a GSPS (or have all been
+ * Measurements: planned by DVMeasurementSave.planSeriesSave against the user's own stored GSPS and slide SRs,
+ * built by DVObjects.planMeasurementGsps (a slide series' as a slide SR, src/core/objects/slide-sr.js). A series whose measurements can no longer have a GSPS (or have all been
  * deleted) gets a tombstone over its old one; the records that can't be saved are reported and stay in the draft.
  * Hydration (measurement-part.js) runs once the study's metadata is loaded and on every
  * dv:study-metadata-changed: a stored version is shown unless one here was made from it or the user deleted it here.
@@ -171,6 +171,7 @@
       case "pdf_failed": return t("the PDF could not be made");
       case "not_image": return t("not an image");
       case "bad_frame": return t("no such frame");
+      case "no_sr_sink": return t("on a slide: this storage takes no SR");
       default: return String(reason || "unknown");
     }
   }
@@ -1565,15 +1566,16 @@
     return [...closing].some(([one, snap]) => gap(one, snap));
   }
 
-  // The reader's own marks that no save and no draft keeps: a slide's (measurement-save.js), and without a sink (no session here)
-  // every one. -> [record]
+  // The reader's own marks that no save and no draft keeps: without a sink (no session here) every one. With one, a slide's are
+  // saved (a slide SR) and drafted as any other. -> [record]
   function keptNowhere() {
     const c = ctx;
-    const studyStore = c ? c.studyStore : DV.studyStore;
-    const studyUid = c ? c.studyUid : typeof DV.getStudyUid === "function" ? DV.getStudyUid() : null;
+    if (c) return [];
+    const studyStore = DV.studyStore;
+    const studyUid = typeof DV.getStudyUid === "function" ? DV.getStudyUid() : null;
     if (!studyUid || !studyStore || typeof studyStore.getMeasurementStore !== "function") return [];
     const store = studyStore.getMeasurementStore();
-    return store ? store.list({ studyUid }).filter((r) => !r.readOnly && (!c || r.space === "slide")) : [];
+    return store ? store.list({ studyUid }).filter((r) => !r.readOnly) : [];
   }
 
   // Whether the stored draft is another one without `snap`: it has work, or a deletion, or the stored one still has what is gone.
@@ -3135,9 +3137,6 @@
 
   // ---- the host's save ----
 
-  // A slide's measurements are in no save and no draft (measurement-save.js), so nothing else counts them.
-  const slideMarks = () => keptNowhere().filter((r) => r.space === "slide");
-
   const finished = (reason, message, more) =>
     ({ saved: !reason, ...(reason ? { reason, message } : {}), stored: [], queued: [], failed: [], skipped: [], ...(more || {}) });
   const notOpen = (more) => finished("not-open", t("Not saved: the study isn't open"), { ...(more || {}), cancelled: true });
@@ -3147,9 +3146,8 @@
     if (!c) {
       const marks = keptNowhere();
       const error = "this viewer has nowhere to save to";
-      const skipped = marks.filter((r) => r.space === "slide").map(({ id }) => ({ part: "measurements", id, reason: "slide" }));
-      const failed = marks.length > skipped.length ? [{ error }] : [];
-      return Promise.resolve(marks.length ? finished("unavailable", t("Not saved: {why}", { why: shownReason(error) }), { failed, skipped }) : finished());
+      const failed = marks.length ? [{ error }] : [];
+      return Promise.resolve(marks.length ? finished("unavailable", t("Not saved: {why}", { why: shownReason(error) }), { failed }) : finished());
     }
     if (studyUid && studyUid !== c.studyUid) return Promise.resolve(notOpen());
     c.finishing = c.finishing || finishNow(c);
@@ -3180,8 +3178,6 @@
     }
     c.finishing = null; // in the turn that decides: a later change is the next call's
     const result = done();
-    const slides = slideMarks().map(({ id }) => ({ part: "measurements", id, reason: "slide" }));
-    result.skipped = [...result.skipped, ...slides];
     const no = (reason, more, message = c.status) => {
       const out = finished(reason, message, { ...result, ...(more || {}) });
       out.queued = out.queued.filter((sop) => !out.failed.some((f) => f.sopInstanceUid === sop)); // one or the other
@@ -3190,12 +3186,7 @@
     if (!left()) {
       result.failed = []; // what failed is no work of the reader's any more (it was deleted meanwhile)
       if (!result.skipped.length) return finished("", "", result);
-      const onSlide = tn(
-        "{n} measurement on a slide not saved: a slide's measurements stay in the viewer",
-        "{n} measurements on a slide not saved: a slide's measurements stay in the viewer",
-        slides.length,
-      );
-      return finished("unsavable", slides.length ? onSlide : c.status, result);
+      return finished("unsavable", c.status, result);
     }
     const failures = failedSent(c).map(({ sop, error: why }) => ({ sopInstanceUid: sop, error: why || "error" }));
     const failed = [...result.failed, ...failures.filter((f) => !result.failed.some((r) => r.sopInstanceUid === f.sopInstanceUid))];

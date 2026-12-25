@@ -7477,13 +7477,53 @@ test("the host's save names what can't be saved as it is, each time it is asked"
   v.close();
 });
 
-test("the host's save tells of a slide's measurements, which the viewer never stores", async () => {
+const slideMark = (v, extra = {}) => v.store.add({
+  id: "s", type: "length", studyUid: F.STUDY_A1, seriesUid: SER().ct, sopUid: SOP().ct1, space: "slide", points: [[0, 0], [10, 10]],
+  sopClass: "1.2.840.10008.5.1.4.1.1.77.1.6", uid: "2.25.77", cal: { calibrated: true, colMm: 0.00025, rowMm: 0.00025 }, ...extra,
+});
+
+test("the host's save names a slide's measurements a sink without SR can't keep", async () => {
   const v = await viewer();
-  v.store.add({ id: "s", type: "length", studyUid: F.STUDY_A1, seriesUid: SER().ct, sopUid: SOP().ct1, space: "slide", points: [[0, 0], [1, 1]] });
+  slideMark(v);
   const out = await finish(v);
   assert.equal(out.reason, "unsavable");
-  assert.deepEqual(out.skipped, [{ part: "measurements", id: "s", reason: "slide" }]);
-  assert.match(out.message, /slide/);
+  assert.deepEqual(out.skipped, [{ part: "measurements", id: "s", reason: "no_sr_sink" }]);
+  assert.match(out.message, /SR/);
+  v.close();
+});
+
+test("a slide's measurements: one slide SR in their own series, back editable, superseded by the next save, a tombstone when deleted", async () => {
+  const sink = fakeSink();
+  sink.capabilities.add("sr");
+  const v = await viewer({ sink });
+  slideMark(v);
+  slideMark(v, { id: "c", type: "count", points: [[4, 4]], cls: 1, text: "Mitosis", uid: "2.25.78" });
+  await v.SS.save();
+  assert.equal(sink.calls.length, 1);
+  const [sr] = sink.calls[0].objects;
+  assert.equal(sink.calls[0].objects.length, 1);
+  assert.equal(sr.kind, "sr");
+  assert.equal(markerOfObj(sr).set, `slide:${SER().ct}`);
+  assert.deepEqual(recordsOfObj(sr).measurements.map((m) => [m.id, m.space, m.uid, m.cls]), [["s", "slide", "2.25.77", undefined], ["c", "slide", "2.25.78", 1]]);
+  assert.equal(v.record("s").gsps, sr.sopInstanceUid);
+  const back = v.MS.recordsFromMetadata(v.entry.metadata, F.STUDY_A1);
+  assert.deepEqual(back.map((r) => [r.id, r.space, r.type]).sort(), [["c", "slide", "count"], ["s", "slide", "length"]]);
+  assert.equal(back.find((r) => r.id === "c").text, "Mitosis");
+  assert.equal(back.find((r) => r.id === "c").cls, 1);
+  // Changed: the next save's SR supersedes the first, in the same series.
+  v.store.update("s", { points: [[0, 0], [20, 20]] });
+  await v.SS.save();
+  const [again] = sink.calls[1].objects;
+  assert.deepEqual(markerOfObj(again).supersedes, [sr.sopInstanceUid]);
+  assert.equal(again.seriesUid, sr.seriesUid, "the same slide measurement series");
+  // Every one deleted: a tombstone.
+  v.store.remove("s");
+  v.store.remove("c");
+  await v.SS.save();
+  const [tomb] = sink.calls[2].objects;
+  assert.equal(markerOfObj(tomb).empty, true);
+  assert.deepEqual(markerOfObj(tomb).supersedes, [again.sopInstanceUid]);
+  assert.deepEqual(v.MS.recordsFromMetadata(v.entry.metadata, F.STUDY_A1), []);
   v.close();
 });
 
@@ -7534,15 +7574,11 @@ async function withoutSink(v, fn) {
   }
 }
 
-test("the host's save never says saved of a slide's measurements, also without a sink", async () => {
+test("without a sink a slide's measurement is kept nowhere, as any other mark", async () => {
   const v = await viewer();
   await withoutSink(v, async () => {
-    v.store.add({ id: "s", type: "length", studyUid: F.STUDY_A1, seriesUid: SER().ct, sopUid: SOP().ct1, space: "slide", points: [[0, 0], [1, 1]] });
-    const out = await finish(v);
-    assert.equal(out.reason, "unavailable");
-    assert.deepEqual([out.skipped, out.failed], [[{ part: "measurements", id: "s", reason: "slide" }], []]);
-    assert.equal(v.SS.wouldLose(), true);
-    assert.equal(await v.SS.drafted(), false);
+    slideMark(v);
+    assert.deepEqual([v.SS.wouldLose(), await v.SS.drafted()], [true, false]);
   });
   v.close();
 });
@@ -7557,12 +7593,12 @@ test("without a sink an ordinary mark is kept nowhere: the page's end would lose
   v.close();
 });
 
-test("with a sink a slide's measurement is kept nowhere either", async () => {
+test("with a sink a slide's measurement is drafted as any other mark", async () => {
   const v = await viewer();
   await v.SS.flushDraft();
+  slideMark(v);
+  await v.SS.flushDraft();
   assert.deepEqual([v.SS.wouldLose(), await v.SS.drafted()], [false, true]);
-  v.store.add({ id: "s", type: "length", studyUid: F.STUDY_A1, seriesUid: SER().ct, sopUid: SOP().ct1, space: "slide", points: [[0, 0], [1, 1]] });
-  assert.deepEqual([v.SS.wouldLose(), await v.SS.drafted()], [true, false]);
   v.close();
 });
 

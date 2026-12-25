@@ -21,10 +21,15 @@
 // is the whole image in 1-based pixel indices (C.10.4: 1\1 to Columns\Rows). Colour images (no grayscale pipeline) and
 // MPR measurements (no source image) get no GSPS: `skipped`, as is a measurement filed under
 // another series' plan entry ("series_mismatch").
+//
+// A slide series' entry (`slide: true`, or measurements with space "slide") is no GSPS: its measurements and count points
+// go into one slide SR (slide-sr.js buildSlideSr) per series per save, in the slide measurement series (common.js
+// SERIES.slideSr), marker set "slide:<image series>"; with nothing left but objects to supersede, an empty one.
 import {
   SOP_CLASS, SERIES, el, empty, seq, baseDataset, privateRecords, privateMarker, sopRefItem, lo, pn, cs, isUid,
   randomUid, seriesUidFor, nextInstanceNumber, st,
 } from "./common.js";
+import { buildSlideSr, slideMeasurementSkip, SLIDE_SET } from "./slide-sr.js";
 
 export const MEASUREMENT_LAYER = "DV MEASUREMENTS";
 export const MEASUREMENT_LABEL = "DV_MEASURE";
@@ -67,6 +72,7 @@ export function measurementShapes(m) {
       return [{ type: "ELLIPSE", points: b.maxX - b.minX >= b.maxY - b.minY ? [...h, ...v] : [...v, ...h], closed: true }];
     }
     case "freehand":
+    case "polygon":
       return [{ type: "POLYLINE", points: [...p, p[0]], closed: true }];
     case "arrow": {
       // Point 0 is the tip (measurements.js). The head: two strokes back from the tip, a quarter of the shaft long.
@@ -169,7 +175,10 @@ function windowOf(image) {
  * @param {object} m a request measurement: {id, type, series, sop, sopClass, frame?, points, image}
  */
 export function measurementGspsSkip(m) {
+  // A slide's measurement is written as a slide SR (slide-sr.js), not as a GSPS: its own rule.
+  if (isObj(m) && m.space === "slide") return slideMeasurementSkip(m);
   if (!isObj(m) || !isUid(m.sop) || !isUid(m.series)) return "mpr";
+  if (m.type === "count") return "not_drawable";
   if (!isUid(m.sopClass)) return "sop_class_unknown";
   const image = m.image;
   if (!isObj(image) || !(num(image.rows) > 0) || !(num(image.columns) > 0)) return "image_size_unknown";
@@ -187,7 +196,7 @@ export function measurementGspsSkip(m) {
  */
 export function storedRecord(m) {
   const out = { ...(isObj(m.more) ? m.more : {}), id: m.id, type: m.type, series: m.series, sop: m.sop, sopClass: m.sopClass, points: m.points };
-  for (const k of ["frame", "frameCount", "instanceNumber", "seriesNumber", "modality", "label", "text", "cal", "versionOf", "made"]) {
+  for (const k of ["frame", "frameCount", "instanceNumber", "seriesNumber", "modality", "label", "text", "cal", "versionOf", "made", "space", "uid", "cls"]) {
     if (m[k] !== undefined && m[k] !== null && m[k] !== "") out[k] = m[k];
   }
   return out;
@@ -390,8 +399,42 @@ export function planMeasurementGsps({ facts, metadata, saveId, plan, by, user, n
     }
     return seriesInstanceUid;
   };
+  // A slide series' measurements: one slide SR (slide-sr.js) per series per save, in the slide measurement series.
+  let slideSeriesUid = null;
+  let slideStart = 1;
+  let slideCount = 0;
+  const slideTarget = () => {
+    if (!slideSeriesUid) {
+      slideSeriesUid = seriesUidFor(metadata, "slide") || randomUid();
+      slideStart = nextInstanceNumber(metadata, slideSeriesUid);
+    }
+    return slideSeriesUid;
+  };
   for (const [imageSeriesUid, entry] of Object.entries(isObj(plan) ? plan : {})) {
     const supersedes = (entry && Array.isArray(entry.supersedesSops) ? entry.supersedesSops : []).filter((s) => typeof s === "string" && s);
+    const entryList = entry && Array.isArray(entry.measurements) ? entry.measurements : [];
+    if ((entry && entry.slide) || entryList.some((m) => isObj(m) && m.space === "slide")) {
+      const marker = { user: ownerOf(user, by), set: `${SLIDE_SET}${imageSeriesUid}`, supersedes, savedAt };
+      const deleted = Array.isArray(entry.deleted) ? entry.deleted : [];
+      const measurements = [];
+      for (const m of entryList) {
+        const reason = (isObj(m) && m.space !== "slide" ? "series_mismatch" : null) || measurementGspsSkip(m) || (m.series !== imageSeriesUid ? "series_mismatch" : null);
+        if (reason) skipped.push({ id: m && m.id, reason });
+        else measurements.push(m);
+      }
+      const emptyImages = (Array.isArray(entry.emptyImages) ? entry.emptyImages : []).filter((i) => isObj(i) && isUid(i.sop) && isUid(i.sopClass));
+      if (!measurements.length && (!supersedes.length || !emptyImages.length)) {
+        if (supersedes.length) skipped.push({ id: imageSeriesUid, reason: "image_size_unknown" });
+        continue;
+      }
+      const s = slideTarget();
+      objects.push(buildSlideSr({
+        facts, saveId, imageSeriesUid, seriesInstanceUid: s, measurements, emptyImages, instanceNumber: slideStart + slideCount,
+        now: when, by, user, deleted, marker: measurements.length ? marker : { ...marker, empty: true },
+      }));
+      slideCount += 1;
+      continue;
+    }
     const marker = { user: ownerOf(user, by), set: `gsps:${imageSeriesUid}`, supersedes, savedAt };
     // What the save deletes of the series goes with every one of its objects: one that is stored alone says it too.
     const deleted = entry && Array.isArray(entry.deleted) ? entry.deleted : [];

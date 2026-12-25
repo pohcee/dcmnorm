@@ -2599,6 +2599,17 @@ body.dv-opening .thumb-progress {
   color: #fff;
 }
 
+/* Count (slides): a button per class, its colour as a dot. */
+.measure-count-classes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; margin-top: 4px; }
+.measure-count-classes .btn { display: flex; align-items: center; gap: 6px; text-align: left; overflow: hidden; }
+.measure-count-classes .btn span:last-child { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.measure-count-classes .btn.active {
+  background: color-mix(in srgb, var(--primary-color) 25%, transparent);
+  border-color: var(--primary-color);
+  color: #fff;
+}
+.measure-count-dot { flex: 0 0 auto; width: 10px; height: 10px; border-radius: 50%; border: 1px solid rgba(0, 0, 0, 0.6); }
+
 .measure-list {
   list-style: none;
   margin: 4px 0 0;
@@ -3704,6 +3715,8 @@ body.dv-chrome-compact > .navbar {
 }
 .slide-hud-value { color: #cfd8e6; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .slide-hud-value:hover, .slide-hud-value:focus-visible, .slide-extra-btn:hover, .slide-extra-btn:focus-visible { text-decoration: underline; }
+.slide-count-n { font-weight: 600; }
+.slide-count-n.current { text-decoration: underline; }
 .slide-extras { display: flex; gap: 6px; margin-top: 2px; }
 .slide-extra-btn {
   padding: 1px 6px;

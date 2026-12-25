@@ -121,18 +121,32 @@
     return out;
   }
 
-  // One store record -> the request's measurement (the GSPS annotations request), or null for an MPR record.
+  // What a slide SR needs of the slide's base level: the size of its Total Pixel Matrix.
+  function slideFacts(md) {
+    const m = isObj(md) ? md : {};
+    const rows = int(m.TotalPixelMatrixRows);
+    const columns = int(m.TotalPixelMatrixColumns);
+    return rows && columns ? { rows, columns } : {};
+  }
+
+  // One store record -> the request's measurement (the GSPS annotations request; a slide's: the slide SR's, with space
+  // "slide", its tracking uid and a count point's class), or null for an MPR record.
   function toRequestMeasurement(record, md) {
-    // A slide's measurements (space "slide") stay in the viewer: nothing of them is saved, drafted or reported.
-    if (!record || record.space === "patient" || record.space === "slide" || !record.sopUid || !record.seriesUid) return null;
+    if (!record || record.space === "patient" || !record.sopUid || !record.seriesUid) return null;
+    const slide = record.space === "slide";
     const out = { id: record.id, type: record.type, series: record.seriesUid, sop: record.sopUid };
+    if (slide) {
+      out.space = "slide";
+      if (typeof record.uid === "string" && record.uid) out.uid = record.uid;
+      if (record.type === "count") out.cls = Number.isInteger(record.cls) && record.cls >= 0 ? record.cls : 0;
+    }
     if (record.sopClass) out.sopClass = record.sopClass;
     const frameCount = int(record.frameCount);
     const frameIndex = int(record.frameIndex) || 0;
     if ((frameCount && frameCount > 1) || frameIndex > 0) out.frame = frameIndex + 1;
     if (frameCount && frameCount >= 1) out.frameCount = frameCount;
     out.points = (record.points || []).map((p) => [r3(p[0]), r3(p[1])]);
-    if (record.type !== "text" && record.type !== "arrow" && Measurements) {
+    if (record.type !== "text" && record.type !== "arrow" && record.type !== "count" && Measurements) {
       const label = Measurements.describe(record, md || undefined).short;
       if (label) out.label = label.slice(0, 128);
     }
@@ -149,13 +163,13 @@
     const ser = int(record.seriesNumber);
     if (ser !== undefined) out.seriesNumber = ser;
     if (record.modality) out.modality = String(record.modality).slice(0, 16);
-    out.image = imageFacts(md, record);
+    out.image = slide ? slideFacts(md) : imageFacts(md, record);
     return out;
   }
 
   // One store record -> what the working set keeps (the save hook's record): the GSPS request's fields plus what restores it.
   function toWorkspaceRecord(record, md) {
-    if (!record || record.space === "slide") return null;
+    if (!record) return null;
     if (record.space === "patient") {
       const out = { ...(record.versionOf ? { versionOf: record.versionOf } : {}), id: record.id, type: record.type, space: "patient", points: (record.points || []).map((p) => [p[0], p[1], p[2]]), plane: record.plane || undefined };
       if (record.seriesUid) out.series = record.seriesUid;
@@ -182,7 +196,7 @@
   // What a measurement is stored with that this viewer knows. Anything else (a later viewer's) it keeps as it is, as long as it
   // writes the measurement and its text as they were (record.told.more).
   const KNOWN = new Set(["id", "type", "series", "sop", "sopClass", "points", "frame", "frameCount", "instanceNumber", "seriesNumber", "modality",
-    "label", "text", "cal", "versionOf", "made", "more", "view", "createdAt", "image", "space", "plane"]);
+    "label", "text", "cal", "versionOf", "made", "more", "view", "createdAt", "image", "space", "plane", "uid", "cls"]);
 
   // What a mean was made from, as it was stored, or undefined: {factor, unit, content?} (unitOf, contentOf).
   function madeFrom(made) {
@@ -209,7 +223,7 @@
       seriesUid: m.series,
       seriesNumber: m.seriesNumber,
       modality: m.modality || "",
-      space: "image",
+      space: m.space === "slide" ? "slide" : "image",
       points: m.points.map((p) => [Number(p[0]), Number(p[1])]),
       text: textOf(m.text),
       view: m.view || null,
@@ -222,11 +236,15 @@
       gsps: gsps || null,
     };
     record.told = toldOf(m);
+    if (m.space === "slide") {
+      if (typeof m.uid === "string" && m.uid) record.uid = m.uid;
+      if (m.type === "count") record.cls = Number.isInteger(m.cls) && m.cls >= 0 ? m.cls : 0;
+    }
     if (m.createdAt) record.createdAt = m.createdAt;
     if (typeof m.versionOf === "string" && m.versionOf) record.versionOf = m.versionOf;
     record.cal = isObj(m.cal) && m.cal.colMm > 0 && m.cal.rowMm > 0
       ? { calibrated: !!m.cal.calibrated, colMm: m.cal.colMm, rowMm: m.cal.rowMm, source: m.cal.source || "saved", ...(m.cal.detector ? { detector: true } : {}) }
-      : Measurements.resolveCalibration(metadataFor ? metadataFor(m.sop) : null, { frameIndex, points: record.points });
+      : m.space === "slide" ? null : Measurements.resolveCalibration(metadataFor ? metadataFor(m.sop) : null, { frameIndex, points: record.points });
     return record;
   }
 
@@ -257,8 +275,16 @@
   const tokenOf = (r) =>
     Versions.markToken({ ...r, sop: r.sopUid, series: r.seriesUid, frame: (r.frameIndex || 0) + 1 });
 
+  // A slide SR of the viewer (src/core/objects/slide-sr.js): a Comprehensive SR whose marker's set is "slide:<series>".
+  const COMPREHENSIVE_SR = "1.2.840.10008.5.1.4.1.1.88.33";
+  function isSlideSr(inst) {
+    if (firstString(inst.SOPClassUID) !== COMPREHENSIVE_SR) return false;
+    const marker = markerOf(inst);
+    return !!marker && /^slide:/.test(String(marker.set || ""));
+  }
+
   function parseStored(inst) {
-    if (!isObj(inst) || !CONTENT_LABELS.includes(firstString(inst.ContentLabel))) return null;
+    if (!isObj(inst) || !(CONTENT_LABELS.includes(firstString(inst.ContentLabel)) || isSlideSr(inst))) return null;
     const text = PrivateTags.privateText(inst, PrivateTags.ELEMENT_RECORDS);
     if (typeof text !== "string") return null;
     try {
@@ -359,7 +385,7 @@
     const at = String((records && records.savedAt) || marker.savedAt || "");
     const list = records && Array.isArray(records.measurements) ? records.measurements.filter(drawable) : [];
     const series =
-      records && typeof records.series === "string" ? records.series : String(marker.set || "").replace(/^gsps:/, "");
+      records && typeof records.series === "string" ? records.series : String(marker.set || "").replace(/^(gsps|slide):/, "");
     return {
       sop,
       owner,
@@ -448,15 +474,17 @@
       if (!o || !o.sop) continue;
       const rec = isObj(o.records) ? o.records : {};
       const list = Array.isArray(rec.measurements) ? rec.measurements.filter(isObj) : [];
-      const series = typeof rec.series === "string" && rec.series ? rec.series : String(o.set || "").replace(/^gsps:/, "");
+      const series = typeof rec.series === "string" && rec.series ? rec.series : String(o.set || "").replace(/^(gsps|slide):/, "");
+      // A slide SR's: what its tombstone references is the base level, of which no image facts are needed.
+      const slide = rec.kind === "slide" || /^slide:/.test(String(o.set || (o.marker && o.marker.set) || ""));
       const images = [];
       const seen = new Set();
       for (const m of list) {
         if (!m.sop || seen.has(m.sop)) continue;
         seen.add(m.sop);
-        images.push({ sop: m.sop, sopClass: m.sopClass, image: imageFacts(metadataFor ? metadataFor(m.sop) : null, null) });
+        images.push({ sop: m.sop, sopClass: m.sopClass, image: slide ? slideFacts(metadataFor ? metadataFor(m.sop) : null) : imageFacts(metadataFor ? metadataFor(m.sop) : null, null) });
       }
-      out.push({ sop: o.sop, save: typeof rec.saveId === "string" && rec.saveId ? rec.saveId : o.sop, series, ids: list.map((m) => String(m.id)), images, texts: list.map((m) => [textKey(m.id, Versions.markToken(m)), textOf(m.label)]) });
+      out.push({ ...(slide ? { slide: true } : {}), sop: o.sop, save: typeof rec.saveId === "string" && rec.saveId ? rec.saveId : o.sop, series, ids: list.map((m) => String(m.id)), images, texts: list.map((m) => [textKey(m.id, Versions.markToken(m)), textOf(m.label)]) });
     }
     return out;
   }
@@ -607,19 +635,21 @@
         unsavable.push({ id: r.id, reason });
         continue;
       }
-      if (!current.has(req.series)) current.set(req.series, { measurements: [], ids: new Set(), unsaved: 0 });
+      if (!current.has(req.series)) current.set(req.series, { measurements: [], ids: new Set(), unsaved: 0, slide: false });
       const c = current.get(req.series);
       const was = texts.get(textKey(r.id, tokenOf(r)));
       if (!r.gsps || (was && req.label && !was.includes(plain(req.label)) && isCertain(r, md))) c.unsaved += 1;
       putText(req, r, md);
       c.measurements.push(req);
       c.ids.add(String(r.id));
+      if (req.space === "slide") c.slide = true;
     }
     const stored = new Map(); // series -> {sops, ids, images}
     for (const o of storedOwn || []) {
       if (!o || !o.series) continue;
-      if (!stored.has(o.series)) stored.set(o.series, { sops: [], saves: new Set(), ids: new Set(), images: [], imageSops: new Set() });
+      if (!stored.has(o.series)) stored.set(o.series, { sops: [], saves: new Set(), ids: new Set(), images: [], imageSops: new Set(), slide: false });
       const st = stored.get(o.series);
+      if (o.slide) st.slide = true;
       if (o.save && !o.keep) st.saves.add(o.save);
       if (o.sop && !o.keep && !st.sops.includes(o.sop)) st.sops.push(o.sop);
       for (const id of o.ids || []) st.ids.add(String(id));
@@ -638,7 +668,7 @@
       const same = removed === 0 && c.ids.size === st.ids.size && st.saves.size < 2;
       if (!c.unsaved && same) continue;
       if (!c.measurements.length && !st.sops.length) continue;
-      plan[series] = { measurements: c.measurements, supersedesSops: st.sops.slice(), emptyImages: st.images.slice() };
+      plan[series] = { measurements: c.measurements, supersedesSops: st.sops.slice(), emptyImages: st.images.slice(), ...(c.slide || st.slide ? { slide: true } : {}) };
       pending += Math.max(1, c.unsaved + removed);
     }
     return { plan, unsavable, pending };
@@ -682,13 +712,13 @@
 
   const ownRecords = () => {
     const s = store();
-    return s ? s.list({ studyUid: ctx.studyUid }).filter((r) => !r.readOnly && r.space !== "slide") : [];
+    return s ? s.list({ studyUid: ctx.studyUid }).filter((r) => !r.readOnly) : [];
   };
 
   // Every record of the open study in the store, read-only ones (another user's, or not yet known as this user's) too.
   const studyRecords = () => {
     const s = store();
-    return s ? s.list({ studyUid: ctx.studyUid }).filter((r) => r.space !== "slide") : [];
+    return s ? s.list({ studyUid: ctx.studyUid }) : [];
   };
 
   // The user became known (`me`, lower-case): read-only records hydrated as another user's that are `me`'s become editable
@@ -885,7 +915,7 @@
     const s = store();
     if (s) {
       s.on((event, record) => {
-        if (!ctx || ctx.restoring || !record || record.readOnly || record.space === "slide" || record.studyUid !== ctx.studyUid) return;
+        if (!ctx || ctx.restoring || !record || record.readOnly || record.studyUid !== ctx.studyUid) return;
         // An edit makes a stored record unsaved again (its GSPS no longer shows it as it is).
         if (event === "update" && record.gsps) record.gsps = null;
         if (event === "remove") ctx.removed.set(record.id, record);

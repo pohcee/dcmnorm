@@ -23,7 +23,8 @@
  * the W/L readout the W/L menu (W/L tool, Default/Auto and the presets the toolbar's Preset list has, invert, linked
  * W/L for this pane) and the zoom readout the zoom menu (zoom/pan tools, fit, native multiples, true size, reset,
  * linked zoom/pan for this pane), the fusion line and colour bar the layer's menu (colour map, opacity, W/L layer,
- * reset window, hide/show, remove). Each is a pure builder too (windowLevelItems, zoomItems, navigationItems,
+ * reset window, hide/show, remove), a slide's count line its count classes (slideCountItems: the class in use, rename,
+ * clear; also the Measure submenu's Count class on a slide). Each is a pure builder too (windowLevelItems, zoomItems, navigationItems,
  * linkItems) over the same state, and acts through the same controller methods and toolbar controls.
  *
  * Three surfaces: every per-pane setting is reachable from
@@ -125,10 +126,14 @@
       const measureDisabled = !usable(control("measure")) || s.measureAvailable === false;
       tools.push({
         type: "submenu", id: "measure", label: t("Measure"), icon: null, disabled: measureDisabled,
-        items: (s.measureTools || []).map((tool) => ({
-          type: "item", id: `measure-${tool.name}`, label: tool.label, key: tool.key, checkable: true,
-          checked: s.measureMode === tool.name, disabled: measureDisabled, action: { measure: tool.name },
-        })),
+        items: [
+          ...(s.measureTools || []).map((tool) => ({
+            type: "item", id: `measure-${tool.name}`, label: tool.label, key: tool.key, checkable: true,
+            checked: s.measureMode === tool.name, disabled: measureDisabled, action: { measure: tool.name },
+          })),
+          // A slide's count: the class new points get, rename and clear (also the HUD count line's menu).
+          ...(s.count ? [{ type: "separator" }, { type: "submenu", id: "count-class", label: t("Count class"), icon: null, disabled: measureDisabled, items: slideCountItems(s) }] : []),
+        ],
       });
     }
 
@@ -581,6 +586,22 @@
     });
   }
 
+  // The count of a slide (MeasurementOverlay.countState(): state.count { classes: [{ index, name, n, own, current }],
+  // current }): the class new points get, Rename... and Clear for the class in use, Clear all.
+  function slideCountItems(state) {
+    const count = (state && state.count) || null;
+    if (!count || !Array.isArray(count.classes) || !count.classes.length) return [];
+    const current = count.classes[count.current] || count.classes[0];
+    const own = count.classes.reduce((sum, c) => sum + (Number(c.own) || 0), 0);
+    return [
+      ...count.classes.map((c) => choice(`count-class-${c.index}`, t("{name} ({n})", { name: c.name, n: c.n }), !!c.current, { run: "countClass", cls: c.index })),
+      { type: "separator" },
+      item("count-rename", t("Rename {name}…", { name: current.name }), { action: { run: "countRename", cls: current.index } }),
+      item("count-clear", t("Clear {name}", { name: current.name }), { disabled: !current.own, action: { run: "countClear", cls: current.index } }),
+      item("count-clear-all", t("Clear every class"), { disabled: !own, action: { run: "countClear", cls: null } }),
+    ];
+  }
+
   const ONLY = Object.freeze({
     registration: (state) => (state.registration ? registrationItems(state.registration) : []),
     windowLevel: windowLevelItems,
@@ -592,6 +613,7 @@
     slideLevel: slideLevelItems,
     slideFocal: slideFocalItems,
     slidePath: slidePathItems,
+    slideCount: slideCountItems,
     tiles: tileItems,
   });
 
@@ -762,6 +784,7 @@
       zoom: readZoom(controller),
       navigation: readNavigation(controller),
       slide: readSlide(controller),
+      count: slidePane && controller.measureOverlay && typeof controller.measureOverlay.countState === "function" ? controller.measureOverlay.countState() : null,
       tiles: readTiles(controller),
       controls,
       // A tool the measure panel hides for the pane's kind (ViewportKinds.applyToolbarKind) is not offered here either.
@@ -806,7 +829,7 @@
   const RUNS_FOR_PANE = new Set([
     "autoWindowLevel", "resetView", "maximize", "invert", "fit", "trueSize", "cine", "toggleVolumeRendering", "exitMpr",
     "mprResetPlane", "openMprPanel", "vrShading", "vrCropReset", "vrClip", "vrClipFlip", "slidePinLevel", "slideFocalPlane",
-    "slideOpticalPath", "slideResetAlignment",
+    "slideOpticalPath", "slideResetAlignment", "countClass", "countRename", "countClear",
   ]);
   const CLICKS_FOR_IMAGE = new Set([CONTROLS.metadata, CONTROLS.saveImage, CONTROLS.saveImageDicom].map((c) => c.selector));
 
@@ -880,6 +903,14 @@
       if (controller.slideViewport) controller.slideViewport.setOpticalPath(action.index);
     } else if (action.run === "slideResetAlignment") {
       if (grid.paneLink && typeof grid.paneLink.resetSlideAlignment === "function") grid.paneLink.resetSlideAlignment(controller);
+    } else if (action.run === "countClass" || action.run === "countRename" || action.run === "countClear") {
+      const overlay = controller.measureOverlay;
+      if (!overlay) return;
+      if (action.run === "countClass") {
+        overlay.setCountClass(action.cls);
+        if (controller.viewerToolMode !== "measure-count" && controller.isMeasureToolAvailable()) controller.toggleMeasureTool("count");
+      } else if (action.run === "countRename") overlay.promptRenameCountClass(action.cls);
+      else overlay.clearCount(action.cls);
     } else if (action.run === "resetView") {
       controller.resetView();
     } else if (action.run === "keyImage") {
@@ -1265,7 +1296,7 @@
   return {
     CONTROLS, buildItems, registrationItems, windowLevelItems, zoomItems, navigationItems, linkItems, fusionItems, readState, perform, isHiddenInline,
     mprItems, mprHudLine, readMpr, imageNavigationItems, MPR_SLAB_PRESETS,
-    slideLevelItems, slideFocalItems, slidePathItems,
+    slideLevelItems, slideFocalItems, slidePathItems, slideCountItems,
     open, close, isOpen,
     // What open({ only }) shows for a HUD value, from a state (tests).
     onlyItems: (only, state) => (ONLY[only] ? ONLY[only](state || {}) : []),

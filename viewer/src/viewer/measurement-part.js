@@ -1,5 +1,6 @@
 /**
- * The save controller's part for the measurements (study-save.js, "part"): one GSPS set per image series.
+ * The save controller's part for the measurements (study-save.js, "part"): one GSPS set per image series, one slide SR
+ * (src/core/objects/slide-sr.js, marker set "slide:<series>") per slide series.
  *
  * Every record of the user's has a history here (record-versions.js): what it was made from. What is shown is decided
  * by it alone:
@@ -220,7 +221,9 @@
         )
         .map((o) => ({ ...o, ids: objects.get(o.sop).ids, keep: objects.get(o.sop).keep }));
       const storedOwn = [...inStudy, ...carried];
-      const p = MS().planSeriesSave(MS().ownRecords(), storedOwn, { metadataFor, skip: O.measurementGspsSkip });
+      // A slide's measurements go into a slide SR: none without a sink that takes an SR.
+      const skip = (m) => (m && m.space === "slide" && typeof host.can === "function" && !host.can("sr") ? "no_sr_sink" : O.measurementGspsSkip(m));
+      const p = MS().planSeriesSave(MS().ownRecords(), storedOwn, { metadataFor, skip });
       // Which records each old object holds: a series split into presentation groups supersedes per group (gsps.js).
       for (const [series, entry] of Object.entries(p.plan)) {
         entry.deleted = [...deleted.values()].flat().filter((d) => d.series === series);
@@ -231,7 +234,7 @@
         }
         // All that is on its way for this series, whatever it was made from: a deletion, or an object that the study's
         // newest one doesn't know.
-        for (const item of host.sentSet(user, `gsps:${series}`)) {
+        for (const item of host.sentSet(user, `${entry.slide ? "slide" : "gsps"}:${series}`)) {
           if (
             entry.supersedesSops.includes(item.sop) ||
             found.named.has(item.sop) ||
