@@ -42,7 +42,7 @@ When extensions are missing or misleading, override detection with `--input-type
 
 ## Patient data
 
-dcmnorm is a file and network toolkit, not a medical device: don't present its output as a basis for diagnosis or treatment. DICOM files usually carry protected health information (names, IDs, birth dates, accession numbers). Prefer synthetic or de-identified files, keep files on the user's machine, and don't repeat patient identifiers back in the conversation unless the user asks for them. De-identification with `--set` removes only what the edits name, so check the result (print it with `dcmnorm out.dcm` and look for names, IDs and birth dates) before anyone shares it. `dcmtalk` sends data to whatever DICOM node the user names, so confirm the destination before C-STORE or C-MOVE.
+dcmnorm is a file and network toolkit, not a medical device: don't present its output as a basis for diagnosis or treatment. DICOM files usually carry protected health information (names, IDs, birth dates, accession numbers). Prefer synthetic or de-identified files, keep files on the user's machine, and don't repeat patient identifiers back in the conversation unless the user asks for them. De-identification with `--set` removes only what the edits name, so check the result (print it with `dcmnorm out.dcm` and look for names, IDs and birth dates) before anyone shares it. `dcmtalk` sends data to whatever DICOM node the user names, so confirm the destination with the user before C-STORE, C-MOVE, N-CREATE or N-SET. Start a receiver (`dcmtalk storescp`) only when the user asks for one, and stop it when they are done.
 
 ## Reading / inspecting DICOM
 
