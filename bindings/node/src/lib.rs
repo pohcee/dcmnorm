@@ -2342,7 +2342,7 @@ pub fn describe_wsi_layout(file_paths: Vec<String>) -> AsyncTask<DescribeWsiLayo
 }
 
 // ---------------------------------------------------------------------------------------------
-// Vendor whole slide files (Aperio SVS, tiled TIFF, OME-TIFF, Philips TIFF, Leica SCN, Ventana BIF)
+// Vendor whole slide files (Aperio SVS, tiled TIFF, OME-TIFF, Philips TIFF, Leica SCN, Ventana BIF, Hamamatsu NDPI)
 // ---------------------------------------------------------------------------------------------
 
 pub struct DescribeSlideFileTask {
@@ -2366,7 +2366,7 @@ impl Task for DescribeSlideFileTask {
 }
 
 /// The layout of a vendor slide file (Aperio SVS, tiled pyramidal TIFF, OME-TIFF, Philips TIFF,
-/// Leica SCN, Ventana BIF): `describeWsiLayout`'s JSON plus `vendor` (format, scanner, MPP,
+/// Leica SCN, Ventana BIF, Hamamatsu NDPI): `describeWsiLayout`'s JSON plus `vendor` (format, scanner, MPP,
 /// objective power, properties). Reads the file's directories only.
 #[napi]
 pub fn describe_slide_file(path: String) -> AsyncTask<DescribeSlideFileTask> {
@@ -2376,7 +2376,7 @@ pub fn describe_slide_file(path: String) -> AsyncTask<DescribeSlideFileTask> {
 }
 
 /// Cheap detection from a file's first bytes and its name: the slide format id
-/// (`"aperio-svs"`, `"tiff"`, `"ome-tiff"`, `"philips-tiff"`, `"leica-scn"`, `"ventana-bif"`)
+/// (`"aperio-svs"`, `"tiff"`, `"ome-tiff"`, `"philips-tiff"`, `"leica-scn"`, `"ventana-bif"`, `"hamamatsu-ndpi"`)
 /// or `null`.
 #[napi]
 pub fn is_slide_file(head: Buffer, name: String) -> Option<String> {

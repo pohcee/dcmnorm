@@ -74,7 +74,8 @@ const readAt = (offset, length) => { reads++; return file.subarray(offset, offse
 
 assert.equal(wasm.isSlideFile(file.subarray(0, 16), "slide.svs"), "aperio-svs");
 assert.equal(wasm.isSlideFile(file, "slide.tif"), "aperio-svs");
-assert.equal(wasm.isSlideFile(file.subarray(0, 16), "slide.ndpi"), null);
+assert.equal(wasm.isSlideFile(file.subarray(0, 16), "slide.ndpi"), "hamamatsu-ndpi");
+assert.equal(wasm.isSlideFile(file.subarray(0, 16), "slide.mrxs"), null);
 assert.equal(wasm.isSlideFile(new Uint8Array(132), "x.dcm"), null);
 
 const handle = wasm.slideOpen(readAt, file.length, "slide.svs");

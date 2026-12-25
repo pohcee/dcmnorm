@@ -190,7 +190,8 @@ dcmnorm --wsi slide/*.dcm roi.png --region 30000,12000,4096,4096 --output-width 
 ```
 
 Vendor slide files (Aperio `.svs`, tiled pyramidal `.tif`, OME-TIFF, Philips TIFF, Leica `.scn`,
-Ventana `.bif`; not NDPI/MRXS/CZI/Trestle) convert to DICOM WSI without recompressing JPEG/JPEG 2000 tiles;
+Ventana `.bif`, Hamamatsu `.ndpi`; not MRXS/CZI/Trestle) convert to DICOM WSI without recompressing JPEG/JPEG 2000
+tiles (NDPI levels are cut into tiles at their JPEG restart markers);
 `--wsi-layout` also describes one directly:
 
 ```bash

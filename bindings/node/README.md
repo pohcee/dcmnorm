@@ -207,7 +207,7 @@ const newHeader = await writeHeader(header.toBuilder().set(Tag.PatientID, VR.LO,
   `windowCenter`/`windowWidth` (monochrome slides). `RenderedWsi` is `{ mimeType, width, height,
   data, level: WsiLevel, region, levelRegion, tilesDecoded }`. Mirrors the CLI's `--wsi`.
 - `describeSlideFile(path: string): Promise<SlideLayout>` — the same layout for a vendor slide
-  file (Aperio SVS, tiled pyramidal TIFF, OME-TIFF, Philips TIFF, Leica SCN, Ventana BIF), plus
+  file (Aperio SVS, tiled pyramidal TIFF, OME-TIFF, Philips TIFF, Leica SCN, Ventana BIF, Hamamatsu NDPI), plus
   `vendor` (`format`, `scanner`, `mppX`/`mppY`, `objectivePower`, `properties`, ...). Only the
   file's directories are read. `isSlideFile(head: Buffer, name: string): string | null` names the
   format from the file's first bytes (64 KiB is plenty) and name, or `null`.

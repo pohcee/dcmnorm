@@ -19,12 +19,14 @@
 //! [`crate::dicom_io::describe_wsi_layout`] gives for DICOM, plus the vendor metadata, so a
 //! viewer can show a vendor file and its DICOM conversion the same way.
 //!
-//! Supported: Aperio SVS, generic tiled pyramidal TIFF, OME-TIFF, Philips TIFF, Leica SCN and
-//! Ventana BIF. Not supported: Hamamatsu NDPI, MIRAX, Zeiss CZI (refused by name).
+//! Supported: Aperio SVS, generic tiled pyramidal TIFF, OME-TIFF, Philips TIFF, Leica SCN,
+//! Ventana BIF and Hamamatsu NDPI ([`ndpi`]: each level is one JPEG with restart markers, cut
+//! into tiles without recompression). Not supported: MIRAX, Zeiss CZI (refused by name).
 
 pub mod codec;
 pub mod convert;
 pub mod formats;
+pub mod ndpi;
 pub mod source;
 pub mod tiff;
 pub mod xml;
@@ -108,6 +110,7 @@ pub enum SlideFormat {
     PhilipsTiff,
     LeicaScn,
     VentanaBif,
+    HamamatsuNdpi,
 }
 
 impl SlideFormat {
@@ -120,6 +123,7 @@ impl SlideFormat {
             Self::PhilipsTiff => "philips-tiff",
             Self::LeicaScn => "leica-scn",
             Self::VentanaBif => "ventana-bif",
+            Self::HamamatsuNdpi => "hamamatsu-ndpi",
         }
     }
 }
@@ -128,7 +132,8 @@ impl SlideFormat {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SlideVendorInfo {
     pub format: Option<SlideFormat>,
-    /// Scanner maker ("Aperio", "Philips", "Leica", "Ventana", or what the file names).
+    /// Scanner maker ("Aperio", "Philips", "Leica", "Ventana", "Hamamatsu", or what the file
+    /// names).
     pub vendor: Option<String>,
     /// Scanner model or identifier.
     pub scanner: Option<String>,
@@ -174,6 +179,10 @@ pub struct SlideLevel {
     pub pixel_format: SlidePixelFormat,
     /// Whether any tile is left out of the file (the level is described TILED_SPARSE).
     pub sparse: bool,
+    /// Set when the level is one large JPEG (Hamamatsu NDPI) whose tiles are cut from its
+    /// restart intervals: `images` then describes the tile grid only (every tile's offset and
+    /// byte count are the whole JPEG's), and tiles are read through [`Slide::read_tile`].
+    pub strip: Option<std::sync::Arc<ndpi::StripLevel>>,
 }
 
 impl SlideLevel {
@@ -331,15 +340,18 @@ impl Slide {
                 image.tiles_down()
             )));
         }
-        let data = read_block_frame(
-            self.source(),
-            image,
-            column,
-            row,
-            self.little_endian,
-            image.tile_width,
-            image.tile_height,
-        )?;
+        let data = match &level.strip {
+            Some(strip) => strip.read_tile(self.source(), column, row)?,
+            None => read_block_frame(
+                self.source(),
+                image,
+                column,
+                row,
+                self.little_endian,
+                image.tile_width,
+                image.tile_height,
+            )?,
+        };
         Ok(SlideTile {
             data,
             transfer_syntax_uid: level.pixel_format.transfer_syntax_uid,
@@ -639,29 +651,8 @@ pub(crate) fn pixel_format_of(
         let stream = codec::merge_jpeg_tables(image.jpeg_tables.as_deref(), &sample);
         let info = jpeg_info(&stream)
             .ok_or_else(|| SlideError::Format("a JPEG tile has no frame header".into()))?;
-        let ts = jpeg_transfer_syntax(&info)?;
-        let components = info.components.len() as u16;
-        let photometric = if components == 1 {
-            "MONOCHROME2"
-        } else if components != 3 {
-            return Err(SlideError::Unsupported(format!(
-                "JPEG tiles with {components} components"
-            )));
-        } else if jpeg_is_rgb(image, &info) {
-            "RGB"
-        } else if info.components[0].1 > 1 || info.components[0].2 > 1 {
-            "YBR_FULL_422"
-        } else {
-            "YBR_FULL"
-        };
-        return Ok(SlidePixelFormat {
-            transfer_syntax_uid: ts,
-            samples_per_pixel: components,
-            photometric_interpretation: photometric,
-            bits_allocated: if info.precision > 8 { 16 } else { 8 },
-            bits_stored: u16::from(info.precision),
-            lossy_method: (info.sof != 0xC3).then_some("ISO_10918_1"),
-        });
+        let rgb = jpeg_is_rgb(image, &info);
+        return jpeg_pixel_format(&info, rgb);
     }
     if is_j2k_compression(compression) {
         let sample = first_block(source, image)?;
@@ -745,6 +736,37 @@ pub(crate) fn pixel_format_of(
             SlideError::Unsupported("old-style JPEG (TIFF compression 6)".into())
         }
         other => SlideError::Unsupported(format!("TIFF compression {other}")),
+    })
+}
+
+/// The DICOM pixel format of JPEG frames with this frame header; `rgb` when the three
+/// components are R, G and B (not YCbCr).
+pub(crate) fn jpeg_pixel_format(
+    info: &codec::JpegInfo,
+    rgb: bool,
+) -> Result<SlidePixelFormat, SlideError> {
+    let ts = jpeg_transfer_syntax(info)?;
+    let components = info.components.len() as u16;
+    let photometric = if components == 1 {
+        "MONOCHROME2"
+    } else if components != 3 {
+        return Err(SlideError::Unsupported(format!(
+            "JPEG tiles with {components} components"
+        )));
+    } else if rgb {
+        "RGB"
+    } else if info.components[0].1 > 1 || info.components[0].2 > 1 {
+        "YBR_FULL_422"
+    } else {
+        "YBR_FULL"
+    };
+    Ok(SlidePixelFormat {
+        transfer_syntax_uid: ts,
+        samples_per_pixel: components,
+        photometric_interpretation: photometric,
+        bits_allocated: if info.precision > 8 { 16 } else { 8 },
+        bits_stored: u16::from(info.precision),
+        lossy_method: (info.sof != 0xC3).then_some("ISO_10918_1"),
     })
 }
 

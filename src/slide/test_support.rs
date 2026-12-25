@@ -11,6 +11,8 @@ pub enum Val {
     Ascii(String),
     Undefined(Vec<u8>),
     Rational(Vec<(u32, u32)>),
+    SLong(Vec<i32>),
+    Float(Vec<f32>),
 }
 
 /// One image directory to write. `blocks` are the tile (or strip) bytes in TIFF order;
@@ -90,6 +92,16 @@ impl TiffWriter {
                 v.iter()
                     .flat_map(|(n, d)| [self.u32b(*n), self.u32b(*d)].concat())
                     .collect(),
+            ),
+            Val::SLong(v) => (
+                9,
+                v.len() as u64,
+                v.iter().flat_map(|x| self.u32b(*x as u32)).collect(),
+            ),
+            Val::Float(v) => (
+                11,
+                v.len() as u64,
+                v.iter().flat_map(|x| self.u32b(x.to_bits())).collect(),
             ),
         }
     }
@@ -479,4 +491,179 @@ pub fn halve(image: &Pixels) -> Pixels {
         samples: image.samples,
         data,
     }
+}
+
+// ------------------------------------------------------------------------------------------
+// Hamamatsu NDPI
+// ------------------------------------------------------------------------------------------
+
+/// One NDPI directory: its entries and its one strip (a complete JPEG).
+#[derive(Clone, Debug)]
+pub struct NdpiIfd {
+    pub entries: Vec<(u16, Val)>,
+    pub strip: Vec<u8>,
+}
+
+/// A file made of a header at offset 0 and a body at `base`, zeros in between, without holding
+/// the zeros: an NDPI file past 4 GiB with no such file anywhere.
+pub struct SparseSource {
+    pub head: Vec<u8>,
+    pub base: u64,
+    pub body: Vec<u8>,
+}
+
+impl SparseSource {
+    /// The whole file, when it is small (`base` just after the header).
+    pub fn to_vec(&self) -> Vec<u8> {
+        let mut out = self.head.clone();
+        out.resize(self.base as usize, 0);
+        out.extend_from_slice(&self.body);
+        out
+    }
+}
+
+impl super::source::SlideSource for SparseSource {
+    fn size(&self) -> u64 {
+        self.base + self.body.len() as u64
+    }
+    fn read_at(&self, offset: u64, length: usize) -> std::io::Result<Vec<u8>> {
+        super::source::check_range(self.size(), offset, length)?;
+        let mut out = vec![0u8; length];
+        for (at, piece) in [(0u64, &self.head), (self.base, &self.body)] {
+            let start = offset.max(at);
+            let end = (offset + length as u64).min(at + piece.len() as u64);
+            if start < end {
+                out[(start - offset) as usize..(end - offset) as usize]
+                    .copy_from_slice(&piece[(start - at) as usize..(end - at) as usize]);
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// Writes NDPI directories the way NDPI files are laid out: little-endian classic TIFF entries,
+/// an 8-byte first-directory offset in the header, 8-byte next-directory offsets, then the high
+/// 32 bits of each entry's value or offset. Everything but the 12-byte header goes at `base`
+/// (at least 12), so offsets can pass 4 GiB. Each directory gets StripOffsets/StripByteCounts.
+pub fn write_ndpi(ifds: &[NdpiIfd], base: u64) -> SparseSource {
+    assert!(base >= 12);
+    let w = TiffWriter {
+        big: false,
+        little: true,
+        out: Vec::new(),
+    };
+    let mut body: Vec<u8> = Vec::new();
+    let mut head = b"II*\0".to_vec();
+    head.extend_from_slice(&[0; 8]);
+    let mut previous_pointer: Option<usize> = None; // in body
+    for ifd in ifds {
+        if body.len() % 2 == 1 {
+            body.push(0);
+        }
+        let strip_at = base + body.len() as u64;
+        body.extend_from_slice(&ifd.strip);
+        let mut entries: Vec<(u16, u16, u64, Vec<u8>)> = ifd
+            .entries
+            .iter()
+            .map(|(tag, value)| {
+                let (kind, count, bytes) = w.encode(value);
+                (*tag, kind, count, bytes)
+            })
+            .collect();
+        // StripOffsets as one LONG (its high word in the extension), StripByteCounts one LONG
+        entries.push((TAG_STRIP_OFFSETS, 4, 1, strip_at.to_le_bytes().to_vec()));
+        entries.push((
+            TAG_STRIP_BYTE_COUNTS,
+            4,
+            1,
+            (ifd.strip.len() as u32).to_le_bytes().to_vec(),
+        ));
+        entries.sort_by_key(|e| e.0);
+        // values first
+        let mut fields: Vec<(u32, u32)> = Vec::new(); // (low, high)
+        for (tag, kind, _, bytes) in &entries {
+            if *tag == TAG_STRIP_OFFSETS {
+                fields.push((strip_at as u32, (strip_at >> 32) as u32));
+            } else if bytes.len() <= 4 && *kind != 2 {
+                let mut field = bytes.clone();
+                field.resize(4, 0);
+                fields.push((u32::from_le_bytes(field.try_into().unwrap()), 0));
+            } else {
+                if body.len() % 2 == 1 {
+                    body.push(0);
+                }
+                let at = base + body.len() as u64;
+                body.extend_from_slice(bytes);
+                fields.push((at as u32, (at >> 32) as u32));
+            }
+        }
+        if body.len() % 2 == 1 {
+            body.push(0);
+        }
+        let ifd_at = base + body.len() as u64;
+        match previous_pointer {
+            None => head[4..12].copy_from_slice(&ifd_at.to_le_bytes()),
+            Some(at) => body[at..at + 8].copy_from_slice(&ifd_at.to_le_bytes()),
+        }
+        body.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        for ((tag, kind, count, _), (low, _)) in entries.iter().zip(&fields) {
+            body.extend_from_slice(&tag.to_le_bytes());
+            body.extend_from_slice(&kind.to_le_bytes());
+            body.extend_from_slice(&(*count as u32).to_le_bytes());
+            body.extend_from_slice(&low.to_le_bytes());
+        }
+        previous_pointer = Some(body.len());
+        body.extend_from_slice(&[0; 8]);
+        for (_, high) in &fields {
+            body.extend_from_slice(&high.to_le_bytes());
+        }
+    }
+    SparseSource { head, base, body }
+}
+
+/// Encodes 8-bit samples (`samples` 1 or 3) as a baseline JPEG with a restart marker every
+/// `restart` MCUs (0: none); `subsampled` codes colour 4:2:0, else 4:4:4.
+pub fn encode_jpeg_restart(
+    data: &[u8],
+    width: u32,
+    height: u32,
+    samples: u16,
+    subsampled: bool,
+    restart: u16,
+) -> Vec<u8> {
+    use jpeg_encoder::{ColorType, Encoder, SamplingFactor};
+    let mut out = Vec::new();
+    let mut encoder = Encoder::new(&mut out, 90);
+    if restart > 0 {
+        encoder.set_restart_interval(restart);
+    }
+    let color = if samples == 1 {
+        ColorType::Luma
+    } else {
+        encoder.set_sampling_factor(if subsampled {
+            SamplingFactor::R_4_2_0
+        } else {
+            SamplingFactor::R_4_4_4
+        });
+        ColorType::Rgb
+    };
+    encoder
+        .encode(data, width as u16, height as u16, color)
+        .expect("jpeg encode");
+    out
+}
+
+/// Where each restart interval of a JPEG starts (the first right after the SOS segment), as
+/// NDPI's McuStarts tag records them.
+pub fn restart_interval_starts(jpeg: &[u8]) -> Vec<u32> {
+    let (_, sos) = segments(jpeg);
+    let length = u16::from_be_bytes([jpeg[sos + 2], jpeg[sos + 3]]) as usize;
+    let first = sos + 2 + length;
+    let mut starts = vec![first as u32];
+    for at in first..jpeg.len() - 1 {
+        if jpeg[at] == 0xFF && (0xD0..=0xD7).contains(&jpeg[at + 1]) {
+            starts.push(at as u32 + 2);
+        }
+    }
+    starts
 }

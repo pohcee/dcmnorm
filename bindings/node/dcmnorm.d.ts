@@ -344,7 +344,7 @@ export declare function describeWsiLayout(filePaths: string[]): Promise<WsiSlide
 
 /** What a vendor slide file says about the scan. */
 export interface SlideVendorInfo {
-  /** "aperio-svs" | "tiff" | "ome-tiff" | "philips-tiff" | "leica-scn" | "ventana-bif" */
+  /** "aperio-svs" | "tiff" | "ome-tiff" | "philips-tiff" | "leica-scn" | "ventana-bif" | "hamamatsu-ndpi" */
   format: string;
   vendor?: string;
   scanner?: string;

@@ -5,6 +5,14 @@
 //! tiling or strips, compression, photometric interpretation, JPEG tables. Nothing here knows
 //! about any vendor's format; those readers (and any future TIFF-based one) build on these two
 //! types.
+//!
+//! One TIFF variant is read here because it changes how directories are laid out: Hamamatsu
+//! NDPI, a classic TIFF (12-byte entries, 32-bit offsets in them) that grows past 4 GiB. Its
+//! header's first-directory offset is 8 bytes, each directory's next-directory offset is 8
+//! bytes, and after that pointer come 4 bytes per entry holding the high 32 bits of the entry's
+//! value or value offset (an inline LONG with a nonzero high word is a 64-bit value; ASCII values
+//! are never inline). A classic TIFF is read this way when its 8-byte first offset points to a
+//! directory holding the NDPI format tag (65420), as OpenSlide detects it.
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -41,6 +49,8 @@ pub const TAG_JPEG_TABLES: u16 = 347;
 pub const TAG_YCBCR_SUBSAMPLING: u16 = 530;
 pub const TAG_XMP: u16 = 700;
 pub const TAG_ICC_PROFILE: u16 = 34675;
+/// Hamamatsu NDPI format flag: present (1) in every NDPI directory.
+pub const TAG_NDPI_FORMAT: u16 = 65420;
 
 /// Most IFDs a file may hold (top level and SubIFDs together); a guard against loops and
 /// corrupt files.
@@ -130,6 +140,8 @@ impl Ifd {
 #[derive(Clone, Debug)]
 pub struct TiffFile {
     pub big_tiff: bool,
+    /// Hamamatsu NDPI layout (64-bit offsets in a classic TIFF; see the module notes).
+    pub ndpi: bool,
     pub little_endian: bool,
     /// The top-level IFD chain, in file order.
     pub ifds: Vec<Ifd>,
@@ -152,6 +164,7 @@ struct Reader<'a> {
     big: bool,
     /// Entry value bytes read so far (see [`MAX_TOTAL_VALUE_BYTES`]).
     value_bytes: std::cell::Cell<u64>,
+    ndpi: bool,
 }
 
 impl Reader<'_> {
@@ -187,7 +200,13 @@ impl Reader<'_> {
     }
 
     fn read_ifd(&self, offset: u64) -> Result<(Ifd, u64), SlideError> {
-        let (count_size, entry_size, next_size) = if self.big { (8, 20, 8) } else { (2, 12, 4) };
+        let (count_size, entry_size, next_size) = if self.big {
+            (8, 20, 8)
+        } else if self.ndpi {
+            (2, 12, 8)
+        } else {
+            (2, 12, 4)
+        };
         let head = self.read(offset, count_size)?;
         let count = if self.big {
             self.u64(&head)
@@ -202,7 +221,21 @@ impl Reader<'_> {
         let body_offset = offset.checked_add(count_size as u64).ok_or_else(|| {
             SlideError::Format(format!("TIFF directory offset {offset} is out of range"))
         })?;
-        let body = self.read(body_offset, count as usize * entry_size + next_size)?;
+        let body_length = count as usize * entry_size + next_size;
+        let body = self.read(body_offset, body_length)?;
+        // NDPI: the high 32 bits of every entry's value or offset follow the next pointer.
+        let high_words = if self.ndpi {
+            let high_offset = body_offset.checked_add(body_length as u64).ok_or_else(|| {
+                SlideError::Format(format!("TIFF directory offset {offset} is out of range"))
+            })?;
+            let bytes = self.read(high_offset, count as usize * 4)?;
+            bytes
+                .chunks_exact(4)
+                .map(|c| u64::from(self.u32(c)))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let mut entries = BTreeMap::new();
         for index in 0..count as usize {
             let entry = &body[index * entry_size..(index + 1) * entry_size];
@@ -222,7 +255,24 @@ impl Reader<'_> {
                     "TIFF tag {tag} holds {total} bytes, more than this reader accepts"
                 )));
             }
-            if total > inline.len() as u64 {
+            let high = high_words.get(index).copied().unwrap_or(0);
+            let is_inline = total <= inline.len() as u64 && !(self.ndpi && kind == 2);
+            if is_inline && high != 0 {
+                // NDPI: an inline LONG / SLONG whose high word is set is a 64-bit value
+                let low = u64::from(self.u32(inline));
+                let value = match kind {
+                    4 | 13 if value_count == 1 => TiffValue::Unsigned(vec![low | (high << 32)]),
+                    9 if value_count == 1 => TiffValue::Signed(vec![(low | (high << 32)) as i64]),
+                    _ => {
+                        return Err(SlideError::Format(format!(
+                            "NDPI tag {tag} (type {kind}) has a high word but is no single LONG"
+                        )))
+                    }
+                };
+                entries.insert(tag, value);
+                continue;
+            }
+            if !is_inline {
                 let read = self.value_bytes.get().saturating_add(total);
                 if read > MAX_TOTAL_VALUE_BYTES {
                     return Err(SlideError::Format(
@@ -231,20 +281,20 @@ impl Reader<'_> {
                 }
                 self.value_bytes.set(read);
             }
-            let raw = if total <= inline.len() as u64 {
+            let raw = if is_inline {
                 inline[..total as usize].to_vec()
             } else {
                 let at = if self.big {
                     self.u64(inline)
                 } else {
-                    u64::from(self.u32(inline))
+                    u64::from(self.u32(inline)) | (high << 32)
                 };
                 self.read(at, total as usize)?
             };
             entries.insert(tag, self.decode_value(kind, size as usize, &raw));
         }
         let next_bytes = &body[count as usize * entry_size..];
-        let next = if self.big {
+        let next = if self.big || self.ndpi {
             self.u64(next_bytes)
         } else {
             u64::from(self.u32(next_bytes))
@@ -257,6 +307,26 @@ impl Reader<'_> {
             },
             next,
         ))
+    }
+
+    /// Whether a directory read the NDPI way at `offset` lists the NDPI format tag. Reads only
+    /// the entry headers, so a classic TIFF's bytes taken for an offset cost little.
+    fn ndpi_directory_at(&self, offset: u64) -> bool {
+        if offset == 0 || offset.saturating_add(2) > self.source.size() {
+            return false;
+        }
+        let Ok(head) = self.read(offset, 2) else {
+            return false;
+        };
+        let count = u64::from(self.u16(&head));
+        if count == 0 || count > MAX_ENTRIES {
+            return false;
+        }
+        let Ok(body) = self.read(offset + 2, count as usize * 12) else {
+            return false;
+        };
+        body.chunks_exact(12)
+            .any(|entry| self.u16(&entry[0..2]) == TAG_NDPI_FORMAT)
     }
 
     fn decode_value(&self, kind: u16, size: usize, raw: &[u8]) -> TiffValue {
@@ -336,6 +406,7 @@ impl TiffFile {
             little,
             big: false,
             value_bytes: std::cell::Cell::new(0),
+            ndpi: false,
         };
         let version = reader.u16(&head[2..4]);
         reader.big = version == 43;
@@ -345,29 +416,51 @@ impl TiffFile {
             }
             reader.u64(&head[8..16])
         } else {
-            u64::from(reader.u32(&head[4..8]))
-        };
-        let mut seen = HashSet::new();
-        let mut ifds = Vec::new();
-        let mut next = first;
-        while next != 0 {
-            if !seen.insert(next) || seen.len() > MAX_IFDS {
-                return Err(SlideError::Format("the TIFF directory chain loops".into()));
+            // NDPI: the first offset is 8 bytes; taken so only when it leads to an NDPI directory
+            let wide = (head.len() >= 12).then(|| reader.u64(&head[4..12]));
+            match wide {
+                Some(offset) if reader.ndpi_directory_at(offset) => {
+                    reader.ndpi = true;
+                    offset
+                }
+                _ => u64::from(reader.u32(&head[4..8])),
             }
-            let (mut ifd, following) = reader.read_ifd(next)?;
-            read_sub_ifds(&reader, &mut ifd, &mut seen, 0)?;
-            ifds.push(ifd);
-            next = following;
-        }
+        };
+        let ifds = match read_chain(&reader, first) {
+            Err(_) if reader.ndpi => {
+                // an NDPI-tagged directory in a file not laid out the NDPI way: read it classic
+                reader.ndpi = false;
+                read_chain(&reader, first & 0xFFFF_FFFF)?
+            }
+            other => other?,
+        };
         if ifds.is_empty() {
             return Err(SlideError::Format("the TIFF has no image directory".into()));
         }
         Ok(Self {
             big_tiff: reader.big,
+            ndpi: reader.ndpi,
             little_endian: little,
             ifds,
         })
     }
+}
+
+/// The top-level directory chain from `first`, SubIFDs included.
+fn read_chain(reader: &Reader<'_>, first: u64) -> Result<Vec<Ifd>, SlideError> {
+    let mut seen = HashSet::new();
+    let mut ifds = Vec::new();
+    let mut next = first;
+    while next != 0 {
+        if !seen.insert(next) || seen.len() > MAX_IFDS {
+            return Err(SlideError::Format("the TIFF directory chain loops".into()));
+        }
+        let (mut ifd, following) = reader.read_ifd(next)?;
+        read_sub_ifds(reader, &mut ifd, &mut seen, 0)?;
+        ifds.push(ifd);
+        next = following;
+    }
+    Ok(ifds)
 }
 
 fn read_sub_ifds(
