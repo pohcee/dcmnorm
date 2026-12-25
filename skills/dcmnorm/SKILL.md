@@ -9,10 +9,10 @@ description: Read, inspect, edit, anonymize, convert, transcode, and render DICO
 
 ## Setup
 
-This skill is written for **dcmnorm 0.41.1**. Before the first `dcmnorm` or `dcmtalk` command in a session, run `dcmnorm --version` (it prints e.g. `dcmnorm 0.7.2-<build id>`).
+This skill is written for **dcmnorm 0.42.0**. Before the first `dcmnorm` or `dcmtalk` command in a session, run `dcmnorm --version` (it prints e.g. `dcmnorm 0.7.2-<build id>`).
 
-- **Found, version 0.41.1 or newer:** go ahead.
-- **Not found, or older:** stop and tell the user this skill needs the dcmnorm command-line tools (`dcmnorm` and `dcmtalk`, version 0.41.1 or newer), and that the dcmnorm project's README lists the ways to get them (a Python package of prebuilt binaries, release archives, a Debian package and a container image). Don't install anything yourself, and don't substitute another DICOM tool without asking. If the user says the tools are installed but the command isn't found, ask for the full path to the `dcmnorm` binary and use that.
+- **Found, version 0.42.0 or newer:** go ahead.
+- **Not found, or older:** stop and tell the user this skill needs the dcmnorm command-line tools (`dcmnorm` and `dcmtalk`, version 0.42.0 or newer), and that the dcmnorm project's README lists the ways to get them (a Python package of prebuilt binaries, release archives, a Debian package and a container image). Don't install anything yourself, and don't substitute another DICOM tool without asking. If the user says the tools are installed but the command isn't found, ask for the full path to the `dcmnorm` binary and use that.
 
 MPEG-2, H.264 and HEVC video and `.mp4`/`.mov` output are built in, so no video needs another program. HEVC is only read: to store a video, use H.264 or MPEG-2. `dcmnorm --list-transfer-syntaxes` shows what the installed build can decode and encode.
 
@@ -187,6 +187,17 @@ instead. Outputs over 100 megapixels are refused - downsample with `--scale-max-
 ```bash
 dcmnorm slide.dcm thumb.jpg --scale-max-size 1024                    # one level, whole slide
 dcmnorm --wsi slide/*.dcm roi.png --region 30000,12000,4096,4096 --output-width 1024
+```
+
+Vendor slide files (Aperio `.svs`, tiled pyramidal `.tif`, OME-TIFF, Philips TIFF, Leica `.scn`,
+Ventana `.bif`, Hamamatsu `.ndpi`; not MRXS/CZI/Trestle) convert to DICOM WSI without recompressing JPEG/JPEG 2000
+tiles (NDPI levels are cut into tiles at their JPEG restart markers);
+`--wsi-layout` also describes one directly:
+
+```bash
+dcmnorm --wsi-layout slide.svs                                       # levels, extras, vendor metadata
+dcmnorm wsi convert slide.svs -o slide/ --attrs '{"PatientID": "123"}'   # level-N.dcm, label.dcm, ...
+dcmnorm wsi convert slide.svs -o slide/ --no-extras                  # leave out label/overview/thumbnail
 ```
 
 `--no-voi-lut` / `--no-modality-lut` / `--no-icc-profile` disable those pipeline stages when raw-er values are wanted.
