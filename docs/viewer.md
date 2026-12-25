@@ -1,7 +1,9 @@
 # dcmnorm Viewer
 
 The dcmnorm Viewer is a DICOM viewer that runs entirely in the browser on
-[dcmnorm-wasm](../bindings/wasm). You open a folder, some files or a `.zip`/`.tgz` of a study. The files are read and
+[dcmnorm-wasm](../bindings/wasm). You open a folder, some files or a `.zip`/`.tgz` of a study, or whole slide files of
+the scanners' own formats (Aperio SVS, TIFF, OME-TIFF, Philips TIFF, Leica SCN, Ventana BIF: see
+[Vendor slide files](#vendor-slide-files)). The files are read and
 decoded in the page's own workers. Nothing is uploaded. (In a page of someone else's that has the viewer built in, the
 studies may come from that page's own storage, and what you save may go to it: see [Embedding](#embedding-the-host-api).)
 What you save (measurements, key images, a snapshot, a
@@ -14,6 +16,7 @@ It shows:
 - 2D stacks, multi-frame images and videos, MPR and 3D;
 - fusion, hanging protocols and measurements;
 - key images, SR, KOS and PDF documents;
+- whole slide images, DICOM or in the scanners' own file formats, in a deep-zoom viewport;
 - the patient's prior studies from the same files.
 
 It is **not for diagnostic use**.
@@ -2215,6 +2218,36 @@ images, those are shown and the slide opens from its own series; the status line
 
 A slide is never in a link group, and tile mode is not offered on one.
 
+### Vendor slide files
+
+The local viewer opens the scanners' own whole slide files as they are, without converting them to DICOM first: Aperio
+SVS, tiled (pyramidal) TIFF, OME-TIFF, Philips TIFF, Leica SCN and Ventana BIF (whatever dcmnorm-wasm's `isSlideFile` /
+`slideOpen` read; `dcmnorm wsi convert` makes DICOM of them, [cli.md](cli.md)). The file chooser offers `.svs`, `.tif`,
+`.tiff`, `.scn`, `.bif` and `.ndpi`. They open in the same
+slide viewport as a DICOM slide, with the same levels, overlay, label button, measurements and limits.
+
+- **What a file is** is told by its content, not its name: a file that is DICOM (a TIFF header in its preamble too) stays
+  DICOM. A file that dcmnorm-wasm takes for a slide becomes one series of the viewer's own: one VL Whole Slide
+  Microscopy instance (modality SM) for each pyramid level and for the label, the overview (macro) image and the
+  thumbnail. Its layout (levels, tile grid, pixel spacing, objective power) is the file's own, read once with the
+  directories when the files are opened (`src/core/index/slide-file.js`).
+- **Who and what.** The files say nothing about a patient: every vendor slide opened is of one patient without a name or
+  an ID ("(no name)" in the patient chooser). The slides of one folder are one study, named after the folder, dated by
+  the scan's date when the file has it; each file is one series, named after the file. Several files are several series;
+  DICOM files opened with them stay their own patients' and studies. The UIDs are `2.25` ones made from the folder's path,
+  and from the file's path, size and time, so the same file opened again has the same ones. The file's own name/value
+  metadata (an Aperio description, an OME XML) stays in the worker.
+- **Tiles** are read from the file in the decode workers, one at a time, when the view needs them: each worker keeps the
+  file's directories open (`slideOpen`, at most 4 files) and reads a tile's bytes (`readTile`), which are decoded as a
+  DICOM frame of that transfer syntax would be (JPEG by the browser where it can, JPEG 2000 and the rest by
+  dcmnorm-wasm). A file of several GB is never read whole.
+- **The label** is read only when its button is pressed, as on a DICOM slide; the series' thumbnail is the thumbnail
+  image or the smallest level, never the label or the overview.
+- **Not a slide.** A TIFF that isn't one (a picture of one strip, no tiles) is listed as not opened, "a TIFF picture, not a
+  slide" (reason `not_a_slide`); a slide file that can't be read (cut short, damaged) is "a slide file that could not be
+  read" (`slide_unreadable`); a format dcmnorm recognises but doesn't read yet (Hamamatsu NDPI, MIRAX, Zeiss CZI, by
+  their names) is "a slide format that can't be read yet" (`slide_unsupported`). The rest opens.
+
 ## Tile mode
 
 A viewport can show consecutive images of its series, or the frames of its multi-frame image, as a grid: "Tiles" in the
@@ -2574,6 +2607,11 @@ Such a range is not a window that anybody set: a saved measurement or view of th
   - Hanging protocols can't ask for tile mode or slide settings.
   - A multi-tile smallest level's series thumbnail is its first tile.
   - The legacy wasm `metadata().wsiLayout` is superseded by `describeWsiLayout`.
+  - A vendor slide file opens through the file providers (a folder, files, a host's `provider`), not from a host's
+    `storage` or remote source, which serve DICOM. Its ICC
+    profile is not applied; a file of several focal planes shows the first; one inside a compressed archive entry is
+    skipped as a picture (a stored zip entry opens). Its measurements and key images name the viewer's own UIDs, which
+    are of no DICOM file: a key image object saved on one references those.
 - **Video.**
   - No sound.
   - Playing goes forward only; to go back, scroll or step.

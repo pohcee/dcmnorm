@@ -40,6 +40,14 @@
 //                 wholeReadMaxBytes?}                                  -> {mimeType, width, height, dataBytes, wholeRead?}
 //                 (with a span: the frame as its own 1-frame object, frame 0 of it; without: the file read whole,
 //                 bounded by wholeReadMaxBytes)
+//   slideFrame    {file, slide: {key, name, tile: {level, column, row, opticalPath} | {extra}, columns, rows,
+//                 samplesPerPixel, photometricInterpretation}, frameIndex, output, icc, targetMaxDim?}
+//                                                                      -> FrameResult: one tile (or label, overview,
+//                                                                         thumbnail) of a vendor slide file, read from the
+//                                                                         file (slideOpen's handle, kept per `key`) and
+//                                                                         decoded as `frame` decodes a frame of that
+//                                                                         transfer syntax (slide-file.js slideFrameObject)
+//   slideRender   {file, slide, options}                               -> render's result, of that one tile or extra
 //   capabilities, videoIndex, videoFrames, videoRender                   -> see video-ops.js
 // Every op's result may carry wholeRead: true (a file was read whole; volumePlan also says how many, wholeReads); the
 // page sums them into stats.wholeReads.
@@ -57,7 +65,8 @@ import {
 } from "../providers/worker-readable.js";
 import { BROWSER_JPEG_TS, chooseRoute, codestreamOf } from "./frame-route.js";
 import { browserJpegAvailable, decodeJpegRgba } from "./browser-jpeg.js";
-import { image2dMeta, withStoredRange } from "./frame-texture.js";
+import { frameValuesAt, image2dMeta, withStoredRange } from "./frame-texture.js";
+import { readAtOf, slideFrameObject } from "../index/slide-file.js";
 import { createVideoOps } from "./video-ops.js";
 import { withFinishedSize } from "./volume-size.js";
 import { DCMNORM_WASM_MODULE, REGISTRATION_WORKER, glueUrl, wasmFile } from "./wasm-module.js";
@@ -74,6 +83,9 @@ export const FRAME_DECODER_CACHE_MAX = 32;
 
 // Files of finished items that a job keeps open for its next ones (instances that share a file).
 const IDLE_FILES = 4;
+
+// Vendor slide files a worker keeps open (slideOpen's handles: their directories), the oldest freed past this many.
+export const SLIDE_HANDLE_CACHE_MAX = 4;
 
 const now = () => (typeof performance !== "undefined" && performance.now ? performance.now() : Date.now());
 const isUnsupported = (error) => /^unsupported:/.test(String((error && error.code) || ""));
@@ -324,6 +336,51 @@ export function createDecodeHandler(env) {
 
   const video = createVideoOps({ wasm, syncSource: env.syncSource, exportFrame });
 
+  // Vendor slide files open in this worker: key -> {handle, holder}, oldest first. The handle reads through `holder.source`,
+  // the job's own source of the file (a job's access handles close when it ends): set before each read.
+  const slides = new Map();
+  const freeSlide = (open) => {
+    try {
+      open.handle.free();
+    } catch {
+      // already freed
+    }
+  };
+  function slideHandle(msg) {
+    const { key, name } = msg.slide;
+    const source = env.syncSource(msg.file.readable);
+    let open = slides.get(key);
+    if (open) slides.delete(key);
+    else {
+      const holder = { source };
+      open = { handle: wasm.slideOpen(readAtOf(() => holder.source), source.size, name), holder };
+    }
+    slides.set(key, open);
+    while (slides.size > SLIDE_HANDLE_CACHE_MAX) {
+      const [oldest, old] = slides.entries().next().value;
+      slides.delete(oldest);
+      freeSlide(old);
+    }
+    open.holder.source = source;
+    return open.handle;
+  }
+  // The tile or extra as one frame: {data, transferSyntax, columns, rows, samplesPerPixel, photometricInterpretation}.
+  function slideImage(msg) {
+    const handle = slideHandle(msg);
+    const { tile } = msg.slide;
+    if (tile.extra != null) return handle.readExtra(tile.extra);
+    const { data, transferSyntax } = handle.readTile(tile.level, tile.column, tile.row, tile.opticalPath || 0);
+    const { columns, rows, samplesPerPixel, photometricInterpretation } = msg.slide;
+    return { data, transferSyntax, columns, rows, samplesPerPixel, photometricInterpretation };
+  }
+  // The tile as a one-frame object, and the frame op's facts of it.
+  function slideObject(msg) {
+    const bytes = slideFrameObject(wasm, slideImage(msg));
+    const index = wasm.indexFrames({ size: bytes.length, read: (offset, length) => bytes.subarray(offset, offset + length) }, { useOffsetTables: true });
+    if (!index || !index.pixel || !index.spans || index.spans.length < 2) throw coded("LOCAL_SLIDE_TILE_UNREADABLE", "the slide's tile could not be read as a frame");
+    return { bytes, index };
+  }
+
   const ops = {
     ...video.ops,
     frame: frameOp,
@@ -400,6 +457,29 @@ export function createDecodeHandler(env) {
         throw volumeError(error);
       }
     },
+    // One tile of a vendor slide file, decoded as a frame of its transfer syntax: the frame op over the tile as its own
+    // one-frame object. The result is the tile's frame (msg.frameIndex), whatever frame it is of that object.
+    async slideFrame(msg) {
+      const { bytes, index } = slideObject(msg);
+      const frameMsg = {
+        ...msg,
+        file: { id: msg.file.id, readable: { kind: "bytes", bytes }, size: bytes.length },
+        frameIndex: 0,
+        span: [index.spans[0], index.spans[1]],
+        pixel: index.pixel,
+        values: frameValuesAt(index.values, 0),
+        pixelDataOffset: index.pixelDataOffset,
+      };
+      const out = await frameOp(frameMsg);
+      out.result.frameIndex = msg.frameIndex || 0;
+      return out;
+    },
+    // The classic tier's render of one tile or extra of a vendor slide file (the LABEL / OVERVIEW pop-over, a thumbnail).
+    slideRender(msg) {
+      const { bytes } = slideObject(msg);
+      const rendered = wasm.renderFrame(bytes, { ...msg.options, frameIndex: 0 });
+      return { result: { mimeType: rendered.mimeType, width: rendered.width, height: rendered.height, dataBytes: rendered.data }, transfer: transferOf(rendered.data) };
+    },
     // The classic tier's render of one frame: with a span, that frame as its own 1-frame object (only the header and the
     // span read); without one (no frame index), the file read whole, bounded by wholeReadMaxBytes.
     render(msg) {
@@ -437,6 +517,8 @@ export function createDecodeHandler(env) {
     dispose() {
       for (const decoder of decoders.values()) freeDecoder(decoder);
       decoders.clear();
+      for (const open of slides.values()) freeSlide(open);
+      slides.clear();
       video.dispose();
     },
     async handle(op, msg, using = (readable, ranges, fn) => fn(readable)) {

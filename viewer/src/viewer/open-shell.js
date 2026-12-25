@@ -24,7 +24,8 @@
 //   DVLocalShell.start(opts) -> open(opts).opened
 //
 // Opening: "Open folder or disc..." (showDirectoryPicker where present, else <input webkitdirectory>), "Open files..."
-// (showOpenFilePicker where present, else <input type=file multiple>: DICOM files, or one .zip / .tgz / .tar), or a drop of
+// (showOpenFilePicker where present, else <input type=file multiple>: DICOM files and whole slide files - .svs, .tif,
+// .ndpi, ...: src/core/index/slide-file.js -, or one .zip / .tgz / .tar), or a drop of
 // files or a folder (DataTransferItem.getAsFileSystemHandle in Chromium, webkitGetAsEntry elsewhere). Each becomes a
 // provider (DVProviders.providerFor: DirectoryProvider, ZipProvider or FileListProvider). Nothing is uploaded: the files
 // are read in this page's workers, and nothing of them is stored but each file's frame index (byte offsets and pixel
@@ -35,7 +36,7 @@
 // everything decoded from them are dropped).
 //
 // The installed app (docs/viewer.md): files the operating system opens with it (the manifest's
-// file_handlers: .dcm, .zip) arrive through window.launchQueue and open exactly like "Open files...". The service worker
+// file_handlers: .dcm, .zip, the slide files) arrive through window.launchQueue and open exactly like "Open files...". The service worker
 // (app/sw.js, built by scripts/build-site.mjs) is registered when the page names it in
 // <meta name="dv-service-worker" content="sw.js">: only the built app does; app/index.html in git leaves it empty.
 //
@@ -52,7 +53,8 @@
   "use strict";
   const { t, tn } = typeof DVI18n !== "undefined" ? DVI18n : require("./i18n.js");
 
-  var ACCEPT = ".dcm,.zip,.tgz,.tar,.gz,application/dicom";
+  // DICOM, archives of it, and the vendor slide files dcmnorm-wasm opens (src/core/index/slide-file.js SLIDE_EXTENSIONS).
+  var ACCEPT = ".dcm,.zip,.tgz,.tar,.gz,application/dicom,.svs,.tif,.tiff,.scn,.bif,.ndpi";
   // n files of a skipped kind (sources.js kindOf): "3 viewer program files".
   function skippedText(kind, n) {
     switch (kind) {
@@ -75,6 +77,9 @@
       case "missing_uids": return t("missing its UIDs");
       case "pending": return t("still arriving");
       case "storage": return t("storage failed");
+      case "not_a_slide": return t("a TIFF picture, not a slide");
+      case "slide_unreadable": return t("a slide file that could not be read");
+      case "slide_unsupported": return t("a slide format that can't be read yet");
       default: return reason || t("unreadable");
     }
   }
@@ -730,7 +735,7 @@
             id: "dv-local-viewer",
             multiple: true,
             excludeAcceptAllOption: false,
-            types: [{ description: t("DICOM files and archives"), accept: { "application/dicom": [".dcm"], "application/zip": [".zip"], "application/gzip": [".tgz", ".gz"], "application/x-tar": [".tar"] } }],
+            types: [{ description: t("DICOM files, archives and slide files"), accept: { "application/dicom": [".dcm"], "application/zip": [".zip"], "application/gzip": [".tgz", ".gz"], "application/x-tar": [".tar"], "image/tiff": [".svs", ".tif", ".tiff", ".scn", ".bif", ".ndpi"] } }],
           }).then(function (handles) {
             return Promise.all(handles.map(function (h) { return h.getFile(); }));
           }).then(function (files) {

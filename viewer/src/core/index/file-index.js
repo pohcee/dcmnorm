@@ -23,6 +23,7 @@ import { readFailure } from "../providers/worker-readable.js";
 import { toCachedFrameIndex } from "./frame-index-cache.js";
 import { entryFacts, headerResult, withHostHeader } from "./header-result.js";
 import { VIDEO_TRANSFER_SYNTAXES } from "../decode/video-ops.js";
+import { readSlideHeader } from "./slide-file.js";
 
 export { memorySpool, headerResult, withHostHeader };
 
@@ -227,8 +228,11 @@ export function wholeReadLimit(opts = {}) {
  *                  bytes) for a Part 10 file with Pixel Data that indexFrames reads, else null; frameIndexFrom "cache"
  *                  (item.cachedIndex, checked against the file) | "scan" | null.
  *   "dicomdir"   {listed: [normalized paths]}
+ *   "slide"      {size, format, layout, instances: [{facts, metadata, slide}]}
+ *                  a vendor whole slide file (slide-file.js readSlideHeader): one series of the viewer's own instances
  *   "skipped"    {skip: kind}               not DICOM (sources.js kindOf)
- *   "unreadable" {reason}                   truncated | unparseable | too_big | missing_uids | unreadable
+ *   "unreadable" {reason}                   truncated | unparseable | too_big | missing_uids | unreadable | not_a_slide
+ *                                           (a TIFF that is no slide) | slide_unreadable | slide_unsupported
  * env: {wasm (loaded dcmnorm-wasm), syncSource(readable) -> {size, read(offset, length)}, readWhole(readable) -> Uint8Array}.
  * opts: {wholeReadMaxBytes (maxInMemoryBytes: its alias; default WHOLE_READ_MAX_BYTES), window?, useOffsetTables? (true)}.
  * Only a file with no File Meta, a deflated one or one without Pixel Data is read whole (bounded by wholeReadMaxBytes).
@@ -256,7 +260,12 @@ export function readFileHeader(item, env, opts = {}) {
   }
   if (S.isDicomdirName(path)) return dicomdirResult(base, item, source, env.wasm);
   const sniffed = D.sniff(head);
-  if (!sniffed) return { ...base, kind: "skipped", skip: S.kindOf(path) };
+  if (!sniffed) {
+    // A vendor slide file (slide-file.js); a TIFF that is none is listed as not opened, with why.
+    const slide = readSlideHeader(item, env, source, head);
+    if (slide) return slide;
+    return { ...base, kind: "skipped", skip: S.kindOf(path) };
+  }
   // dcmnorm reads a deflated file, or one without File Meta, in full.
   const deflated = sniffed === "part10" && metaTransferSyntax(head) === D.DEFLATED;
   if (sniffed === "part10" && !deflated) {
@@ -334,7 +343,8 @@ function counter() {
  *   signal       AbortSignal, passed to provider.list
  *   progress(event)
  * Returns {patients: [{patientKey, name, id, issuer, birthDate, studies: [studyUid]}], studies: Map(studyUid -> {studyUid,
- * patientKey, facts, modalities, instances: [{id, path, readable, size, sop, series, frames, ts, metadata, frameIndex, lastModified}]}), files:
+ * patientKey, facts, modalities, instances: [{id, path, readable, size, sop, series, frames, ts, metadata, frameIndex, lastModified,
+ * slide? (an instance of a vendor slide file: {level} | {extra}, and file: {key, name, format, layout})}]}), files:
  * Map(id -> readable), unreadable: [{path, reason (readFileHeader's; "pending": still arriving; "storage": DV_STORAGE_FAILED)}], skipped: {byKind}, warnings: [{code, count}], dicomdir: null |
  * {listed, missing, unlisted}}.
  */
@@ -377,6 +387,46 @@ export async function indexFiles(input, opts = {}) {
   const unreadable = [];
   const seenPaths = [];
   let dicomdirs = 0;
+  const studyOf = (f) => {
+    let study = studies.get(f.study);
+    if (!study) {
+      study = { studyUid: f.study, patientKey: patientKeyOf(f), facts: f, modalities: new Set(), instances: [] };
+      studies.set(f.study, study);
+      let patient = patients.get(study.patientKey);
+      if (!patient) {
+        patient = { patientKey: study.patientKey, name: f.patientName, id: f.patientId, issuer: f.issuer, birthDate: f.birthDate, studies: [] };
+        patients.set(study.patientKey, patient);
+      }
+      patient.studies.push(f.study);
+    }
+    return study;
+  };
+  // A vendor slide file: one series of instances that are not files of their own. Each is a record with an id and a
+  // path of its own (`<id>:<n>`, `<path>#<n>`) over the file's readable; `slide` says where in the file it is.
+  const slideRun = Math.random().toString(36).slice(2);
+  const addSlide = (r) => {
+    const first = r.instances[0].facts;
+    const known = studies.get(first.study);
+    if (known && known.patientKey !== patientKeyOf(first)) {
+      warn.add("study_patient_conflict");
+      return;
+    }
+    if (r.instances.some((inst) => sops.has(inst.facts.sop))) {
+      warn.add("duplicate_sop");
+      return;
+    }
+    const study = studyOf(first);
+    // The worker keeps the file open by this key: never the same for two files, or two opens of one.
+    const file = { key: `${slideRun}:${r.id}`, name: r.path.split("/").pop(), format: r.format, layout: r.layout };
+    r.instances.forEach((inst, n) => {
+      const f = inst.facts;
+      sops.add(f.sop);
+      if (f.modality) study.modalities.add(f.modality);
+      const id = `${r.id}:${n}`;
+      files.set(id, files.get(r.id));
+      study.instances.push({ id, path: `${r.path}#${n}`, readable: files.get(r.id), size: r.size, sop: f.sop, series: f.series, frames: f.frames, ts: f.ts, metadata: inst.metadata, frameIndex: null, lastModified: lastModifiedOf.get(r.id), slide: { ...inst.slide, file } });
+    });
+  };
   for (const r of results) {
     if (r.kind === "dicomdir") {
       dicomdirs += 1;
@@ -395,6 +445,11 @@ export async function indexFiles(input, opts = {}) {
       unreadable.push({ path: r.path, reason: r.reason });
       continue;
     }
+    if (r.kind === "slide") {
+      seenPaths.push(normPath(r.path));
+      addSlide(r);
+      continue;
+    }
     const f = r.facts;
     seenPaths.push(normPath(r.path));
     if (sops.has(f.sop)) {
@@ -409,16 +464,7 @@ export async function indexFiles(input, opts = {}) {
       continue;
     }
     sops.add(f.sop);
-    if (!study) {
-      study = { studyUid: f.study, patientKey: patientKeyOf(f), facts: f, modalities: new Set(), instances: [] };
-      studies.set(f.study, study);
-      let patient = patients.get(study.patientKey);
-      if (!patient) {
-        patient = { patientKey: study.patientKey, name: f.patientName, id: f.patientId, issuer: f.issuer, birthDate: f.birthDate, studies: [] };
-        patients.set(study.patientKey, patient);
-      }
-      patient.studies.push(f.study);
-    }
+    if (!study) study = studyOf(f);
     if (f.modality && !study.modalities.has(f.modality)) study.modalities.add(f.modality);
     study.instances.push({ id: r.id, path: r.path, readable: files.get(r.id), size: r.size, sop: f.sop, series: f.series, frames: f.frames, ts: f.ts, metadata: r.metadata, frameIndex: r.frameIndex || null, lastModified: lastModifiedOf.get(r.id) });
   }

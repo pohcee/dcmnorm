@@ -56,7 +56,7 @@ export const MARKUP = `
   <div id="local-start" class="local-start">
     <div class="local-start-card">
       <h1 data-dv-start="title">Open a study</h1>
-      <p class="local-start-lead" data-dv-brand="local" data-dv-start="lead" hidden>DICOM files, folders and patient discs open right here in your browser.</p>
+      <p class="local-start-lead" data-dv-brand="local" data-dv-start="lead" hidden>DICOM files, folders, patient discs and whole slide files (SVS, TIFF, OME-TIFF and others) open right here in your browser.</p>
       <div id="local-start-choose">
         <div class="local-start-actions">
           <button type="button" class="btn btn-primary btn-lg" id="local-btn-folder" data-dv-start="folder"><span class="glyphicon glyphicon-folder-open"></span> <span>Open folder or disc...</span></button>
@@ -64,7 +64,7 @@ export const MARKUP = `
         </div>
         <div id="local-drop" class="local-drop" data-dv-start="drop">Or drop files here</div>
         <input type="file" id="local-input-folder" webkitdirectory multiple hidden aria-label="Folder" />
-        <input type="file" id="local-input-files" multiple hidden aria-label="Files" accept=".dcm,.zip,.tgz,.tar,application/dicom" />
+        <input type="file" id="local-input-files" multiple hidden aria-label="Files" accept=".dcm,.zip,.tgz,.tar,.gz,application/dicom,.svs,.tif,.tiff,.scn,.bif,.ndpi" />
       </div>
       <div id="local-start-progress" class="local-start-progress" hidden>
         <span class="glyphicon glyphicon-hourglass"></span> <span id="local-start-progress-text">Reading the files...</span>
