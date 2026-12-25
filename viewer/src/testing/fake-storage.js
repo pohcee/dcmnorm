@@ -2,17 +2,21 @@
 // in pieces, are replaced, withdrawn, removed or fail, and the events about it are lost, repeated, late or merged. It keeps to
 // the contract all the while: the stored state (snapshot, changes) is always the truth. It knows nothing of the viewer.
 //
-//   const storage = createFakeStorage({ disk });        a StudyStorage, and:
+//   const storage = createFakeStorage({ disk, onDemand }); a StudyStorage, and:
 //   const study = storage.study(uid, { summary });      the study's controls, below (made when first asked for)
 //   storage.opened                                      the handles open now
 //   storage.disk                                        disks.js
 //   storage.relate(uid, summaries)                      what related(uid) answers
 //   storage.clear(uid)                                  the study and its files are deleted, and related() doesn't name it any more;
 //                                                       rejects while one of them is open
+//
+// onDemand: { bytes: true } (contract 1.2): its handles say that they bring any byte range of an instance on demand. A study
+// then answers each demand's `ranges` by itself (study.serve, by default: the ranges of the latest demand, highest priority
+// first, after `study.latency` ms), keeps them as parts with holes, and counts what it brought (study.fetched: bytes per sop).
 
 import { memoryDisk } from "./disks.js";
 
-const CONTRACT = "1.1";
+const CONTRACT = "1.2";
 
 const coded = (code, message) => Object.assign(new Error(message), { code });
 const clone = (value) => JSON.parse(JSON.stringify(value));
@@ -99,6 +103,49 @@ class FakeStudy {
     /** The study's prepared assets (FakePrepared): none, and none is taken, unless the test says so. */
     this.prepared = new FakePrepared(this);
     this.written = new Set(); // the names of its files on the disk
+    this.fetched = new Map(); // sop -> bytes brought for byte ranges that were demanded (onDemand)
+    this.latency = 0; // ms before a demanded range is there
+    /** serve(items): what the study does with a demand of a handle that brings ranges. null: nothing (a test brings them). */
+    this.serve = (items) => this._serveRanges(items);
+    this._serving = Promise.resolve();
+  }
+
+  /** Bytes [offset, offset + length) of the object are there too (as parts of their own: holes stay holes). */
+  async arriveRange(sop, offset, length) {
+    const item = this._item(sop);
+    const { bytes } = item.object;
+    const end = Math.min(bytes.length, offset + length);
+    let brought = 0;
+    for (const [from, to] of gapsOf(item.parts, offset, end)) {
+      const before = item.parts.length % 3; // parts are not at the start of their files
+      const held = new Uint8Array(before + to - from).fill(0xee);
+      held.set(bytes.subarray(from, to), before);
+      const name = `${sop}-${(this.storage.files += 1)}`;
+      const handle = await this._write(name, held);
+      if (this._item(sop) !== item) return 0; // replaced meanwhile
+      item.parts.push({ at: from, handle, offset: before, length: to - from, name });
+      brought += to - from;
+    }
+    item.parts.sort((a, b) => a.at - b.at);
+    if (brought) this._bytes(item);
+    return brought;
+  }
+
+  // The demanded ranges, the highest priority first, one demand after the other.
+  _serveRanges(items) {
+    const rank = { interactive: 0, visible: 1, thumbnail: 2, next: 3, background: 4 };
+    const wanted = items.filter((i) => i.sop && Array.isArray(i.ranges)).sort((a, b) => (rank[a.priority] ?? 5) - (rank[b.priority] ?? 5));
+    this._serving = this._serving.then(async () => {
+      if (this.latency) await new Promise((resolve) => setTimeout(resolve, this.latency));
+      for (const { sop, ranges } of wanted) {
+        if (!this.items.has(sop)) continue;
+        for (const [offset, length] of ranges) {
+          const brought = await this.arriveRange(sop, offset, length);
+          this.fetched.set(sop, (this.fetched.get(sop) || 0) + brought);
+        }
+      }
+    }).catch(() => {});
+    return this._serving;
   }
 
   _write(name, bytes) {
@@ -174,25 +221,29 @@ class FakeStudy {
     const item = this._item(sop);
     const { bytes } = item.object;
     const end = Math.min(available === undefined ? bytes.length : available, bytes.length);
-    const at = item.parts.reduce((n, p) => n + p.length, 0);
-    if (end > at) {
+    for (const [at, to] of gapsOf(item.parts, 0, end)) {
       const before = item.parts.length % 3; // parts are not at the start of their files
-      const held = new Uint8Array(before + end - at).fill(0xee);
-      held.set(bytes.subarray(at, end), before);
+      const held = new Uint8Array(before + to - at).fill(0xee);
+      held.set(bytes.subarray(at, to), before);
       if (damaged) for (let i = before; i < held.length; i += 1) held[i] ^= 0x55;
       const name = `${sop}-${(this.storage.files += 1)}`;
       const handle = await this._write(name, held);
       if (this._item(sop) !== item) return; // replaced meanwhile
-      item.parts.push({ at, handle, offset: before, length: end - at, name });
+      item.parts.push({ at, handle, offset: before, length: to - at, name });
+      item.parts.sort((a, b) => a.at - b.at);
     }
-    this._bytes(item, end);
+    this._bytes(item);
   }
 
-  _bytes(item, available) {
-    const { error, available: was, content, ...state } = item.state;
+  // The state of what its parts hold: `available` from 0 without a hole, and (where there are holes) `received`, all of them.
+  _bytes(item) {
+    const { error, available: was, received: had, content, ...state } = item.state;
+    let available = 0;
+    for (const part of item.parts) if (part.at <= available) available = Math.max(available, part.at + part.length);
+    const received = item.parts.reduce((n, p) => n + p.length, 0);
     const complete = available >= item.object.bytes.length;
-    item.state = { ...state, bytes: complete ? "complete" : available > 0 ? "partial" : "none", content: `c${item.content}` };
-    if (item.state.bytes === "partial") item.state.available = available;
+    item.state = { ...state, bytes: complete ? "complete" : received > 0 ? "partial" : "none", content: `c${item.content}` };
+    if (item.state.bytes === "partial") Object.assign(item.state, { available, ...(received > available ? { received } : {}) });
     this._change([item]);
   }
 
@@ -221,7 +272,7 @@ class FakeStudy {
   withdraw(sop, available = 0) {
     const item = this._item(sop);
     item.parts = item.parts.filter((p) => p.at + p.length <= available);
-    this._bytes(item, item.parts.reduce((n, p) => n + p.length, 0));
+    this._bytes(item);
   }
 
   /** Other bytes under the same SOP Instance UID: the old ones are gone, the new ones have yet to arrive. */
@@ -300,6 +351,7 @@ class FakeHandle {
     this._listeners = new Set();
     this.closed = false;
     this.prepared = study.prepared.store;
+    if (storage.onDemand) this.onDemand = { ...storage.onDemand };
   }
 
   tell(event) {
@@ -336,6 +388,7 @@ class FakeHandle {
 
   demand(items) {
     this._study.demands.push(clone(items));
+    if (this.onDemand && this._study.serve) this._study.serve(clone(items));
   }
 
   close() {
@@ -345,11 +398,27 @@ class FakeHandle {
   }
 }
 
-export function createFakeStorage({ disk = memoryDisk(), contract = CONTRACT } = {}) {
+// The pieces of [from, to) that `parts` (in order) don't hold: [[from, to], ...].
+function gapsOf(parts, from, to) {
+  const out = [];
+  let at = from;
+  for (const part of [...parts].sort((a, b) => a.at - b.at)) {
+    if (at >= to) break;
+    if (part.at + part.length <= at) continue;
+    if (part.at >= to) break;
+    if (part.at > at) out.push([at, part.at]);
+    at = Math.max(at, part.at + part.length);
+  }
+  if (at < to) out.push([at, to]);
+  return out;
+}
+
+export function createFakeStorage({ disk = memoryDisk(), contract = CONTRACT, onDemand = null } = {}) {
   const studies = new Map();
   const related = new Map(); // studyUid -> {summaries, cleared: the studies that were deleted since}
   const storage = {
     contract,
+    onDemand,
     disk,
     files: 0,
     opened: new Set(),

@@ -92,11 +92,12 @@ export function demandOf({ panes, pictures = [], next = null, whole = [] }, here
 /**
  * Says it: at most every EVERY_MS, to each study what is its own, and nothing that was said last. opts: here (above),
  * order(studyUid, items) -> the items that the host is to bring (each time; null: there is no such study to be told),
- * send(studyUid, items): these, when they are others than the last ones.
+ * send(studyUid, items): these, when they are others than the last ones, studies() -> the studies that are asked (order) every
+ * time, also when the view names nothing of them (a host that brings ranges: what the requests wait for is added there).
  */
 export class Demand {
-  constructor({ here, order = (studyUid, items) => items, send }) {
-    Object.assign(this, { here, order, send });
+  constructor({ here, order = (studyUid, items) => items, send, studies = () => [] }) {
+    Object.assign(this, { here, order, send, studies });
     this._said = new Map(); // study uid -> the last list, as a text
     this._timer = null;
     this._at = -Infinity;
@@ -119,7 +120,7 @@ export class Demand {
   }
 
   _say(items) {
-    const of = new Map([...this._said.keys()].map((uid) => [uid, []]));
+    const of = new Map([...this._said.keys(), ...this.studies()].map((uid) => [uid, []]));
     for (const { studyUid, ...item } of items) {
       if (!of.has(studyUid)) of.set(studyUid, []);
       of.get(studyUid).push(item);

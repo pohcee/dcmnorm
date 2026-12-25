@@ -311,9 +311,10 @@ export const FAULTS = {
       const shown = (uid, revision) => revision - of(uid).filter((r) => r <= revision).length;
       studies(host, (study) => {
         const { _bytes } = study;
-        study._bytes = (item, available) => {
-          if (available < item.object.bytes.length) of(study.studyUid).push(study.revision + 1);
-          _bytes.call(study, item, available);
+        study._bytes = (item) => {
+          const held = item.parts.reduce((n, part) => n + part.length, 0);
+          if (held < item.object.bytes.length) of(study.studyUid).push(study.revision + 1);
+          _bytes.call(study, item);
         };
       });
       host.clear = (uid) => Promise.resolve(clear(uid)).then(() => quiet.delete(uid));

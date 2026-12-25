@@ -1226,3 +1226,52 @@ export function gridStack(wasm, { series = 1, modality = "CT", rowMm = 3, colMm 
     return { name: `GRID-S${series}I${String(k + 1).padStart(2, "0")}.dcm`, bytes: wasm.datasetWrite(document, {}), sop };
   });
 }
+
+/**
+ * An encapsulated Part 10 file (explicit VR little endian, a Basic Offset Table item first, as wasm.transcode writes it)
+ * rewritten with other offset tables, its fragments unchanged:
+ *   table  "bot": a Basic Offset Table of every frame (what transcode wrote); "none": an empty one, no Extended Offset Table
+ *          (a reader has to walk the fragments); "eot": an empty one beside an Extended Offset Table and its lengths
+ *          (7FE0,0001 / 7FE0,0002, OV) just before Pixel Data
+ * -> the new file's bytes.
+ */
+export function withOffsetTables(wasm, bytes, { table }) {
+  const index = wasm.indexFrames({ size: bytes.length, read: (o, l) => bytes.subarray(o, o + l) }, {});
+  assert.ok(index.pixel && index.pixel.encapsulated && index.spans, "withOffsetTables needs an encapsulated file it can index");
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const botLength = view.getUint32(index.valueOffset + 4, true);
+  const firstItem = index.valueOffset + 8 + botLength;
+  const fragments = bytes.subarray(firstItem);
+  const starts = [];
+  for (let k = 0; 2 * k < index.spans.length; k += 1) starts.push(index.spans[2 * k] - firstItem);
+  const item = (values) => {
+    const out = new Uint8Array(8 + values.length * 4);
+    const v = new DataView(out.buffer);
+    v.setUint32(0, 0xe000fffe, true);
+    v.setUint32(4, values.length * 4, true);
+    values.forEach((n, i) => v.setUint32(8 + 4 * i, n, true));
+    return out;
+  };
+  const ov = (element, values) => {
+    const value = new Uint8Array(values.length * 8);
+    const v = new DataView(value.buffer);
+    values.forEach((n, i) => v.setBigUint64(8 * i, BigInt(n), true));
+    return explicitLong(0x7fe0, element, "OV", value);
+  };
+  const lengths = starts.map((at, k) => index.spans[2 * k + 1] - 8);
+  const tables = table === "eot" ? concat([ov(1, starts), ov(2, lengths)]) : new Uint8Array(0);
+  const header = bytes.subarray(0, index.pixelDataOffset);
+  const pixel = bytes.subarray(index.pixelDataOffset, index.valueOffset);
+  return concat([header, tables, pixel, item(table === "bot" ? starts : []), fragments]);
+}
+
+const explicitLong = (group, element, vr, value) => {
+  const head = new Uint8Array(12);
+  const view = new DataView(head.buffer);
+  view.setUint16(0, group, true);
+  view.setUint16(2, element, true);
+  head[4] = vr.charCodeAt(0);
+  head[5] = vr.charCodeAt(1);
+  view.setUint32(8, value.length, true);
+  return concat([head, value]);
+};

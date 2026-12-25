@@ -14,7 +14,7 @@ import type { ConformanceHost } from "dcmnorm-viewer/testing";
 const summary: StudySummary = { studyInstanceUID: "1.2.3", studyDate: "20260601", modalities: ["CT"] };
 const instance: InstanceState = {
   sop: "1.2.3.4.5", series: "1.2.3.4", sopClass: "1.2.840.10008.5.1.4.1.1.2", header: "ready", bytes: "partial",
-  available: 4096, content: "a", headerContent: "b",
+  available: 4096, received: 6144, content: "a", headerContent: "b",
 };
 
 class Prepared implements PreparedStore {
@@ -51,8 +51,11 @@ class Handle implements StudyHandle {
   async readable(): Promise<WorkerReadable> {
     return { kind: "parts", size: 8192, parts: [{ at: 0, handle: this.file, offset: 512, length: 4096 }] };
   }
+  // 1.2: any byte range of an instance, when asked (`ranges` of a demand item).
+  onDemand = { bytes: true };
   demand(items: DemandItem[]) {
     this.wanted = items;
+    for (const item of items) for (const [offset, length] of item.ranges ?? []) void (offset + length);
   }
   close() {}
 }

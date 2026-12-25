@@ -965,7 +965,8 @@
     _requestAheadLayout(job) {
       const { entry } = job;
       entry.layoutPending = true;
-      const request = this.source.wsRequest("studies.wsiLayout", { studyInstanceUID: entry.study, seriesInstanceUID: entry.series.seriesInstanceUID });
+      // At the priority of what is loaded ahead: after what is on a screen, in the decoders and in the host's demand.
+      const request = this.source.wsRequest("studies.wsiLayout", { studyInstanceUID: entry.study, seriesInstanceUID: entry.series.seriesInstanceUID, priority: "prefetch" });
       job.requestId = request.requestId || null;
       this._aheadInflight.set(job.id, job);
       const current = () => this._aheadInflight.get(job.id) === job;
@@ -996,7 +997,7 @@
 
     _requestAheadTile(job) {
       const { entry, item } = job;
-      const promise = this.source.wsRequest("studies.wsiTile", { studyInstanceUID: entry.study, sopInstanceUID: item.sop, frameIndex: item.frame });
+      const promise = this.source.wsRequest("studies.wsiTile", { studyInstanceUID: entry.study, sopInstanceUID: item.sop, frameIndex: item.frame, priority: "prefetch" });
       job.requestId = promise.requestId || null;
       this._aheadInflight.set(job.id, job);
       const current = () => this._aheadInflight.get(job.id) === job;
