@@ -154,6 +154,8 @@
     const nav = imageNavigationItems(s);
     if (nav.length) view.push({ type: "submenu", id: "navigation", label: t("Image"), icon: "film", disabled: false, items: nav });
     view.push(...tilesSubmenu(s));
+    const slides = slideTrayItems(s);
+    if (slides.length) view.push({ type: "submenu", id: "slides", label: t("Slides"), icon: "th-list", disabled: false, items: slides });
 
     const extra = [];
     if (s.keyImage) {
@@ -574,6 +576,24 @@
     });
   }
 
+  // The slide tray (slide-tray.js): state.slide.tray = { slides: [{ seriesIndex, text, current }], shown }, the slides of the
+  // study when the pane shows one and there are 2+. The slide line of the HUD opens these, the pane menu has them as its
+  // "Slides" submenu and the toolbar has previous / next and the tray's button: the same controller methods.
+  function slideTrayItems(state) {
+    const tray = (state && state.slide && state.slide.tray) || null;
+    const slides = tray && Array.isArray(tray.slides) ? tray.slides : [];
+    if (slides.length < 2) return [];
+    const at = slides.findIndex((x) => x.current);
+    return joinGroups([
+      [
+        item("slide-prev", t("Previous slide"), { key: ",", icon: "step-backward", disabled: at <= 0, action: { run: "slideStep", delta: -1 } }),
+        item("slide-next", t("Next slide"), { key: ".", icon: "step-forward", disabled: at < 0 || at >= slides.length - 1, action: { run: "slideStep", delta: 1 } }),
+      ],
+      slides.map((x, i) => choice(`slide-open-${i}`, x.text, !!x.current, { run: "slideOpen", seriesIndex: x.seriesIndex })),
+      [choice("slide-tray", t("Show the slide tray"), !!tray.shown, { run: "slideTray" })],
+    ]);
+  }
+
   const ONLY = Object.freeze({
     registration: (state) => (state.registration ? registrationItems(state.registration) : []),
     windowLevel: windowLevelItems,
@@ -585,6 +605,7 @@
     slideLevel: slideLevelItems,
     slideFocal: slideFocalItems,
     slidePath: slidePathItems,
+    slideTray: slideTrayItems,
     tiles: tileItems,
   });
 
@@ -703,7 +724,9 @@
     if (!v || !v.active || !v.slide) return null;
     const slide = v.slide;
     const opticalPaths = slideModel().opticalPathsOf(slide);
+    const tray = typeof controller.slideTrayState === "function" ? controller.slideTrayState() : null;
     return {
+      tray: tray ? { slides: tray.slides.map((x) => ({ seriesIndex: x.seriesIndex, text: x.text, current: x.current })), shown: !!controller.slideTrayShown } : null,
       levels: slide.levels.map((l) => ({ scaleX: l.scaleX })),
       pinnedLevel: v.pinnedLevel,
       focalPlanes: slide.focalPlanes || 1,
@@ -800,7 +823,7 @@
   const RUNS_FOR_PANE = new Set([
     "autoWindowLevel", "resetView", "maximize", "invert", "fit", "trueSize", "cine", "toggleVolumeRendering", "exitMpr",
     "mprResetPlane", "openMprPanel", "vrShading", "vrCropReset", "vrClip", "vrClipFlip", "slidePinLevel", "slideFocalPlane",
-    "slideOpticalPath",
+    "slideOpticalPath", "slideStep", "slideOpen", "slideTray",
   ]);
   const CLICKS_FOR_IMAGE = new Set([CONTROLS.metadata, CONTROLS.saveImage, CONTROLS.saveImageDicom].map((c) => c.selector));
 
@@ -872,6 +895,12 @@
       if (controller.slideViewport) controller.slideViewport.setFocalPlane(action.index);
     } else if (action.run === "slideOpticalPath") {
       if (controller.slideViewport) controller.slideViewport.setOpticalPath(action.index);
+    } else if (action.run === "slideStep") {
+      controller.stepSlide(action.delta);
+    } else if (action.run === "slideOpen") {
+      controller.openSlideSeries(action.seriesIndex);
+    } else if (action.run === "slideTray") {
+      controller.toggleSlideTray();
     } else if (action.run === "resetView") {
       controller.resetView();
     } else if (action.run === "keyImage") {
@@ -1257,7 +1286,7 @@
   return {
     CONTROLS, buildItems, registrationItems, windowLevelItems, zoomItems, navigationItems, linkItems, fusionItems, readState, perform, isHiddenInline,
     mprItems, mprHudLine, readMpr, imageNavigationItems, MPR_SLAB_PRESETS,
-    slideLevelItems, slideFocalItems, slidePathItems,
+    slideLevelItems, slideFocalItems, slidePathItems, slideTrayItems,
     open, close, isOpen,
     // What open({ only }) shows for a HUD value, from a state (tests).
     onlyItems: (only, state) => (ONLY[only] ? ONLY[only](state || {}) : []),

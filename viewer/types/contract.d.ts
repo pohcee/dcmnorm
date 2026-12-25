@@ -260,7 +260,8 @@ export type CommandId = MeasureToolId | `window-preset-${1 | 2 | 3 | 4 | 5 | 6 |
   | "previous-series" | "next-series" | "previous-page" | "next-page" | "previous-image" | "next-image"
   | "previous-instance" | "next-instance" | "first-image" | "last-image" | "tool-scroll" | "tool-window"
   | "tool-zoom" | "tool-pan" | "tool-crosshair" | "delete-measurement" | "cancel" | "window-auto"
-  | "window-default" | "key-image" | "link-group" | "volume-3d" | "fusion-toggle" | "fusion-less" | "fusion-more";
+  | "window-default" | "key-image" | "link-group" | "volume-3d" | "fusion-toggle" | "fusion-less" | "fusion-more"
+  | "previous-slide" | "next-slide";
 export type PanelId = "series" | "findings" | "report" | "documents";
 export type PatientField = "name" | "id" | "sex" | "birthDate" | "accession";
 /** The first four are the pane's own values, the others plain text. */

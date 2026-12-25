@@ -1168,7 +1168,7 @@ config: {
   | `window-auto`, `window-default` | A, 0 | `key-image` | K |
   | `window-preset-1` to `window-preset-9` | 1 to 9 | `link-group` | L |
   | `fusion-toggle` | H | `volume-3d` | V |
-  | `fusion-less`, `fusion-more` | [, ] | | |
+  | `fusion-less`, `fusion-more` | [, ] | `previous-slide`, `next-slide` | Comma, Period (`,`, `.`) |
 
 - **`windowPresets`** replaces the viewer's own windows of a modality. The windows in the image itself always come first.
 - **`panels`**: `series`, `findings`, `report`, `documents`. `open` is the tab the sidebar starts with, the first of the
@@ -1995,6 +1995,7 @@ stack, tile mode, a slide, MPR, 3D and a document.
 | Tool | Stack | Tiles | Slide | MPR | 3D | Document |
 |---|---|---|---|---|---|---|
 | Series navigation (Shift+↑/↓, the series steppers) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Slide navigation and the slide tray (, and ., the slide steppers) | – | – | ✓ (2+ slides in the study) | – | – | – |
 | Instance and frame navigation (←/→, ↑/↓, Page Up/Down, Home/End, the instance and frame steppers) | ✓ | ✓ | – | ✓ | ✓ | ✓ |
 | Scroll (S) | ✓ | ✓ | – | – | – | ✓ |
 | Rotate (the MPR plane) | – | – | – | ✓ | ✓ | – |
@@ -2212,9 +2213,34 @@ images, those are shown and the slide opens from its own series; the status line
   comes back into view). Only a slide whose layout can't be read shows an error in place of the slide.
 - Decoded tiles are textures in a cache of 256 MiB per document, evicted least recently used first; the tiles on screen
   are never evicted. The cache is per viewport within that document: two panes on the same slide decode and hold its
-  tiles separately, and a slide shown again after another series fetches its tiles again.
+  tiles separately, and a slide shown again after another series fetches its tiles again (but the slide loaded ahead,
+  see **Load ahead** below).
 - `viewer/bench` has a smoke check on a synthetic 100,000 × 100,000 slide that asserts fewer than 200 tile requests while
   opening it and zooming to the base level (see [`viewer/bench/README.md`](../viewer/bench/README.md)).
+
+**Slide tray.** When the study a pane shows has two slides or more and the pane shows one of them, a strip docked at
+the pane's foot (below the slide, which shrinks to make room: never over the tissue) has a thumbnail of each slide, in
+the study's series order: the series' own thumbnail, as the series panel has it, never the LABEL or the OVERVIEW. Each
+is named from its base level's Specimen module: the specimen's Specimen Short Description (else its Specimen
+Identifier) and the stain, the Code Meanings (or Text Values) of its preparation steps' "Using substance" items
+(SCT 424361007); hematoxylin with eosin is "H&E". A slide without them is its Container Identifier, else its series
+description, else "Slide N"; the tooltip has every one of these. The slide shown is marked; a click opens another in the
+pane. `,` and `.` go to the previous and next slide (the series between them that are not slides are passed over; no
+wrap at the ends). The tray, previous and next are in the toolbar (the slide steppers and the tray button, after the
+series steppers), in the pane menu's **Slides** submenu and in the overlay's slide line ("Slide 2/5 · H&E", above the
+level line), whose menu also lists the slides with the one shown ticked. Whether the tray shows is the pane's own
+setting (on by default; also its strip's own hide button). No tray, slide line or slide steppers on a pane that does not
+show a slide (a key object selection's slide too), or in a study of one slide. Labels and order:
+`src/viewer/slide-tray-model.js`; the strip: `src/viewer/slide-tray.js`.
+
+**Load ahead.** While a slide of the tray is shown, the next one (one slide; `DVSlideTrayModel.AHEAD_SLIDES`) is
+loaded ahead in that pane: its layout, then the tiles of its fitted initial view for this pane's size and device pixel
+ratio (every tile of a coarsest level of at most 64 tiles, then the automatic level's in view, nearest the centre first:
+what opening it would request first), at most 64 tiles, two requests at a time, and only once the slide on screen is
+drawn and needs nothing; a view change that needs tiles cancels them until it is drawn again. They are cached in the
+document's tile cache like any tile not on screen (evictable). Opening that slide in the pane (next, its thumbnail, its
+menu entry) asks for neither its layout nor those tiles again. Moving on cancels what is still in flight; what arrived
+is kept only for the slides still ahead, and a pane that leaves the slides keeps nothing.
 
 A slide is never in a link group, and tile mode is not offered on one.
 

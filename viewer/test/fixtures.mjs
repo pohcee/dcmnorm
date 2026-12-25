@@ -891,13 +891,31 @@ export function tileColour(textureOrResponse, dataBytes = textureOrResponse && t
  *                   its per-axis scale (rows / level rows for the row spacing, columns / level columns for the column spacing)
  *   objectiveLensPower  written as ObjectiveLensPower in each OpticalPathSequence item
  *   monochrome    one 8-bit grey sample per pixel (MONOCHROME2) instead of RGB
+ *   specimen      { id, shortDescription, stains: [CodeMeaning, ...], container }: the Specimen module on every instance
+ *                 (Container Identifier, one Specimen Description Sequence item with its identifier, short description and
+ *                 one preparation step of "Using substance" (SCT 424361007) items, one per stain); none by default
  * -> [{ name, bytes, sop, kind: "dicom" }], the levels first (base first), then THUMBNAIL, LABEL, OVERVIEW.
  */
 export function syntheticSlide(
   wasm,
-  { columns, rows, tile, levels = [1, 4, 16], extras = [], thumbnail = false, opticalPaths = 1, focalPlanes = 1, sparseHoles = [], aspectSkew = null, pixelSpacingMm = 0.0005, objectiveLensPower = null, monochrome = false, series = 1 }
+  { columns, rows, tile, levels = [1, 4, 16], extras = [], thumbnail = false, opticalPaths = 1, focalPlanes = 1, sparseHoles = [], aspectSkew = null, pixelSpacingMm = 0.0005, objectiveLensPower = null, monochrome = false, series = 1, specimen = null }
 ) {
   const seriesUid = `${SLIDE_STUDY}.${series}`;
+  const sorted = (items) => items.sort((a, b) => a.tag - b.tag);
+  const codeItem = (value, scheme, meaning) => sorted([el(0x00080100, "SH", value), el(0x00080102, "SH", scheme), el(0x00080104, "LO", meaning)]);
+  const specimenModule = !specimen ? [] : [
+    ...(specimen.container ? [el(0x00400512, "LO", specimen.container)] : []),
+    el(0x00400560, "SQ", [sorted([
+      el(0x00400551, "LO", specimen.id || "SPECIMEN-1"),
+      el(0x00400554, "UI", `${seriesUid}.900`),
+      ...(specimen.shortDescription ? [el(0x00400600, "LO", specimen.shortDescription)] : []),
+      ...((specimen.stains || []).length ? [el(0x00400610, "SQ", [[el(0x00400612, "SQ", specimen.stains.map((meaning, i) => sorted([
+        el(0x0040a040, "CS", "CODE"),
+        el(0x0040a043, "SQ", [codeItem("424361007", "SCT", "Using substance")]),
+        el(0x0040a168, "SQ", [codeItem(`STAIN-${i + 1}`, "99SYN", meaning)]),
+      ])))]])] : []),
+    ])]),
+  ];
   const out = [];
   const spp = monochrome ? 1 : 3;
   const num = (v) => String(Number(Number(v).toPrecision(10)));
@@ -914,6 +932,7 @@ export function syntheticSlide(
       ...common({ ...SLIDE_ALPHA, study: SLIDE_STUDY, series: seriesUid, sop, sopClass: WSI_SOP_CLASS, modality: "SM", number: n, seriesNumber: series, date: "20261201", description: "SLIDE SYNTHETIC" }),
       el(0x00080008, "CS", imageType),
       el(0x00209311, "CS", organization),
+      ...specimenModule,
       el(0x00280002, "US", spp),
       el(0x00280004, "CS", monochrome ? "MONOCHROME2" : "RGB"),
       ...(monochrome ? [] : [el(0x00280006, "US", 0)]),

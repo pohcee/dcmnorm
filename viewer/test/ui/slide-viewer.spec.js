@@ -1401,9 +1401,10 @@ test("a slide that could not open leaves no error in the status bar once the nex
   await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
   const indexes = await page.evaluate(() => DV.viewportGrid.activeController.studyEntry.seriesList.map((s, i) => (s.slide ? i : -1)).filter((i) => i >= 0));
   expect(indexes.length).toBe(2);
-  // The second slide's layout fails.
+  // The second slide's layout fails (and is not the one loaded ahead, which would open it without asking).
   await page.evaluate(async (i) => {
     const c = DV.viewportGrid.activeController;
+    c.slideViewport.setAhead([]);
     const src = c.source;
     const orig = src.wsRequest.bind(src);
     src.wsRequest = (action, params) => (action === "studies.wsiLayout" ? Promise.reject(new Error("layout broke")) : orig(action, params));
@@ -1536,9 +1537,10 @@ test("a slide that could not open leaves no error in the status bar once Shift+A
   await openFolder(page, folder("pair"));
   await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
   await openSeries(page, 1);
-  // Series 2's layout fails.
+  // Series 2's layout fails (and is not the one loaded ahead, which would open it without asking).
   await page.evaluate(async () => {
     const c = DV.viewportGrid.activeController;
+    c.slideViewport.setAhead([]);
     const src = c.source;
     const orig = src.wsRequest.bind(src);
     src.wsRequest = (action, params) => (action === "studies.wsiLayout" ? Promise.reject(new Error("layout broke")) : orig(action, params));

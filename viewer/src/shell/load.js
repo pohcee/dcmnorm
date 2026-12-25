@@ -29,6 +29,8 @@ const SCRIPTS = [
   "../viewer/slide-model.js",
   "../viewer/slide-viewport.js",
   "../viewer/slide-hud.js",
+  "../viewer/slide-tray-model.js",
+  "../viewer/slide-tray.js",
   "../viewer/tile-grid.js",
   "../viewer/tile-mode.js",
   "../viewer/gpu-fusion.js",
