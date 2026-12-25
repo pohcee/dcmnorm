@@ -174,6 +174,32 @@ fn layout_and_convert_a_slide_file() {
         serde_json::json!([0.00025, 0.00025])
     );
 
+    // --attrs also takes a JSON object inline
+    let inline_dir = dir.0.join("inline");
+    let output = Command::new(dcmnorm)
+        .args(["wsi", "convert"])
+        .arg(&slide)
+        .arg("-o")
+        .arg(&inline_dir)
+        .args(["--attrs", r#"{"PatientID": "P-8"}"#, "--no-extras"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let object = dcmnorm::dicom_io::read_dicom_file(inline_dir.join("level-0.dcm")).unwrap();
+    assert_eq!(
+        object
+            .get(tags::PATIENT_ID)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .trim_end_matches(['\0', ' ']),
+        "P-8"
+    );
+
     let bad = Command::new(dcmnorm)
         .args(["wsi", "convert"])
         .arg(&slide)

@@ -1142,9 +1142,9 @@ struct WsiConvertCli {
     #[arg(
         long,
         value_name = "ATTRS_JSON",
-        help = "JSON file of DICOM attributes for every instance (keyword, tag or path to value)"
+        help = "DICOM attributes for every instance (keyword, tag or path to value): a JSON file, or a JSON object given inline (starting with '{')"
     )]
-    attrs: Option<PathBuf>,
+    attrs: Option<String>,
 
     #[arg(
         long,
@@ -1191,9 +1191,11 @@ fn run_wsi_command(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn std::err
         )
     })?;
     let attributes = match &cli.attrs {
-        Some(path) => attributes_from_json(&fs::read_to_string(path).map_err(|error| {
-            io::Error::new(error.kind(), format!("{}: {error}", path.display()))
-        })?)?,
+        Some(text) if text.trim_start().starts_with('{') => attributes_from_json(text)?,
+        Some(path) => attributes_from_json(
+            &fs::read_to_string(path)
+                .map_err(|error| io::Error::new(error.kind(), format!("{path}: {error}")))?,
+        )?,
         None => Vec::new(),
     };
     let slide = open_slide_file(&cli.input)?;
