@@ -20,6 +20,8 @@ It shows:
 - whole slide images, DICOM or in the scanners' own file formats, in a deep-zoom viewport;
 - the patient's prior studies from the same files.
 
+In a page of your own it can also be a [labeler's tool](#labeling), and [ask a model](#asking-a-model) about the images.
+
 It is **not for diagnostic use**.
 
 The code is in [`viewer/`](../viewer). Each release publishes it to the project's GitHub Pages site under `/viewer/`, as
@@ -41,6 +43,7 @@ not `viewer/app/`.
 
 `node scripts/build-site.mjs --out dist/site` builds the static site as it is published: the page, the manifest, a
 service worker and a content-hashed copy of every file the page loads. Serve `dist/site/` and open `index.html`.
+`--page examples/labeling/index.html` builds the [labeling](#labeling) demo that way, into `dist/labeling/`.
 
 Tests:
 - `npm test`: the node tests.
@@ -1673,7 +1676,7 @@ const work = labeling({
 const session = await mount(element, work.options({ storage, studyUid }));
 ```
 
-**The demo** is `viewer/examples/labeling/`: serve `viewer/` (after `npm run sync-wasm`) and open `examples/labeling/`. Its images are made up in the
+**The demo** is at [pohcee.com/dcmnorm/labeling](https://pohcee.com/dcmnorm/labeling/). Its source is `viewer/examples/labeling/`: serve `viewer/` (after `npm run sync-wasm`) and open `examples/labeling/`. Its images are made up in the
 page, and a few lines of image processing stand in for a model. It can also ask a server of your own.
 
 **The task.**

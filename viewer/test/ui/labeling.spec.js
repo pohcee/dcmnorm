@@ -6,7 +6,8 @@ const { hostPage } = require("./host-page");
 // (test/labeling.test.js, test/model.test.js).
 
 const KEPT = "dcmnorm-labeling-demo";
-const DEMO = () => `${process.env.DV_UITEST_WEB}/examples/labeling/`;
+// Beside a built site it is the demo as it is published: node scripts/build-site.mjs --page examples/labeling/index.html --out <site>/labeling
+const DEMO = () => `${process.env.DV_UITEST_WEB}/${process.env.DV_UITEST_SITE ? "" : "examples/"}labeling/`;
 const kept = (page) => page.evaluate((key) => JSON.parse(localStorage.getItem(key)), KEPT);
 const first = async (page) => (await kept(page))?.items[0];
 const press = (page, name) => page.getByRole("button", { name }).click();
@@ -25,8 +26,6 @@ async function draw(page, from, to) {
 }
 
 test.describe("the demo", () => {
-  test.skip(!!process.env.DV_UITEST_SITE, "a built site has no examples");
-
   test("the viewer is the simplified one: one pane, no measuring tools, saving or reports", async ({ page }) => {
     const errors = [];
     page.on("pageerror", (error) => errors.push(error.message));
@@ -115,7 +114,7 @@ test.describe("the demo", () => {
     });
     await openDemo(page);
     await page.locator("#model").selectOption("server");
-    await page.locator("#url").fill(DEMO().replace("examples/labeling/", "label"));
+    await page.locator("#url").fill(`${process.env.DV_UITEST_WEB}/label`);
     await press(page, "Only this one");
     await expect(page.getByText("1 label suggested.")).toBeVisible();
     expect(bodies).toHaveLength(1);
@@ -133,7 +132,7 @@ test.describe("the demo", () => {
     await page.route("**/label", (route) => route.fulfill({ status: 401, body: "" }));
     await openDemo(page);
     await page.locator("#model").selectOption("server");
-    await page.locator("#url").fill(DEMO().replace("examples/labeling/", "label"));
+    await page.locator("#url").fill(`${process.env.DV_UITEST_WEB}/label`);
     await press(page, "Only this one");
     await expect(page.getByRole("alert")).toContainText("1 image failed: the model's server answered 401");
     await expect(page.getByRole("button", { name: "Suggest for all 10 left" })).toBeEnabled();
@@ -206,6 +205,7 @@ test.describe("an extension's own marks, tool and pictures", () => {
 
 // labeling() in a page of the host's own, over the synthetic study of patient A: `given` is run in the page and gives its options.
 test.describe("a host's own task", () => {
+  test.skip(!!process.env.DV_UITEST_SITE, "src/labeling is not a part of the built viewer");
   const STUDY = "1.2.826.0.1.3680043.10.1512.1";
   const TASK = { id: "t", title: "Look", labels: [{ id: "a", name: "Alpha" }], questions: [{ id: "q", text: "Good?", options: ["yes", "no"] }] };
   async function start(page, task, given) {

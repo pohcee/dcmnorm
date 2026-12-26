@@ -42,6 +42,7 @@ The names are:
 Anything that isn't in the types (`*.d.ts`) may change in any release. Pin one exact version.
 
 - [How to embed it](https://github.com/pohcee/dcmnorm/blob/main/docs/viewer.md#embedding-the-host-api)
+- [Labeling](https://github.com/pohcee/dcmnorm/blob/main/docs/viewer.md#labeling), and its [demo](https://pohcee.com/dcmnorm/labeling/)
 - [The contract between the viewer and its host](https://github.com/pohcee/dcmnorm/blob/main/docs/viewer-host-contract.md)
 
 Apache-2.0. What else it contains, and under which licences: [NOTICE](NOTICE).

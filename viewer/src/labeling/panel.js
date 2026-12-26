@@ -26,7 +26,8 @@ const STYLE = `
   :focus-visible { outline: 2px solid var(--primary-color); outline-offset: 1px; }
   .bar { height: 4px; margin: 6px 0; border-radius: 2px; background: var(--border-color); overflow: hidden; }
   .bar > div { height: 100%; background: var(--primary-color); }
-  .row { display: flex; align-items: center; gap: 6px; }
+  .row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .row > button { min-width: min-content; overflow-wrap: normal; white-space: nowrap; }
   .grow { flex: 1; min-width: 0; overflow-wrap: anywhere; }
   summary { cursor: pointer; font-weight: 600; }
   summary + * { margin-top: 6px; }

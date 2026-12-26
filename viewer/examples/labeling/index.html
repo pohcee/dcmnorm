@@ -4,16 +4,31 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Labeling with the viewer</title>
+    <title>dcmnorm labeling demo</title>
+    <meta name="description" content="Label medical images in the browser: instructions, labels, questions and a model's suggestions in the open-source dcmnorm Viewer, with the result as JSON. Made-up images. Not for diagnostic use." />
+    <link rel="canonical" href="https://pohcee.com/dcmnorm/labeling/" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="dcmnorm" />
+    <meta property="og:title" content="dcmnorm labeling demo" />
+    <meta property="og:description" content="The open-source dcmnorm Viewer as a labeler's tool: a task with instructions, labels, questions and a model's suggestions, and the result as JSON." />
+    <meta property="og:url" content="https://pohcee.com/dcmnorm/labeling/" />
+    <meta property="og:image" content="https://pohcee.com/dcmnorm/og-image.png" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="icon" href="../../app/img/dcmnorm-icon.png" type="image/png" />
     <link rel="stylesheet" href="host.css" />
   </head>
   <body>
     <header>
-      <strong>Labeling demo</strong>
-      <span id="about">Made-up images, drawn in this page. No patient, and not for diagnosis.</span>
+      <strong>dcmnorm labeling demo</strong>
+      <nav aria-label="Project links">
+        <a href="https://github.com/pohcee/dcmnorm/blob/main/docs/viewer.md#labeling" target="_blank" rel="noopener noreferrer">Docs</a>
+        <a href="https://pohcee.com/dcmnorm/viewer/" target="_blank" rel="noopener noreferrer">Viewer</a>
+        <a href="https://github.com/pohcee/dcmnorm" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </nav>
+      <span id="about">Made-up images. Not for diagnostic use. <span id="small">Best on a computer; on a phone, the task is in the viewer's menu.</span></span>
       <label>Suggestions from
         <select id="model">
-          <option value="demo">Demo spot finder (in this page)</option>
+          <option value="demo">Demo spot finder</option>
           <option value="server">A server of your own</option>
         </select>
       </label>

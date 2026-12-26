@@ -18,10 +18,17 @@ header {
   padding: 8px 14px;
   border-bottom: 1px solid #30363d;
 }
+nav {
+  display: flex;
+  gap: 12px;
+}
+a {
+  color: #79c0ff;
+}
 #about {
   flex: 1;
-  min-width: 180px;
   color: #9aa5b1;
+  white-space: nowrap;
 }
 button,
 select,
@@ -67,4 +74,28 @@ pre {
   overflow: auto;
   color: #b8c4d0;
   font: 12px/1.45 ui-monospace, monospace;
+}
+#small {
+  display: none;
+}
+/* Room for the viewer on a phone. */
+@media (max-width: 700px) {
+  nav,
+  label {
+    display: none;
+  }
+  #small {
+    display: inline;
+  }
+  #about {
+    flex-basis: 100%;
+    white-space: normal;
+  }
+  aside {
+    position: fixed;
+    inset: 45% 0 0;
+    z-index: 1;
+    width: auto;
+    background: #10151c;
+  }
 }

@@ -1,7 +1,8 @@
 # dcmnorm Viewer
 
 A browser-side DICOM viewer built on [dcmnorm-wasm](../bindings/wasm): an app of its own, and the npm package
-`dcmnorm-viewer` for a page of your own ([docs/viewer.md](../docs/viewer.md)).
+`dcmnorm-viewer` for a page of your own ([docs/viewer.md](../docs/viewer.md)). Live: [the viewer](https://pohcee.com/dcmnorm/viewer/)
+and [the labeling demo](https://pohcee.com/dcmnorm/labeling/).
 
 ## Develop
 

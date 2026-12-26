@@ -116,7 +116,7 @@ export function collectAppFiles(root = DEFAULT_ROOT, page = PAGE) {
     const r = resolveRef(page, ref);
     if (r) want(r, page, true);
   }
-  const manifest = JSON.parse(readFileSync(join(site, MANIFEST), "utf8"));
+  const manifest = isFile(site, MANIFEST) ? JSON.parse(readFileSync(join(site, MANIFEST), "utf8")) : {}; // an example has none
   for (const icon of manifest.icons || []) want(resolveRef(MANIFEST, icon.src), MANIFEST, true);
 
   while (queue.length) {
