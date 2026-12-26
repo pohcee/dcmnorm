@@ -208,3 +208,26 @@ test("an MPR of the CT beside one of the PET: each its own stack", () => {
   const plan = HP.planHanging({ protocol: { layout: "1x3", panes }, current: { studyUid: "1.1", seriesList: PET.seriesList } });
   assert.deepEqual(plan.map((a) => [a.seriesIndex, a.view]), [[0, "axial"], [1, "axial"], [0, "coronal"]]);
 });
+
+test("a pane without a rank isn't given the stack of one that has: both of two stacks alike are hung, in any order", () => {
+  const two = study("1.8", "20260301", "CT", [stack("CT", "ROUTINE"), stack("CT", "ROUTINE")]);
+  const stacks = (...ranks) => {
+    const panes = ranks.map((rank) => ({ study: "current", modality: "CT", view: "axial", ...(rank ? { rank } : {}) }));
+    return HP.planHanging({ protocol: { layout: "2x2", panes }, current: { studyUid: "1.8", seriesList: two.seriesList } }).map((a) => a.seriesIndex);
+  };
+  assert.deepEqual([stacks(1, 0), stacks(0, 1), stacks(0, 0), stacks(1, 0, 0, 1)], [[1, 0], [0, 1], [0, 0], [1, 0, 0, 1]]);
+});
+
+test("a pane that is empty on purpose stays so", () => {
+  const blank = { study: "current", blank: true };
+  const current = { studyUid: "1.1", seriesList: PET.seriesList };
+  const onlyReport = { studyUid: "1.1", seriesList: [{ modality: "SR", seriesDescription: "REPORT", imageCount: 0 }] };
+  const one = HP.planHanging({ protocol: { layout: "1x2", panes: [blank, { study: "prior", modality: "CT" }] }, current: onlyReport, prior: null });
+  assert.deepEqual(one.map((a) => a.seriesIndex), [undefined, 0]);
+  const screens = [{ layout: "1x1" }, { layout: "1x2" }];
+  const plan = (second) => HP.planSections({ protocol: { layout: "1x1", screens, panes: [{ study: "current", modality: "CT" }, ...second.map((pane) => ({ ...pane, screen: 1 }))] }, sectionCount: 2, current, prior: () => null }).sections;
+  assert.equal(plan([blank, blank]).length, 2);
+  assert.deepEqual(HP.fillEmptySections(plan([blank, blank]), current)[1].map((a) => a.seriesIndex), [undefined, undefined]);
+  // A screen with nothing on it but for want of a series still gets one.
+  assert.ok(HP.fillEmptySections([[{ studyUid: "1.1", seriesIndex: 0 }], [{ empty: true, blank: true }, { empty: true }]], current)[1][1].seriesIndex > 0);
+});

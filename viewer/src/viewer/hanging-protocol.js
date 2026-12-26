@@ -1034,7 +1034,7 @@ function hpPlanContext(study, label) {
     ranked,
     diagnostic: ranked.filter((index) => info[index].diagnostic),
     used: new Set(),
-    viewStacks: [], // the series that panes with a view show
+    viewStacks: new Map(), // the series that panes with a view show -> whether one without a rank does
   };
 }
 
@@ -1053,14 +1053,16 @@ function hpTake(ctx, index, view, pane) {
 const hpNextUnused = (ctx, indexes) => indexes.find((index) => !ctx.used.has(index));
 
 // A pane with `view` shows an MPR of one stack, and every view pane of that study shares it, but for one whose selector
-// is for another (the CT's planes beside the PET's). With a rank, the stack of that rank among those that match.
+// is for another (the CT's planes beside the PET's). With a rank, the stack of that rank among those that match; a pane
+// without one takes that stack only when there is no other.
 function hpPickView(ctx, pane) {
   const matches = (index) => hpIsStack(ctx.list[index]) && hpSelectorMatches(pane, ctx.list[index], ctx.info[index].plane);
   const rank = Number(pane.rank) || 0;
   const stack = rank ? ctx.diagnostic.filter(matches)[rank]
-    : ctx.viewStacks.find(matches) ?? ctx.diagnostic.find((index) => !ctx.used.has(index) && matches(index));
+    : [...ctx.viewStacks.keys()].find((index) => ctx.viewStacks.get(index) && matches(index))
+      ?? ctx.diagnostic.find((index) => !ctx.used.has(index) && matches(index)) ?? [...ctx.viewStacks.keys()].find(matches);
   if (stack == null) return null;
-  if (!ctx.viewStacks.includes(stack)) ctx.viewStacks.push(stack);
+  ctx.viewStacks.set(stack, !rank || ctx.viewStacks.get(stack) === true);
   return hpTake(ctx, stack, pane.view, pane);
 }
 
@@ -1183,7 +1185,7 @@ function hpEffectivePanes(protocol, paneCount, priorsLast) {
 // search runs, or null when no relevant prior exists. paneCount defaults to the protocol's own panes. A station's protocol
 // comes from fitToStation, and its paneCount is that protocol's panes.
 // -> an array of length paneCount of { study: "current"|"prior", studyUid, seriesIndex, view?, matched?, display? } |
-// { pending: true } | { waiting: true, study } | { empty: true, missing? }. missing: a paired protocol's other study isn't there. matched: the series is the one the pane's selector asked for (for a prior pane
+// { pending: true } | { waiting: true, study } | { empty: true, missing?, blank? }. missing: a paired protocol's other study isn't there; blank: the protocol leaves the pane empty. matched: the series is the one the pane's selector asked for (for a prior pane
 // following another, the same view as there); a fallback is not. display: the pane's display rules (its own or inherited,
 // paneDisplay), only on a matched assignment: a rule never flips an image it was not written for.
 //
@@ -1328,7 +1330,8 @@ function planHanging({ protocol, current, prior, paneCount, priorsLast = false, 
     else if (paired) slot.assignment = { empty: true, missing: true };
   }
   if (slots.length && !slots.some((slot) => slot.assignment || slot.waiting) && !extras.some((slot) => slot.assignment) && cur.ranked.length) {
-    slots[0].assignment = hpTake(cur, cur.ranked[0]);
+    // Not over a pane that is empty on purpose, unless there is no other.
+    (slots.find((slot) => !slot.pane.blank) || slots[0]).assignment = hpTake(cur, cur.ranked[0]);
   }
   for (const slot of slots) {
     const display = slot.assignment && slot.assignment.matched ? paneDisplay(protocol, slot.protoIndex) : null;
@@ -1353,7 +1356,7 @@ function planHanging({ protocol, current, prior, paneCount, priorsLast = false, 
     if (slot.pane.fuse.look) a.fuse.look = slot.pane.fuse.look;
   }
 
-  const out = [...slots, ...extras].map((slot) => slot.assignment || (slot.waiting ? { waiting: true, study: slot.pane.study === "prior" ? "prior" : "current" } : { empty: true }));
+  const out = [...slots, ...extras].map((slot) => slot.assignment || (slot.waiting ? { waiting: true, study: slot.pane.study === "prior" ? "prior" : "current" } : slot.pane && slot.pane.blank ? { empty: true, blank: true } : { empty: true }));
   if (!priorsLast) return out;
   // Series first, so the front (the primary window) gets the same answer however the prior turns out.
   const isPriorAssignment = (assignment) => assignment.pending === true || assignment.study === "prior";
@@ -1395,10 +1398,12 @@ function fillEmptySections(sections, current) {
       if (cell && cell.studyUid === current.studyUid && Number.isInteger(cell.seriesIndex)) shown.add(cell.seriesIndex);
     }
   }
+  const isBlank = (cell) => !!cell && !!cell.blank; // empty on purpose
   const isBare = (cell) => !cell || (cell.empty && !cell.refused && !cell.pending);
   return sections.map((cells, i) => {
     if (i === 0 || !cells || !cells.length || !cells.every(isBare)) return cells;
     return cells.map((cell) => {
+      if (isBlank(cell)) return cell;
       const index = list.findIndex((series, at) => !shown.has(at) && classifySeries(series).diagnostic);
       if (index < 0) return cell;
       shown.add(index);

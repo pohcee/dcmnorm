@@ -853,14 +853,15 @@ stores: {
   `session.hanging.edit(id)`, `session.hanging.saveCurrentAs(...)`.
 - A store MUST give a protocol back with all its members, also those it doesn't know.
 - 1.3: a store that others change too SHOULD have `onChange`: the host calls its listener after any change, and the viewer reads
-  `list` again. `session.hanging.refresh()` does the same once. The viewer tells of every difference with `protocols-changed` (§8),
+  `list` again. `session.hanging.refresh()` does the same once, and rejects when the list can't be read. The viewer tells of every difference with `protocols-changed` (§8),
   and with `source` whether it was made here. It never hangs a study again because of one.
 - 1.3: `studies` says which studies a protocol is for, one rule or two. A study has to have all the modalities of its rule (of
   `match`, any one). Of a pair, the panes' `"current"` is the first rule's study and `"prior"` the second's, whichever is open and
   whichever is older; the other study is one of the same patient (§7 rule 4), the closest in date.
 - 1.3: `states` keeps the screens of one patient as a reader left them. A state has the UIDs of its studies, series and images: it
   is patient data and belongs to the reader who made it. The host gives it its `id`, and gives the rest back unchanged. The viewer
-  lists them in its Protocol menu and never applies one by itself.
+  lists them in its Protocol menu and never applies one by itself. Without the store they are in the browser's storage, which doesn't
+  know one reader from another: a host whose readers share a browser profile SHOULD have it, or use `persistence: "none"`.
 - The headless module `dcmnorm-viewer/hanging` has the same rules without a viewer: `validate`, `describe`, `selectProtocol`,
   `selectPrior`, `planOpen` (§6). It comes with its test vectors, since a host's server picks priors by the same rules.
 - `preferences` holds the reader's own settings. Without it they're kept in the browser. Never patient data.

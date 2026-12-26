@@ -9,7 +9,7 @@
  *       application changed it); protocols: all there are now, in their order; the others: ids, and whether the order of those that stay is another
  *
  * Only a difference is told: a host that passes a change on, and is given the same back, isn't told again. The list that the viewer
- * starts with is no change.
+ * starts with is no change, but what is done here before it has come is one.
  *
  * Global `DVProtocolChanges` (classic script); module.exports for node tests.
  */
@@ -36,10 +36,6 @@
     function tell() {
       if (isClosed || running) return;
       const now = snapshot();
-      if (!isStarted) {
-        known = now;
-        return;
-      }
       const before = known;
       known = now;
       const difference = {
@@ -51,6 +47,7 @@
       const isReordered = stay(before, now) !== stay(now, before);
       for (const source of ["viewer", "store"]) {
         const isOwn = source === "viewer";
+        if (!isOwn && !isStarted) continue; // what there was before the viewer
         const part = Object.fromEntries(Object.entries(difference).map(([name, ids]) => [name, ids.filter((id) => own.has(id) === isOwn)]));
         const reordered = isReordered && isOwnOrder === isOwn;
         if (reordered || Object.values(part).some((ids) => ids.length)) emit({ source, protocols: structuredClone(listNow()), ...part, reordered });

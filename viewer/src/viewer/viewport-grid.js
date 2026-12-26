@@ -494,6 +494,19 @@ class ViewportGrid {
     this._afterLinkMembershipChanged();
   }
 
+  // What linked panes share, and the Link panel's boxes for it. aspects: { linkCrosshair, linkScroll, linkWindowLevel,
+  // linkZoomPan, linesFromEveryPane }; one that is no boolean stays as it is.
+  setLinkAspects(aspects) {
+    const boxes = { linkCrosshair: "crosshair", linkScroll: "scroll", linkWindowLevel: "windowlevel", linkZoomPan: "zoompan", linesFromEveryPane: "lines" };
+    for (const [name, box] of Object.entries(boxes)) {
+      const on = aspects[name];
+      if (typeof on !== "boolean") continue;
+      if (name === "linesFromEveryPane") this.paneLink.setLinesFromEveryPane(on);
+      else this.paneLink.setAspect(name, on);
+      $(`#link-${box}-checkbox`).prop("checked", on);
+    }
+  }
+
   // Crosshair stops being actionable the moment a pane leaves the link (Link off, or its group set to "not linked";
   // see ViewportController._updateCrosshairToolButton) - a pane still sitting in that tool mode falls back to its own
   // default rather than being left selected but disabled.

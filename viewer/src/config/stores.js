@@ -64,6 +64,8 @@ function protocolStore(host, deps, deadlines) {
   let closed = false;
   let asked = 0; // the newest list asked for
   let reading = 0; // how many are on their way
+  let landed = 0; // how many have come
+  let latest = null; // the newest one's promise
   const tell = () => {
     if (closed) return;
     for (const listener of [...listeners]) {
@@ -79,7 +81,13 @@ function protocolStore(host, deps, deadlines) {
     list = next;
     tell();
   };
-  const read = async () => {
+  // One that a newer one has overtaken gives what that one brings.
+  const read = () => {
+    const mine = readOnce(() => (latest === mine ? list.slice() : latest));
+    latest = mine;
+    return mine;
+  };
+  const readOnce = async (overtaken) => {
     const mine = ++asked;
     reading++;
     let given;
@@ -91,8 +99,15 @@ function protocolStore(host, deps, deadlines) {
     const clean = deps.clean(given);
     if (!clean) throw new Error("list() must give a list");
     const known = clean.filter((p) => !deps.builtinIds.includes(p.id));
-    if (mine === asked) take(known);
+    if (mine !== asked) return overtaken();
+    landed++;
+    take(known);
     return list.slice();
+  };
+  const inTime = async () => {
+    const got = await within(deadlines.answer, read);
+    if (got === LATE) throw failure({ message: "stores.protocols.list() did not answer", status: 0 });
+    return got;
   };
   // The list in time, or what there is; a later one only fills the menu.
   const ask = async () => {
@@ -109,6 +124,21 @@ function protocolStore(host, deps, deadlines) {
     asked++;
     take(next);
     if (reading && !closed) read().catch((error) => closed || warn(`stores.protocols.list() failed: ${why(error)}`));
+  };
+  // After a change that the host answered. Where others change the list too, one read meanwhile may be newer than the
+  // answer, and only the list says where the host puts a new one: it is read again. `next()`: the list with the answer in
+  // it, for a host that nobody else changes, or whose list doesn't come. `before`: what `landed` was when it was asked.
+  const settle = async (before, next, holds = () => true) => {
+    if (typeof host.onChange === "function" || landed !== before) {
+      try {
+        await inTime();
+        if (holds()) return;
+      } catch (error) {
+        if (!closed) warn(`stores.protocols.list() failed: ${why(error)}`);
+      }
+      if (closed) throw failure({ message: "the viewer is closed", code: "closed" });
+    }
+    changed(next());
   };
   // The host gave nothing back for a change: its list says whether it was made. -> the protocol `find` gives of it.
   const confirmed = async (name, find) => {
@@ -168,29 +198,30 @@ function protocolStore(host, deps, deadlines) {
   return {
     hasOrg: true, // "Organization" can be chosen for a protocol
     load: ask,
-    refresh: ask,
+    // As load, but what is wrong is told: a caller has to know that the list is still the old one.
+    refresh: () => inTime().catch((error) => Promise.reject(asFailure(error))),
     list: () => list.slice(),
     async save(protocol) {
       guard(protocol.scope);
       const before = new Set(list.map((p) => p.id));
+      const had = landed;
       const saved = usable(await change("create", () => host.create(protocol)));
       if (!saved) {
         const made = (p) => !before.has(p.id) && p.name === protocol.name && p.scope === protocol.scope;
         return confirmed("create", made);
       }
-      // Where the host puts a new one, its list says: a place guessed here would be told to the page as a change of order.
-      if (typeof host.onChange === "function") {
-        const got = await within(deadlines.answer, read).catch(() => LATE);
-        if (closed) throw failure({ message: "the viewer is closed", code: "closed" });
-        if (got !== LATE && list.some((p) => p.id === saved.id)) return saved;
-      }
-      changed([saved, ...list.filter((p) => p.id !== saved.id)]);
+      await settle(
+        had,
+        () => [saved, ...list.filter((p) => p.id !== saved.id)],
+        () => list.some((p) => p.id === saved.id),
+      );
       return saved;
     },
     async update(id, { version, ...changes }) {
       const before = list.find((p) => p.id === id);
       if (!before) throw failure({ message: "Not found", status: 404 });
       const next = { ...before, ...changes };
+      const had = landed;
       guard(before.scope, next.scope);
       const saved = usable(await change("update", () => host.update(id, next, version ?? before.version)));
       if (!saved) {
@@ -198,20 +229,22 @@ function protocolStore(host, deps, deadlines) {
         const made = (p) => p.id === id && (!same(p, before) || same({ ...p, ...changes }, p));
         return confirmed("update", made);
       }
-      changed(list.map((p) => (p.id === id ? saved : p)));
+      await settle(had, () => list.map((p) => (p.id === id && !(p.version > saved.version) ? saved : p)));
       return saved;
     },
     async remove(id) {
       guard(scopeOf(id));
+      const had = landed;
       await change("remove", () => host.remove(id));
-      changed(list.filter((p) => p.id !== id));
+      await settle(had, () => list.filter((p) => p.id !== id));
     },
     async reorder(scope, ids) {
       guard(scope);
+      const had = landed;
       const given = await change("reorder", () => host.reorder(scope, ids));
       asked++;
       if (!Array.isArray(given)) return ask(); // an order of their own may have changed in them
-      changed(deps.clean(given).filter((p) => !deps.builtinIds.includes(p.id)));
+      await settle(had, () => deps.clean(given).filter((p) => !deps.builtinIds.includes(p.id)));
       return list.slice();
     },
     on(listener) {

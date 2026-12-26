@@ -7,6 +7,7 @@
  * Global `DVSavedStates` (classic script); module.exports for node tests.
  *   createStore({ storage?, keep? }) -> { list(studyUids), save(state), remove(id) }: Promises. list: the states with one of
  *     those studies, the newest first; save: a new one, which gets its id, `name_taken` where one of its studies has that name
+ *     (`isOnPage` in the answer: it is kept only while the page is there)
  *   keep: "page" reads those stored before and keeps what changes only while the page is there (persistence "none")
  *   cleanStates(value) -> those of a list that are states, or null
  */
@@ -19,6 +20,9 @@
   const VERSION = 1;
   const MOST = 200; // the oldest go beyond that
   const PAGE_WRITTEN = new Map();
+  // What a storage didn't take, for as long as the page is there: every study opened on it has a store of its own.
+  const HELD = new WeakMap(); // storage (NONE for none) -> the states
+  const NONE = {};
 
   const isObject = (value) => !!value && typeof value === "object" && !Array.isArray(value);
   function isState(value) {
@@ -33,9 +37,9 @@
 
   function createStore({ storage, keep } = {}) {
     const stored = () => (storage !== undefined ? storage : typeof localStorage !== "undefined" ? localStorage : null); // eslint-disable-line no-undef
-    let held = null; // what couldn't be written: kept for this page
+    const place = () => stored() || NONE;
     const read = () => {
-      if (held) return held;
+      if (keep !== "page" && HELD.has(place())) return HELD.get(place());
       if (keep === "page" && PAGE_WRITTEN.has(KEY)) return PAGE_WRITTEN.get(KEY);
       try {
         return cleanStates(JSON.parse((stored() && stored().getItem(KEY)) || "[]")) || [];
@@ -43,13 +47,19 @@
         return [];
       }
     };
+    // -> whether it is there for good.
     const write = (list) => {
-      if (keep === "page") return void PAGE_WRITTEN.set(KEY, list);
+      if (keep === "page") {
+        PAGE_WRITTEN.set(KEY, list);
+        return false;
+      }
       try {
         stored().setItem(KEY, JSON.stringify(list));
-        held = null;
+        HELD.delete(place());
+        return true;
       } catch (error) {
-        held = list;
+        HELD.set(place(), list);
+        return false;
       }
     };
     return {
@@ -63,8 +73,7 @@
         }
         const saved = { ...state, id: `state-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}` };
         if (!isState(saved)) throw new Error("the state is not valid");
-        write([saved, ...all].sort(newestFirst).slice(0, MOST));
-        return saved;
+        return write([saved, ...all].sort(newestFirst).slice(0, MOST)) ? saved : { ...saved, isOnPage: true };
       },
       async remove(id) {
         write(read().filter((state) => state.id !== id));

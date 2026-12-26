@@ -143,7 +143,7 @@ export const stores: ViewerStores = {
   states: {
     list: async (studyUids) => states.filter((state) => state.studies.some((uid) => studyUids.includes(uid))),
     save: async (state) => {
-      states.push({ ...state, id: `s${states.length}` } as SavedState);
+      states.push({ ...state, id: `s${states.length}` });
     },
     remove: async () => {},
   },

@@ -306,8 +306,12 @@
       if (!typed) return fail(t("Give it a name."));
       $error.prop("hidden", true);
       $ok.prop("disabled", true);
-      states.save(typed).then(() => {
-        if (setStatus) setStatus(t("Saved for this patient: {name}", { name: typed }));
+      states.save(typed).then((saved) => {
+        if (setStatus) {
+          setStatus(saved && saved.isOnPage
+            ? t("Kept only until this page is closed: {name}", { name: typed })
+            : t("Saved for this patient: {name}", { name: typed }));
+        }
         $m.modal("hide");
       }).catch((error) => fail(error.code === "name_taken"
         ? t("A saved state named \"{name}\" already exists", { name: typed })
@@ -512,7 +516,9 @@
     });
     $m.on("hidden.bs.modal", () => typeof offStore === "function" && offStore());
     // Not just what this page loaded: another window may have changed them.
-    store.refresh().then((list) => { if (list) draw(); });
+    store.refresh().then((list) => { if (list) draw(); }).catch((error) => {
+      console.warn("[hanging] the protocols could not be read again:", error && error.message ? error.message : error);
+    });
     if (id) $m.on("shown.bs.modal", () => DV.reveal($list.find(".hp-manage-current")[0], { block: "nearest" }));
     $m.modal("show");
   }

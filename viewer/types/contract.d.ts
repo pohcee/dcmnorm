@@ -358,7 +358,7 @@ export interface ViewerStores {
      * A new one, which the host gives its `id`; the list is read again. Reject with the code "name_taken" where one of its
      * studies has a state of that name.
      */
-    save(state: Omit<SavedState, "id">): Promise<unknown>;
+    save(state: NewSavedState): Promise<unknown>;
     remove(id: string): Promise<unknown>;
   };
   /**
@@ -378,9 +378,8 @@ export interface ViewerStores {
   identity?: { current(): Identity | null | Promise<Identity | null> };
 }
 
-/** Opaque but for these: give back what was given, with an `id`. */
-export interface SavedState {
-  id: string;
+/** A saved state as the viewer makes it. Opaque but for these. */
+export interface NewSavedState {
   version: number;
   name: string;
   /** ISO 8601. */
@@ -388,6 +387,11 @@ export interface SavedState {
   /** The Study Instance UIDs of what its panes show. */
   studies: string[];
   [member: string]: unknown;
+}
+
+/** Give back what was given, with an `id`. */
+export interface SavedState extends NewSavedState {
+  id: string;
 }
 
 /** The same `id` for the same pair of frames. A host that keeps versions gives each record its `version`. */

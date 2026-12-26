@@ -131,7 +131,14 @@ function overlayLook(fusion, entry, series, look) {
   };
 }
 
-const api = { lookOf, fuseOf, linkedOf, applyLook, applyLinked, overlayLook, inUnit, ofUnit };
+// The same for an overlay that is there already. look: overlayLook()'s.
+function relookOverlay(fusion, look) {
+  if (look.colormap) fusion.setOverlayColormap(look.colormap);
+  if (Number.isFinite(look.opacity)) fusion.setOpacity(look.opacity);
+  if (look.window) fusion.setOverlayWindow(look.window);
+}
+
+const api = { lookOf, fuseOf, linkedOf, applyLook, applyLinked, overlayLook, relookOverlay, inUnit, ofUnit };
 if (typeof module !== "undefined" && module.exports) module.exports = api;
 DV.hangingLook = api;
 })((globalThis.DV = globalThis.DV || {}));

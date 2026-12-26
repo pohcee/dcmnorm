@@ -7,6 +7,7 @@ import type {
   KeyImageSummary,
   Protocol,
   ProtocolScope,
+  NewSavedState,
   SavedState,
   StoredObject,
   StudyRule,
@@ -189,7 +190,10 @@ export interface ViewerSession {
     }): Promise<Protocol>;
     /** 1.3: the reader's and the organisation's protocols as the viewer knows them now. */
     list(): Protocol[];
-    /** 1.3: reads them again where they are kept, and answers with them. For a host whose store has no `onChange`. */
+    /**
+     * 1.3: reads them again where they are kept, and answers with them. For a host whose store has no `onChange`. Rejects when
+     * they can't be read, and `list` is what was known before.
+     */
     refresh(): Promise<Protocol[]>;
     /** 1.3: the bytes of a DICOM Hanging Protocol file of a protocol, also a built-in one. */
     exportDicom(id: string): Promise<Uint8Array>;
@@ -472,8 +476,9 @@ export interface IdentityPlugin {
 
 /** `save`, `update` and `remove` reject with an Error that has `status` and `code` ("name_taken", "stale", ...). */
 export interface ProtocolStore {
-  /** Never reject. */
+  /** Never rejects. */
   load(): Promise<Protocol[]>;
+  /** Rejects when they can't be read: `list` is then what was known before. */
   refresh(): Promise<Protocol[]>;
   /** What is known now. */
   list(): Protocol[];
@@ -487,7 +492,7 @@ export interface ProtocolStore {
 /** `save` rejects with the code "name_taken" for a name that is taken. */
 export interface StateStore {
   list(studyUids: string[]): Promise<SavedState[]>;
-  save(state: Omit<SavedState, "id">): Promise<unknown>;
+  save(state: NewSavedState): Promise<unknown>;
   remove(id: string): Promise<unknown>;
 }
 

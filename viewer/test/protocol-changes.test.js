@@ -143,6 +143,65 @@ test("a new protocol that the bridge puts last is told once, where it is", async
   one.end();
 });
 
+test("an answer that comes after a newer list doesn't undo it", async () => {
+  const at = bridge([P("a"), P("b")]);
+  const store = { ...at.store };
+  // The bridge answers late: meanwhile another application has added one and changed the same protocol again.
+  store.update = async (id, p) => {
+    const answer = await at.store.update(id, p);
+    at.set([P("new"), ...at.all.list.map((held) => (held.id === id ? { ...held, name: "theirs", version: held.version + 1 } : held))]);
+    await tick(10);
+    return answer;
+  };
+  store.reorder = async (scope, ids) => {
+    await at.store.reorder(scope, ids);
+    const answer = structuredClone(at.all.list);
+    at.set([...at.all.list, P("late")]);
+    await tick(10);
+    return answer;
+  };
+  for (const isTold of [true, false]) {
+    at.set([P("a"), P("b")]);
+    const one = await consumer({ store: isTold ? store : { ...store, onChange: undefined } });
+    const list = () => one.store.list().map((p) => `${p.id} ${p.name}`);
+    const changing = one.store.update("a", { name: "mine" });
+    if (!isTold) await tick(2).then(() => one.store.refresh());
+    await changing;
+    await tick(5);
+    assert.deepEqual(list(), ["new new", "a theirs", "b b"]);
+    const ordering = one.store.reorder("personal", ["b", "a", "new"]);
+    if (!isTold) await tick(2).then(() => one.store.refresh());
+    await ordering;
+    await tick(5);
+    assert.deepEqual(list(), ["b b", "a theirs", "new new", "late late"]);
+    one.end();
+  }
+});
+
+test("a protocol that is made here before the list has come is told, and the list isn't", async () => {
+  const at = bridge([P("a")]);
+  const { adaptStores } = await import("../src/config/stores.js");
+  const made = adaptStores({ protocols: at.store }, { warn() {}, clean: cleanList, builtinIds: [], allowed: () => true });
+  const events = [];
+  const watched = watch(made.plugins.protocolStore, (change) => events.push(brief(change)));
+  await watched.store.save(P("x", { name: "First" }));
+  await watched.store.load();
+  assert.deepEqual(events, [{ ...NONE, source: "viewer", now: ["n1", "a"], added: ["n1"] }]);
+  watched.close();
+  made.close();
+});
+
+test("refresh says when the list could not be read; load goes on without it", async () => {
+  const at = bridge([P("a")]);
+  const one = await consumer(at);
+  at.store.list = async () => { throw Object.assign(new Error("offline"), { status: 503 }); };
+  await assert.rejects(one.store.refresh(), { message: "offline", status: 503 });
+  at.store.list = () => new Promise(() => {});
+  await assert.rejects(one.store.refresh(), { status: 0 });
+  assert.deepEqual((await one.store.load()).map((p) => p.id), ["a"]);
+  one.end();
+});
+
 test("a change that failed is not told", async () => {
   const at = bridge([P("a")]);
   const one = await consumer(at);

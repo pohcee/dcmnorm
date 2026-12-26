@@ -510,6 +510,7 @@ globalThis.DVI18n.add("pt-BR", {
   "Every pane exactly as it is now, with its slice, zoom, camera and place on a slide. It is listed at the top of the Protocol menu whenever one of these studies is open, and is never applied by itself.": "Cada painel exatamente como está agora, com seu corte, zoom, câmera e lugar em uma lâmina. Aparece no topo do menu Protocolo sempre que um destes estudos está aberto, e nunca é aplicado sozinho.",
   "As I left it ({n})": "Como deixei ({n})",
   "Give it a name.": "Dê um nome a ele.",
+  "Kept only until this page is closed: {name}": "Mantido somente até que esta página seja fechada: {name}",
   "Saved for this patient: {name}": "Salvo para este paciente: {name}",
   "A saved state named \"{name}\" already exists": "Já existe um estado salvo chamado \"{name}\"",
   "Import from a DICOM file...": "Importar de um arquivo DICOM...",

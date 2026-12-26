@@ -18,7 +18,7 @@ const read = (page) =>
     };
   });
 const IDLE = {
-  plugins: ["protocolStore", "registrationStore", "reporting", "identity"],
+  plugins: ["protocolStore", "stateStore", "registrationStore", "reporting", "identity"],
   missing: [],
   none: 3,
   can: false,

@@ -16,7 +16,7 @@
  */
 (function (DV) {
 class SessionEvents {
-  static NAMES = ["study-opening", "study-laid-out", "first-image", "layout-ready", "study-complete", "study-incomplete", "study-changed", "layout-changed", "windows-closed", "playback"];
+  static NAMES = ["study-opening", "study-laid-out", "first-image", "layout-ready", "study-complete", "study-incomplete", "study-changed", "layout-changed", "windows-closed", "playback", "protocols-changed"];
 
   constructor() {
     this._listeners = new Map(); // name -> Set({fn})

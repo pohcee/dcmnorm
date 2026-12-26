@@ -1352,13 +1352,15 @@ session.on("protocols-changed", ({ source, protocols, added, updated, removed, r
 - **To the viewer:** `onChange(listener)` is called once as the session starts. Call `listener()` whenever the protocols were
   changed by anyone, the viewer's own changes too if that is easier. The viewer then calls `list` again; a burst of calls gives
   one or two reads. Return a function that ends it, which is called when the session closes. A host without such a
-  subscription calls `session.hanging.refresh()`, which reads `list` again and resolves with the protocols.
+  subscription calls `session.hanging.refresh()`, which reads `list` again and resolves with the protocols; it rejects when they can't be read,
+  and the viewer goes on with those it had.
 - **From the viewer:** `"protocols-changed"` comes after a change has been stored, with every protocol there is now in `protocols`
   (the reader's and the organisation's, in their order), the ids of those `added`, `updated` and `removed`, and whether the rest
   were `reordered`. `source` is `"viewer"` for what the reader or the host's call of `session.hanging` did here, and `"store"` for
   what came from the store. It works without `stores.protocols` too. Only a difference is told, so passing a change on and
   getting it back ends there. The list at the start isn't told, unless it took over 2 seconds. A listener that comes later asks
-  `session.hanging.list()`.
+  `session.hanging.list()`. `protocols` is the viewer's copy, with what others changed until then: when the place that keeps
+  them is your own, take the ids and read it there.
 - **What the reader sees:** the Protocol menu and "Manage my protocols" follow at once, the latter not over a name being typed.
   What is hung stays as it is: the new rules count from the next study, or when the reader picks the protocol. A reader who
   changes a protocol that was changed elsewhere meanwhile is told so, if the store rejects an older `version` with
@@ -1628,8 +1630,14 @@ The Protocol menu has two ways to come back to a screen that a reader has arrang
 | --- | --- | --- |
 | Made with | Save current layout as my protocol... | Save the state for this patient... |
 | Is for | every study that fits its rules | the studies on the screen, no others |
-| Holds | rules: no UID, no date, no patient | how each pane was: slice, zoom, pan, window, plane, camera, crop, place on a slide, tiles, fusion |
+| Holds | rules: no UID, no date, no patient | how each pane was: slice, zoom, pan, window, plane, camera, crop, place on a slide, tiles, fusion; and Link with what linked panes share |
+| Is kept | in this browser, or by the host (`stores.protocols`) | in this browser, or by the host (`stores.states`) |
 | Is used | when a study is opened, if "Apply automatically on open" is on; or from the menu | only from the menu, where it is at the top while one of its studies is open |
+
+What a browser keeps is for whoever uses that browser: it doesn't know one reader from another, so a second reader who may open
+the study there sees the first one's saved states, and can delete them. Where readers share a computer's account, let the host keep
+them for each (`stores.states`), or use `persistence: "none"`, which keeps new ones only until the page is closed (those stored
+before are still listed). When the browser refuses to store a state, the viewer says that it is kept only until then.
 
 **The Save dialog** derives a protocol from what is on the screen, and shows it to be changed first:
 

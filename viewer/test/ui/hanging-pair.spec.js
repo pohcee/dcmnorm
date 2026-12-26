@@ -198,6 +198,15 @@ test("the state of one patient comes back as it was left, from the menu and not 
     globalThis.DV.viewportGrid.setActiveIndex(3);
     globalThis.DV.viewportGrid.setLinkEnabled(true);
   });
+  // What linked panes share is the reader's too.
+  await page.evaluate(() => globalThis.DV.$("#link-scroll-checkbox, #link-lines-checkbox").trigger("click"));
+  const links = (from = page) => from.evaluate(() => {
+    const { linkCrosshair, linkScroll, linkWindowLevel, linkZoomPan, linesFromEveryPane } = globalThis.DV.viewportGrid.paneLink;
+    const boxes = ["crosshair", "scroll", "windowlevel", "zoompan", "lines"].map((name) => globalThis.DV.$(`#link-${name}-checkbox`).prop("checked"));
+    return { is: [linkCrosshair, linkScroll, linkWindowLevel, linkZoomPan, linesFromEveryPane], boxes };
+  });
+  const LINKS = [true, false, true, true, true];
+  expect(await links()).toEqual({ is: LINKS, boxes: LINKS });
   await menu(page, "Save the state for this patient");
   const dialog = page.locator("#hp-state-modal");
   await expect(dialog.locator("#hp-state-name")).toHaveValue("As I left it");
@@ -219,6 +228,7 @@ test("the state of one patient comes back as it was left, from the menu and not 
     await menu(page, "For the board");
     await expect($(page, ".status-text, #status-text").first()).toContainText("Opened For the board", { timeout: 60000 });
     expect(await shown(page)).toEqual(ARRANGED);
+    expect(await links()).toEqual({ is: LINKS, boxes: LINKS });
     const again = await page.evaluate(async () => globalThis.DV.viewportGrid.activeIndex);
     expect(again).toBe(3);
     await menu(page, "Save the state for this patient");
@@ -334,4 +344,44 @@ test("a host's own store keeps the states of a patient, and this browser none", 
   await expect($(page, "#protocol-select-menu")).toContainText("As I left it");
   const told = await page.evaluate(() => ({ asked: window.asked[0], studies: window.kept[0].studies, here: localStorage.getItem("dv-saved-states:local") }));
   expect(told).toEqual({ asked: [PAIR.C.petCt], studies: [PAIR.C.petCt], here: null });
+});
+
+test("a state that is being opened gives way to the host's own layout, and a protocol changes the look of an overlay that is there", async ({ page }) => {
+  await open(page, "C", PAIR.C.petCt);
+  await arrange(page, PAIR.C);
+  await menu(page, "Save the state for this patient");
+  await page.locator("#hp-state-modal .hp-state-ok").click();
+  await expect(page.locator("#hp-state-modal")).toHaveCount(0);
+  const overlay = () => shown(page).then((panes) => panes[1] && panes[1].overlay);
+  const colours = (colormap, opacity) => page.evaluate(({ colormap: map, opacity: part }) => {
+    const pane = { study: "current", modality: "CT", view: "coronal", fuse: { modality: "PT", look: { colormap: map, opacity: part } } };
+    const made = { id: `personal:${map}`, name: map, scope: "personal", version: 1, enabled: true, auto: false, match: { modalities: ["CT"] }, layout: "1x2", panes: [{ study: "current", modality: "CT" }, pane] };
+    const { session } = window.__host;
+    globalThis.DVHangingProtocols.createStore().save(made);
+    return session.hanging.refresh().then((list) => session.layout.applyProtocol(list.find((p) => p.name === map).id)).then(() => true);
+  }, { colormap, opacity });
+  await colours("hot-iron", 0.4);
+  await expect.poll(overlay, { timeout: 60000 }).toMatch(/^PT.* hot-iron 0.4$/);
+  await colours("jet", 0.7);
+  await expect.poll(overlay, { timeout: 60000 }).toMatch(/^PT.* jet 0.7$/);
+
+  // The host lays the panes out while the state is on its way.
+  await expect($(page, "#protocol-select-menu")).toContainText("As I left it");
+  for (const wait of [0, 40, 150]) {
+    const got = await page.evaluate(async ({ study, wait: ms }) => {
+      const grid = globalThis.DV.viewportGrid;
+      const series = grid.controllers[0].selectedSeries.seriesInstanceUID;
+      globalThis.DV.setStatusText("");
+      [...document.querySelectorAll("#protocol-select-menu a, #protocol-select-menu button")].find((el) => el.textContent.includes("As I left it")).click();
+      if (ms) await new Promise((resolve) => setTimeout(resolve, ms));
+      const isDone = document.querySelector("#viewer").textContent.includes("Opened As I left it");
+      await window.__host.session.layout.set({ screens: [{ screenId: "main", rows: 1, cols: 1, panes: [{ study, series }] }] });
+      await new Promise((resolve) => setTimeout(resolve, 2500));
+      const isSaid = document.querySelector("#viewer").textContent.includes("Opened As I left it");
+      return { isDone, panes: grid.controllers.length, mpr: grid.controllers[0].mprController.active, linked: grid.paneLink.enabled, isSaid };
+    }, { study: PAIR.C.petCt, wait });
+    // On a fast computer the state may be there already: then it is the host's turn as ever.
+    expect(got).toEqual({ isDone: got.isDone, panes: 1, mpr: false, linked: true, isSaid: got.isDone });
+    if (!wait) expect(got.isDone).toBe(false);
+  }
 });

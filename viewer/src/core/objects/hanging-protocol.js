@@ -293,8 +293,15 @@ function readSelector(item) {
   return { tag, rule: (rule && rule()) || null };
 }
 
-function merge(into, rule) {
+// Every rule of a file has to hold. Of descriptions a pane takes any one of its own, so that a second list of them can't be
+// said here: the first stays, and `clash(key)` is called. The same for a second value of what a pane has one of.
+function merge(into, rule, clash) {
   for (const [key, value] of Object.entries(rule)) {
+    const isSame = JSON.stringify(into[key]) === JSON.stringify(value);
+    if (into[key] !== undefined && !isSame && !["modalities", "imageTypes"].includes(key)) {
+      clash();
+      continue;
+    }
     if (key === "modalities" && into.modalities) into.modalities = into.modalities.filter((one) => value.includes(one));
     else if (Array.isArray(value) && key !== "modalities") into[key] = unique([...(into[key] || []), ...value]);
     else into[key] = value;
@@ -310,7 +317,7 @@ function readSets(dataset, note) {
     for (const one of items(item, "00720022")) {
       const { tag, rule: read } = readSelector(one);
       if (!read) note("rule", { what: nameOf(tag) });
-      else if (!(read.modalities && ANY_MODALITY.every((modality) => read.modalities.includes(modality)))) merge(rule, read);
+      else if (!(read.modalities && ANY_MODALITY.every((modality) => read.modalities.includes(modality)))) merge(rule, read, () => note("rule", { what: nameOf(tag) }));
     }
     for (const one of items(item, "00720030")) {
       const number = Number(first(one, "00720032"));
@@ -392,7 +399,7 @@ function readPane(item, set, note) {
   }
   const rule = {};
   const { studyDescriptions, ...own } = set.rule; // of the study, not of one of its series
-  if (own.modalities || own.bodyPart || own.laterality || own.viewPosition || own.imageTypes || own.descriptions) merge(rule, own);
+  if (own.modalities || own.bodyPart || own.laterality || own.viewPosition || own.imageTypes || own.descriptions) merge(rule, own, () => {});
   for (const one of items(item, "00720400")) {
     const category = text(one, "00720402");
     if (category) {
@@ -404,7 +411,7 @@ function readPane(item, set, note) {
     }
     const { tag, rule: read } = readSelector(one);
     if (!read || read.studyDescriptions) note("rule", { what: nameOf(tag) });
-    else merge(rule, read);
+    else merge(rule, read, () => note("rule", { what: nameOf(tag) }));
   }
   const { modalities = [], ...pane } = rule;
   const isBlended = !!text(item, "00720500");
@@ -413,6 +420,7 @@ function readPane(item, set, note) {
   if (isBlended && !base) note("shown", { what: "blending" });
   if (modalities.length === 1) pane.modality = modalities[0];
   else if (base) pane.modality = base;
+  else if (modalities.length > 1) note("rule", { what: `${nameOf(T.modality)} ${modalities.join(", ")}` }); // a pane is for one
 
   for (const one of items(item, "00720600")) {
     const tag = tagOf(first(one, "00720026"));

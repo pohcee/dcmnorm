@@ -211,30 +211,38 @@ class HangingController {
     // The related studies may have come while the study had nothing to choose a prior by (its series were still to come):
     // the prior is chosen now, so that the plan reserves its pane and no series of this study goes there meanwhile.
     if (this.relatedState === "settled" && !this.priorRow && !this.priorStudy && !this.priorRefused) this._settlePrior();
-    this._watchTouch(list);
+    this._watchTouch();
     return { initial: this._hang(DV.selectProtocol(this.summary, list, this._related), generation) };
   }
 
-  // Whether the reader does anything, while a protocol may still take the place of the first choice.
-  _watchTouch(list) {
+  // Whether the reader does anything, in any window, while a protocol may still take the place of the first choice: one that
+  // is in the list, or that another application puts there meanwhile.
+  _watchTouch() {
     if (this._offTouch) this._offTouch();
     this._touched = false;
-    if (typeof document === "undefined" || !document.addEventListener || !list.some((p) => p && Array.isArray(p.studies))) return;
+    if (typeof document === "undefined" || !document.addEventListener) return;
     const touched = (event) => {
-      if (event.type === "keydown" && HangingController.MODIFIERS.includes(event.key)) return;
+      if (off !== this._offTouch || (event.type === "keydown" && HangingController.MODIFIERS.includes(event.key))) return;
       this._touched = true;
-      this._offTouch();
+      off();
     };
     const late = setTimeout(() => {
       this._touched = true; // the reader is reading: nothing changes under their eyes
-      this._offTouch();
+      off();
     }, HangingController.WAIT_MS);
-    for (const type of HangingController.READER_INPUTS) document.addEventListener(type, touched, true);
-    this._offTouch = () => {
-      clearTimeout(late);
-      for (const type of HangingController.READER_INPUTS) document.removeEventListener(type, touched, true);
-      this._offTouch = null;
+    const docs = new Set();
+    this._touchIn = (doc) => {
+      if (!doc || docs.has(doc) || typeof doc.addEventListener !== "function") return;
+      docs.add(doc);
+      for (const type of HangingController.READER_INPUTS) doc.addEventListener(type, touched, true);
     };
+    const off = () => {
+      clearTimeout(late);
+      for (const doc of docs) for (const type of HangingController.READER_INPUTS) doc.removeEventListener(type, touched, true);
+      this._offTouch = this._touchIn = null;
+    };
+    this._offTouch = off;
+    this._touchIn(document);
   }
 
   // What has come since the study was hung (the patient's other studies, series of its own) may make a protocol with
@@ -454,9 +462,10 @@ class HangingController {
     return t("No study of this patient for this pane: {rules}", { rules: [modalities.join(" + "), ...bodyParts, ...descriptions].filter(Boolean).join(", ") });
   }
 
-  // Which study "the prior" is depends on the protocol: another one than the last asked for is looked for anew.
+  // Which study "the prior" is depends on the protocol, for a paired one on its rule for the other study (which the host may
+  // have changed since it was hung): another one than the last asked for is looked for anew.
   _aimPrior() {
-    const aim = DV.isPaired && DV.isPaired(this.protocol) ? String(this.protocol.id) : "prior";
+    const aim = DV.isPaired && DV.isPaired(this.protocol) ? JSON.stringify(this.protocol.studies[1]) : "prior";
     if (aim === (this._aim || "prior")) return;
     this._aim = aim;
     this._resetPrior();
@@ -525,6 +534,7 @@ class HangingController {
   // the load; a pane already showing the series takes the rule at once when it differs (a re-hang applies or clears it).
   async _apply(controller, assignment, generation) {
     if (generation !== this.generation || !controller || controller.destroyed) return;
+    if (this._touchIn && controller.$root && controller.$root[0]) this._touchIn(controller.$root[0].ownerDocument);
     const taken = this._taken.get(controller);
     const isStale = () => generation !== this.generation || taken !== this._taken.get(controller);
     // Once per hanging: from then on the reader's choice of a group counts.
@@ -633,9 +643,9 @@ class HangingController {
       && !controller.userAssigned && controller.studyEntry && controller.studyEntry.studyInstanceUID === assignment.studyUid) {
       const overlay = controller.studyEntry.seriesList[assignment.fuse.seriesIndex];
       const fusion = DV.PaneFusion.for(controller);
-      if (overlay && !(fusion.overlay && fusion.overlay.seriesInfo === overlay)) {
-        await fusion.startOverlay(controller.studyEntry, overlay, assignment.fuse.look ? DV.hangingLook.overlayLook(fusion, controller.studyEntry, overlay, assignment.fuse.look) : undefined);
-      }
+      const look = overlay && assignment.fuse.look ? DV.hangingLook.overlayLook(fusion, controller.studyEntry, overlay, assignment.fuse.look) : undefined;
+      if (overlay && !(fusion.overlay && fusion.overlay.seriesInfo === overlay)) await fusion.startOverlay(controller.studyEntry, overlay, look);
+      else if (overlay && look) DV.hangingLook.relookOverlay(fusion, look);
     }
   }
 

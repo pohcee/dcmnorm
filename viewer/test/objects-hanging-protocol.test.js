@@ -144,6 +144,23 @@ test("a file of another maker hangs, and what isn't used is listed", () => {
   assert.deepEqual([hung[0].study, hung[0].seriesIndex, hung[1].study, hung[1].seriesIndex], ["current", 1, "prior", 0]);
 });
 
+test("rules that have to hold together, and a pane for several modalities, are never read as less strict without a word", () => {
+  const shown = (...rules) => {
+    const file = foreign();
+    file["00720200"].Value[0]["00720400"] = seq(...rules);
+    return fromFile(file);
+  };
+  const said = ({ notes }) => notes.filter((n) => n.pane === 1 && n.code === "rule").map((n) => n.what);
+  const both = shown(only("0008103E", "LO", "00720066", "AXIAL"), only("0008103E", "LO", "00720066", "LUNG"));
+  assert.deepEqual(both.protocol.panes[0].descriptions, ["AXIAL"]);
+  assert.deepEqual(said(both), ["Series Description"]);
+  const anyOf = foreign({});
+  anyOf["00720020"].Value[0]["00720022"] = seq({ "00720024": el("CS", "MATCH"), ...only("00080060", "CS", "00720062", "CT", "MR") });
+  const several = fromFile(anyOf);
+  assert.equal(several.protocol.panes[0].modality, undefined);
+  assert.deepEqual(said(several).filter((what) => /Modality/.test(what)), ["Modality CT, MR"]);
+});
+
 test("a file that is no hanging protocol, or shows nothing, is refused with a code", () => {
   assert.throws(() => fromFile(foreign({ "00080016": el("UI", "1.2.840.10008.5.1.4.1.1.2") })), { code: "not-a-protocol" });
   assert.throws(() => fromFile(foreign({ "00720200": { vr: "SQ" } })), { code: "no-panes" });

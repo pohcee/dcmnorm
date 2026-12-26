@@ -85,6 +85,7 @@ class LayoutState {
     this._heard = new Map(); // document -> the targets that _onInput listens at, only while such an image is waited for
     this._onInput = (event) => this._endWait(event);
     this._turns = new WeakMap(); // pane -> what it is filled for now: {attempt}, one of its own for each _setPane()
+    this.asked = 0; // how often set() was called: who goes on after one of its own knows of another by it
     this._released = 0; // how much of hanging.generation is set()'s own doing
     this._opened = new Promise((resolve, reject) => {
       this._settle = { resolve, reject };
@@ -189,6 +190,7 @@ class LayoutState {
   }
 
   async set(state) {
+    this.asked += 1;
     if (!state || !Array.isArray(state.screens)) throw new TypeError("layout.set needs a LayoutState");
     await this._ready();
     const windows = this.windows();

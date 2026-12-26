@@ -31,9 +31,11 @@ test("damaged entries are left out; a full or blocked storage keeps the states f
   const damaged = storage({ [KEY]: JSON.stringify([{ id: "x" }, null, { ...state("ok"), id: "y" }]) });
   assert.deepEqual((await createStore({ storage: damaged }).list(["1"])).map((s) => s.name), ["ok"]);
   assert.deepEqual(await createStore({ storage: storage({ [KEY]: "{" }) }).list(["1"]), []);
-  const full = createStore({ storage: { getItem: () => null, setItem() { throw new Error("full"); } } });
-  await full.save(state("a"));
-  assert.equal((await full.list(["1"])).length, 1);
+  const at = { getItem: () => null, setItem() { throw new Error("full"); } };
+  assert.equal((await createStore({ storage: at }).save(state("a"))).isOnPage, true, "it is said");
+  const [held] = await createStore({ storage: at }).list(["1"]); // the store of the next study that is opened
+  assert.equal(held.name, "a");
+  assert.equal("isOnPage" in held, false);
 });
 
 test("keep \"page\" writes nothing to the storage", async () => {
