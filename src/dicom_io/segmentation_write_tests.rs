@@ -264,6 +264,29 @@ fn pixel_for_pixel_names_no_frame_of_reference() {
 }
 
 #[test]
+fn a_header_may_have_sequences_without_items() {
+    let header = source_header_from_json(&json!({
+        "SOPInstanceUID": "1.2.3", "IssuerOfTheContainerIdentifierSequence": [], "OtherPatientIDs": [],
+        "SpecimenDescriptionSequence": [{
+            "SpecimenIdentifier": "A-1", "IssuerOfTheSpecimenIdentifierSequence": [], "SpecimenPreparationSequence": null,
+        }],
+    }))
+    .unwrap();
+    let is_empty =
+        |item: &InMemDicomObject, tag| item.get(tag).unwrap().items().unwrap().is_empty();
+    assert!(is_empty(
+        &header,
+        tags::ISSUER_OF_THE_CONTAINER_IDENTIFIER_SEQUENCE
+    ));
+    let specimen = &items_of(&header, tags::SPECIMEN_DESCRIPTION_SEQUENCE)[0];
+    assert!(is_empty(
+        specimen,
+        tags::ISSUER_OF_THE_SPECIMEN_IDENTIFIER_SEQUENCE
+    ));
+    assert!(is_empty(specimen, tags::SPECIMEN_PREPARATION_SEQUENCE));
+}
+
+#[test]
 fn tiles_of_a_slide_are_sparse() {
     let slide = source_header_from_json(&json!({
         "SOPClassUID": "1.2.840.10008.5.1.4.1.1.77.1.6", "SOPInstanceUID": "1.2.3",

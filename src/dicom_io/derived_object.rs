@@ -661,7 +661,7 @@ pub fn source_header_from_json(json: &Json) -> Result<Item, String> {
         let entries = entries
             .iter()
             .filter(|(key, value)| known(key) && !value.is_null())
-            .map(|(key, value)| (key.clone(), joined(value)))
+            .map(|(key, value)| (key.clone(), flat_member(key, value)))
             .collect();
         read_flat_json_value(&Json::Object(entries), None)
     };
@@ -683,6 +683,20 @@ fn without_bulk_data(value: &Json) -> Json {
     }
 }
 
+/// The value of an attribute; without any it is null, or a sequence without items.
+fn flat_member(key: &str, value: &Json) -> Json {
+    let is_empty = value.is_null() || value.as_array().is_some_and(Vec::is_empty);
+    if !is_empty {
+        return joined(value);
+    }
+    let tag = super::dataset_api::tag_for_keyword(key);
+    if tag.is_some_and(|tag| super::dictionary_vr(tag) == Some(VR::SQ)) {
+        json!([])
+    } else {
+        Json::Null
+    }
+}
+
 /// Several values as one text, which is how the flat JSON has them; a page may have made a list of it.
 fn joined(value: &Json) -> Json {
     match value {
@@ -698,7 +712,7 @@ fn joined(value: &Json) -> Json {
         Json::Object(members) => Json::Object(
             members
                 .iter()
-                .map(|(key, value)| (key.clone(), joined(value)))
+                .map(|(key, value)| (key.clone(), flat_member(key, value)))
                 .collect(),
         ),
         other => other.clone(),
