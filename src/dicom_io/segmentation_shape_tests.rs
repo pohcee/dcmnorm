@@ -322,6 +322,17 @@ fn assert_closed(mesh: &Mesh) {
     assert!(edges.values().all(|&n| n == 0));
 }
 
+/// How many triangles meet at an edge at most.
+fn most_at_an_edge(mesh: &Mesh) -> usize {
+    let mut edges: HashMap<(u32, u32), usize> = HashMap::new();
+    for t in mesh.triangles.chunks_exact(3) {
+        for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+            *edges.entry((a.min(b), a.max(b))).or_default() += 1;
+        }
+    }
+    edges.into_values().max().unwrap_or(0)
+}
+
 const UNIT: [[f64; 4]; 3] = [
     [1.0, 0.0, 0.0, 0.0],
     [0.0, 1.0, 0.0, 0.0],
@@ -337,6 +348,7 @@ fn a_surface_is_closed_whatever_the_mask() {
         let mask = noise(&mut random, count, [15, 40, 60, 90][round as usize % 4]);
         let mesh = mask_to_mesh(&mask, size, &UNIT, round % 3).unwrap();
         assert_closed(&mesh);
+        assert!(most_at_an_edge(&mesh) <= 2);
         if round % 3 == 0 {
             assert!(mesh.volume() > 0.0 || mask.iter().all(|&v| v == 0));
         }

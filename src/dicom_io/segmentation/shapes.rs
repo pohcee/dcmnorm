@@ -840,6 +840,27 @@ const EDGES: [(usize, usize); 12] = [
     (3, 2),
 ];
 
+/// Cuts a ring into triangles, with as few cuts between edges of one side (`is_bad`) as can be: the cube
+/// beyond that side may make the same cut, and four triangles would meet there. How many there are, and the
+/// triangles, the other way round than the ring.
+fn cut_ring(ring: &[u8], is_bad: &dyn Fn(u8, u8) -> bool) -> (usize, Vec<[u8; 3]>) {
+    let last = ring.len() - 1;
+    // The triangle on the line from the last to the first has one of the others for its third corner.
+    let ways = (1..last).map(|at| {
+        let mut bad = 0;
+        let mut triangles = vec![[ring[0], ring[last], ring[at]]];
+        for part in [&ring[..=at], &ring[at..]] {
+            if part.len() > 2 {
+                let (more, own) = cut_ring(part, is_bad);
+                bad += more + usize::from(is_bad(part[0], part[part.len() - 1]));
+                triangles.extend(own);
+            }
+        }
+        (bad, triangles)
+    });
+    ways.min_by_key(|(bad, _)| *bad).unwrap_or_default()
+}
+
 /// For each of the 256 ways that a cube's corners can be inside, its triangles as edges.
 ///
 /// Worked out instead of typed in: on each side of the cube the surface runs so that corners which are
@@ -860,6 +881,14 @@ fn cube_table() -> Vec<Vec<[u8; 3]>> {
         [0, 2, 3, 1],
         [4, 5, 7, 6],
     ];
+    let corners = |edge: u8| {
+        let (low, axis) = EDGES[edge as usize];
+        [low, low | 1 << axis]
+    };
+    let shares_side = |a: u8, b: u8| {
+        let has = |side: &[usize; 4], edge: u8| corners(edge).iter().all(|at| side.contains(at));
+        SIDES.iter().any(|side| has(side, a) && has(side, b))
+    };
     (0..256usize)
         .map(|case| {
             let inside = |corner: usize| case >> corner & 1 == 1;
@@ -888,8 +917,8 @@ fn cube_table() -> Vec<Vec<[u8; 3]>> {
                     ring.push(at as u8);
                     at = to as usize;
                 }
-                for i in 2..ring.len() {
-                    triangles.push([ring[0], ring[i], ring[i - 1]]);
+                if ring.len() > 2 {
+                    triangles.extend(cut_ring(&ring, &|a, b| shares_side(a, b)).1);
                 }
             }
             triangles
