@@ -9,7 +9,8 @@
 //
 //   createRegistry({ view, viewerKey, warn, onFail, onLate, onChange, onRemove, onHear, beforeMs,
 //                  now }) -> registry
-//     view       { state, open, capture, annotations, keyImages, segmentations, showSegment, goToSegment, segments }: what ctx.session asks the viewer;
+//     view       { state, open, capture, annotations, keyImages, segmentations, showSegment, goToSegment, segments, annotate, change, remove,
+//                use, tool, images, render }: what ctx.session asks the viewer; the ids of an extension go with what it changes;
 //                open(reference, signal, onMissing): the signal says that the one who asked is gone; onMissing(parts):
 //                what of a saved view couldn't be restored
 //     viewerKey  (key) -> the viewer's own command with that key, or null
@@ -31,7 +32,8 @@
 //   registry.hears(event), registry.tell(event, detail?)   whether one listens (session.on); tells all who do
 //   registry.deafen()               the study is left: nobody listens to anything any more but to "study-opened"
 //   registry.close()
-import { CORNERS, readKey } from "../config/schema.js";
+import { CORNERS, MEASURE_TOOLS, readKey } from "../config/schema.js";
+import { readAnnotation, readChange, readLabel } from "./own-annotations.js";
 import { segmentCalls } from "./segmentations.js";
 
 /** How long an extension has for its answer to `before`. */
@@ -47,7 +49,9 @@ export const MOMENTS = Object.freeze(["close", "change-study"]);
  * study is open. Only who listens to the last one still does in the next study.
  */
 export const OPENED = "study-opened";
-export const EVENTS = Object.freeze(["annotations-changed", "key-images-changed", "segmentations-changed", "active-segment-changed", "view-changed", OPENED]);
+export const EVENTS = Object.freeze(["annotations-changed", "key-images-changed", "segmentations-changed", "active-segment-changed", "view-changed", "tool-changed", OPENED]);
+/** What tools.use takes: the measuring tools but the text, which is typed, and the count, which has classes of its own. */
+export const DRAWING_TOOLS = Object.freeze(MEASURE_TOOLS.filter((name) => name !== "text" && name !== "count"));
 
 const nothing = () => {};
 const isText = (value) => typeof value === "string" && value.trim() !== "";
@@ -72,6 +76,16 @@ function need(right, what) {
 const needFunction = (fn, what) => need(typeof fn === "function", `${what} must be a function`);
 const needOne = (value, list, what) => need(list.includes(value), `${what} must be one of ${list.join(", ")}`);
 const needId = (value, what) => need(isText(value), `${what} must be text`);
+
+function readRender(options) {
+  const { maxSize = 1024, format = "jpeg", window = null } = options || {};
+  need(Number.isFinite(maxSize) && maxSize >= 64 && maxSize <= 4096, "images.render: maxSize must be 64 to 4096");
+  needOne(format, ["jpeg", "png"], "images.render: format");
+  const isWindow = window === null || (Number.isFinite(window.center) && window.width > 0);
+  need(isWindow, "images.render: window must be { center, width }");
+  return { maxSize, format, window: window && { center: window.center, width: window.width } };
+}
+const withSignal = (signal, options) => (options && options.signal ? AbortSignal.any([signal, options.signal]) : signal);
 
 const orderOf = (value) => (Number.isFinite(value) ? value : 0);
 
@@ -330,7 +344,26 @@ export function createRegistry({
         },
         capture: (pane) => asked(null, () => view.capture(copy(pane))),
       },
-      annotations: { list: () => listed("annotations") },
+      annotations: {
+        list: () => listed("annotations"),
+        // What is wrong with the annotation is the extension's mistake; that its image isn't here is not: null, or false.
+        add: (given) => (isOn(owner) ? told(null, ((read) => () => view.annotate(owner.id, read))(readAnnotation(copy(given)))) : null),
+        update: (id, given) => (isOn(owner) ? told(false, ((read) => () => view.change(owner.id, id, read))(readChange(copy(given)))) : false),
+        remove: (id) => told(false, () => view.remove(owner.id, id)),
+      },
+      tools: {
+        use: (tool, options) => {
+          if (!isOn(owner)) return false;
+          if (tool !== null) needOne(tool, DRAWING_TOOLS, "tools.use: the tool");
+          const label = tool === null ? null : readLabel(copy((options || {}).label));
+          return told(false, () => view.use(owner.id, tool, label));
+        },
+        current: () => told(null, () => view.tool()),
+      },
+      images: {
+        list: () => listed("images"),
+        render: (reference, options) => asked(null, (signal) => view.render(copy(reference), readRender(options), withSignal(signal, options))),
+      },
       keyImages: { list: () => listed("keyImages") },
       segmentations: {
         list: () => listed("segmentations"),

@@ -1,4 +1,4 @@
-// Builds the viewer as a static site: node scripts/build-site.mjs [--out dist/site]
+// Builds the viewer as a static site: node scripts/build-site.mjs [--out dist/site] [--page examples/labeling/index.html]
 //
 //   dist/site/index.html            the page (app/index.html) with its own refs pointed into app-<hash>/, and its
 //                                   <meta name="dv-service-worker"> set to sw.js
@@ -10,9 +10,12 @@
 // <hash> is the content hash (paths and bytes) of the closure, the page, the manifest, the sw.js template and this
 // script itself: a change to any input of the build (the page's markup included, though it is not in the closure) is a
 // new hash, so a new sw.js, so the browser installs a new worker. The same sources give the same tree, byte for byte.
+//
+// With --page, an example's page is built the same way (buildExample): index.html and its closure in app-<hash>/, without a
+// manifest and a service worker. The labeling demo is published like that, beside the viewer (docs/releasing.md).
 import { createHash } from "node:crypto";
 import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { collectAppFiles, resolveRef } from "./closure.mjs";
 
@@ -22,39 +25,59 @@ const MANIFEST = "app/manifest.webmanifest";
 const SW = "app/sw.js";
 const SELF = fileURLToPath(import.meta.url);
 
-// -> { hash, files }: files are the site-relative paths of the copied closure ("app-<hash>/app/...", "app-<hash>/src/...").
-// root: the viewer folder to build from (tests build a modified copy).
-export function buildSite({ root = ROOT, out = join(root, "dist", "site") } = {}) {
-  const closure = collectAppFiles(root, PAGE);
+// The content hash of a build: its files, and [name, path] of what else it is made from.
+function hashOf(root, closure, also) {
   const h = createHash("sha256");
-  const inputs = [...closure.map((f) => [f, join(root, f)]), ...[PAGE, MANIFEST, SW].map((f) => [`build:${f}`, join(root, f)])];
-  inputs.push(["build:scripts/build-site.mjs", SELF]);
-  for (const [name, file] of inputs) {
+  for (const [name, file] of [...closure.map((f) => [f, join(root, f)]), ...also, ["build:scripts/build-site.mjs", SELF]]) {
     h.update(name + "\0");
     h.update(readFileSync(file));
     h.update("\0");
   }
-  const hash = h.digest("hex").slice(0, 12);
-  const dir = `app-${hash}`;
-  const inClosure = new Set(closure);
+  return h.digest("hex").slice(0, 12);
+}
 
+// The closure, in a new folder of the emptied site.
+function copyClosure(root, out, dir, closure) {
   rmSync(out, { recursive: true, force: true });
   for (const f of closure) {
     mkdirSync(dirname(join(out, dir, f)), { recursive: true });
     copyFileSync(join(root, f), join(out, dir, f));
   }
+}
 
-  // The page: every local src/href that names a closure file moves into app-<hash>/; the manifest link stays (the
-  // manifest is at the site root). A reference to a file outside the closure is a build error.
-  const html = readFileSync(join(root, PAGE), "utf8")
-    .replace(/(<!--[\s\S]*?-->)|(\s(?:src|href)=")([^"]+)(")/g, (all, comment, pre, ref, post) => {
-      if (comment) return comment;
-      const r = resolveRef(PAGE, ref);
-      if (!r || ref.endsWith("/")) return all;
-      if (r === MANIFEST) return all;
-      if (!inClosure.has(r)) throw new Error(`build-site: ${PAGE} names ${ref}, which is not in the page closure`);
-      return `${pre}${dir}/${r}${post}`;
-    })
+// The page: every local src/href that names a closure file moves into app-<hash>/; the manifest link stays (the manifest
+// is at the site root). A reference to a file outside the closure is a build error.
+function movedPage(root, page, dir, closure) {
+  const inClosure = new Set(closure);
+  return readFileSync(join(root, page), "utf8").replace(/(<!--[\s\S]*?-->)|(\s(?:src|href)=")([^"]+)(")/g, (all, comment, pre, ref, post) => {
+    if (comment) return comment;
+    const r = resolveRef(page, ref);
+    if (!r || ref.endsWith("/")) return all;
+    if (r === MANIFEST) return all;
+    if (!inClosure.has(r)) throw new Error(`build-site: ${page} names ${ref}, which is not in the page closure`);
+    return `${pre}${dir}/${r}${post}`;
+  });
+}
+
+// An example's page as a site of its own. -> { hash, files }, as buildSite.
+export function buildExample({ root = ROOT, page, out }) {
+  const closure = collectAppFiles(root, page);
+  const hash = hashOf(root, closure, [[`build:${page}`, join(root, page)]]);
+  const dir = `app-${hash}`;
+  copyClosure(root, out, dir, closure);
+  writeFileSync(join(out, "index.html"), movedPage(root, page, dir, closure));
+  return { hash, files: closure.map((f) => `${dir}/${f}`) };
+}
+
+// -> { hash, files }: files are the site-relative paths of the copied closure ("app-<hash>/app/...", "app-<hash>/src/...").
+// root: the viewer folder to build from (tests build a modified copy).
+export function buildSite({ root = ROOT, out = join(root, "dist", "site") } = {}) {
+  const closure = collectAppFiles(root, PAGE);
+  const hash = hashOf(root, closure, [PAGE, MANIFEST, SW].map((f) => [`build:${f}`, join(root, f)]));
+  const dir = `app-${hash}`;
+  copyClosure(root, out, dir, closure);
+
+  const html = movedPage(root, PAGE, dir, closure)
     .replace(/(<meta name="dv-service-worker" content=")(")/, "$1sw.js$2");
   if (!html.includes('content="sw.js"')) throw new Error(`build-site: ${PAGE} has no empty <meta name="dv-service-worker">`);
   writeFileSync(join(out, "index.html"), html);
@@ -75,8 +98,12 @@ export function buildSite({ root = ROOT, out = join(root, "dist", "site") } = {}
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const i = process.argv.indexOf("--out");
-  const out = i > 0 && process.argv[i + 1] ? resolve(process.argv[i + 1]) : join(ROOT, "dist", "site");
-  const { hash, files } = buildSite({ out });
+  const option = (name) => {
+    const i = process.argv.indexOf(name);
+    return i > 0 ? process.argv[i + 1] : undefined;
+  };
+  const page = option("--page");
+  const out = option("--out") ? resolve(option("--out")) : join(ROOT, "dist", page ? posix.basename(posix.dirname(page)) : "site");
+  const { hash, files } = page ? buildExample({ page, out }) : buildSite({ out });
   console.log(`build-site: ${files.length} files, build ${hash} -> ${out}`);
 }

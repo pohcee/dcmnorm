@@ -3457,6 +3457,7 @@ class ViewportController {
   }
 
   setViewerToolMode(wanted) {
+    this._leavePen(wanted);
     const mode = DV.viewerConfig && DV.viewerConfig.modeOff(wanted) ? this.getDefaultToolMode() : wanted;
     this.viewerToolMode = mode;
     // Drives the per-mode cursor (see the [data-tool-cursor] rules next to .viewport-area in
@@ -3483,6 +3484,19 @@ class ViewportController {
       this.stopMultiframePlayback();
     }
     this._syncToolbarForToolMode();
+    if (DV.viewerExtensions) DV.viewerExtensions.toolMayHaveChanged();
+  }
+
+  // The reader takes another tool than the one an extension gave the left button (config/apply.js pen): it is given back, in
+  // every pane. Not where the pane can't use it (a document): the pane has a tool of its own then, and the others keep it.
+  _leavePen(wanted) {
+    const config = DV.viewerConfig;
+    const pen = config && config.pen && config.pen();
+    if (!pen || wanted === pen.mode || wanted === "browse" || !this._canUseMode(pen.mode)) return;
+    config.setPen(null);
+    DV.eachPane(DV.viewportGrid ? DV.viewportGrid.controllers : [], "the tool", (c) => {
+      if (c !== this && c.viewerToolMode === pen.mode) c.setViewerToolMode(c.getDefaultToolMode());
+    });
   }
 
   // ---- Measurements ----
@@ -3506,6 +3520,8 @@ class ViewportController {
     const type = there(wanted) ? wanted : DVMeasurements.TOOL_NAMES.find(there);
     if (!type) return;
     const mode = `measure-${type}`;
+    // An extension's tool, asked for as the viewer's own: the drawing is the reader's from now on.
+    if (DV.viewerConfig && DV.viewerConfig.penFor && DV.viewerConfig.penFor(type)) DV.viewerConfig.setPen(null);
     this.measureOverlay.lastTool = type;
     this.setViewerToolMode(this.viewerToolMode === mode ? this.getDefaultToolMode() : mode);
     this._renderMeasurements();

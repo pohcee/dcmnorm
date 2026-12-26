@@ -23,6 +23,7 @@ const MADE_BY_SCRIPTS = {
   "key-images.js": [1, "the key images"],
   "movie-save.js": [3, "Save Movie"],
   "pdf-document.js": [1, "the panes"], // and the documents window, which draws itself again
+  "pictures.js": [1, null], // small ones for an extension, on no screen; of a replaced image it gives none
   "segmentation-layer.js": [2, "the segmentations"],
   "segmentation-tools.js": [2, "the segmentations"], // the brush's ring and the outline being drawn
   "series-panel.js": [1, "the series panel"],
