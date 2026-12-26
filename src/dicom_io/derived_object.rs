@@ -9,17 +9,103 @@ use dcmnorm_core::header::Header;
 use dcmnorm_core::{DataElement, PrimitiveValue, Tag, VR};
 use dcmnorm_dictionary::{tags, uids};
 use dcmnorm_object::{DefaultDicomObject, FileMetaTableBuilder};
-use serde_json::Value as Json;
+use serde_json::{json, Value as Json};
+use std::fmt;
 
 use super::flat_json::read_flat_json_value;
 use super::spatial_registration::{
     code_item, copy_patient_and_study, is_valid_uid, put_patient_and_study, put_sequence, put_str,
-    put_type2, text_of, Item, RegistrationBuildEnv,
+    put_type2, sop_class_of, text_of, Item, RegistrationBuildEnv,
 };
 use super::standard_json::read_standard_json_value;
+use super::types::ReadError;
 
 /// The date (`YYYYMMDD`), the time (`HHMMSS`) and the maker of UIDs for what a description leaves out.
 pub type ObjectBuildEnv<'a> = RegistrationBuildEnv<'a>;
+
+/// Why an object made of points (a structure set, annotations, surfaces) can't be read or written.
+#[derive(Debug)]
+pub enum PointObjectError {
+    /// Another SOP class.
+    WrongClass { found: String, wanted: &'static str },
+    /// The file, the description or the points can't be used as they are.
+    Invalid(String),
+    /// Reading the file failed.
+    Read(ReadError),
+}
+
+impl fmt::Display for PointObjectError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::WrongClass { found, wanted } => {
+                write!(f, "not {wanted} (SOP Class UID {found:?})")
+            }
+            Self::Invalid(message) => f.write_str(message),
+            Self::Read(error) => write!(f, "failed to read the object: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for PointObjectError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Read(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+impl From<String> for PointObjectError {
+    fn from(message: String) -> Self {
+        Self::Invalid(message)
+    }
+}
+
+/// Refuses an object of another class than `class`; `wanted` names it with its article.
+pub(super) fn check_class(
+    object: &DefaultDicomObject,
+    classes: &[&str],
+    wanted: &'static str,
+) -> Result<(), PointObjectError> {
+    let found = sop_class_of(object);
+    if classes.contains(&found.as_str()) {
+        return Ok(());
+    }
+    Err(PointObjectError::WrongClass { found, wanted })
+}
+
+/// What the description of every object begins with.
+pub(super) fn identity_json(object: &DefaultDicomObject) -> Json {
+    let text = |tag| text_of(object, tag);
+    json!({
+        "sopClassUid": sop_class_of(object),
+        "sopInstanceUid": text(tags::SOP_INSTANCE_UID),
+        "seriesInstanceUid": text(tags::SERIES_INSTANCE_UID),
+        "studyInstanceUid": text(tags::STUDY_INSTANCE_UID),
+        "transferSyntaxUid": object.meta().transfer_syntax().trim_end_matches('\0'),
+        "patientId": text(tags::PATIENT_ID),
+        "seriesDescription": text(tags::SERIES_DESCRIPTION),
+        "manufacturer": text(tags::MANUFACTURER),
+    })
+}
+
+/// `offsets` cut `total` values into parts: they begin at 0, never fall and end at `total`. Returns how
+/// many parts there are.
+pub(super) fn check_offsets(offsets: &[u32], total: usize, of: &str) -> SpecResult<usize> {
+    let Some((&last, _)) = offsets.split_last() else {
+        return if total == 0 {
+            Ok(0)
+        } else {
+            Err("offsets is empty".to_owned())
+        };
+    };
+    if offsets[0] != 0 || last as usize != total || offsets.windows(2).any(|w| w[0] > w[1]) {
+        return Err(format!(
+            "offsets must begin with 0, never fall, and end with the number of {of}, {total}"
+        ));
+    }
+    Ok(offsets.len() - 1)
+}
 
 /// Why a description can't be written.
 pub(super) type SpecResult<T> = Result<T, String>;

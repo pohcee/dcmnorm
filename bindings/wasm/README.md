@@ -280,6 +280,12 @@ All functions operate synchronously on in-memory `Uint8Array` buffers after `awa
   and what `describe()` gives) with a `sopInstanceUid` and `seriesInstanceUid`, `sources` the headers of
   the images that it is of as DICOM JSON (what `readJson` gives), and `data` the pixels of all frames one
   after the other, or a function that returns those of frame `i`.
+- Structure sets: `readStructureSet(source)` gives an RT Structure Set as `{ description, points, offsets }`: its
+  regions and the type and image of every contour ([the description](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#structure-sets)),
+  x, y and z of all points as one `Float64Array`, and where each contour begins (`Uint32Array`, counted in
+  points, one more than there are contours). `writeStructureSet(spec, sources, points, offsets)` writes one
+  of the same and returns the file. The errors' codes are `DV_RTSTRUCT_CLASS`, `DV_RTSTRUCT_IO` and
+  `DV_RTSTRUCT_INVALID`.
 - Masks as shapes, for a worker: a mask is a `Uint8Array` with a byte for each pixel, its size `[columns,
   rows, slices]`. `maskToContours(mask, columns, rows)` gives the outlines as `{ points, offsets, parents }`
   (flat typed arrays; holes name the line they are in), `contoursToMask(points, offsets, columns, rows)`

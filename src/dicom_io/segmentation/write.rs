@@ -66,7 +66,7 @@ pub(super) struct SourceGeometry {
     pub position: Option<[f64; 3]>,
     pub orientation: Option<[f64; 6]>,
     pub spacing: Option<[f64; 2]>,
-    thickness: Option<f64>,
+    pub thickness: Option<f64>,
     between: Option<f64>,
 }
 
@@ -130,9 +130,9 @@ const LATERALITY: [(&str, &str, &str); 4] = [
     ("U", "66459002", "Unilateral"),
 ];
 
-pub(super) fn laterality_of(segment: &Item) -> Option<&'static str> {
-    let kind = items_of(segment, tags::SEGMENTED_PROPERTY_TYPE_CODE_SEQUENCE).first()?;
-    items_of(kind, tags::SEGMENTED_PROPERTY_TYPE_MODIFIER_CODE_SEQUENCE)
+/// The side in the codes of the sequence `modifier` that modify the property type `kind`.
+pub(in crate::dicom_io) fn laterality_of(kind: &Item, modifier: Tag) -> Option<&'static str> {
+    items_of(kind, modifier)
         .iter()
         .filter_map(|code| text_of(code, tags::CODE_VALUE))
         .find_map(|value| LATERALITY.iter().find(|(_, code, _)| *code == value))
@@ -166,18 +166,8 @@ pub(in crate::dicom_io) fn put_segment_description(item: &mut Item, spec: &Spec)
         tags::SEGMENTED_PROPERTY_CATEGORY_CODE_SEQUENCE,
         vec![category],
     );
-    let mut kind = spec.code("type")?.unwrap_or_else(tissue);
-    if let Some(side) = spec.text("laterality")? {
-        let (_, value, meaning) = LATERALITY
-            .iter()
-            .find(|(letter, ..)| *letter == side)
-            .ok_or_else(|| format!("{} must be R, L, B or U", spec.name("laterality")))?;
-        put_sequence(
-            &mut kind,
-            tags::SEGMENTED_PROPERTY_TYPE_MODIFIER_CODE_SEQUENCE,
-            vec![code_item(value, "SCT", meaning)],
-        );
-    }
+    let modifier = tags::SEGMENTED_PROPERTY_TYPE_MODIFIER_CODE_SEQUENCE;
+    let kind = property_type(spec, modifier)?.unwrap_or_else(tissue);
     put_sequence(
         item,
         tags::SEGMENTED_PROPERTY_TYPE_CODE_SEQUENCE,
@@ -187,50 +177,19 @@ pub(in crate::dicom_io) fn put_segment_description(item: &mut Item, spec: &Spec)
         put_sequence(item, tags::ANATOMIC_REGION_SEQUENCE, vec![region]);
     }
 
-    let algorithm = spec.text("algorithmType")?.unwrap_or("MANUAL");
-    if !matches!(algorithm, "MANUAL" | "SEMIAUTOMATIC" | "AUTOMATIC") {
-        return Err(format!(
-            "{} must be MANUAL, SEMIAUTOMATIC or AUTOMATIC",
-            spec.name("algorithmType")
-        ));
-    }
-    put_str(item, tags::SEGMENT_ALGORITHM_TYPE, VR::CS, algorithm);
-    let name = spec.line("algorithmName", 64)?;
-    if algorithm != "MANUAL" && name.is_none() {
-        return Err(format!(
-            "{}: a segment that isn't MANUAL has to name its algorithm",
-            spec.missing("algorithmName")
-        ));
-    }
-    if let Some(name) = name {
+    let algorithm = Algorithm::of(spec)?;
+    put_str(item, tags::SEGMENT_ALGORITHM_TYPE, VR::CS, algorithm.kind);
+    if let Some(name) = algorithm.name {
         put_str(item, tags::SEGMENT_ALGORITHM_NAME, VR::LO, name);
-        if let Some(version) = spec.line("algorithmVersion", 64)? {
-            let mut identification = Item::new_empty();
-            let family = spec
-                .code("algorithmFamily")?
-                .unwrap_or_else(|| code_item("123110", "DCM", "Artificial Intelligence"));
-            put_sequence(
-                &mut identification,
-                tags::ALGORITHM_FAMILY_CODE_SEQUENCE,
-                vec![family],
-            );
-            put_str(&mut identification, tags::ALGORITHM_NAME, VR::LO, name);
-            put_str(
-                &mut identification,
-                tags::ALGORITHM_VERSION,
-                VR::LO,
-                version,
-            );
+        if algorithm.version.is_some() {
             put_sequence(
                 item,
                 tags::SEGMENTATION_ALGORITHM_IDENTIFICATION_SEQUENCE,
-                vec![identification],
+                vec![algorithm.identification(name)],
             );
         }
     }
-    if let Some(color) = spec.text("color")? {
-        let rgb =
-            parse_color(color).ok_or_else(|| format!("{} must be #rrggbb", spec.name("color")))?;
+    if let Some(rgb) = color_of(spec)? {
         put_cielab(item, rgb);
     }
     if let Some(uid) = spec.uid("trackingUid")? {
@@ -240,6 +199,84 @@ pub(in crate::dicom_io) fn put_segment_description(item: &mut Item, spec: &Spec)
         put_str(item, tags::TRACKING_UID, VR::UI, uid);
     }
     Ok(())
+}
+
+/// The member `type` with its `laterality` as a code that modifies it, in the sequence `modifier`.
+/// A side without a type is one of a tissue.
+pub(in crate::dicom_io) fn property_type(spec: &Spec, modifier: Tag) -> SpecResult<Option<Item>> {
+    let kind = spec.code("type")?;
+    let Some(side) = spec.text("laterality")? else {
+        return Ok(kind);
+    };
+    let (_, value, meaning) = LATERALITY
+        .iter()
+        .find(|(letter, ..)| *letter == side)
+        .ok_or_else(|| format!("{} must be R, L, B or U", spec.name("laterality")))?;
+    let mut kind = kind.unwrap_or_else(|| code_item("85756007", "SCT", "Tissue"));
+    put_sequence(&mut kind, modifier, vec![code_item(value, "SCT", meaning)]);
+    Ok(Some(kind))
+}
+
+/// How something was drawn: the members `algorithmType`, `algorithmName` and so on.
+pub(in crate::dicom_io) struct Algorithm<'a> {
+    /// MANUAL, SEMIAUTOMATIC or AUTOMATIC.
+    pub kind: &'a str,
+    /// There is one unless it is MANUAL.
+    pub name: Option<&'a str>,
+    pub version: Option<&'a str>,
+    family: Option<Item>,
+}
+
+impl<'a> Algorithm<'a> {
+    pub fn of(spec: &Spec<'a>) -> SpecResult<Self> {
+        let kind = spec.text("algorithmType")?.unwrap_or("MANUAL");
+        if !matches!(kind, "MANUAL" | "SEMIAUTOMATIC" | "AUTOMATIC") {
+            return Err(format!(
+                "{} must be MANUAL, SEMIAUTOMATIC or AUTOMATIC",
+                spec.name("algorithmType")
+            ));
+        }
+        let name = spec.line("algorithmName", 64)?;
+        if kind != "MANUAL" && name.is_none() {
+            return Err(format!(
+                "{}: what isn't MANUAL has to name its algorithm",
+                spec.missing("algorithmName")
+            ));
+        }
+        Ok(Algorithm {
+            kind,
+            name,
+            version: spec.line("algorithmVersion", 64)?,
+            family: spec.code("algorithmFamily")?,
+        })
+    }
+
+    /// The Algorithm Identification macro (10-19), which can't leave the version out.
+    pub fn identification(self, name: &str) -> Item {
+        let mut item = Item::new_empty();
+        let family = self
+            .family
+            .unwrap_or_else(|| code_item("123110", "DCM", "Artificial Intelligence"));
+        put_sequence(
+            &mut item,
+            tags::ALGORITHM_FAMILY_CODE_SEQUENCE,
+            vec![family],
+        );
+        put_str(&mut item, tags::ALGORITHM_NAME, VR::LO, name);
+        let version = self.version.unwrap_or("unknown");
+        put_str(&mut item, tags::ALGORITHM_VERSION, VR::LO, version);
+        item
+    }
+}
+
+/// The member `color`, `#rrggbb`.
+pub(in crate::dicom_io) fn color_of(spec: &Spec) -> SpecResult<Option<[u8; 3]>> {
+    let Some(color) = spec.text("color")? else {
+        return Ok(None);
+    };
+    parse_color(color)
+        .map(Some)
+        .ok_or_else(|| format!("{} must be #rrggbb", spec.name("color")))
 }
 
 pub(in crate::dicom_io) fn put_cielab(item: &mut Item, rgb: [u8; 3]) {

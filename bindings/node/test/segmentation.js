@@ -59,6 +59,23 @@ const sha256 = (bytes) => crypto.createHash("sha256").update(bytes).digest("hex"
     await assert.rejects(d.writeSegmentation(JSON.stringify(spec), ["missing.dcm"], pixels), /missing\.dcm/);
     await assert.rejects(d.writeSegmentation(JSON.stringify(spec), [image], pixels.subarray(1)), /4095 bytes/);
   }
+  // A structure set: read, written from its description, and read again.
+  {
+    const set = await d.readStructureSet(path.join(files, "rtstruct.dcm"));
+    const description = JSON.parse(set.json);
+    assert.deepStrictEqual(description.contours.roi, [1, 1, 1, 2, 3]);
+    assert.strictEqual(set.points.length, 3 * set.offsets[5]);
+    const written = await d.writeStructureSet(set.json, [], set.points, set.offsets);
+    const out = path.join(os.tmpdir(), `dcmnorm-set-${process.pid}.dcm`);
+    fs.writeFileSync(out, written.data);
+    const again = await d.readStructureSet(out);
+    fs.unlinkSync(out);
+    assert.deepStrictEqual(JSON.parse(again.json).contours, description.contours);
+    // The file repeats the first point of its three closed lines at their end.
+    assert.strictEqual(again.offsets[5], set.offsets[5] - 3);
+    await assert.rejects(d.writeStructureSet(set.json, [], set.points.subarray(3), set.offsets), /offsets/);
+    await assert.rejects(d.readStructureSet(path.join(files, "ct.dcm")), /not an RT Structure Set/);
+  }
   const binary = path.join(files, "seg", "binary.dcm");
   await assert.rejects(d.readSegmentationFrames(binary, [99]), /there is no frame 99/);
   await assert.rejects(d.readSegmentation(path.join(files, "ct.dcm")), /not a segmentation/);

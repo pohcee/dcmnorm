@@ -1,10 +1,12 @@
-//! The writers of new objects that are described by JSON: `writeSegmentation`.
+//! The writers of new objects that are described by JSON (`writeSegmentation`, `writeStructureSet`), and
+//! the readers of those that are made of points.
 
 use std::path::PathBuf;
 
 use dcmnorm::dicom_io::{
-    build_segmentation_of_bytes, read_source_header, write_new_object, ObjectBuildEnv,
-    WrittenObject as DcmWrittenObject,
+    build_segmentation_of_bytes, build_structure_set, read_dicom_file, read_source_header,
+    read_structure_set as dcm_read_structure_set, write_new_object, ObjectBuildEnv,
+    PointObjectError, WrittenObject as DcmWrittenObject,
 };
 use dcmnorm_object::{DefaultDicomObject, InMemDicomObject};
 use napi::bindgen_prelude::*;
@@ -94,6 +96,82 @@ pub fn write_segmentation(
         output_path,
         move |spec, sources| {
             build_segmentation_of_bytes(spec, sources, &ObjectBuildEnv::system(), &data)
+                .map_err(to_napi_err)
+        },
+    )
+}
+
+/// An object made of points: its description and all points in one list.
+#[napi(object)]
+pub struct PointObject {
+    /// The description, a JSON string.
+    pub json: String,
+    /// The coordinates of every point, one after the other.
+    pub points: Float64Array,
+    /// Where each line begins, counted in points, and where the last one ends.
+    pub offsets: Uint32Array,
+}
+
+type Points = (Json, Vec<f64>, Vec<u32>);
+
+pub struct ReadPointsTask {
+    file_path: PathBuf,
+    read: fn(&DefaultDicomObject) -> std::result::Result<Points, PointObjectError>,
+}
+
+impl Task for ReadPointsTask {
+    type Output = (String, Vec<f64>, Vec<u32>);
+    type JsValue = PointObject;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        guarded(|| {
+            let object = read_dicom_file(&self.file_path).map_err(to_napi_err)?;
+            let (description, points, offsets) = (self.read)(&object).map_err(to_napi_err)?;
+            let json = serde_json::to_string(&description).map_err(to_napi_err)?;
+            Ok((json, points, offsets))
+        })
+    }
+
+    fn resolve(&mut self, _env: Env, (json, points, offsets): Self::Output) -> Result<PointObject> {
+        Ok(PointObject {
+            json,
+            points: points.into(),
+            offsets: offsets.into(),
+        })
+    }
+}
+
+/// Reads an RT Structure Set (1.2.840.10008.5.1.4.1.1.481.3): `json` is what `dcmnorm --seg-info` prints of
+/// it (docs/cli.md, "Structure sets"), `points` the x, y and z of all points of all contours in patient
+/// coordinates (millimetres). Rejects any other object.
+#[napi(ts_return_type = "Promise<PointObject>")]
+pub fn read_structure_set(file_path: String) -> AsyncTask<ReadPointsTask> {
+    AsyncTask::new(ReadPointsTask {
+        file_path: PathBuf::from(file_path),
+        read: |object| {
+            dcm_read_structure_set(object).map(|set| (set.description, set.points, set.offsets))
+        },
+    })
+}
+
+/// Writes an RT Structure Set to `outputPath`, or resolves with its bytes as `data` without one.
+/// `specJson` says what it is in the words of `readStructureSet` (docs/cli.md, "Structure sets"), `points`
+/// and `offsets` are the contours as it gives them; the patient, the study and the Frame of Reference come
+/// from the images `sourcePaths`. UIDs that the description doesn't have are made up.
+#[napi(ts_return_type = "Promise<WrittenObject>")]
+pub fn write_structure_set(
+    spec_json: String,
+    source_paths: Vec<String>,
+    points: Float64Array,
+    offsets: Uint32Array,
+    output_path: Option<String>,
+) -> AsyncTask<WriteObjectTask> {
+    WriteObjectTask::new(
+        spec_json,
+        source_paths,
+        output_path,
+        move |spec, sources| {
+            build_structure_set(spec, sources, &ObjectBuildEnv::system(), &points, &offsets)
                 .map_err(to_napi_err)
         },
     )

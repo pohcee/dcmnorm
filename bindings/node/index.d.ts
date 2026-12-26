@@ -946,6 +946,16 @@ export interface PixelFacts {
   byteSwapped?: boolean
 }
 
+/** An object made of points: its description and all points in one list. */
+export interface PointObject {
+  /** The description, a JSON string. */
+  json: string
+  /** The coordinates of every point, one after the other. */
+  points: Float64Array
+  /** Where each line begins, counted in points, and where the last one ends. */
+  offsets: Uint32Array
+}
+
 /**
  * Reads the full DICOM dataset as JSON. Mirrors plain `dcmnorm file.dcm`
  * (flat/name keys, bulk data as a URI reference, by default) or
@@ -993,6 +1003,13 @@ export declare function readSegmentationFrames(filePath: string, frames: Array<n
  * Rejects anything that is not a registration object.
  */
 export declare function readSpatialRegistration(filePath: string): Promise<unknown>
+
+/**
+ * Reads an RT Structure Set (1.2.840.10008.5.1.4.1.1.481.3): `json` is what `dcmnorm --seg-info` prints of
+ * it (docs/cli.md, "Structure sets"), `points` the x, y and z of all points of all contours in patient
+ * coordinates (millimetres). Rejects any other object.
+ */
+export declare function readStructureSet(filePath: string): Promise<PointObject>
 
 export declare function readTags(filePath: string, tags: Array<string>): Promise<unknown>
 
@@ -1782,6 +1799,14 @@ export declare function writeSegmentation(specJson: string, sourcePaths: Array<s
  * one Frame of Reference, ...).
  */
 export declare function writeSpatialRegistration(specJson: string, outputPath?: string | undefined | null): Promise<unknown>
+
+/**
+ * Writes an RT Structure Set to `outputPath`, or resolves with its bytes as `data` without one.
+ * `specJson` says what it is in the words of `readStructureSet` (docs/cli.md, "Structure sets"), `points`
+ * and `offsets` are the contours as it gives them; the patient, the study and the Frame of Reference come
+ * from the images `sourcePaths`. UIDs that the description doesn't have are made up.
+ */
+export declare function writeStructureSet(specJson: string, sourcePaths: Array<string>, points: Float64Array, offsets: Uint32Array, outputPath?: string | undefined | null): Promise<WrittenObject>
 
 export interface WrittenObject {
   sopInstanceUid: string

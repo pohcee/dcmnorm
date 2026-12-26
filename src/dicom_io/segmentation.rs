@@ -39,11 +39,16 @@ use super::volume_export::VolumeGeometry;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod mask;
+mod rtstruct;
 pub mod shapes;
 mod write;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use mask::{build_segmentation_from_mask, read_mask_volume, MaskSamples, MaskVolume};
+pub use rtstruct::{
+    build_structure_set, read_structure_set, segmentation_from_structure_set,
+    structure_set_from_segmentation, StructureSet, STRUCTURE_SET_SOP_CLASS_UID,
+};
 #[cfg(test)]
 pub(super) use write::srgb_to_cielab;
 pub use write::{
@@ -606,7 +611,12 @@ fn segments_of(object: &DefaultDicomObject, warnings: &mut Vec<String>) -> Vec<S
             algorithm_family: algorithm.map_or(Json::Null, |a| {
                 first_code(a, tags::ALGORITHM_FAMILY_CODE_SEQUENCE)
             }),
-            laterality: write::laterality_of(item),
+            laterality: items_of(item, tags::SEGMENTED_PROPERTY_TYPE_CODE_SEQUENCE)
+                .first()
+                .and_then(|kind| {
+                    let modifier = tags::SEGMENTED_PROPERTY_TYPE_MODIFIER_CODE_SEQUENCE;
+                    write::laterality_of(kind, modifier)
+                }),
             color: lab.map(cielab_to_srgb).or_else(|| palette(number)),
             tracking_id: text_of(item, tags::TRACKING_ID),
             tracking_uid: text_of(item, tags::TRACKING_UID),

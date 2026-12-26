@@ -509,6 +509,15 @@ in [the CLI docs](../../docs/cli.md#register-two-volumes).
     as `readSegmentationFrames` gives them. The JSON of `readSegmentation` is such a description.
   - `data` in the result is the file's bytes when there is no `outputPath`.
   - Rejects a description or pixels that make no segmentation, with what is wrong.
+- `readStructureSet(filePath): Promise<{ json, points, offsets }>`
+  - What it does: reads an RT Structure Set. `json` is [its description](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#structure-sets):
+    the regions, and the type and the image of every contour. `points` is a `Float64Array` with x, y and z of
+    all points (mm in the patient), `offsets` a `Uint32Array` with where each contour begins, counted in
+    points, and where the last one ends.
+  - Rejects any other SOP Class.
+- `writeStructureSet(specJson: string, sourcePaths: string[], points: Float64Array, offsets: Uint32Array, outputPath?): Promise<{ sopInstanceUid, seriesInstanceUid, data? }>`
+  - What it does: writes a structure set of what `readStructureSet` gives, or of a new description, and of
+    the images that it is about.
 - `readSpatialRegistration(filePath): Promise<string>`
   - What it does: a Spatial Registration object (`.66.1`, or the pre/post matrices of a
     Deformable `.66.3`) as a JSON string.

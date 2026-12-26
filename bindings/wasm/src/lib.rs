@@ -9,6 +9,7 @@ mod registration;
 mod segmentation;
 mod shapes;
 mod slide;
+mod structure_set;
 mod texture;
 mod video;
 

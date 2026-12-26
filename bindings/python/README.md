@@ -405,8 +405,16 @@ bytes, so a header claiming e.g. 65535 x 65535 RGB is refused before anything is
   description. The result has `sop_instance_uid`, `series_instance_uid` and, without `output_path`, the
   file's bytes as `data`.
 
-All raise `DcmnormError`: the first two for any other object, the third for a description or pixels that
-make no segmentation.
+- `read_structure_set(path) -> PointObject` - an RT Structure Set: `json` is [its description](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#structure-sets)
+  (the regions, and the type and the image of every contour), `points` an `array.array` of x, y and z of all
+  points (mm in the patient), `offsets` one of where each contour begins, counted in points, and where the
+  last one ends. `numpy.frombuffer(found.points).reshape(-1, 3)` needs no copy.
+- `write_structure_set(spec, source_paths, points, offsets, output_path=None) -> WrittenObject` - writes a
+  structure set of what `read_structure_set` gives, or of a new description, and of the images that it is
+  about. The numbers may be arrays, numpy arrays (`float64` and `uint32` are the fastest) or lists.
+
+All raise `DcmnormError`: the readers for any other object, the writers for a description, pixels or points
+that make none.
 
 ### Spatial Registration
 

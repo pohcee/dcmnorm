@@ -935,6 +935,35 @@ public final class Dcmnorm {
             sourcePaths.toArray(new String[0]), Objects.requireNonNull(data, "data"), outputPath);
     }
 
+    /**
+     * Reads an RT Structure Set (1.2.840.10008.5.1.4.1.1.481.3): {@link PointObject#getJson()} is what
+     * {@code dcmnorm --seg-info} prints of it (docs/cli.md, "Structure sets"), {@link
+     * PointObject#getPoints()} the x, y and z of all points of all contours in patient coordinates
+     * (millimetres). Throws for any other object.
+     */
+    public static PointObject readStructureSet(String filePath) throws DcmnormException {
+        return nativeReadStructureSet(Objects.requireNonNull(filePath, "filePath"));
+    }
+
+    /** {@link #readStructureSet(String)} for a {@link Path}. */
+    public static PointObject readStructureSet(Path file) throws DcmnormException {
+        return readStructureSet(Objects.requireNonNull(file, "file").toString());
+    }
+
+    /**
+     * Writes an RT Structure Set to {@code outputPath}, or returns its bytes when {@code outputPath} is
+     * {@code null}. {@code specJson} says what it is in the words of {@link #readStructureSet(String)}
+     * (docs/cli.md, "Structure sets"), {@code points} and {@code offsets} are the contours as it gives
+     * them; the patient, the study and the Frame of Reference come from the images {@code sourcePaths}.
+     * UIDs that the description doesn't have are made up.
+     */
+    public static WrittenObject writeStructureSet(String specJson, List<String> sourcePaths, double[] points,
+        int[] offsets, String outputPath) throws DcmnormException {
+        return nativeWriteStructureSet(Objects.requireNonNull(specJson, "specJson"),
+            sourcePaths.toArray(new String[0]), Objects.requireNonNull(points, "points"),
+            Objects.requireNonNull(offsets, "offsets"), outputPath);
+    }
+
     // -----------------------------------------------------------------------------------------
     // Spatial Registration: readSpatialRegistration / writeSpatialRegistration
     // -----------------------------------------------------------------------------------------
@@ -1112,6 +1141,11 @@ public final class Dcmnorm {
 
     private static native WrittenObject nativeWriteSegmentation(String specJson, String[] sourcePaths, byte[] data,
         String outputPath) throws DcmnormException;
+
+    private static native PointObject nativeReadStructureSet(String filePath) throws DcmnormException;
+
+    private static native WrittenObject nativeWriteStructureSet(String specJson, String[] sourcePaths,
+        double[] points, int[] offsets, String outputPath) throws DcmnormException;
 
     private static native byte[] nativeReadSegmentationFrames(String filePath, int[] frames)
         throws DcmnormException;

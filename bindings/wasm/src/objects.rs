@@ -1,12 +1,16 @@
 //! What the writers of new objects have in common: the description and the source images as JSON, the
 //! clock, and the finished file.
 
-use dcmnorm::dicom_io::{source_header_from_json, write_dicom_bytes, ObjectBuildEnv};
+use dcmnorm::dicom_io::{
+    read_dicom_bytes, source_header_from_json, write_dicom_bytes, ObjectBuildEnv, PointObjectError,
+};
 use dcmnorm_object::{DefaultDicomObject, InMemDicomObject};
 use js_sys::{Array, Uint8Array};
+use serde::Serialize;
 use serde_json::Value as Json;
 use wasm_bindgen::prelude::*;
 
+use crate::dataset::{Failure, SourceInput};
 use crate::frames::{coded, message_of};
 
 /// The date (`YYYYMMDD`) and time (`HHMMSS`) now, in UTC.
@@ -70,6 +74,49 @@ pub(crate) fn sources_of(value: &JsValue, code: &str) -> Result<Vec<InMemDicomOb
 pub(crate) fn file_of(object: DefaultDicomObject, code: &str) -> Result<Vec<u8>, JsValue> {
     let mut object = object;
     write_dicom_bytes(&mut object).map_err(|error| coded(code, &error.to_string()))
+}
+
+/// The `code`s of the errors about one kind of object made of points.
+pub(crate) struct PointCodes {
+    /// Another kind of object.
+    pub class: &'static str,
+    /// The source's `read` failed.
+    pub io: &'static str,
+    pub invalid: &'static str,
+}
+
+impl PointCodes {
+    pub(crate) fn error(&self, error: &PointObjectError) -> JsValue {
+        let code = match error {
+            PointObjectError::WrongClass { .. } => self.class,
+            _ => self.invalid,
+        };
+        coded(code, &error.to_string())
+    }
+}
+
+/// Reads the whole of `source`, a file as `readSegmentation` takes it, and gives it to `read`.
+pub(crate) fn read_points<T>(
+    source: &JsValue,
+    codes: &PointCodes,
+    read: impl FnOnce(&DefaultDicomObject) -> Result<T, PointObjectError>,
+) -> Result<T, JsValue> {
+    let failure = Failure::default();
+    let bytes = SourceInput::parse(source, &failure, "source")
+        .map_err(|error| coded(codes.invalid, &message_of(&error)))?
+        .into_bytes();
+    if let Some(error) = failure.take_error(|message| coded(codes.io, message)) {
+        return Err(error);
+    }
+    let bytes = bytes.map_err(|error| coded(codes.io, &error.to_string()))?;
+    let object = read_dicom_bytes(&bytes).map_err(|e| coded(codes.invalid, &e.to_string()))?;
+    drop(bytes);
+    read(&object).map_err(|error| codes.error(&error))
+}
+
+pub(crate) fn json_to_js(json: &Json, code: &str) -> Result<JsValue, JsValue> {
+    json.serialize(&serde_wasm_bindgen::Serializer::json_compatible())
+        .map_err(|error| coded(code, &error.to_string()))
 }
 
 /// The pixels of frames that are `length` bytes long: cut out of one array, or asked for one by one.

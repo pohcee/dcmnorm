@@ -1,13 +1,16 @@
-//! JNI side of the writers of new objects that are described by JSON: `Dcmnorm.writeSegmentation`.
+//! JNI side of the writers of new objects that are described by JSON (`Dcmnorm.writeSegmentation`,
+//! `writeStructureSet`), and of the readers of those that are made of points.
 
 use std::path::PathBuf;
 
 use dcmnorm::dicom_io::{
-    build_segmentation_of_bytes, read_source_header, write_new_object, ObjectBuildEnv,
-    WrittenObject,
+    build_segmentation_of_bytes, build_structure_set, read_dicom_file, read_source_header,
+    read_structure_set, write_new_object, ObjectBuildEnv, PointObjectError, WrittenObject,
 };
 use dcmnorm_object::{DefaultDicomObject, InMemDicomObject};
-use jni::objects::{JByteArray, JClass, JObject, JObjectArray, JString, JValue};
+use jni::objects::{
+    JByteArray, JClass, JDoubleArray, JIntArray, JObject, JObjectArray, JString, JValue,
+};
 use jni::sys::jobject;
 use jni::JNIEnv;
 use serde_json::Value as Json;
@@ -115,4 +118,114 @@ pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeWriteSegmentation<'
             })
         });
     hand_over(&mut env, result)
+}
+
+type Points = (Json, Vec<f64>, Vec<u32>);
+
+/// `PointObject(json, points, offsets)` of the file, or the exception.
+fn read_points(
+    env: &mut JNIEnv,
+    file_path: &JString,
+    read: impl FnOnce(&DefaultDicomObject) -> Result<Points, PointObjectError>,
+) -> jobject {
+    let result = get_string(env, file_path).and_then(|path| {
+        guarded(|| {
+            let object = read_dicom_file(PathBuf::from(path)).map_err(|e| e.to_string())?;
+            let (description, points, offsets) = read(&object).map_err(|e| e.to_string())?;
+            let json = serde_json::to_string(&description).map_err(|e| e.to_string())?;
+            Ok((json, points, offsets))
+        })
+    });
+    let result = result.and_then(|(json, points, offsets)| {
+        let offsets: Vec<i32> = offsets.iter().map(|&v| v as i32).collect();
+        let mut make = || -> jni::errors::Result<jobject> {
+            let json: JObject = env.new_string(&json)?.into();
+            let to_points = env.new_double_array(points.len() as i32)?;
+            env.set_double_array_region(&to_points, 0, &points)?;
+            let to_offsets = env.new_int_array(offsets.len() as i32)?;
+            env.set_int_array_region(&to_offsets, 0, &offsets)?;
+            let object = env.new_object(
+                "com/pohcee/dcmnorm/PointObject",
+                "(Ljava/lang/String;[D[I)V",
+                &[
+                    JValue::Object(&json),
+                    JValue::Object(&to_points),
+                    JValue::Object(&to_offsets),
+                ],
+            )?;
+            Ok(object.into_raw())
+        };
+        make().map_err(|e| e.to_string())
+    });
+    result.unwrap_or_else(|message| throw(env, message))
+}
+
+fn doubles_of(env: &mut JNIEnv, array: &JDoubleArray) -> Result<Vec<f64>, String> {
+    let length = env.get_array_length(array).map_err(|e| e.to_string())?;
+    let mut values = vec![0.0; length as usize];
+    env.get_double_array_region(array, 0, &mut values)
+        .map_err(|e| e.to_string())?;
+    Ok(values)
+}
+
+fn wholes_of(env: &mut JNIEnv, array: &JIntArray) -> Result<Vec<u32>, String> {
+    let length = env.get_array_length(array).map_err(|e| e.to_string())?;
+    let mut values = vec![0; length as usize];
+    env.get_int_array_region(array, 0, &mut values)
+        .map_err(|e| e.to_string())?;
+    // A negative one is too large, which building refuses.
+    Ok(values.into_iter().map(|v| v as u32).collect())
+}
+
+/// Writes an object of points: `build` makes it.
+fn write_points(
+    mut env: JNIEnv,
+    (spec_json, source_paths, output_path): (&JString, &JObjectArray, &JString),
+    (points, offsets): (&JDoubleArray, &JIntArray),
+    build: impl FnOnce(
+        &Json,
+        &[InMemDicomObject],
+        &ObjectBuildEnv,
+        &[f64],
+        &[u32],
+    ) -> Result<DefaultDicomObject, PointObjectError>,
+) -> jobject {
+    let env = &mut env;
+    let result = Request::read(env, spec_json, source_paths, output_path).and_then(|request| {
+        let (points, offsets) = (doubles_of(env, points)?, wholes_of(env, offsets)?);
+        request.write(|spec, sources| {
+            build(spec, sources, &ObjectBuildEnv::system(), &points, &offsets)
+                .map_err(|e| e.to_string())
+        })
+    });
+    hand_over(env, result)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeReadStructureSet<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    file_path: JString<'local>,
+) -> jobject {
+    read_points(&mut env, &file_path, |object| {
+        read_structure_set(object).map(|set| (set.description, set.points, set.offsets))
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeWriteStructureSet<'local>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    spec_json: JString<'local>,
+    source_paths: JObjectArray<'local>,
+    points: JDoubleArray<'local>,
+    offsets: JIntArray<'local>,
+    output_path: JString<'local>,
+) -> jobject {
+    write_points(
+        env,
+        (&spec_json, &source_paths, &output_path),
+        (&points, &offsets),
+        build_structure_set,
+    )
 }

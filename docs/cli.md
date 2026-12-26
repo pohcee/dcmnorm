@@ -167,15 +167,15 @@ Frames (see [Index the frames of a file](#index-the-frames-of-a-file-with---inde
 - `--wsi-layout` (see [Describe a slide's tile layout](#describe-a-slides-tile-layout-with---wsi-layout))
 
 Segmentations (see [Describe a segmentation](#describe-a-segmentation-with---seg-info),
-[Export a segmentation as a volume](#export-a-segmentation-as-a-volume-with---seg-export) and
-[Write a segmentation](#write-a-segmentation-with---seg-create)):
+[Export a segmentation as a volume](#export-a-segmentation-as-a-volume-with---seg-export),
+[Write a segmentation](#write-a-segmentation-with---seg-create) and [Structure sets](#structure-sets)):
 
 - `--seg-info`
 - `--seg-export`
 - `--segment <N[,N...]>`
 - `--seg-create`
 - `--seg-convert`
-- `--seg-type <binary|fractional|labelmap>`
+- `--seg-type <binary|fractional|labelmap|rtstruct>`
 - `--seg-description <JSON_FILE>`
 
 Vendor slide files (see [Vendor slide files](#vendor-slide-files-svs-tiff-ome-tiff-scn-bif-ndpi)):
@@ -714,6 +714,48 @@ written again:
 - `bytesPerPixel` is 2 in a label map with numbers over 255.
 - A description that contradicts itself or the images is refused with the reason, and so are pixels that
   aren't of a segment.
+
+### Structure sets
+
+An RT Structure Set (`1.2.840.10008.5.1.4.1.1.481.3`) holds regions of interest as contours in the patient.
+`--seg-info`, `--seg-create` and `--seg-convert` take it like a segmentation:
+
+```bash
+dcmnorm --seg-info plan-structures.dcm                                  # its regions and contours
+dcmnorm --seg-convert organs.dcm structures.dcm --seg-type rtstruct     # outlines of a segmentation
+dcmnorm --seg-create organs.nii.gz ct-series/ structures.dcm --seg-type rtstruct
+dcmnorm --seg-create structures.dcm ct-series/ organs.dcm               # pixels of its contours
+```
+
+- `--seg-info` lists the regions as `rois[]`, in the words of `segments[]` with `interpretedType` (such as
+  `ORGAN`, `PTV` or `EXTERNAL`), `volume` (cm³, if the file says it) and how many `contours` each has.
+  `contours` has one list per property with an entry per contour: the number of its region (`roi`), its
+  `type` (`CLOSED_PLANAR`, `CLOSEDPLANAR_XOR`, `OPEN_PLANAR`, `OPEN_NONPLANAR` or `POINT`), and the index in
+  `references` of the image it was drawn on with that image's frame, or -1.
+- Outlines of pixels go along the pixels' edges. A hole is joined to the line around it by a channel of no
+  width, which every program reads. Only slices in the patient have outlines: X-rays, cines and slides don't.
+- From contours to pixels, a pixel is in a region when its centre is inside, so that a mask comes back as it
+  was. A contour is of the image it lies on, or of the nearest one by less than half the way to the next;
+  images between contours are left empty. Where a region has one line inside another on an image, the inner
+  one cuts a hole, whichever of the two closed types they are. A warning says what was left out: points, open
+  lines, contours beside the images. The segments are numbered 1, 2, 3.
+- With `--seg-type rtstruct`, `--seg-description` can also have `structureSetName`, and `interpretedType` in
+  its `segments`; `contentLabel` is any text of up to 16 characters.
+
+The bindings read the points too: `readStructureSet` (Node, Java, WebAssembly) and `read_structure_set`
+(Python) give that description, `points` (x, y and z in millimetres of every point, contour after contour) and
+`offsets` (where each contour begins, counted in points, and where the last one ends). `writeStructureSet` /
+`write_structure_set` take the same three and the images. The least description of a new one:
+
+```json
+{
+  "rois": [{ "number": 1, "label": "Lesion", "color": "#ff8000", "interpretedType": "GTV" }],
+  "contours": { "roi": [1, 1] }
+}
+```
+
+Contours are `CLOSED_PLANAR` unless `contours.type` says otherwise, and each is given the image that it lies on
+unless `contours.source` (and `sourceFrame`) names one of `references`, which are the images by default.
 
 ### Vendor slide files (SVS, TIFF, OME-TIFF, SCN, BIF, NDPI)
 

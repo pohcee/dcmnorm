@@ -31,7 +31,9 @@ use dcmnorm::dicom_io::{
 // Volume rendering (--vr), kept in its own import list.
 use dcmnorm::dicom_io::{
     build_segmentation_from_mask, convert_segmentation, read_mask_volume, read_source_header,
-    ObjectBuildEnv, SegmentationKind,
+    read_structure_set, segmentation_from_structure_set, structure_set_from_segmentation,
+    write_dicom_bytes, ObjectBuildEnv, Segmentation, SegmentationError, SegmentationKind,
+    STRUCTURE_SET_SOP_CLASS_UID,
 };
 use dcmnorm::dicom_io::{
     orbit_basis_about, parse_on_off, render_volume, render_volume_views,
@@ -56,14 +58,18 @@ enum SegType {
     Binary,
     Fractional,
     Labelmap,
+    /// An RT Structure Set
+    Rtstruct,
 }
 
 impl SegType {
-    fn kind(self) -> SegmentationKind {
+    /// `None`: no segmentation of pixels.
+    fn kind(self) -> Option<SegmentationKind> {
         match self {
-            Self::Binary => SegmentationKind::Binary,
-            Self::Fractional => SegmentationKind::Fractional,
-            Self::Labelmap => SegmentationKind::LabelMap,
+            Self::Binary => Some(SegmentationKind::Binary),
+            Self::Fractional => Some(SegmentationKind::Fractional),
+            Self::Labelmap => Some(SegmentationKind::LabelMap),
+            Self::Rtstruct => None,
         }
     }
 }
@@ -816,7 +822,7 @@ struct Cli {
     #[arg(
         long,
         action = ArgAction::SetTrue,
-        help = "Describe a segmentation (SEG or label map) as JSON to OUTPUT or stdout, instead of the default DICOM/JSON conversion: its segments (number, label, codes, colour, algorithm), the images it was made from, and where every frame lies: slices of a volume, frames of an X-ray or cine, or tiles of a slide. Reads only the header",
+        help = "Describe a segmentation (SEG or label map) or an RT Structure Set as JSON to OUTPUT or stdout, instead of the default DICOM/JSON conversion: its segments (number, label, codes, colour, algorithm), the images it was made from, and where every frame lies: slices of a volume, frames of an X-ray or cine, or tiles of a slide; of a structure set its regions, and the type and the image of every contour. Reads only a segmentation's header",
         help_heading = "Segmentations",
         display_order = 78
     )]
@@ -844,7 +850,7 @@ struct Cli {
     #[arg(
         long,
         action = ArgAction::SetTrue,
-        help = "Write a mask as a DICOM segmentation: the paths are MASK IMAGES... OUTPUT. MASK is a NIfTI (.nii, .nii.gz) or NRRD file whose voxels are segment numbers, or shares from 0 to 1 with --seg-type fractional; IMAGES are the files or the folder of the DICOM series that it was made on, pixel for pixel. Patient, study and geometry come from the images",
+        help = "Write a mask as a DICOM segmentation or structure set: the paths are MASK IMAGES... OUTPUT. MASK is a NIfTI (.nii, .nii.gz) or NRRD file whose voxels are segment numbers, or shares from 0 to 1 with --seg-type fractional; or an RT Structure Set, whose closed contours are filled; IMAGES are the files or the folder of the DICOM series that it was made on, pixel for pixel. Patient, study and geometry come from the images",
         help_heading = "Segmentations",
         display_order = 80
     )]
@@ -853,7 +859,7 @@ struct Cli {
     #[arg(
         long,
         action = ArgAction::SetTrue,
-        help = "Write the segmentation INPUT as one of the kind --seg-type to OUTPUT, a new object with UIDs of its own. A label map can't hold segments that overlap; a fractional segment keeps what is in it by half or more",
+        help = "Write the segmentation INPUT as one of the kind --seg-type to OUTPUT, a new object with UIDs of its own. A label map can't hold segments that overlap; a fractional segment keeps what is in it by half or more; a structure set has the outlines of the pixels, a hole joined to the line around it. An RT Structure Set as INPUT needs its images: see --seg-create",
         help_heading = "Segmentations",
         display_order = 80
     )]
@@ -863,7 +869,7 @@ struct Cli {
         long,
         value_enum,
         value_name = "KIND",
-        help = "With --seg-create (default binary) and --seg-convert (required): the kind of segmentation to write",
+        help = "With --seg-create (default binary) and --seg-convert (required): the kind of segmentation to write, or rtstruct for an RT Structure Set",
         help_heading = "Segmentations",
         display_order = 80
     )]
@@ -5427,7 +5433,7 @@ fn validate_segmentation_flags(cli: &Cli) -> Result<(), Box<dyn std::error::Erro
     }
     if cli.seg_convert && (cli.stdin_paths || cli.paths.len() != 2 || cli.seg_type.is_none()) {
         return invalid(
-            "--seg-convert takes INPUT OUTPUT, and --seg-type binary, fractional or labelmap",
+            "--seg-convert takes INPUT OUTPUT, and --seg-type binary, fractional, labelmap or rtstruct",
         );
     }
     Ok(())
@@ -5438,8 +5444,14 @@ fn run_seg_info(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
     if let Some(output) = cli.paths.get(1) {
         refuse_output_over_input(input, output, "--seg-info")?;
     }
-    let segmentation = read_segmentation(&mut io::BufReader::new(fs::File::open(input)?))?;
-    let text = serde_json::to_string_pretty(&segmentation.to_json())?;
+    let segmentation = read_segmentation(&mut io::BufReader::new(fs::File::open(input)?));
+    let description = match segmentation {
+        Err(SegmentationError::NotASegmentation(class)) if class == STRUCTURE_SET_SOP_CLASS_UID => {
+            read_structure_set(&read_dicom_file(input)?)?.description
+        }
+        segmentation => segmentation?.to_json(),
+    };
+    let text = serde_json::to_string_pretty(&description)?;
     match cli.paths.get(1) {
         Some(path) => fs::write(path, text + "\n")?,
         None => println!("{text}"),
@@ -5500,34 +5512,102 @@ fn run_seg_create(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
         .into());
     }
     let sources: Vec<_> = sources.into_iter().map(|(source, _)| source).collect();
-    let kind = cli.seg_type.unwrap_or(SegType::Binary).kind();
-    let mut object = build_segmentation_from_mask(
-        &read_mask_volume(mask)?,
-        &sources,
-        kind,
-        &seg_description(cli)?,
-        &ObjectBuildEnv::system(),
-    )?;
+    let changes = seg_description(cli)?;
+    let wanted = cli.seg_type.unwrap_or(SegType::Binary);
+    let env = ObjectBuildEnv::system();
+    if has_dicm_prefix(mask) {
+        let set = read_structure_set(&read_dicom_file(mask)?)?;
+        let (object, left_out) = segmentation_from_structure_set(&set, &sources, &changes, &env)?;
+        for why in left_out {
+            eprintln!("Warning: {why}");
+        }
+        return match wanted {
+            SegType::Binary => write_segmentation_file(object, output),
+            SegType::Rtstruct => Err("--seg-create: MASK is a structure set already".into()),
+            _ => write_converted(object, wanted, &changes, output),
+        };
+    }
+    let volume = read_mask_volume(mask)?;
+    let from_mask = |kind, changes: &JsonValue| {
+        build_segmentation_from_mask(&volume, &sources, kind, changes, &env)
+    };
+    if let Some(kind) = wanted.kind() {
+        return write_segmentation_file(from_mask(kind, &changes)?, output);
+    }
+    let mut first = changes.clone();
+    first["contentLabel"] = JsonValue::Null; // a structure set's may be any text
+    let object = from_mask(SegmentationKind::Binary, &first)?;
+    write_converted(object, wanted, &changes, output)
+}
+
+fn write_segmentation_file(
+    mut object: dcmnorm_object::DefaultDicomObject,
+    output: &Path,
+) -> Result<(), Box<dyn std::error::Error>> {
     write_dicom_file(&mut object, output)?;
     Ok(())
+}
+
+/// Writes a segmentation that was just made with `changes` as another kind.
+fn write_converted(
+    mut object: dcmnorm_object::DefaultDicomObject,
+    wanted: SegType,
+    changes: &JsonValue,
+    output: &Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut file = io::Cursor::new(write_dicom_bytes(&mut object)?);
+    let segmentation = read_segmentation(&mut file)?;
+    // What a conversion doesn't take over; the segments have other numbers by now.
+    let mut own = serde_json::json!({});
+    for key in [
+        "sopInstanceUid",
+        "seriesInstanceUid",
+        "seriesDescription",
+        "contentLabel",
+        "contentDate",
+        "contentTime",
+        "manufacturer",
+    ] {
+        if let Some(value) = changes.get(key) {
+            own[key] = value.clone();
+        }
+    }
+    let object = converted(&segmentation, &mut file, wanted, &own, &object)?;
+    write_segmentation_file(object, output)
+}
+
+fn converted<R: io::Read + io::Seek>(
+    segmentation: &Segmentation,
+    file: &mut R,
+    wanted: SegType,
+    changes: &JsonValue,
+    header: &dcmnorm_object::InMemDicomObject,
+) -> Result<dcmnorm_object::DefaultDicomObject, Box<dyn std::error::Error>> {
+    let env = ObjectBuildEnv::system();
+    Ok(match wanted.kind() {
+        Some(kind) => convert_segmentation(segmentation, file, kind, changes, header, &env)?,
+        None => structure_set_from_segmentation(segmentation, file, changes, header, &env)?,
+    })
 }
 
 fn run_seg_convert(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
     let (input, output) = (&cli.paths[0], &cli.paths[1]);
     refuse_output_over_input(input, output, "--seg-convert")?;
     let mut file = io::BufReader::new(fs::File::open(input)?);
-    let segmentation = read_segmentation(&mut file)?;
-    let kind = cli.seg_type.unwrap_or(SegType::Binary).kind();
-    let mut object = convert_segmentation(
+    let segmentation = match read_segmentation(&mut file) {
+        Err(SegmentationError::NotASegmentation(class)) if class == STRUCTURE_SET_SOP_CLASS_UID => {
+            return Err("--seg-convert: a structure set becomes pixels only with the images it was drawn on: use --seg-create STRUCTURE_SET IMAGES... OUTPUT".into());
+        }
+        segmentation => segmentation?,
+    };
+    let object = converted(
         &segmentation,
         &mut file,
-        kind,
+        cli.seg_type.unwrap_or(SegType::Binary),
         &seg_description(cli)?,
         &read_source_header(input)?,
-        &ObjectBuildEnv::system(),
     )?;
-    write_dicom_file(&mut object, output)?;
-    Ok(())
+    write_segmentation_file(object, output)
 }
 
 fn run_seg_export(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
@@ -8817,6 +8897,53 @@ mod tests {
         assert_eq!(labels["type"], "labelmap");
         assert_ne!(labels["sopInstanceUid"], json["sopInstanceUid"]);
         assert_eq!(labels["studyInstanceUid"], json["studyInstanceUid"]);
+
+        // To a structure set and back: the same pixels.
+        let about =
+            r#"{ "segments": [{ "number": 3, "label": "Lesion" }], "contentLabel": "By hand" }"#;
+        fs::write(dir.join("about.json"), about).unwrap();
+        let as_contours = ["--seg-type", "rtstruct", "--seg-description", "@about.json"];
+        run(&[&create[..3], &["@mask.dcm"], &as_contours].concat()).unwrap();
+        run(&[
+            "--seg-convert",
+            "@out.dcm",
+            "@set.dcm",
+            "--seg-type",
+            "rtstruct",
+        ])
+        .unwrap();
+        for (name, label) in [("mask.dcm", "By hand"), ("set.dcm", "SEGMENTATION")] {
+            let info = Cli {
+                paths: vec![dir.join(name), dir.join("info.json")],
+                seg_info: true,
+                ..base_cli()
+            };
+            super::run_seg_info(&info).unwrap();
+            let info: serde_json::Value =
+                serde_json::from_slice(&fs::read(dir.join("info.json")).unwrap()).unwrap();
+            assert_eq!(info["contentLabel"], label);
+            assert_eq!(info["rois"][0]["label"], "Lesion");
+            assert_eq!(info["contours"]["type"][0], "CLOSED_PLANAR");
+            assert_eq!(info["contours"]["source"][0], 0);
+        }
+        run(&["--seg-create", "@set.dcm", "@series", "@back.dcm"]).unwrap();
+        let pixels = |name: &str| {
+            let object = read_dicom_file(dir.join(name)).unwrap();
+            let bytes = object.element(tags::PIXEL_DATA).unwrap().to_bytes();
+            bytes.unwrap().into_owned()
+        };
+        assert_eq!(pixels("back.dcm"), pixels("out.dcm"));
+        let from_set = ["--seg-create", "@set.dcm", "@series", "@labels2.dcm"];
+        run(&[&from_set[..], &["--seg-type", "labelmap"]].concat()).unwrap();
+        assert_eq!(read("labels2.dcm")["type"], "labelmap");
+        let error = run(&[
+            "--seg-convert",
+            "@set.dcm",
+            "@y.dcm",
+            "--seg-type",
+            "binary",
+        ]);
+        assert!(error.unwrap_err().contains("--seg-create"));
 
         let onto_itself = [
             "--seg-convert",

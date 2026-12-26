@@ -298,6 +298,14 @@ dcmnorm --seg-convert labels.dcm organs.dcm --seg-type binary
 
 `about.json` holds what the object says of itself, in the words of `--seg-info`: `{"segments": [{"number": 1, "label": "Liver", "algorithmType": "MANUAL"}], "seriesDescription": "Organs"}`. The numbers are those in the mask.
 
+RT Structure Sets (contours) work the same way: `--seg-info` lists their regions and contours, `--seg-type rtstruct` writes one, and `--seg-create` makes pixels of one on its images:
+
+```bash
+dcmnorm --seg-info structures.dcm
+dcmnorm --seg-convert organs.dcm structures.dcm --seg-type rtstruct
+dcmnorm --seg-create structures.dcm ct-series/ organs.dcm
+```
+
 ## DICOM media (DICOMDIR)
 
 To put studies on a CD/DVD/USB stick that other viewers can open, files need PS3.10 File IDs (folders and names of 1-8 characters `A-Z 0-9 _`, no extension) and a `DICOMDIR` at the root:

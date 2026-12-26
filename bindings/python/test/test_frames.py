@@ -454,6 +454,33 @@ def test_segmentations():
             raise AssertionError("expected DcmnormError")
 
 
+def test_structure_sets():
+    found = dcmnorm.read_structure_set(fixture("rtstruct.dcm"))
+    description = json.loads(found.json)
+    assert description["contours"]["roi"] == [1, 1, 1, 2, 3]
+    assert len(found.points) == 3 * found.offsets[-1]
+    for points, offsets in ((found.points, found.offsets), (list(found.points), list(found.offsets))):
+        written = dcmnorm.write_structure_set(description, [], points, offsets)
+        with tempfile.TemporaryDirectory() as folder:
+            out = os.path.join(folder, "set.dcm")
+            with open(out, "wb") as f:
+                f.write(written.data)
+            again = dcmnorm.read_structure_set(out)
+        assert json.loads(again.json)["contours"] == description["contours"]
+        # The file repeats the first point of its three closed lines at their end.
+        assert again.offsets[-1] == found.offsets[-1] - 3
+    for call, words in (
+        (lambda: dcmnorm.read_structure_set(fixture("ct.dcm")), "not an RT Structure Set"),
+        (lambda: dcmnorm.write_structure_set(description, [], found.points[3:], found.offsets), "offsets"),
+    ):
+        try:
+            call()
+        except dcmnorm.DcmnormError as error:
+            assert words in str(error), str(error)
+        else:
+            raise AssertionError("expected DcmnormError")
+
+
 def main():
     for name, test in sorted(globals().items()):
         if name.startswith("test_") and callable(test):

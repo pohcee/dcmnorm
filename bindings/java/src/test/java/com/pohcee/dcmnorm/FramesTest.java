@@ -77,6 +77,7 @@ public final class FramesTest {
         testSingleFrameObject();
         testSpatialRegistration();
         testSegmentations();
+        testStructureSets();
         testDescribeWsiLayout();
         System.out.println("frame, registration, segmentation and WSI layout tests passed");
     }
@@ -169,6 +170,28 @@ public final class FramesTest {
             throw new AssertionError("a CT image is not a segmentation");
         } catch (DcmnormException error) {
             check(error.getMessage().contains("not a segmentation"), error.getMessage());
+        }
+    }
+
+    private static void testStructureSets() throws Exception {
+        PointObject set = Dcmnorm.readStructureSet(fixture("rtstruct.dcm"));
+        int[] offsets = set.getOffsets();
+        checkEquals(6, offsets.length, "contours");
+        checkEquals(3 * offsets[5], set.getPoints().length, "points");
+        WrittenObject written = Dcmnorm.writeStructureSet(set.getJson(), List.of(), set.getPoints(), offsets, null);
+        Path file = Files.createTempFile("dcmnorm-set", ".dcm");
+        Files.write(file, written.getData());
+        PointObject again = Dcmnorm.readStructureSet(file);
+        Files.delete(file);
+        // The file repeats the first point of its three closed lines at their end.
+        checkEquals(offsets[5] - 3, again.getOffsets()[5], "points of the copy");
+        checkEquals(Json.asMap(Json.parse(set.getJson())).get("contours"),
+            Json.asMap(Json.parse(again.getJson())).get("contours"), "contours of the copy");
+        try {
+            Dcmnorm.writeStructureSet(set.getJson(), List.of(), set.getPoints(), new int[] {0, -1}, null);
+            throw new AssertionError("expected DcmnormException");
+        } catch (DcmnormException error) {
+            check(error.getMessage().contains("offsets"), error.getMessage());
         }
     }
 

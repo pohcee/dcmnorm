@@ -48,6 +48,8 @@ mod registration;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod registration_tests;
 mod render;
+#[cfg(test)]
+mod rtstruct_tests;
 #[cfg(not(target_arch = "wasm32"))]
 mod scp;
 #[cfg(not(target_arch = "wasm32"))]
@@ -110,7 +112,7 @@ pub use dataset_tree::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use derived_object::{read_source_header, write_new_object, WrittenObject};
-pub use derived_object::{source_header_from_json, ObjectBuildEnv};
+pub use derived_object::{source_header_from_json, ObjectBuildEnv, PointObjectError};
 pub use dicomdir::{
     assign_entry_file_ids, assign_file_ids, build_dicomdir, collect_dicomdir_entries,
     directory_record_type_for_sop_class, file_id_from_relative_path, validate_file_id,
@@ -201,11 +203,12 @@ pub use scp::{
 #[cfg(not(target_arch = "wasm32"))]
 pub use secondary_capture::{write_reformatted_dicom_slice, SecondaryCaptureError, SliceGeometry};
 pub use segmentation::{
-    build_segmentation, build_segmentation_of_bytes, convert_segmentation,
+    build_segmentation, build_segmentation_of_bytes, build_structure_set, convert_segmentation,
     frame_length as segmentation_frame_length, is_segmentation_sop_class, read_segmentation,
-    shapes, SegmentInfo, Segmentation, SegmentationError, SegmentationFrame, SegmentationKind,
-    SegmentationLayout, SegmentationPlane, SegmentationReference,
-    LABEL_MAP_SEGMENTATION_SOP_CLASS_UID, SEGMENTATION_SOP_CLASS_UID,
+    read_structure_set, segmentation_from_structure_set, shapes, structure_set_from_segmentation,
+    SegmentInfo, Segmentation, SegmentationError, SegmentationFrame, SegmentationKind,
+    SegmentationLayout, SegmentationPlane, SegmentationReference, StructureSet,
+    LABEL_MAP_SEGMENTATION_SOP_CLASS_UID, SEGMENTATION_SOP_CLASS_UID, STRUCTURE_SET_SOP_CLASS_UID,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use segmentation::{

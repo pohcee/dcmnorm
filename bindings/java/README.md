@@ -417,8 +417,16 @@ re-indexing can't help).
   `outputPath`, `getData()` has the file's bytes; `getSopInstanceUid()` and `getSeriesInstanceUid()`
   are always there.
 
-All throw `DcmnormException`: the first two for any other object, the third for a description or pixels
-that make no segmentation.
+- `readStructureSet(String filePath | Path) -> PointObject` - an RT Structure Set: `getJson()` is
+  [its description](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#structure-sets)
+  (the regions, and the type and the image of every contour), `getPoints()` x, y and z of all points (mm in the
+  patient), `getOffsets()` where each contour begins, counted in points, and where the last one ends.
+- `writeStructureSet(String specJson, List<String> sourcePaths, double[] points, int[] offsets, String outputPath) -> WrittenObject` -
+  writes a structure set of what `readStructureSet` gives, or of a new description, and of the images that it
+  is about. `outputPath` may be `null`.
+
+All throw `DcmnormException`: the readers for any other object, the writers for a description, pixels or
+points that make none.
 
 ### Spatial Registration
 
