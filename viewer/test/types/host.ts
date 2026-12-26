@@ -344,7 +344,7 @@ export async function conforms(element: Element, storage: StudyStorage, files: M
 
 // ---- labeling, and a model ----
 
-import { labeling, type LabelingResult } from "dcmnorm-viewer/labeling";
+import { compareResults, labeling, reviewing, type LabelingResult } from "dcmnorm-viewer/labeling";
 import { framesOf, httpModel, runModel } from "dcmnorm-viewer/model";
 
 export async function label(el: HTMLElement, keep: (result: LabelingResult) => Promise<void>) {
@@ -360,6 +360,12 @@ export async function label(el: HTMLElement, keep: (result: LabelingResult) => P
   work.apply([{ sop: "1.2", labels: [{ label: "a", box: [1, 2, 3, 4] }], answers: { q: "yes" } }], { by: "a model" });
   // @ts-expect-error there is no such shape
   labeling({ task: { id: "t", labels: [{ id: "a", shape: "blob" }] } });
+}
+export async function review(el: HTMLElement, results: LabelingResult[]) {
+  const all = results.map((result, i) => ({ reader: `Reader ${i + 1}`, result }));
+  const view = reviewing({ task: { id: "t", labels: [{ id: "a" }] }, load: () => all, overlap: 0.3 });
+  await mount(el, view.options({ studyUid: "1.2.3" }));
+  return compareResults(view.task, all).items.filter((item) => item.differs).map((item) => item.labels[0]?.marks[1]?.points);
 }
 export const report = (session: ExtensionSession, send: (request: object) => Promise<string>) =>
   runModel<{ text: string }>({ session, send, kind: "report", images: [framesOf(session.images.list())], read: (answer) => ({ text: String(answer) }) });

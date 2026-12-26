@@ -193,6 +193,7 @@ session.features             // FEATURES of the package: see Versions
   | `own-annotations` | an extension's `annotations.add`, `update` and `remove`, `tools.use` and `tools.current`, and `tool-changed` (§8, §9.3) |
   | `image-renders` | an extension's `images.list()` and `images.render()` (§9.3) |
   | `labeling` | `labeling.js` ([docs/viewer.md](viewer.md#labeling)) |
+  | `label-reviews` | `reviewing` and `compareResults` of `labeling.js` ([docs/viewer.md](viewer.md#several-labelers)), and `readOnly` of an extension's own annotations (§9.3) |
   | `model-runs` | `model.js` ([docs/viewer.md](viewer.md#asking-a-model)) |
   | `paired-protocols` | a protocol's `studies`, for up to four studies of a patient, what 1.3 added to its panes, and the layouts 2x3, 3x2 and 3x4 (§9.2); a viewer without it reads `match` and leaves out what it doesn't know, and its `validate` calls the protocol wrong |
   | `saved-states` | `stores.states` (§9.2): the screens of one patient, to come back to; a viewer without it names the store on the console as unknown |

@@ -53,12 +53,12 @@ function readPoints(points, type) {
 
 export function readAnnotation(given) {
   need(given && typeof given === "object", "an annotation must be an object");
-  const { id, type, sop, frame, points, label } = given;
+  const { id, type, sop, frame, points, label, readOnly } = given;
   need(Object.hasOwn(SHAPES, type), `an annotation's type must be one of ${Object.keys(SHAPES).join(", ")}`);
   need(isText(sop), "an annotation's sop must be the SOP Instance UID of its image");
   need(id === undefined || isText(id), "an annotation's id must be text");
   need(frame === undefined || frame === null || (Number.isInteger(frame) && frame >= 1), "an annotation's frame counts from 1");
-  return { id, type, sop, frame: frame || 1, points: readPoints(points, type), label: readLabel(label) };
+  return { id, type, sop, frame: frame || 1, points: readPoints(points, type), label: readLabel(label), readOnly: !!readOnly };
 }
 
 export function readChange(given) {
@@ -126,6 +126,7 @@ export function createOwnAnnotations({ DV, live, allowed }) {
       geom: 1,
       extension,
       label: given.label,
+      ...(given.readOnly ? { readOnly: true } : {}),
     });
     return record.id;
   }

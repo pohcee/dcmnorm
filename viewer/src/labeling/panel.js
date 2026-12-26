@@ -59,7 +59,7 @@ const STYLE = `
   .problem { color: #ff8f85; }
 `;
 
-function h(tag, props = {}, ...children) {
+export function h(tag, props = {}, ...children) {
   const el = document.createElement(tag);
   for (const [name, value] of Object.entries(props)) {
     if (value === undefined || value === null || value === false) continue;
@@ -72,18 +72,14 @@ function h(tag, props = {}, ...children) {
   return el;
 }
 
-export function createPanel(el, task, actions) {
+/** The parts of a panel, in `el`, with its styles. -> draw(name, key, make) makes a part again when `key` is another; button() */
+export function partsOf(el, names) {
   const styles = new CSSStyleSheet();
   styles.replaceSync(STYLE);
   el.getRootNode().adoptedStyleSheets = [styles];
-
-  const part = (name, props = {}) => h("div", { className: `part ${name}`, ...props });
-  const parts = {
-    head: part("head"), todo: part("todo"), labels: part("marks"), questions: part("questions"), model: part("model"), foot: part("foot"),
-  };
+  const parts = Object.fromEntries(names.map((name) => [name, h("div", { className: `part ${name}` })]));
   el.append(h("div", { className: "panel" }, ...Object.values(parts)));
 
-  // A part is made again when what it shows is another; what is given as `key` says so.
   const keys = new Map();
   function draw(name, key, make) {
     const now = JSON.stringify(key);
@@ -100,6 +96,11 @@ export function createPanel(el, task, actions) {
     made.dataset.id = id;
     return made;
   };
+  return { draw, button };
+}
+
+export function createPanel(el, task, actions) {
+  const { draw, button } = partsOf(el, ["head", "todo", "marks", "questions", "model", "foot"]);
   const kindOf = (id) => task.labels.find((kind) => kind.id === id);
 
   // ---- where the reader is ----
@@ -189,7 +190,7 @@ export function createPanel(el, task, actions) {
     if (!task.labels.length) return;
     const marks = current ? current.labels.filter((label) => label.state !== "rejected") : [];
     const off = state !== "ready" || !current || submitting;
-    draw("labels", [off, tool, marks.map(({ id, state: is, frame }) => [id, is, frame])], () => {
+    draw("marks", [off, tool, marks.map(({ id, state: is, frame }) => [id, is, frame])], () => {
       const counts = {};
       const rows = marks.map((label) => markRow(label, (counts[label.label] = (counts[label.label] || 0) + 1)));
       const buttons = task.labels.map((kind) =>

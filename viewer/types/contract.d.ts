@@ -514,6 +514,8 @@ export interface OwnAnnotation {
   /** [column, row] in pixels of the image, from the outer corner of its first one. */
   points: [number, number][];
   label?: AnnotationLabel | null;
+  /** The reader can't move or delete it; the extension still can. With "label-reviews". */
+  readOnly?: boolean;
 }
 export interface StudyImage {
   study: string;
@@ -1024,4 +1026,4 @@ export type Feature =
   | "save" | "document-titles" | "layout-4x4" | "persistence" | "playback" | "mpr-volumes"
   | "compact-chrome" | "status-slot" | "linked-windows" | "quiet-open" | "touch-input" | "phone-layout" | "tablet-layout"
   | "languages" | "ranged-reads" | "paired-protocols" | "saved-states" | "protocol-files" | "protocol-changes"
-  | "own-annotations" | "image-renders" | "labeling" | "model-runs";
+  | "own-annotations" | "image-renders" | "labeling" | "model-runs" | "label-reviews";
