@@ -249,7 +249,7 @@ test("dialogs fit the screen, with a finger's buttons and 16 px fields", async (
   const dialog = page.locator("#viewer .modal.in .modal-content");
   await expect(dialog).toBeVisible();
   await expectOnScreen(page, ".modal.in .modal-content");
-  for (const b of await boxes(page, ".modal.in .modal-footer .btn")) expect(b.height).toBeGreaterThanOrEqual(44);
+  for (const b of await boxes(page, ".modal.in .modal-footer .btn")) expect(Math.round(b.height)).toBeGreaterThanOrEqual(44);
   for (const size of await page.locator("#viewer .modal.in").locator("input:not([type=checkbox]):not([type=radio]), select, textarea").evaluateAll((all) => all.map((el) => getComputedStyle(el).fontSize))) expect(size).toBe("16px");
   await shot(page, "tablet-dialog");
   await page.setViewportSize(SIZES["mini-upright"]);

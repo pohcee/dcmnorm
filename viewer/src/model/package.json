@@ -1,0 +1,5 @@
+{
+  "type": "module",
+  "private": true,
+  "description": "Asking a model about many images (docs/viewer.md, \"Asking a model\"). ES modules; viewer/package.json stays commonjs for the viewer's classic scripts."
+}

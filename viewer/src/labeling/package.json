@@ -1,0 +1,5 @@
+{
+  "type": "module",
+  "private": true,
+  "description": "The viewer as a labeler's tool (docs/viewer.md, \"Labeling\"). ES modules; viewer/package.json stays commonjs for the viewer's classic scripts."
+}

@@ -1,5 +1,6 @@
 // dcmnorm-viewer: the viewer in an element of a page (docs/viewer.md "Embedding: the host API").
 import type {
+  AnnotationLabel,
   AnnotationSummary,
   Feature,
   HostStation,
@@ -53,8 +54,8 @@ export interface MountOptions {
   storage?: StudyStorage;
   /** The study to open. With a storage it is needed; a source's default is the newest of its `studies()`. */
   studyUid?: string;
-  /** What the viewer's "Open..." button does. Left out: with a storage there is no such button, else it loads the page again. */
-  onOpen?: () => void;
+  /** What the viewer's "Open..." button does; `null`: there is no such button. Left out: with a storage there is no such button, else it loads the page again. */
+  onOpen?: (() => void) | null;
   /** `null`: none. Left out: a provider gets a folder or download sink, a source none. */
   sink?: StudySink | null;
   plugins?: ViewerPlugins;
@@ -319,6 +320,8 @@ export interface WorkEventMap {
   "key-images-changed": { study: string | null; keyImages: KeyImageSummary[] };
   /** The active pane: another one, another image or plane, or another look of it. */
   "view-changed": ViewPlace;
+  /** What the left button does in the active pane, as an extension's tools.current(). */
+  "tool-changed": { study: string | null; tool: { tool: string; extension?: string; label?: AnnotationLabel } | null };
 }
 
 // ---- layout (docs/viewer.md "Layout") -------------------------------------------------------------------------------

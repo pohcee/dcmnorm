@@ -150,6 +150,8 @@ export function createAnnotations({ DV, measurements = () => globalThis.DVMeasur
       ...(isImage ? { sop: record.sopUid } : {}),
       ...(isImage && record.frameCount > 1 ? { frame: record.frameIndex + 1 } : {}),
       ...(record.text ? { text: record.text } : {}),
+      ...(record.extension ? { extension: record.extension, ...(record.label ? { label: record.label } : {}) } : {}),
+      ...(record.extension && isImage ? { made: record.points } : {}),
       value: describe(record, metadata).short,
       state,
       values: values ? [valueOf(record, values)] : [],

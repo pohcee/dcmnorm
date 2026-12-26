@@ -14,6 +14,7 @@ Ships as a CLI, a Rust library, and Node.js/Python/Java/WebAssembly bindings.
 [![Maven Central](https://img.shields.io/maven-central/v/com.pohcee/dcmnorm?label=maven%20central)](https://central.sonatype.com/artifact/com.pohcee/dcmnorm)
 [![Live demo](https://img.shields.io/badge/live%20demo-in--browser%20WASM-brightgreen)](https://pohcee.com/dcmnorm/)
 [![Viewer](https://img.shields.io/badge/viewer-open%20a%20study-blue)](https://pohcee.com/dcmnorm/viewer/)
+[![Labeling](https://img.shields.io/badge/labeling-try%20the%20demo-blue)](https://pohcee.com/dcmnorm/labeling/)
 
 <p align="center">
   <a href="https://pohcee.com/dcmnorm/viewer/"><img src="docs/images/viewer-demo.gif" alt="The dcmnorm Viewer in a browser: a CT rotating in 3D, PET fused over the CT and scrolled to a lung hot spot, and the same patient's tumor slide zoomed in to the cells" width="760"></a><br>
@@ -30,6 +31,13 @@ from the scanners' own files (Aperio SVS, Hamamatsu NDPI, tiled TIFF, OME-TIFF, 
 tiles in view; a study's slides are a tray of thumbnails named by specimen and stain, the next one loaded ahead;
 two slides side by side can move in step, matched in micrometres, and lengths, areas, polygons and cell counts by class
 are saved as a DICOM SR (TID 1500). Not for diagnostic use. See [docs/viewer.md](docs/viewer.md).
+
+**🏷️ Labeling:** the same viewer, embedded in your own page as a labeler's tool. Try the
+[labeling demo](https://pohcee.com/dcmnorm/labeling/), which has made-up images and a stand-in for a model. You describe
+the task (instructions, steps, labels, questions), and the viewer shows only what the task needs and hands your page the
+result as JSON. A model of yours can suggest labels: it gets small copies of many images with your instructions, and a
+person accepts, changes or rejects each suggestion. The same interface can ask a model about a study, for a finding or the
+text of a draft report. See [Labeling](docs/viewer.md#labeling) and [Asking a model](docs/viewer.md#asking-a-model).
 
 ## Install
 
@@ -185,6 +193,7 @@ common workflow to its dcm4che idiom.
 - [`bindings/wasm`](bindings/wasm/): WebAssembly bindings (`npm i dcmnorm-wasm`) compiled with `wasm-bindgen --target web` using pure-Rust transfer syntax codecs (Uncompressed, Deflated, JPEG, JPEG-LS, RLE, JPEG 2000/HTJ2K via `j2k`, JPEG-XL, MPEG-2, H.264 and HEVC video, and MP4 movies) and pure-Rust ICC profiles (`moxcms`)
   - [`bindings/wasm/demo`](bindings/wasm/demo/): zero-build static interactive demo site deployed automatically to [GitHub Pages](https://pohcee.com/dcmnorm/) on release tags
 - [`viewer`](viewer/): the dcmnorm Viewer, a browser DICOM viewer for whole studies built on `dcmnorm-wasm`, deployed with the demo site to [pohcee.com/dcmnorm/viewer](https://pohcee.com/dcmnorm/viewer/) on release tags, and the npm package `dcmnorm-viewer` to embed it ([docs](docs/viewer.md))
+  - [`viewer/examples/labeling`](viewer/examples/labeling/): a page that has images labeled in the viewer, deployed to [pohcee.com/dcmnorm/labeling](https://pohcee.com/dcmnorm/labeling/)
 
 ## Documentation
 
@@ -194,7 +203,8 @@ common workflow to its dcm4che idiom.
   histograms, editing, rendering, texture export, MPR and volume export, overlays, batch mode,
   transcoding, video, JPEG 2000 codec selection, DICOMDIR, registration
 - [dcmtalk CLI](docs/dcmtalk.md): C-ECHO, C-STORE, C-FIND, C-MOVE and a storage SCP
-- [dcmnorm Viewer](docs/viewer.md): the browser viewer - opening studies, saving, embedding it in a host page
+- [dcmnorm Viewer](docs/viewer.md): the browser viewer - opening studies, saving, embedding it in a host page,
+  [labeling](docs/viewer.md#labeling) and [asking a model](docs/viewer.md#asking-a-model)
 - Bindings: [Node.js](bindings/node/README.md), [WebAssembly](bindings/wasm/README.md),
   [Python](bindings/python/README.md), [Java](bindings/java/README.md) and the
   [Java guide for dcm4che users](bindings/java/GUIDE.md)

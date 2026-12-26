@@ -154,14 +154,14 @@ CPython 3.9+. The binaries in both wheels are the same files (the CLI build's). 
 | `@dcmnorm/darwin-x64` (darwin, x64) | `dcmnorm-node.darwin-x64.node`, ... | |
 | `@dcmnorm/win32-x64-msvc` (win32, x64) | `dcmnorm-node.win32-x64-msvc.node`, ... | |
 | `dcmnorm-wasm` | `pkg/{dcmnorm_wasm.js,dcmnorm_wasm.d.ts,dcmnorm_wasm_bg.wasm}`, README, LICENSE, NOTICE | 3.3 MB |
-| `dcmnorm-viewer` | the [viewer](../docs/viewer.md): `index.js`, `prepare.js`, `hanging.js` and their types, the files they load (`src/`, `app/`, dcmnorm-wasm included), `classic/` (the same for a page opened from disk), README, LICENSE, NOTICE, `licenses/` | 10.7 MB (26.8 MB unpacked) |
+| `dcmnorm-viewer` | the [viewer](../docs/viewer.md): `index.js`, `prepare.js`, `labeling.js`, `model.js`, `hanging.js` and their types, the files they load (`src/`, `app/`, dcmnorm-wasm included), `classic/` (the same for a page opened from disk), README, LICENSE, NOTICE, `licenses/` | 10.7 MB (26.8 MB unpacked) |
 
 `npm i dcmnorm` downloads only the platform package that matches. The platform packages are
 published first, then `dcmnorm`, `dcmnorm-wasm` and `dcmnorm-viewer`; a version already on npm is skipped (so a re-run finishes a
 partial publish); prerelease versions get the `next` dist-tag. `bindings/node/prepare-npm.js`
 generates and checks the layout (see `bindings/node/README.md`, "Packaging"). `dcmnorm-wasm` is
 built in `build-wasm` (`wasm-bindgen --target web` + `wasm-opt -O3 --converge`) and its static demo
-site (`bindings/wasm/demo/`) is deployed to GitHub Pages (`deploy-wasm-demo`). `dcmnorm-viewer` is
+site (`bindings/wasm/demo/`), with the viewer and its labeling demo, is deployed to GitHub Pages (`deploy-wasm-demo`). `dcmnorm-viewer` is
 built and published by jobs of its own, `build-viewer` and `npm-viewer`, which no other job waits for: if it
 fails, everything else is still released, and the two jobs can be run again. `viewer/scripts/build-package.mjs`
 puts it together, with the dcmnorm-wasm of `build-wasm` in it, in `viewer/dist/package/`, the folder that is

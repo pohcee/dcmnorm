@@ -1107,6 +1107,7 @@ a.btn:hover {
   font-size: 14px;
   line-height: 1.5;
 }
+.viewer-callout p + p { margin-top: 8px; }
 .viewer-callout-btn {
   flex: none;
   text-decoration: none;

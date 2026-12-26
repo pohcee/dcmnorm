@@ -1,0 +1,101 @@
+html,
+body {
+  height: 100%;
+  margin: 0;
+}
+body {
+  display: flex;
+  flex-direction: column;
+  background: #10151c;
+  color: #e6edf3;
+  font: 14px/1.4 system-ui, sans-serif;
+}
+header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  padding: 8px 14px;
+  border-bottom: 1px solid #30363d;
+}
+nav {
+  display: flex;
+  gap: 12px;
+}
+a {
+  color: #79c0ff;
+}
+#about {
+  flex: 1;
+  color: #9aa5b1;
+  white-space: nowrap;
+}
+button,
+select,
+input {
+  padding: 5px 10px;
+  border: 1px solid #3d444d;
+  border-radius: 4px;
+  background: #1c232c;
+  color: inherit;
+  font: inherit;
+}
+button {
+  cursor: pointer;
+}
+[hidden] {
+  display: none !important;
+}
+main {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+}
+#viewer {
+  flex: 1;
+  min-width: 0;
+}
+aside {
+  display: flex;
+  flex-direction: column;
+  width: 360px;
+  border-left: 1px solid #30363d;
+}
+aside > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px;
+}
+pre {
+  flex: 1;
+  margin: 0;
+  padding: 0 12px 12px;
+  overflow: auto;
+  color: #b8c4d0;
+  font: 12px/1.45 ui-monospace, monospace;
+}
+#small {
+  display: none;
+}
+/* Room for the viewer on a phone. */
+@media (max-width: 700px) {
+  nav,
+  label {
+    display: none;
+  }
+  #small {
+    display: inline;
+  }
+  #about {
+    flex-basis: 100%;
+    white-space: normal;
+  }
+  aside {
+    position: fixed;
+    inset: 45% 0 0;
+    z-index: 1;
+    width: auto;
+    background: #10151c;
+  }
+}
