@@ -775,19 +775,38 @@ function editProtocol(id) {
 async function saveProtocol(given) {
   if (!hangingController) throw new Error("no study is open");
   const controller = hangingController;
+  checkScope(given);
+  const saved = await DVHangingDialogs.saveAs({ store: controller.store, controller, given });
+  if (!controller.closed) controller.markSaved(saved);
+  return saved;
+}
+
+function checkScope(given) {
   if (given.scope === "org" && !(DV.DcmnormViewer && DV.DcmnormViewer.plugins().protocolStore)) {
     throw new Error("Only the host's protocol store keeps the organisation's protocols, and there is none.");
   }
   if (given.scope === "org" && DV.viewerConfig && !DV.viewerConfig.allowed("editOrgProtocols")) {
     throw new Error("The organisation's protocols can't be made or changed here.");
   }
-  const saved = await DVHangingDialogs.saveAs({ store: controller.store, controller, given });
-  if (!controller.closed) controller.markSaved(saved);
-  return saved;
+}
+
+// A protocol as a DICOM Hanging Protocol file's bytes, and one of such a file kept: { protocol, notes }.
+async function exportProtocol(id) {
+  if (!hangingController) throw new Error("no study is open");
+  const protocol = [...hangingController.store.list(), ...DV.BUILTIN_PROTOCOLS].find((held) => held && held.id === id);
+  if (!protocol) throw new Error(`there is no protocol ${id}`);
+  return (await DVHangingFiles.toFile(protocol)).bytes;
+}
+async function importProtocol(bytes, given) {
+  if (!hangingController) throw new Error("no study is open");
+  if (given.scope !== undefined && given.scope !== "personal" && given.scope !== "org") throw new Error(`importDicom: scope ${JSON.stringify(given.scope)} is neither "personal" nor "org"`);
+  checkScope(given);
+  const { store } = hangingController;
+  return DVHangingFiles.keep(store, await DVHangingFiles.fromFile(new Uint8Array(bytes)), given.scope);
 }
 
 // What other files use.
-Object.assign(DV, { setStatusText, clearStatusTextOf, getStudyUid, getViewportSize, wirePage, startViewer, editProtocol, saveProtocol });
+Object.assign(DV, { setStatusText, clearStatusTextOf, getStudyUid, getViewportSize, wirePage, startViewer, editProtocol, saveProtocol, exportProtocol, importProtocol });
 for (const [name, get] of Object.entries({
   studySource: () => studySource,
   studyStore: () => studyStore,

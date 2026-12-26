@@ -327,12 +327,40 @@
     const $m = modal("hp-manage-modal", t("Manage my protocols"), `<button type="button" class="btn btn-default" data-dismiss="modal"></button>`);
     $m.find(".modal-footer .btn-default").text(t("Close"));
     const $body = $m.find(".modal-body");
+    const $notes = $("<div class='hp-manage-notes alert alert-info' role='status' hidden></div>");
     const $error = $("<div class='hp-manage-error alert alert-danger' role='alert' hidden></div>");
     const $list = $("<ul class='list-group hp-manage-list'></ul>");
     const $help = $("<p class='text-muted small hp-manage-help'></p>")
       .text(t("When two of your protocols fit a study equally well, the higher one in this list is used. A protocol with more matching rules still comes first, wherever it is."));
-    $body.append($help, $error, $list);
-    const fail = (error) => $error.text(DVHangingProtocols.errorMessage(error)).prop("hidden", false); // eslint-disable-line no-undef
+    $body.append($help, $error, $notes, $list);
+    const fail = (error) => $error.text(DVHangingFiles.errorText(error) || DVHangingProtocols.errorMessage(error)).prop("hidden", false); // eslint-disable-line no-undef
+
+    // Protocols from files, each kept as one of the reader's own; what a file asks for and isn't used is said.
+    const $file = $("<input type='file' class='hp-manage-file' accept='.dcm,application/dicom' multiple hidden>");
+    const $import = $("<button type='button' class='btn btn-default pull-left hp-manage-import'></button>").text(t("Import from a DICOM file..."));
+    $m.find(".modal-footer").prepend($import, $file);
+    $import.on("click", () => $file[0].click());
+    $file.on("change", async () => {
+      const files = [...$file[0].files];
+      $file.val("");
+      $error.prop("hidden", true);
+      $notes.prop("hidden", true).empty();
+      $import.prop("disabled", true);
+      for (const file of files) {
+        try {
+          const read = await DVHangingFiles.fromFile(new Uint8Array(await file.arrayBuffer())); // eslint-disable-line no-undef
+          const { protocol, notes } = await DVHangingFiles.keep(store, read); // eslint-disable-line no-undef
+          $notes.prop("hidden", false).append($("<p></p>").text(notes.length
+            ? t("Imported: {name}. Not everything in the file can be used:", { name: protocol.name })
+            : t("Imported: {name}", { name: protocol.name })));
+          if (notes.length) $notes.append($("<ul></ul>").append(notes.map((note) => $("<li></li>").text(note))));
+          draw();
+        } catch (error) {
+          fail(error);
+        }
+      }
+      $import.prop("disabled", false);
+    });
 
     let withOrg = canOrg();
     open = {
@@ -423,11 +451,13 @@
         .append(document.createTextNode(` ${t("Automatic")}`));
       const $rename = $("<button type='button' class='btn btn-default btn-xs hp-manage-rename'></button>").text(t("Rename"));
       const $delete = $("<button type='button' class='btn btn-default btn-xs hp-manage-delete'></button>").text(t("Delete"));
+      const $export = $("<button type='button' class='btn btn-default btn-xs hp-manage-export'></button>").text(t("Export"))
+        .attr("title", t("Save as a DICOM Hanging Protocol file")).prop("disabled", !DV.hpHangable(protocol));
       const $up = $("<button type='button' class='btn btn-default btn-xs hp-manage-up'><i class='fas fa-arrow-up' aria-hidden='true'></i></button>")
         .attr({ "aria-label": t("Move {name} up", { name: protocol.name }), title: t("Move up") }).prop("disabled", i === 0);
       const $down = $("<button type='button' class='btn btn-default btn-xs hp-manage-down'><i class='fas fa-arrow-down' aria-hidden='true'></i></button>")
         .attr({ "aria-label": t("Move {name} down", { name: protocol.name }), title: t("Move down") }).prop("disabled", i === mine.length - 1);
-      const $actions = $("<div class='hp-manage-actions'></div>").append($up, " ", $down, " ", $auto, " ", $rename, " ", $delete);
+      const $actions = $("<div class='hp-manage-actions'></div>").append($up, " ", $down, " ", $auto, " ", $rename, " ", $export, " ", $delete);
       $row.append($name, $detail, $actions);
       $up.on("click", () => move(mine, i, -1, "hp-manage-up"));
       $down.on("click", () => move(mine, i, 1, "hp-manage-down"));
@@ -438,6 +468,11 @@
           fail(error);
           draw();
         });
+      });
+
+      $export.on("click", () => {
+        $error.prop("hidden", true);
+        DVHangingFiles.toFile(protocol).then(DVHangingFiles.download).catch(fail); // eslint-disable-line no-undef
       });
 
       $rename.on("click", () => {

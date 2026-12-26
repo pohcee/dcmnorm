@@ -15,7 +15,9 @@
 //                     study has come (viewer/load-events.js, docs/viewer.md "Events")
 //   session.configure(partial)  changes options.config while the viewer runs: what `partial` names, the rest stays
 //   session.hanging   .edit(id) shows a hanging protocol in the viewer's dialog -> whether there is one;
-//                     .saveCurrentAs({ name, scope, auto, match }) -> Promise of the protocol saved of what is on screen
+//                     .saveCurrentAs({ name, scope, auto, match | studies }) -> Promise of the protocol saved of what is
+//                     on screen; .exportDicom(id) -> Promise of the bytes of a DICOM Hanging Protocol file;
+//                     .importDicom(bytes, { scope }) -> Promise of { protocol, notes }, the protocol of such a file saved
 //   session.openStudy(studyUid)   with a storage: the session goes on with another study of it (docs/viewer.md "The next
 //                     study"). -> Promise of true once it is laid out, or of false when the reader was asked (work
 //                     no draft can keep, an extension's objection) and stays;
@@ -437,6 +439,14 @@ export async function mount(element, options = {}) {
       saveCurrentAs: async (given) => {
         if (closing) throw new Error("the viewer is closed");
         return DV.saveProtocol(given || {});
+      },
+      exportDicom: async (id) => {
+        if (closing) throw new Error("the viewer is closed");
+        return DV.exportProtocol(id);
+      },
+      importDicom: async (bytes, given) => {
+        if (closing) throw new Error("the viewer is closed");
+        return DV.importProtocol(bytes, given || {});
       },
     };
     const { openStudy } = session;

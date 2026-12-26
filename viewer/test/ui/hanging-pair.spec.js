@@ -244,3 +244,66 @@ test("the state of one patient comes back as it was left, from the menu and not 
   await expect($(page, "#protocol-select-menu")).toContainText("Save the state for this patient");
   await expect($(page, "#protocol-select-menu")).not.toContainText("Saved for this patient");
 });
+
+test("a protocol goes to a DICOM file and comes back on another computer; a file of another maker says what isn't used", async ({ page }, info) => {
+  await open(page, "C", PAIR.C.petCt);
+  await arrange(page, PAIR.C);
+  await menu(page, "Save current layout as my protocol");
+  await page.locator("#hp-save-modal #hp-save-name").fill("PET/CT with pathology");
+  await page.locator("#hp-save-modal .hp-save-ok").click();
+  await expect(page.locator("#hp-save-modal")).toHaveCount(0);
+  await menu(page, "Manage my protocols");
+  const manage = page.locator("#hp-manage-modal");
+  const saving = page.waitForEvent("download");
+  await manage.locator(".hp-manage-export").click();
+  const saved = await saving;
+  expect(saved.suggestedFilename()).toBe("PET_CT with pathology.dcm");
+  const file = info.outputPath("protocol.dcm");
+  await saved.saveAs(file);
+
+  // Another computer: nothing is stored there.
+  await page.evaluate(() => localStorage.clear());
+  await reopen(page, "D", PAIR.D.slides);
+  await menu(page, "Manage my protocols");
+  await expect(manage.locator(".hp-manage-row")).toHaveCount(0);
+  await manage.locator(".hp-manage-file").setInputFiles(file);
+  await expect(manage.locator(".hp-manage-notes")).toHaveText("Imported: PET/CT with pathology");
+  // Once more, beside one with other parts and a file that is no protocol.
+  const standard = await page.evaluate(async (base64) => {
+    const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+    const { readDataset, encodeObject } = globalThis.DVObjects;
+    const dataset = readDataset(bytes);
+    for (const tag of Object.keys(dataset)) if (tag.startsWith("0099")) delete dataset[tag];
+    dataset["00720200"].Value[0]["00720702"] = { vr: "CS", Value: ["POST_FOSSA"] };
+    dataset["00720004"].Value = ["Another maker's"];
+    return btoa(String.fromCharCode(...encodeObject({ kind: "x", dataset, sopInstanceUid: "2.25.9" }).bytes));
+  }, require("node:fs").readFileSync(file).toString("base64"));
+  await manage.locator(".hp-manage-file").setInputFiles([
+    { name: "protocol.dcm", mimeType: "application/dicom", buffer: require("node:fs").readFileSync(file) },
+    { name: "other.dcm", mimeType: "application/dicom", buffer: Buffer.from(standard, "base64") },
+    { name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("no protocol") },
+  ]);
+  await expect(manage.locator(".hp-manage-error")).toHaveText("This file is not a DICOM Hanging Protocol.");
+  await expect(manage.locator(".hp-manage-notes")).toContainText("Imported: PET/CT with pathology (2)");
+  await expect(manage.locator(".hp-manage-notes li")).toHaveText(["Pane 1: shown without POST_FOSSA."]);
+  await expect(manage.locator(".hp-manage-name")).toHaveText(["Another maker's", "PET/CT with pathology (2)", "PET/CT with pathology"]);
+  await page.screenshot({ path: info.outputPath("manage.png") });
+
+  await page.evaluate(() => {
+    const kept = JSON.parse(localStorage.getItem("dv-hanging-protocols:local"));
+    localStorage.setItem("dv-hanging-protocols:local", JSON.stringify(kept.slice(-1)));
+  });
+  await reopen(page, "D", PAIR.D.slides);
+  await expect.poll(() => shown(page), { timeout: 60000 }).toEqual(ARRANGED);
+
+  // The same for a host.
+  const again = await page.evaluate(async () => {
+    const { session } = window.__host;
+    const [kept] = globalThis.DVHangingProtocols.createStore({}).list();
+    const bytes = await session.hanging.exportDicom(kept.id);
+    const { protocol, notes } = await session.hanging.importDicom(bytes);
+    const refused = await session.hanging.importDicom(new Uint8Array([1, 2, 3])).catch((error) => error.code);
+    return { name: protocol.name, notes, refused, same: JSON.stringify(protocol.panes) === JSON.stringify(kept.panes) };
+  });
+  expect(again).toEqual({ name: "PET/CT with pathology (2)", notes: [], refused: "not-a-protocol", same: true });
+});
