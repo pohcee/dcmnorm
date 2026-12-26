@@ -307,3 +307,31 @@ test("a protocol goes to a DICOM file and comes back on another computer; a file
   });
   expect(again).toEqual({ name: "PET/CT with pathology (2)", notes: [], refused: "not-a-protocol", same: true });
 });
+
+test("a host's own store keeps the states of a patient, and this browser none", async ({ page }) => {
+  await hostPage(page, { files });
+  await page.evaluate(async (uid) => {
+    const { load } = await import(window.__host.module);
+    await load(document.body);
+    window.kept = [];
+    window.asked = [];
+    const states = {
+      list: async (uids) => {
+        window.asked.push(uids);
+        return window.kept;
+      },
+      save: async (state) => void window.kept.unshift({ ...state, id: "host-1" }),
+      remove: async (id) => void window.kept.splice(window.kept.findIndex((s) => s.id === id), 1),
+    };
+    const source = globalThis.DVStudySource.wasm({ provider: await window.__host.provider("C") });
+    return window.__host.open({ source, studyUid: uid, stores: { states } });
+  }, PAIR.C.petCt);
+  await pictures(page, await $(page, ".viewport-pane").count());
+  await menu(page, "Save the state for this patient");
+  await page.locator("#hp-state-modal .hp-state-ok").click();
+  await expect(page.locator("#hp-state-modal")).toHaveCount(0);
+  await $(page, "#btn-protocol-select button").first().click();
+  await expect($(page, "#protocol-select-menu")).toContainText("As I left it");
+  const told = await page.evaluate(() => ({ asked: window.asked[0], studies: window.kept[0].studies, here: localStorage.getItem("dv-saved-states:local") }));
+  expect(told).toEqual({ asked: [PAIR.C.petCt], studies: [PAIR.C.petCt], here: null });
+});

@@ -7,7 +7,7 @@
 // height), and starts it with DcmnormViewer.start (src/start.js: the options, and the session). It replaces what the
 // element holds. The page needs nothing else: the markup (shell/markup.js), the styles (shell/viewer.css), the scripts
 // (shell/load.js), the workers, the wasm module, the fonts and the images come from addresses relative to this module.
-//   session.contract  "1.2", the contract version (major.minor)
+//   session.contract  "1.3", the contract version (major.minor)
 //   session.opened    resolves with { studyUid } once the study is open (with a storage: once it is laid out)
 //   session.on(name, fn) -> off(). "closed": the session has ended and the element is empty; with { reason }: "closed"
 //                     (close() was called), or why the storage took the study back ("signed-out", "access", ...).
@@ -47,7 +47,7 @@ import { bindPage, discard, empty } from "./shell/jquery-private.js";
 import { FEATURES } from "./features.js";
 
 /** The contract version this viewer implements. */
-export const CONTRACT = "1.2";
+export const CONTRACT = "1.3";
 /** The optional parts of the contract this viewer has (src/features.js). */
 export { FEATURES };
 const STYLES = new URL("./shell/viewer.css", import.meta.url).href;

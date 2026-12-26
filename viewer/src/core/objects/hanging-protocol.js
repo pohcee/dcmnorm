@@ -549,6 +549,7 @@ export function parseHangingProtocol(dataset, { rules }) {
   const [current, prior] = [ruleOf("current"), ruleOf("prior")];
   const isPair = panes.some((pane) => pane.study === "prior") && current.modalities.length > 0 && prior.modalities.length > 0
     && !current.modalities.some((modality) => prior.modalities.includes(modality));
+  const match = { modalities: defined.length ? defined : current.modalities, bodyParts: regions, descriptions: current.descriptions };
   const compact = (rule) => Object.fromEntries(Object.entries(rule).filter(([, list]) => list.length));
 
   const protocol = {
@@ -556,8 +557,9 @@ export function parseHangingProtocol(dataset, { rules }) {
     layout: layouts[0],
     link: false,
     ...(layouts.length > 1 ? { screens: layouts.map((layout) => ({ layout })) } : {}),
-    ...(isPair ? { studies: [compact(current), compact(prior)] }
-      : { match: { modalities: defined.length ? defined : current.modalities, bodyParts: regions, descriptions: current.descriptions } }),
+    ...(isPair ? { match: compact(current), studies: [compact(current), compact(prior)] } : { match }),
+    // One that names no study would be hung on every one: the reader picks it, or says so.
+    ...(!isPair && !Object.keys(compact(match)).length ? { auto: false } : {}),
     panes,
   };
   const scrolled = items(dataset, "00720210").map((item) => unique(numbers(item, "00720212").map((number) => paneOf.get(number)).filter((index) => index !== undefined))).filter((group) => group.length > 1);

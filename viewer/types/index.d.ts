@@ -7,7 +7,9 @@ import type {
   KeyImageSummary,
   Protocol,
   ProtocolScope,
+  SavedState,
   StoredObject,
+  StudyRule,
   StudySink,
   StudyStorage,
   ViewerConfig,
@@ -104,7 +106,7 @@ export interface PlaybackEvent {
 }
 
 export interface ViewerSession {
-  /** "1.1". */
+  /** "1.3". */
   readonly contract: string;
   /** `FEATURES`. */
   readonly features: readonly Feature[];
@@ -162,8 +164,21 @@ export interface ViewerSession {
       name: string;
       scope?: "personal" | "org";
       auto?: boolean;
+      /** For one kind of study, any one of the modalities. Rejected when two kinds are on the screens. */
       match?: Protocol["match"];
+      /** 1.3: over what is derived from the screens, a rule for each kind of study there. Not with `match`. */
+      studies?: StudyRule[];
     }): Promise<Protocol>;
+    /** 1.3: the bytes of a DICOM Hanging Protocol file of a protocol, also a built-in one. */
+    exportDicom(id: string): Promise<Uint8Array>;
+    /**
+     * 1.3: stores the protocol of such a file, under a name that is free. `notes`, in the viewer's language: what the file asks
+     * for and isn't used. Rejects with the code "not-a-protocol" or "no-panes".
+     */
+    importDicom(
+      bytes: Uint8Array | ArrayBuffer,
+      given?: { scope?: "personal" | "org" },
+    ): Promise<{ protocol: Protocol; notes: string[] }>;
   };
   /**
    * With a storage: the session goes on with another study of it (docs/viewer.md "The next study"). Nothing of the one
@@ -419,6 +434,8 @@ export interface StudySource {
 /** A feature whose plugin is missing hides its UI, or uses the viewer's own. */
 export interface ViewerPlugins {
   protocolStore?: ProtocolStore;
+  /** 1.3. */
+  stateStore?: StateStore;
   registrationStore?: RegistrationStore;
   /** The host has its own reporting: the Report tab isn't shown. */
   reporting?: unknown;
@@ -443,6 +460,13 @@ export interface ProtocolStore {
   remove(id: string): Promise<void>;
   reorder(scope: ProtocolScope, ids: string[]): Promise<Protocol[]>;
   on(listener: (protocols: Protocol[]) => void): () => void;
+}
+
+/** `save` rejects with the code "name_taken" for a name that is taken. */
+export interface StateStore {
+  list(studyUids: string[]): Promise<SavedState[]>;
+  save(state: Omit<SavedState, "id">): Promise<unknown>;
+  remove(id: string): Promise<unknown>;
 }
 
 /** Each resolves, also when it fails: `status` is an HTTP status. */

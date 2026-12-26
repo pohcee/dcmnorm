@@ -4,7 +4,7 @@ import { mount, load, CONTRACT, FEATURES } from "dcmnorm-viewer";
 import type {
   AssetKey, DemandItem, HostStation, InstanceHeader, InstanceState, PreparedAsset, PreparedStore, StudyChanges,
   StudyEvent, StudyHandle, StudySink, StudySnapshot, StudyStorage, StudySummary, ViewerConfig, ViewerError,
-  ExtensionSession, StoredRegistration, ViewerExtension, ViewerStores, WorkerReadable,
+  ExtensionSession, SavedState, StoredRegistration, ViewerExtension, ViewerStores, WorkerReadable,
 } from "dcmnorm-viewer";
 import { canDecode, createPreparer, WORKERS_UNAVAILABLE } from "dcmnorm-viewer/prepare";
 import { describe, planOpen, selectPrior, selectProtocol, validate } from "dcmnorm-viewer/hanging";
@@ -113,6 +113,7 @@ function unlessNewer(id: string, version?: number): void {
     throw Object.assign(new Error("another is stored"), { status: 409, registration });
   }
 }
+const states: SavedState[] = [];
 export const stores: ViewerStores = {
   registrations: {
     list: async () => [...registrations.values()],
@@ -134,6 +135,13 @@ export const stores: ViewerStores = {
     update: async () => {},
     remove: async () => {},
     reorder: async () => {},
+  },
+  states: {
+    list: async (studyUids) => states.filter((state) => state.studies.some((uid) => studyUids.includes(uid))),
+    save: async (state) => {
+      states.push({ ...state, id: `s${states.length}` } as SavedState);
+    },
+    remove: async () => {},
   },
   preferences: { load: async () => ({}), save: async () => {} },
 };
@@ -229,6 +237,9 @@ export async function show(element: Element, storage: StudyStorage, files: File[
   });
   session.configure({ dateFormat: "MM/DD/YYYY", overlay: null, tools: { mouse: null } });
   if (!session.hanging.edit("p1")) await session.hanging.saveCurrentAs({ name: "Mine", match: { modalities: ["CT"] } });
+    await session.hanging.saveCurrentAs({ name: "A pair", studies: [{ modalities: ["CT", "PT"] }, { modalities: ["SM"] }] });
+    const { protocol, notes } = await session.hanging.importDicom(await session.hanging.exportDicom("p1"), { scope: "personal" });
+    console.log(protocol.studies?.length, notes.join());
   const { studyUid } = await session.opened;
   const off = session.on("layout-changed", ({ screens }) => console.log(screens.length));
   const { screens, protocol } = await session.layout.applyProtocol("builtin:compare");
@@ -260,7 +271,7 @@ export async function prepare(handle: StudyHandle, signal: AbortSignal): Promise
 }
 
 export function order(headers: InstanceHeader[], others: StudySummary[]): DemandItem[] {
-  const protocol = selectProtocol({ modalities: ["CT"] });
+  const protocol = selectProtocol({ modalities: ["CT"], studyInstanceUID: "1.2.3" }, [], [summary]);
   const { valid } = validate(protocol);
   console.log(describe(protocol), valid, selectPrior(summary, others)?.studyDate);
   const plan = planOpen({

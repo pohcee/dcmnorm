@@ -8,13 +8,14 @@ decoded in the page's own workers. Nothing is uploaded. (In a page of someone el
 studies may come from that page's own storage, and what you save may go to it: see [Embedding](#embedding-the-host-api).)
 What you save (measurements, key images, a snapshot, a
 registration, a report) is written as DICOM files next to the study, or downloaded (see [Saving](#saving)). Apart from
-that, the browser keeps a draft of work you have not saved yet, and, in IndexedDB, a frame index for each file opened: byte
+that, the browser keeps a draft of work you have not saved yet, the protocols and the
+[saved states](#hanging-protocols-and-saved-states) you make, and, in IndexedDB, a frame index for each file opened: byte
 offsets, pixel layout and per-frame rescale/window numbers. A frame index holds no UIDs, names, dates, paths, or any header
 text or bytes, and it is keyed by a SHA-256 hash (see [Frame indexes and large files](#frame-indexes-and-large-files)).
 
 It shows:
 - 2D stacks, multi-frame images and videos, MPR and 3D;
-- fusion, hanging protocols and measurements;
+- fusion, [hanging protocols](#hanging-protocols-and-saved-states) and measurements;
 - key images, SR, KOS and PDF documents;
 - whole slide images, DICOM or in the scanners' own file formats, in a deep-zoom viewport;
 - the patient's prior studies from the same files.
@@ -1295,6 +1296,7 @@ the console and not used.
 ```ts
 stores: {
   protocols?:     { list(): Promise<Protocol[]>; create(p); update(id, p, version); remove(id); reorder(scope, ids) },
+  states?:        { list(studyUids: string[]): Promise<SavedState[]>; save(state); remove(id) },
   registrations?: { list(studyUids: string[]); put(r); remove(id, version); storeToStudy?(id) },
   preferences?:   { load(): Promise<object>; save(partial): Promise<void> },
   identity?:      { current(): { name: string; id?: string } | null },
@@ -1304,7 +1306,14 @@ stores: {
 - **`protocols`**: the hanging protocols of the organisation (`scope: "org"`) and the reader (`"personal"`), beside the
   built-in ones, which the viewer always has. `create` and `update` answer with the stored protocol; without an answer the
   list is read again, and the change has failed when the list doesn't show it. `update` gets the whole protocol and the version the reader changed. Reject with `status: 409` when
-  the stored one is newer. Without this store the reader's protocols are kept in the browser.
+  the stored one is newer. Without this store the reader's protocols are kept in the browser. **Keep every member of a
+  protocol, also ones you don't know:** a server that drops `studies`, `look` or a pane's `words` changes what is hung.
+- **`states`**: the screens of one patient as a reader left them ([Hanging protocols](#hanging-protocols-and-saved-states)). A
+  state names its studies by their UIDs (`studies`), so it is patient data, unlike a protocol: keep it with the reader and
+  the patient, not with the settings. `list` is asked for the open study and answers with the reader's states that have it in
+  their `studies`, in the order that the menu shows. `save` gets a new one, which the host gives its `id`; reject with the
+  code `"name_taken"` where the study has one of that name. The rest of a state is the viewer's: give it back as it was.
+  Without this store they are in the browser's localStorage, with `persistence: "none"` in the page's memory.
 - **`registrations`**: `put` gets a record with an `id`, the same one for the same pair of frames, and random where it is
   new. "Save registration to study" calls `storeToStudy(id)`; without that method it goes through the sink, if that takes
   `reg`, and else isn't offered. `put`, `remove` and `storeToStudy` can refuse by rejecting or with `false`.
@@ -1331,10 +1340,17 @@ console, and a change the reader made is said to have failed. After `session.clo
 A store goes before the plugin of the same name.
 
 **From the host's own buttons.** `session.hanging.edit(id)` shows a protocol in "Manage my protocols" and returns whether
-there is one. `session.hanging.saveCurrentAs({ name, scope, auto, match })` stores what is on the screens and resolves with
-the protocol; only `name` is needed. It rejects when there is nothing on the screen, when `scope` is neither `"personal"` nor
-`"org"`, when a member of `match` (`modalities`, `bodyParts`, `descriptions`) is no list of texts, and for `"org"` without
-`stores.protocols` or while `allow.editOrgProtocols` is false.
+there is one. `session.hanging.saveCurrentAs({ name, scope, auto, match, studies })` stores what is on the screens and resolves
+with the protocol; only `name` is needed. The studies it is for come from the screens: a rule for each kind of study there,
+one or two. `studies` replaces members of those rules (one object for each), and `match` makes it a protocol for one kind of
+study with any one of its modalities. It rejects when there is nothing on the screen, when `scope` is neither `"personal"` nor
+`"org"`, when a member of a rule (`modalities`, `bodyParts`, `descriptions`) is no list of texts, when both `match` and
+`studies` are given, for `match` with two kinds of studies on the screens, and for `"org"` without `stores.protocols` or while
+`allow.editOrgProtocols` is false.
+
+`session.hanging.exportDicom(id)` resolves with the bytes of a DICOM Hanging Protocol file, and
+`session.hanging.importDicom(bytes, { scope })` stores the protocol of one and resolves with `{ protocol, notes }`
+([As DICOM files](#protocols-as-dicom-files)).
 
 ## Extensions
 
@@ -1576,6 +1592,58 @@ An extension runs in the page, with the page's rights. This keeps its errors awa
 code the host doesn't trust. The element of a panel, for one, is in the viewer's own document, and from it an extension
 can get anywhere in it. What isn't in `ctx.session` is no promise, and can be another thing in the next version.
 
+## Hanging protocols and saved states
+
+The Protocol menu has two ways to come back to a screen that a reader has arranged:
+
+| | A protocol | A saved state |
+| --- | --- | --- |
+| Made with | Save current layout as my protocol... | Save the state for this patient... |
+| Is for | every study that fits its rules | the studies on the screen, no others |
+| Holds | rules: no UID, no date, no patient | how each pane was: slice, zoom, pan, window, plane, camera, crop, place on a slide, tiles, fusion |
+| Is used | when a study is opened, if "Apply automatically on open" is on; or from the menu | only from the menu, where it is at the top while one of its studies is open |
+
+**The Save dialog** derives a protocol from what is on the screen, and shows it to be changed first:
+
+- **Use when a patient has:** the modalities, the body part and, if the reader types them, words of the study's description.
+  When two studies are on the screen, the protocol is for the pair, with a rule for each. A study has to have all the
+  modalities of its rule, so a protocol made of a PET/CT isn't hung for a CT alone.
+- **Panes:** a line for each, with the shortest rule that finds its series among those of the study: the modality alone where
+  that is enough, else a plane, an image type or a word of the description. The list beside it has the other rules that find it.
+  A pane can be left empty.
+- Under a pane is what isn't kept of it, and why. **The check:** with every change the dialog hangs the protocol on the studies
+  that are open, and says where another series would come than the one on the screen.
+- **Update** changes the protocol that the screen was hung by; **Save as new** leaves that one alone.
+
+Of how a pane is shown, a protocol keeps what means the same for another patient: the plane, the 3D preset and side, a CT's
+window in HU, a PET's range in SUV, the colour map, an inverted picture, the slab, the fused series with its colour map and
+opacity, and the link groups. It leaves out an MR's window (the values differ between scanners), the range of a PET without
+SUV, the slice, zoom, pan, crops, and the place and magnification on a slide.
+
+**A protocol for a pair of studies** hangs from either of the two, whichever is older. The patient's other studies are often
+known only a moment after the first images: the viewer changes to such a protocol by itself within 15 seconds of the opening, and
+only while the reader hasn't changed anything on the screen. After that a line of text says that it is in the menu. Of several
+studies that fit the second rule, the closest in date is taken, and only one whose Patient ID and birth date agree.
+
+### Protocols as DICOM files
+
+"Manage my protocols" exports a protocol as a DICOM Hanging Protocol object (SOP class `1.2.840.10008.5.1.4.38.1`) and imports
+one. The object is about no patient and names no person.
+
+Its standard attributes say what the standard has words for: the modalities, the current study and the prior, each display's
+place on the screens, its series by Modality, Body Part Examined, Laterality, View Position, Image Type and plane, MPR, slab and
+3D, fusion, the standard palettes, the CT windows that have a VOI Type, the patient's orientation, true size, and the displays
+that scroll together. The whole protocol goes along as JSON in a private element, `(0099,2012)` UT under the creator
+`DCMNORM VIEWER`, and this viewer reads that one back, so nothing is lost between two of them. Another product sees the
+standard part only: a series found by words of its description, "the second such series", opacity, a window other than those
+named and a PET's range aren't in it.
+
+A file of another product is read from its standard attributes. The dialog lists what it asks for that this viewer doesn't do:
+rules on other attributes, a third study, further presentation groups, tiled and cine boxes, other orders of the images,
+other VOI types, procedure codes, and priors by their age (the most recent one is taken). Its places on the screen go to the
+nearest of the viewer's layouts. A protocol that names no modality or body part isn't applied automatically until the reader
+says so.
+
 ## Prior studies
 
 The prior a hanging protocol shows is the most recent earlier study of the same kind of modality and body region.
@@ -1640,7 +1708,9 @@ ones you gave no header for are listed together, as their `series`. With every h
 `complete` (or give the count in each header), and nothing is listed by `series`. The same input always gives the same
 output.
 
-`selectProtocol(study, protocols)` gives the protocol for `{ modalities, bodyParts, description }`.
+`selectProtocol(study, protocols, related)` gives the protocol for `{ modalities, bodyParts, description }`. One for a pair of
+studies is chosen only when `related`, the summaries of the patient's other studies, has the other one; give `study` its
+`studyInstanceUID` and `studyDate` then. `planOpen` does so with its `candidates`, and the companion is in `priors`.
 `selectPrior(current, related)` gives the prior's summary, or `null` (see [Prior studies](#prior-studies)).
 `validate(protocol)` gives `{ valid, errors }`, and `describe(protocol)` one line of text.
 

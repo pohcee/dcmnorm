@@ -6,7 +6,7 @@
  *
  * Global `DVSavedStates` (classic script); module.exports for node tests.
  *   createStore({ storage?, keep? }) -> { list(studyUids), save(state), remove(id) }: Promises. list: the states with one of
- *     those studies, the newest first; save: a new one, with its id, `name_taken` where one of its studies has that name
+ *     those studies, the newest first; save: a new one, which gets its id, `name_taken` where one of its studies has that name
  *   keep: "page" reads those stored before and keeps what changes only while the page is there (persistence "none")
  *   cleanStates(value) -> those of a list that are states, or null
  */
