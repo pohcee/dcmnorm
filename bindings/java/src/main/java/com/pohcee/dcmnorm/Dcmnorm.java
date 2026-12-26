@@ -648,6 +648,25 @@ public final class Dcmnorm {
         return nativeRenderWsi(Json.encodeStringArray(filePaths), options.toJson());
     }
 
+    /**
+     * Writes the DICOM files of one slide (its levels, label, overview, thumbnail) to {@code
+     * outputDir}, under the same names, with the changes of {@code options}. A region is painted on
+     * every magnification level that shows it, and only the tiles it touches are encoded again; with
+     * regions, give all the levels. The inputs are never changed, and on an error nothing is
+     * written. Mirrors {@code dcmnorm wsi edit FILES... -o DIR}. The result is in the order of
+     * {@code filePaths}.
+     */
+    public static List<EditedWsiFile> editWsi(List<String> filePaths, String outputDir, EditWsiOptions options)
+        throws DcmnormException {
+        String json = nativeEditWsi(Json.encodeStringArray(filePaths), outputDir, options.toJson());
+        List<Object> raw = Json.asList(Json.asMap(Json.parse(json)).get("files"));
+        List<EditedWsiFile> files = new ArrayList<>(raw.size());
+        for (Object file : raw) {
+            files.add(new EditedWsiFile(Json.asMap(file)));
+        }
+        return Collections.unmodifiableList(files);
+    }
+
     // -----------------------------------------------------------------------------------------
     // MPR (Multiplanar Reformation): buildVolume
     // -----------------------------------------------------------------------------------------
@@ -1000,6 +1019,9 @@ public final class Dcmnorm {
     private static native String nativeDescribeWsi(String filePathsJson) throws DcmnormException;
 
     private static native String nativeDescribeWsiLayout(String filePathsJson) throws DcmnormException;
+
+    private static native String nativeEditWsi(String filePathsJson, String outputDir, String optionsJson)
+        throws DcmnormException;
 
     private static native RenderedWsi nativeRenderWsi(String filePathsJson, String optionsJson) throws DcmnormException;
 

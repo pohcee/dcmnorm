@@ -1097,7 +1097,7 @@ fn begin_fragments(writer: &mut Writer, offsets: Vec<u32>) -> Result<(), ApiErro
     let len = Length::defined((offsets.len() * 4) as u32);
     write_token(writer, DataToken::ItemStart { len })?;
     if !offsets.is_empty() {
-        write_token(writer, DataToken::OffsetTable(offsets.into()))?;
+        write_token(writer, DataToken::OffsetTable(offsets))?;
     }
     write_token(writer, DataToken::ItemEnd)
 }
@@ -1249,12 +1249,15 @@ impl Repainted {
     }
 }
 
+/// What was done to an instance, and the new file, or `None` where it is dropped.
+pub type EditedWsiBytes = (WsiEditReport, Option<Vec<u8>>);
+
 /// [`plan_wsi_edit`] and [`edit_wsi_instance`] for files in memory. The result has one entry per
-/// input, without bytes where it is dropped.
+/// input.
 pub fn edit_wsi_bytes<B: AsRef<[u8]>>(
     inputs: &[B],
     options: &WsiEditOptions,
-) -> Result<Vec<(WsiEditReport, Option<Vec<u8>>)>, ApiError> {
+) -> Result<Vec<EditedWsiBytes>, ApiError> {
     let headers = inputs
         .iter()
         .map(|bytes| {

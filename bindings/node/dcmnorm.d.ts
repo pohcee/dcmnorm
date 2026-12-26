@@ -399,6 +399,71 @@ export declare function convertSlideFile(
 ): Promise<{ format: string; instances: ConvertedSlideFile[] }>;
 
 // ---------------------------------------------------------------------------------------------
+// Edits of a DICOM whole slide image: editWsi
+// ---------------------------------------------------------------------------------------------
+
+/** A region of a slide in pixels of its base level (the largest). */
+export interface WsiRegionToRedact {
+  /** Left edge; a negative value counts from the right end. */
+  x: number;
+  /** Top edge; a negative value counts from the bottom. */
+  y: number;
+  /** Pixels, or a percentage of the base level such as "25%". */
+  width: number | string;
+  height: number | string;
+}
+
+export interface EditWsiOptions {
+  /** Painted over on every magnification level that shows them. */
+  redact?: WsiRegionToRedact[];
+  /** "#RRGGBB", "R,G,B" or [R, G, B] (default black). */
+  redactColor?: string | [number, number, number];
+  /** Images to leave out, by the third value of their Image Type. */
+  drop?: Array<"LABEL" | "OVERVIEW" | "THUMBNAIL">;
+  /**
+   * Attributes to set in every file: keyword, tag or path into sequences
+   * ("SpecimenDescriptionSequence.SpecimenIdentifier" for every item, "Seq[0].Keyword" for one) to
+   * value. "" empties the attribute, a sequence too.
+   */
+  set?: Record<string, string | number | boolean | null | Array<string | number>>;
+  /** Attributes to remove from every file: keywords, tags or paths. */
+  remove?: string[];
+  /** Remove all private attributes at the top level. */
+  removePrivateTags?: boolean;
+}
+
+export interface EditedWsiFile {
+  /** The file read, and the one written: null when it was left out, or for files in memory. */
+  input: string | null;
+  output: string | null;
+  inputIndex: number;
+  /** "OTHER": not a VL Whole Slide Microscopy Image. */
+  kind: "LEVEL" | "THUMBNAIL" | "LABEL" | "OVERVIEW" | "OTHER";
+  dropped: boolean;
+  tiles: number;
+  /** Tiles that a region touches. */
+  tilesRedacted: number;
+  /** All tiles were encoded again, not only those that a region touches. */
+  allTilesEncoded: boolean;
+  /** Specimen Label in Image: "YES" when the image says that it shows the label of the slide. */
+  specimenLabelInImage: string | null;
+  /** What did not go as asked but is no error. */
+  notes: string[];
+}
+
+/**
+ * Writes the DICOM files of one slide (its levels, label, overview, thumbnail) to `outputDir`,
+ * under the same names, with the changes of `options`; `dcmnorm wsi edit`. A region is painted on
+ * every magnification level that shows it, and only the tiles it touches are encoded again. With
+ * regions, give all the levels. The inputs are never changed, and on an error nothing is written.
+ */
+export declare function editWsi(
+  filePaths: string[],
+  outputDir: string,
+  options?: EditWsiOptions,
+): Promise<{ files: EditedWsiFile[] }>;
+
+// ---------------------------------------------------------------------------------------------
 // Video: videoFrameCountNote, videoConversionNote (the addon's; typed here)
 // ---------------------------------------------------------------------------------------------
 

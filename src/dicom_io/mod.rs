@@ -254,8 +254,8 @@ pub use wsi::{
 #[cfg(not(target_arch = "wasm32"))]
 pub use wsi_edit::edit_wsi_files;
 pub use wsi_edit::{
-    edit_wsi_bytes, edit_wsi_instance, plan_wsi_edit, wsi_edit_report_json, WsiEditOptions,
-    WsiEditPlan, WsiEditReport, WsiImageKind,
+    edit_wsi_bytes, edit_wsi_instance, plan_wsi_edit, wsi_edit_report_json, EditedWsiBytes,
+    WsiEditOptions, WsiEditPlan, WsiEditReport, WsiImageKind,
 };
 pub mod dicom_edit;
 pub use dicom_edit::{
