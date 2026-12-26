@@ -880,7 +880,7 @@ public final class Dcmnorm {
     }
 
     // -----------------------------------------------------------------------------------------
-    // Segmentations: readSegmentation / readSegmentationFrames
+    // Segmentations: readSegmentation / readSegmentationFrames / writeSegmentation
     // -----------------------------------------------------------------------------------------
 
     /**
@@ -912,6 +912,27 @@ public final class Dcmnorm {
     /** {@link #readSegmentationFrames(String, int...)} for a {@link Path}. */
     public static byte[] readSegmentationFrames(Path file, int... frames) throws DcmnormException {
         return readSegmentationFrames(Objects.requireNonNull(file, "file").toString(), frames);
+    }
+
+    /** {@link #writeSegmentation(String, List, byte[], String)} returning the bytes ({@link
+     * WrittenObject#getData()}). */
+    public static WrittenObject writeSegmentation(String specJson, List<String> sourcePaths, byte[] data)
+        throws DcmnormException {
+        return writeSegmentation(specJson, sourcePaths, data, null);
+    }
+
+    /**
+     * Writes a DICOM segmentation (SEG or label map) to {@code outputPath}, or returns its bytes when
+     * {@code outputPath} is {@code null}. {@code specJson} says what it is in the words of {@link
+     * #readSegmentation(String)} (docs/cli.md, "Write a segmentation"); the patient, the study and the
+     * geometry come from the images {@code sourcePaths}, of which only the headers are read. {@code
+     * data} is the pixels as {@link #readSegmentationFrames(String, int...)} gives them, one frame
+     * after the other. UIDs that the description doesn't have are made up.
+     */
+    public static WrittenObject writeSegmentation(String specJson, List<String> sourcePaths, byte[] data,
+        String outputPath) throws DcmnormException {
+        return nativeWriteSegmentation(Objects.requireNonNull(specJson, "specJson"),
+            sourcePaths.toArray(new String[0]), Objects.requireNonNull(data, "data"), outputPath);
     }
 
     // -----------------------------------------------------------------------------------------
@@ -1088,6 +1109,9 @@ public final class Dcmnorm {
         throws FrameException;
 
     private static native String nativeReadSegmentation(String filePath) throws DcmnormException;
+
+    private static native WrittenObject nativeWriteSegmentation(String specJson, String[] sourcePaths, byte[] data,
+        String outputPath) throws DcmnormException;
 
     private static native byte[] nativeReadSegmentationFrames(String filePath, int[] frames)
         throws DcmnormException;

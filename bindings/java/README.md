@@ -410,8 +410,15 @@ re-indexing can't help).
   frames (from 0), one frame after the other, each row by row: 0 or 1 (binary), 0 to
   `maxFractionalValue` (fractional) or segment numbers (label map), in `bytesPerPixel` bytes each.
   Only the bytes of these frames are read.
+- `writeSegmentation(String specJson, List<String> sourcePaths, byte[] data[, String outputPath]) -> WrittenObject` -
+  writes a segmentation of a description ([its members](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#write-a-segmentation-with---seg-create)),
+  the images that it is of (only their headers are read) and the pixels, one frame after the other as
+  `readSegmentationFrames` gives them. The JSON of `readSegmentation` is such a description. Without
+  `outputPath`, `getData()` has the file's bytes; `getSopInstanceUid()` and `getSeriesInstanceUid()`
+  are always there.
 
-Both throw `DcmnormException` for any other object.
+All throw `DcmnormException`: the first two for any other object, the third for a description or pixels
+that make no segmentation.
 
 ### Spatial Registration
 

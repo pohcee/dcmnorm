@@ -503,6 +503,12 @@ in [the CLI docs](../../docs/cli.md#register-two-volumes).
   - What it does: the pixels of these frames (from 0), one frame after the other, each row by row:
     0 or 1 (binary), 0 to `maxFractionalValue` (fractional) or segment numbers (label map), in
     `bytesPerPixel` bytes each. Only the bytes of these frames are read.
+- `writeSegmentation(specJson: string, sourcePaths: string[], data: Buffer, outputPath?): Promise<{ sopInstanceUid, seriesInstanceUid, data? }>`
+  - What it does: writes a segmentation of a description ([its members](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#write-a-segmentation-with---seg-create)),
+    the images that it is of (only their headers are read) and the pixels, one frame after the other
+    as `readSegmentationFrames` gives them. The JSON of `readSegmentation` is such a description.
+  - `data` in the result is the file's bytes when there is no `outputPath`.
+  - Rejects a description or pixels that make no segmentation, with what is wrong.
 - `readSpatialRegistration(filePath): Promise<string>`
   - What it does: a Spatial Registration object (`.66.1`, or the pre/post matrices of a
     Deformable `.66.3`) as a JSON string.

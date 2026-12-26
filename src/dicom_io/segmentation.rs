@@ -37,6 +37,18 @@ use super::types::ReadError;
 #[cfg(not(target_arch = "wasm32"))]
 use super::volume_export::VolumeGeometry;
 
+#[cfg(not(target_arch = "wasm32"))]
+mod mask;
+mod write;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub use mask::{build_segmentation_from_mask, read_mask_volume, MaskSamples, MaskVolume};
+#[cfg(test)]
+pub(super) use write::srgb_to_cielab;
+pub use write::{
+    build_segmentation, build_segmentation_of_bytes, convert_segmentation, frame_length,
+};
+
 pub const SEGMENTATION_SOP_CLASS_UID: &str = uids::SEGMENTATION_STORAGE;
 pub const LABEL_MAP_SEGMENTATION_SOP_CLASS_UID: &str = uids::LABEL_MAP_SEGMENTATION_STORAGE;
 
@@ -146,6 +158,9 @@ pub struct SegmentInfo {
     pub algorithm_type: Option<String>,
     pub algorithm_name: Option<String>,
     pub algorithm_version: Option<String>,
+    pub algorithm_family: Json,
+    /// R, L, B (both) or U (one, not said which), from the code that modifies the type.
+    pub laterality: Option<&'static str>,
     /// Recommended Display CIELab Value, or the palette's entry of a label map, as sRGB.
     pub color: Option<[u8; 3]>,
     pub tracking_id: Option<String>,
@@ -298,7 +313,7 @@ fn normal_of(orientation: [f64; 6]) -> Option<[f64; 3]> {
 }
 
 /// A PCS value (CIELab under D50, scaled to 16 bits: C.10.7.1.1) as sRGB, clipped to its range.
-fn cielab_to_srgb(lab: [u16; 3]) -> [u8; 3] {
+pub(super) fn cielab_to_srgb(lab: [u16; 3]) -> [u8; 3] {
     let lightness = f64::from(lab[0]) * 100.0 / 65535.0;
     let a = f64::from(lab[1]) * 255.0 / 65535.0 - 128.0;
     let b = f64::from(lab[2]) * 255.0 / 65535.0 - 128.0;
@@ -587,6 +602,10 @@ fn segments_of(object: &DefaultDicomObject, warnings: &mut Vec<String>) -> Vec<S
             algorithm_name: text_of(item, tags::SEGMENT_ALGORITHM_NAME)
                 .or_else(|| text_of(algorithm?, tags::ALGORITHM_NAME)),
             algorithm_version: algorithm.and_then(|a| text_of(a, tags::ALGORITHM_VERSION)),
+            algorithm_family: algorithm.map_or(Json::Null, |a| {
+                first_code(a, tags::ALGORITHM_FAMILY_CODE_SEQUENCE)
+            }),
+            laterality: write::laterality_of(item),
             color: lab.map(cielab_to_srgb).or_else(|| palette(number)),
             tracking_id: text_of(item, tags::TRACKING_ID),
             tracking_uid: text_of(item, tags::TRACKING_UID),
@@ -1127,6 +1146,8 @@ impl Segmentation {
                 "algorithmType": segment.algorithm_type,
                 "algorithmName": segment.algorithm_name,
                 "algorithmVersion": segment.algorithm_version,
+                "algorithmFamily": segment.algorithm_family,
+                "laterality": segment.laterality,
                 "color": segment.color.map(|[r, g, b]| format!("#{r:02x}{g:02x}{b:02x}")),
                 "trackingId": segment.tracking_id,
                 "trackingUid": segment.tracking_uid,

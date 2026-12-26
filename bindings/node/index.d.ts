@@ -1756,6 +1756,15 @@ export interface WriteJsonOptions {
 }
 
 /**
+ * Writes a DICOM segmentation (SEG or label map) to `outputPath`, or resolves with its bytes as `data`
+ * without one. `specJson` says what it is in the words of `readSegmentation` (docs/cli.md, "Write a
+ * segmentation"); the patient, the study and the geometry come from the images `sourcePaths`, of
+ * which only the headers are read. `data` is the pixels as `readSegmentationFrames` gives them, one
+ * frame after the other. UIDs that the description doesn't have are made up.
+ */
+export declare function writeSegmentation(specJson: string, sourcePaths: Array<string>, data: Buffer, outputPath?: string | undefined | null): Promise<WrittenObject>
+
+/**
  * Builds a DICOM Spatial Registration instance from `specJson` (a JSON string) and writes it to
  * `outputPath`, or returns its bytes as `data` when `outputPath` is omitted. The REG goes in the
  * FIXED study and Frame of Reference: item 1 maps the fixed frame with the identity, item 2 the
@@ -1773,6 +1782,13 @@ export interface WriteJsonOptions {
  * one Frame of Reference, ...).
  */
 export declare function writeSpatialRegistration(specJson: string, outputPath?: string | undefined | null): Promise<unknown>
+
+export interface WrittenObject {
+  sopInstanceUid: string
+  seriesInstanceUid: string
+  /** The Part 10 file's bytes, when no `outputPath` was given. */
+  data?: Buffer
+}
 
 export interface WrittenSpatialRegistration {
   /** The written object in readSpatialRegistration's JSON form (a string). */

@@ -421,8 +421,29 @@ def test_segmentations():
         for at, frame in enumerate(order):
             got = sha256(pixels[at * size:(at + 1) * size])
             assert got == want["frames"][frame]["sha256"], (name, frame)
+        # Written from its description, and read again.
+        order.reverse()
+        pixels = dcmnorm.read_segmentation_frames(path, order)
+        written = dcmnorm.write_segmentation(description, [], pixels)
+        assert written.sop_instance_uid == want["sopInstanceUid"], name
+        with tempfile.TemporaryDirectory() as folder:
+            out = os.path.join(folder, "seg.dcm")
+            to_file = dcmnorm.write_segmentation(json.dumps(description), [], pixels, out)
+            assert to_file.data is None
+            with open(out, "rb") as f:
+                assert len(f.read()) == len(written.data), name
+            assert dcmnorm.read_segmentation_frames(out, order) == pixels, name
+            assert json.loads(dcmnorm.read_segmentation(out))["planes"] == description["planes"], name
+    spec = {
+        "type": "labelmap", "layout": "planes", "segments": [{"number": 1, "label": "Lesion"}],
+        "planes": [{"source": 0}], "frames": {"plane": [0]},
+    }
+    written = dcmnorm.write_segmentation(spec, [fixture("mr_small.dcm")], bytes(64 * 64))
+    assert written.series_instance_uid.startswith("2.25.")
     for call, words in (
         (lambda: dcmnorm.read_segmentation(fixture("ct.dcm")), "not a segmentation"),
+        (lambda: dcmnorm.write_segmentation(spec, [], b""), "is missing"),
+        (lambda: dcmnorm.write_segmentation(spec, [fixture("mr_small.dcm")], b"123"), "3 bytes"),
         (lambda: dcmnorm.read_segmentation_frames(fixture("seg/binary.dcm"), [99]), "no frame 99"),
     ):
         try:

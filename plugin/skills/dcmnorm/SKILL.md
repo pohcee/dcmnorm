@@ -276,7 +276,7 @@ dcmnorm --index-frames cine.dcm index.json
 
 Useful to count frames, check a truncated file (`"complete": false`) or find why a file's frames can't be split (`"unsupported"`). The bindings' `indexFrames`/`index_frames` plus their frame decoders decode a single frame from it.
 
-## Segmentations (`--seg-info`, `--seg-export`)
+## Segmentations (`--seg-info`, `--seg-export`, `--seg-create`, `--seg-convert`)
 
 `--seg-info` describes a DICOM SEG or label map (its segments with label, codes, colour and algorithm, the images it was made from, and where each frame lies) from the header alone. `--seg-export` writes a segmentation of slices as one volume, whose voxels are the segments' numbers:
 
@@ -287,6 +287,16 @@ dcmnorm --seg-export organs.dcm liver.nii.gz --segment 1   # by the numbers that
 ```
 
 Segments that overlap, and fractional ones, are exported one at a time. Segmentations of X-rays, cines and slides have no volume; `--seg-info` describes them too.
+
+`--seg-create` makes a DICOM segmentation of a NIfTI or NRRD mask and the DICOM series that it was made on (same grid: it is never resampled). `--seg-convert` writes a segmentation as another kind:
+
+```bash
+dcmnorm --seg-create mask.nii.gz ct-series/ organs.dcm                        # --seg-type binary (default), fractional, labelmap
+dcmnorm --seg-create mask.nii.gz ct-series/ organs.dcm --seg-description about.json
+dcmnorm --seg-convert labels.dcm organs.dcm --seg-type binary
+```
+
+`about.json` holds what the object says of itself, in the words of `--seg-info`: `{"segments": [{"number": 1, "label": "Liver", "algorithmType": "MANUAL"}], "seriesDescription": "Organs"}`. The numbers are those in the mask.
 
 ## DICOM media (DICOMDIR)
 

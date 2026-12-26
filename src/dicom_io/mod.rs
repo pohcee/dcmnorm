@@ -6,6 +6,7 @@ pub mod dataset_api;
 #[cfg(test)]
 mod dataset_conformance_tests;
 pub mod dataset_tree;
+mod derived_object;
 mod dicomdir;
 #[cfg(not(target_arch = "wasm32"))]
 mod dimse;
@@ -54,6 +55,8 @@ mod secondary_capture;
 mod segmentation;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod segmentation_tests;
+#[cfg(test)]
+mod segmentation_write_tests;
 mod spatial_registration;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod spatial_registration_tests;
@@ -103,6 +106,9 @@ pub use dataset_tree::{
     decode_document, encode_document, BulkDataRef, BulkSource, DatasetDocument, DatasetTree,
     ReadSeek, TreeElement, TreeValue,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub use derived_object::{read_source_header, write_new_object, WrittenObject};
+pub use derived_object::{source_header_from_json, ObjectBuildEnv};
 pub use dicomdir::{
     assign_entry_file_ids, assign_file_ids, build_dicomdir, collect_dicomdir_entries,
     directory_record_type_for_sop_class, file_id_from_relative_path, validate_file_id,
@@ -193,12 +199,17 @@ pub use scp::{
 #[cfg(not(target_arch = "wasm32"))]
 pub use secondary_capture::{write_reformatted_dicom_slice, SecondaryCaptureError, SliceGeometry};
 pub use segmentation::{
-    is_segmentation_sop_class, read_segmentation, SegmentInfo, Segmentation, SegmentationError,
-    SegmentationFrame, SegmentationKind, SegmentationLayout, SegmentationPlane,
-    SegmentationReference, LABEL_MAP_SEGMENTATION_SOP_CLASS_UID, SEGMENTATION_SOP_CLASS_UID,
+    build_segmentation, build_segmentation_of_bytes, convert_segmentation,
+    frame_length as segmentation_frame_length, is_segmentation_sop_class, read_segmentation,
+    SegmentInfo, Segmentation, SegmentationError, SegmentationFrame, SegmentationKind,
+    SegmentationLayout, SegmentationPlane, SegmentationReference,
+    LABEL_MAP_SEGMENTATION_SOP_CLASS_UID, SEGMENTATION_SOP_CLASS_UID,
 };
 #[cfg(not(target_arch = "wasm32"))]
-pub use segmentation::{SegmentationSamples, SegmentationVolume};
+pub use segmentation::{
+    build_segmentation_from_mask, read_mask_volume, MaskSamples, MaskVolume, SegmentationSamples,
+    SegmentationVolume,
+};
 #[cfg(not(target_arch = "wasm32"))]
 pub use spatial_registration::build_spatial_registration;
 pub use spatial_registration::{

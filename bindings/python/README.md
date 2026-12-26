@@ -398,8 +398,15 @@ bytes, so a header claiming e.g. 65535 x 65535 RGB is refused before anything is
 - `read_segmentation_frames(path, frames) -> bytes` - the pixels of these frames (from 0), one frame
   after the other, each row by row: 0 or 1 (binary), 0 to `maxFractionalValue` (fractional) or segment
   numbers (label map), in `bytesPerPixel` bytes each. Only the bytes of these frames are read.
+- `write_segmentation(spec, source_paths, data, output_path=None) -> WrittenObject` - writes a
+  segmentation of a description (a dict or JSON, [its members](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#write-a-segmentation-with---seg-create)),
+  the images that it is of (only their headers are read) and the pixels as bytes, one frame after the
+  other as `read_segmentation_frames` gives them. What `read_segmentation` returns is such a
+  description. The result has `sop_instance_uid`, `series_instance_uid` and, without `output_path`, the
+  file's bytes as `data`.
 
-Both raise `DcmnormError` for any other object.
+All raise `DcmnormError`: the first two for any other object, the third for a description or pixels that
+make no segmentation.
 
 ### Spatial Registration
 

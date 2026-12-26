@@ -31,6 +31,7 @@ use wasm_bindgen::prelude::*;
 
 use crate::dataset::get;
 use crate::frames::{coded, set};
+use crate::objects::utc_now;
 
 #[wasm_bindgen(typescript_custom_section)]
 const TS_TYPES: &'static str = r#"
@@ -258,23 +259,8 @@ pub fn write_spatial_registration(
     date: Option<String>,
     time: Option<String>,
 ) -> Result<JsWrittenSpatialRegistration, JsError> {
-    let now = js_sys::Date::new_0();
-    let date = date.unwrap_or_else(|| {
-        format!(
-            "{:04}{:02}{:02}",
-            now.get_utc_full_year(),
-            now.get_utc_month() + 1,
-            now.get_utc_date()
-        )
-    });
-    let time = time.unwrap_or_else(|| {
-        format!(
-            "{:02}{:02}{:02}",
-            now.get_utc_hours(),
-            now.get_utc_minutes(),
-            now.get_utc_seconds()
-        )
-    });
+    let now = utc_now();
+    let (date, time) = (date.unwrap_or(now.0), time.unwrap_or(now.1));
     let written = write_spatial_registration_impl(spec_json, copy_from.as_deref(), &date, &time)
         .map_err(|message| JsError::new(&message))?;
     let out = Object::new();

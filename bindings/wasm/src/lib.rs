@@ -4,6 +4,7 @@ mod dataset;
 mod dicomdir;
 mod frames;
 mod movie;
+mod objects;
 mod registration;
 mod segmentation;
 mod slide;

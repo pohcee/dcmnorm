@@ -132,6 +132,29 @@ public final class FramesTest {
                 checkEquals(Json.asMap(frames.get(order[i])).get("sha256"),
                     sha256(Arrays.copyOfRange(pixels, i * size, (i + 1) * size)), name + ": frame " + order[i]);
             }
+            // Written from its description, and read again.
+            Arrays.sort(order);
+            pixels = Dcmnorm.readSegmentationFrames(file, order);
+            WrittenObject written = Dcmnorm.writeSegmentation(Dcmnorm.readSegmentation(file), List.of(), pixels);
+            checkEquals(want.get("sopInstanceUid"), written.getSopInstanceUid(), name + ": written UID");
+            Path out = Files.createTempFile("dcmnorm-seg", ".dcm");
+            Files.write(out, written.getData());
+            check(Arrays.equals(pixels, Dcmnorm.readSegmentationFrames(out, order)), name + ": written pixels");
+            Files.delete(out);
+        }
+        String spec = "{\"type\":\"binary\",\"layout\":\"planes\",\"segments\":[{\"number\":1,\"label\":\"Lesion\"}],"
+            + "\"planes\":[{\"source\":0}],\"frames\":{\"segment\":[1],\"plane\":[0]}}";
+        List<String> image = List.of(fixture("mr_small.dcm").toString());
+        Path file = Files.createTempFile("dcmnorm-seg", ".dcm");
+        WrittenObject toFile = Dcmnorm.writeSegmentation(spec, image, new byte[64 * 64], file.toString());
+        check(toFile.getData() == null, "written to a file");
+        check(Dcmnorm.readSegmentation(file).contains(toFile.getSeriesInstanceUid()), "the file's series");
+        Files.delete(file);
+        try {
+            Dcmnorm.writeSegmentation(spec, image, new byte[3]);
+            throw new AssertionError("expected DcmnormException");
+        } catch (DcmnormException error) {
+            check(error.getMessage().contains("3 bytes"), error.getMessage());
         }
         for (int frame : new int[] {99, -1}) {
             try {

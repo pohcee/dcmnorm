@@ -30,6 +30,10 @@ use dcmnorm::dicom_io::{
 };
 // Volume rendering (--vr), kept in its own import list.
 use dcmnorm::dicom_io::{
+    build_segmentation_from_mask, convert_segmentation, read_mask_volume, read_source_header,
+    ObjectBuildEnv, SegmentationKind,
+};
+use dcmnorm::dicom_io::{
     orbit_basis_about, parse_on_off, render_volume, render_volume_views,
     resolve_turntable_volume_render_params_about, resolve_volume_render_params, OrbitAxis,
     VolumeRenderError, VolumeRenderOptions, VolumeRenderParams,
@@ -45,6 +49,24 @@ use dcmnorm_dictionary::tags;
 use dcmnorm_dictionary::StandardDataDictionary;
 use serde_json::Value as JsonValue;
 use sha2::{Digest, Sha256};
+
+/// `--seg-type`.
+#[derive(Clone, Copy, Debug, PartialEq, ValueEnum)]
+enum SegType {
+    Binary,
+    Fractional,
+    Labelmap,
+}
+
+impl SegType {
+    fn kind(self) -> SegmentationKind {
+        match self {
+            Self::Binary => SegmentationKind::Binary,
+            Self::Fractional => SegmentationKind::Fractional,
+            Self::Labelmap => SegmentationKind::LabelMap,
+        }
+    }
+}
 
 #[derive(Parser, Debug)]
 #[command(name = "dcmnorm")]
@@ -818,6 +840,43 @@ struct Cli {
         display_order = 80
     )]
     segment: Vec<u16>,
+
+    #[arg(
+        long,
+        action = ArgAction::SetTrue,
+        help = "Write a mask as a DICOM segmentation: the paths are MASK IMAGES... OUTPUT. MASK is a NIfTI (.nii, .nii.gz) or NRRD file whose voxels are segment numbers, or shares from 0 to 1 with --seg-type fractional; IMAGES are the files or the folder of the DICOM series that it was made on, pixel for pixel. Patient, study and geometry come from the images",
+        help_heading = "Segmentations",
+        display_order = 80
+    )]
+    seg_create: bool,
+
+    #[arg(
+        long,
+        action = ArgAction::SetTrue,
+        help = "Write the segmentation INPUT as one of the kind --seg-type to OUTPUT, a new object with UIDs of its own. A label map can't hold segments that overlap; a fractional segment keeps what is in it by half or more",
+        help_heading = "Segmentations",
+        display_order = 80
+    )]
+    seg_convert: bool,
+
+    #[arg(
+        long,
+        value_enum,
+        value_name = "KIND",
+        help = "With --seg-create (default binary) and --seg-convert (required): the kind of segmentation to write",
+        help_heading = "Segmentations",
+        display_order = 80
+    )]
+    seg_type: Option<SegType>,
+
+    #[arg(
+        long,
+        value_name = "JSON_FILE",
+        help = "With --seg-create and --seg-convert: a JSON file with what the new object says of itself, in the words of --seg-info, such as segments (number, label, codes, colour), seriesDescription and contentCreator",
+        help_heading = "Segmentations",
+        display_order = 80
+    )]
+    seg_description: Option<PathBuf>,
 
     #[arg(
         long,
@@ -1964,6 +2023,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     if cli.seg_export {
         return run_seg_export(&cli);
+    }
+    if cli.seg_create {
+        return run_seg_create(&cli);
+    }
+    if cli.seg_convert {
+        return run_seg_convert(&cli);
     }
 
     if cli.check_dicom {
@@ -5312,10 +5377,21 @@ fn validate_segmentation_flags(cli: &Cli) -> Result<(), Box<dyn std::error::Erro
     if !cli.segment.is_empty() && !cli.seg_export {
         return invalid("--segment requires --seg-export");
     }
-    if !cli.seg_info && !cli.seg_export {
+    let writes = cli.seg_create || cli.seg_convert;
+    if (cli.seg_type.is_some() || cli.seg_description.is_some()) && !writes {
+        return invalid("--seg-type and --seg-description require --seg-create or --seg-convert");
+    }
+    let modes = [
+        cli.seg_info,
+        cli.seg_export,
+        cli.seg_create,
+        cli.seg_convert,
+    ];
+    let modes = modes.iter().filter(|&&on| on).count();
+    if modes == 0 {
         return Ok(());
     }
-    if (cli.seg_info && cli.seg_export)
+    if modes > 1
         || cli.register
         || cli.write_registration
         || cli.index_frames
@@ -5328,12 +5404,12 @@ fn validate_segmentation_flags(cli: &Cli) -> Result<(), Box<dyn std::error::Erro
         || cli.check_dicom_logic
     {
         return invalid(
-            "--seg-info and --seg-export can't be combined with each other or with --register, --write-registration, --index-frames, --wsi-layout, --wsi, --mpr, --vr, --histogram, --check-dicom or --check-dicom-logic",
+            "--seg-info, --seg-export, --seg-create and --seg-convert can't be combined with each other or with --register, --write-registration, --index-frames, --wsi-layout, --wsi, --mpr, --vr, --histogram, --check-dicom or --check-dicom-logic",
         );
     }
     if cli.output_type.is_some() {
         return invalid(
-            "--output-type is not valid with --seg-info (always JSON) or --seg-export (the format is that of OUTPUT's extension)",
+            "--output-type is not valid with --seg-info (always JSON), --seg-export (the format is that of OUTPUT's extension), --seg-create or --seg-convert (always DICOM)",
         );
     }
     if cli.seg_info && (cli.stdin_paths || !(1..=2).contains(&cli.paths.len())) {
@@ -5344,6 +5420,14 @@ fn validate_segmentation_flags(cli: &Cli) -> Result<(), Box<dyn std::error::Erro
     {
         return invalid(
             "--seg-export takes INPUT OUTPUT, and OUTPUT ends in .nii, .nii.gz or .nrrd",
+        );
+    }
+    if cli.seg_create && (cli.stdin_paths || cli.paths.len() < 3) {
+        return invalid("--seg-create takes MASK IMAGES... OUTPUT");
+    }
+    if cli.seg_convert && (cli.stdin_paths || cli.paths.len() != 2 || cli.seg_type.is_none()) {
+        return invalid(
+            "--seg-convert takes INPUT OUTPUT, and --seg-type binary, fractional or labelmap",
         );
     }
     Ok(())
@@ -5360,6 +5444,89 @@ fn run_seg_info(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
         Some(path) => fs::write(path, text + "\n")?,
         None => println!("{text}"),
     }
+    Ok(())
+}
+
+/// `--seg-description`, or an empty one.
+fn seg_description(cli: &Cli) -> Result<JsonValue, Box<dyn std::error::Error>> {
+    let Some(path) = &cli.seg_description else {
+        return Ok(serde_json::json!({}));
+    };
+    let refuse = |why: String| format!("--seg-description {}: {why}", path.display());
+    let text = fs::read_to_string(path).map_err(|e| refuse(e.to_string()))?;
+    let json: JsonValue = serde_json::from_str(&text).map_err(|e| refuse(e.to_string()))?;
+    if !json.is_object() {
+        return Err(refuse("it must hold a JSON object".to_owned()).into());
+    }
+    Ok(json)
+}
+
+fn run_seg_create(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
+    let (mask, rest) = (&cli.paths[0], &cli.paths[1..]);
+    let (output, images) = (&rest[rest.len() - 1], &rest[..rest.len() - 1]);
+    refuse_output_over_input(mask, output, "--seg-create")?;
+    let folder = images.iter().any(|path| path.is_dir());
+    let mut sources = Vec::new();
+    for path in walk_files(images)? {
+        // A folder may hold other files, a result of this command among them.
+        if folder && !has_dicm_prefix(&path) {
+            continue;
+        }
+        refuse_output_over_input(&path, output, "--seg-create")?;
+        sources.push((read_source_header(&path)?, path));
+    }
+    let text = |source: &dcmnorm_object::InMemDicomObject, tag| {
+        let value = source.get(tag).and_then(|element| element.to_str().ok());
+        value.map(|value| value.trim_end_matches(['\0', ' ']).to_owned())
+    };
+    if folder {
+        sources.retain(|(source, _)| {
+            text(source, tags::ROWS).is_some()
+                && text(source, tags::MODALITY).as_deref() != Some("SEG")
+        });
+    }
+    let Some((first, _)) = sources.first() else {
+        return Err("--seg-create: there are no DICOM images among IMAGES".into());
+    };
+    let series = text(first, tags::SERIES_INSTANCE_UID);
+    if let Some((_, path)) = sources
+        .iter()
+        .find(|(source, _)| text(source, tags::SERIES_INSTANCE_UID) != series)
+    {
+        return Err(format!(
+            "--seg-create: {} is of another series than the first image: give the images of one series",
+            path.display()
+        )
+        .into());
+    }
+    let sources: Vec<_> = sources.into_iter().map(|(source, _)| source).collect();
+    let kind = cli.seg_type.unwrap_or(SegType::Binary).kind();
+    let mut object = build_segmentation_from_mask(
+        &read_mask_volume(mask)?,
+        &sources,
+        kind,
+        &seg_description(cli)?,
+        &ObjectBuildEnv::system(),
+    )?;
+    write_dicom_file(&mut object, output)?;
+    Ok(())
+}
+
+fn run_seg_convert(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
+    let (input, output) = (&cli.paths[0], &cli.paths[1]);
+    refuse_output_over_input(input, output, "--seg-convert")?;
+    let mut file = io::BufReader::new(fs::File::open(input)?);
+    let segmentation = read_segmentation(&mut file)?;
+    let kind = cli.seg_type.unwrap_or(SegType::Binary).kind();
+    let mut object = convert_segmentation(
+        &segmentation,
+        &mut file,
+        kind,
+        &seg_description(cli)?,
+        &read_source_header(input)?,
+        &ObjectBuildEnv::system(),
+    )?;
+    write_dicom_file(&mut object, output)?;
     Ok(())
 }
 
@@ -6013,6 +6180,10 @@ mod tests {
             write_registration: false,
             seg_info: false,
             seg_export: false,
+            seg_create: false,
+            seg_convert: false,
+            seg_type: None,
+            seg_description: None,
             segment: Vec::new(),
         }
     }
@@ -8501,6 +8672,12 @@ mod tests {
             &["--seg-info", "--register", "a", "b"],
             &["--seg-info", "--wsi-layout", "a"],
             &["--seg-info", "--check-dicom", "a"],
+            &["--seg-create", "a.nii", "b.dcm"],
+            &["--seg-create", "--seg-export", "a.nii", "b", "c.dcm"],
+            &["--seg-convert", "a", "b"],
+            &["--seg-convert", "a", "--seg-type", "labelmap"],
+            &["--seg-type", "labelmap", "a"],
+            &["--seg-info", "a", "--seg-description", "b.json"],
         ] {
             assert!(check(args).is_err(), "{args:?}");
         }
@@ -8562,6 +8739,105 @@ mod tests {
         export("seg/overlap.dcm", "nii", &[1]).unwrap();
         assert!(export("seg/binary.dcm", "nii", &[9]).is_err());
         assert!(export("seg/xray.dcm", "nii", &[]).is_err());
+    }
+
+    #[test]
+    fn seg_create_and_convert_write_segmentations() {
+        use dcmnorm::dicom_io::read_segmentation;
+        let dir = temp_output_path("seg-create");
+        fs::create_dir_all(dir.join("series")).unwrap();
+        fs::copy(fixture_path("mr_small.dcm"), dir.join("series/1.dcm")).unwrap();
+        // Not of the images: left aside in a folder.
+        fs::copy(fixture_path("seg/binary.dcm"), dir.join("series/2.dcm")).unwrap();
+        fs::write(dir.join("series/notes.txt"), "notes").unwrap();
+        let image = read_dicom_file(fixture_path("mr_small.dcm")).unwrap();
+        let numbers = |tag| image.element(tag).unwrap().to_multi_float64().unwrap();
+        let (at, turn) = (
+            numbers(tags::IMAGE_POSITION_PATIENT),
+            numbers(tags::IMAGE_ORIENTATION_PATIENT),
+        );
+        let step = numbers(tags::PIXEL_SPACING);
+        let vector = |v: [f64; 3]| format!("({},{},{})", v[0], v[1], v[2]);
+        let (x, y) = (&turn[..3], &turn[3..]);
+        let normal = [0, 1, 2].map(|i| {
+            let (j, k) = ((i + 1) % 3, (i + 2) % 3);
+            x[j] * y[k] - x[k] * y[j]
+        });
+        let mut mask = format!(
+            "NRRD0004\ntype: uchar\ndimension: 3\nsizes: 64 64 1\nspace: left-posterior-superior\nspace directions: {} {} {}\nspace origin: {}\nencoding: raw\n\n",
+            vector([0, 1, 2].map(|i| x[i] * step[1])),
+            vector([0, 1, 2].map(|i| y[i] * step[0])),
+            vector(normal),
+            vector([at[0], at[1], at[2]]),
+        )
+        .into_bytes();
+        mask.extend((0..64 * 64).map(|at| u8::from(at % 64 > 40) * 3));
+        fs::write(dir.join("mask.nrrd"), mask).unwrap();
+        fs::write(
+            dir.join("about.json"),
+            r#"{ "segments": [{ "number": 3, "label": "Lesion" }], "seriesDescription": "Mine" }"#,
+        )
+        .unwrap();
+
+        let run = |args: &[&str]| {
+            let paths = args.iter().map(|arg| match arg.strip_prefix("@") {
+                Some(name) => dir.join(name).into_os_string(),
+                None => arg.into(),
+            });
+            let args = std::iter::once("dcmnorm".into()).chain(paths);
+            let cli = Cli::try_parse_from(args).unwrap().finalize();
+            super::validate_frame_and_registration_modes(&cli).unwrap();
+            let result = if cli.seg_create {
+                super::run_seg_create(&cli)
+            } else {
+                super::run_seg_convert(&cli)
+            };
+            result.map_err(|error| error.to_string())
+        };
+        let read = |name: &str| {
+            let mut file = std::io::BufReader::new(fs::File::open(dir.join(name)).unwrap());
+            read_segmentation(&mut file).unwrap().to_json()
+        };
+        let create = ["--seg-create", "@mask.nrrd", "@series", "@out.dcm"];
+        run(&[&create[..], &["--seg-description", "@about.json"]].concat()).unwrap();
+        let json = read("out.dcm");
+        assert_eq!(json["type"], "binary");
+        assert_eq!(json["segments"][0]["label"], "Lesion");
+        assert_eq!(json["seriesDescription"], "Mine");
+        assert_eq!(json["references"].as_array().unwrap().len(), 1);
+        run(&[
+            "--seg-convert",
+            "@out.dcm",
+            "@labels.dcm",
+            "--seg-type",
+            "labelmap",
+        ])
+        .unwrap();
+        let labels = read("labels.dcm");
+        assert_eq!(labels["type"], "labelmap");
+        assert_ne!(labels["sopInstanceUid"], json["sopInstanceUid"]);
+        assert_eq!(labels["studyInstanceUid"], json["studyInstanceUid"]);
+
+        let onto_itself = [
+            "--seg-convert",
+            "@out.dcm",
+            "@out.dcm",
+            "--seg-type",
+            "binary",
+        ];
+        assert!(run(&onto_itself).is_err());
+        let error = run(&[
+            "--seg-create",
+            "@mask.nrrd",
+            "@out.dcm",
+            "@series/1.dcm",
+            "@x.dcm",
+        ]);
+        assert!(error.unwrap_err().contains("another series"));
+        fs::write(dir.join("about.json"), "[]").unwrap();
+        let error = run(&[&create[..], &["--seg-description", "@about.json"]].concat());
+        assert!(error.unwrap_err().contains("about.json"));
+        fs::remove_dir_all(&dir).ok();
     }
 
     fn registration_spec(study: &str) -> serde_json::Value {

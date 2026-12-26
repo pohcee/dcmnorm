@@ -166,12 +166,17 @@ Frames (see [Index the frames of a file](#index-the-frames-of-a-file-with---inde
 - `--index-frames-scan`
 - `--wsi-layout` (see [Describe a slide's tile layout](#describe-a-slides-tile-layout-with---wsi-layout))
 
-Segmentations (see [Describe a segmentation](#describe-a-segmentation-with---seg-info) and
-[Export a segmentation as a volume](#export-a-segmentation-as-a-volume-with---seg-export)):
+Segmentations (see [Describe a segmentation](#describe-a-segmentation-with---seg-info),
+[Export a segmentation as a volume](#export-a-segmentation-as-a-volume-with---seg-export) and
+[Write a segmentation](#write-a-segmentation-with---seg-create)):
 
 - `--seg-info`
 - `--seg-export`
 - `--segment <N[,N...]>`
+- `--seg-create`
+- `--seg-convert`
+- `--seg-type <binary|fractional|labelmap>`
+- `--seg-description <JSON_FILE>`
 
 Vendor slide files (see [Vendor slide files](#vendor-slide-files-svs-tiff-ome-tiff-scn-bif-ndpi)):
 
@@ -587,8 +592,9 @@ Cut short, for a segmentation of a CT series:
 - `type`: `binary` (a frame is of one segment, its pixels 0 or 1), `fractional` (of one segment, 0 to
   `maxFractionalValue`; `fractionalType` says what the share means) or `labelmap` (of all segments: a
   pixel is the number of its segment, and `background`, if given, the number of none).
-- `segments[]`: `number`, `label`, `description`, the codes `category`, `type` and `anatomicRegion`, the
-  algorithm, `trackingId` / `trackingUid`, `color` as sRGB (from the CIELab value, or a label map's
+- `segments[]`: `number`, `label`, `description`, the codes `category`, `type` and `anatomicRegion`,
+  the `laterality` of the type (`R`, `L`, `B` for both, `U` for one side), the algorithm (type, name,
+  version and the code `algorithmFamily`), `trackingId` / `trackingUid`, `color` as sRGB (from the CIELab value, or a label map's
   palette) and how many `frames` it has (null in a label map).
 - `layout` says where the frames lie, and with it what `planes` holds:
   - `planes`: slices in the patient, each with `position` (the first pixel's centre, mm) and
@@ -627,6 +633,87 @@ dcmnorm --seg-export organs.dcm two.nii.gz --segment 1,4
   doesn't tell of them.
 - Only slices that are parallel, evenly spaced and straight above each other make a volume. Anything
   else is refused with the reason: segmentations of X-rays, cines and slides too.
+
+### Write a segmentation with `--seg-create`
+
+`dcmnorm --seg-create MASK IMAGES... OUTPUT` makes a DICOM segmentation of a mask from another program
+and the DICOM images that it was made on:
+
+```bash
+dcmnorm --seg-create organs.nii.gz ct-series/ organs.dcm                       # binary
+dcmnorm --seg-create organs.nii.gz ct-series/ organs.dcm --seg-type labelmap
+dcmnorm --seg-create organs.nrrd ct-series/ organs.dcm --seg-description organs.json
+```
+
+- `MASK` is a NIfTI-1 (`.nii`, `.nii.gz`) or NRRD file with one volume whose voxels are the numbers of
+  segments, 0 for none. With `--seg-type fractional` they can also be shares from 0 to 1 of one segment.
+- `IMAGES` are the files or the folder of one DICOM series. The patient, the study, the frame of
+  reference and the positions come from them. Other files in a folder are left aside.
+- The mask has to lie on the images pixel for pixel, with its axes in any order and direction. It is
+  never resampled: another grid is refused, and so is a mask with segments where no image is given.
+  Images without a position (an X-ray, a cine) take a mask of their columns, rows and frames.
+- Slices without a segment aren't written. A binary or fractional segmentation has a frame for each segment
+  and slice, and its segments are numbered 1, 2, 3 in the order of the description.
+
+`--seg-description` names a JSON file with what the object says of itself, in the words of `--seg-info`:
+
+```json
+{
+  "segments": [{
+    "number": 5, "label": "Left kidney", "color": "#c8643c", "laterality": "L",
+    "category": { "codeValue": "123037004", "codingSchemeDesignator": "SCT", "codeMeaning": "Anatomical Structure" },
+    "type": { "codeValue": "64033007", "codingSchemeDesignator": "SCT", "codeMeaning": "Kidney" },
+    "algorithmType": "AUTOMATIC", "algorithmName": "organs", "algorithmVersion": "2"
+  }],
+  "seriesDescription": "Kidneys", "contentLabel": "KIDNEYS", "contentCreator": "Doe^Jane"
+}
+```
+
+- `segments[].number` is the number in the mask. Every number that the mask has must be there. Without
+  `segments` they are "Segment 1" and so on. `category` and `type` default to Tissue, `algorithmType` to `MANUAL`;
+  the others need `algorithmName`.
+- `seriesDescription`, `seriesNumber` (9910), `instanceNumber`, `contentLabel` (upper case, up to 16),
+  `contentDescription`, `contentCreator`, `contentDate`, `contentTime`, `manufacturer`,
+  `manufacturerModelName`, `deviceSerialNumber`, `softwareVersions`.
+- `sopInstanceUid` and `seriesInstanceUid`, else new ones.
+- `maxFractionalValue` (255) and `fractionalType` (`OCCUPANCY` or `PROBABILITY`) of a fractional one.
+- `attributes`: more attributes of the data set as standard DICOM JSON, such as private ones. They can't
+  change what the object is made of.
+
+`dcmnorm --seg-convert INPUT OUTPUT --seg-type KIND` writes a segmentation as another kind: a label map for
+a viewer that wants one, or a binary one for the many that don't know label maps yet. It is a new object
+with UIDs of its own, and says the rest that the first one said; `--seg-description` changes it. A label
+map can't hold segments that overlap, so those are refused. Of a fractional segment, what is in it by half
+or more is taken.
+
+```bash
+dcmnorm --seg-convert organs-labels.dcm organs.dcm --seg-type binary
+```
+
+The bindings write segmentations from pixels: `writeSegmentation` (Node, Java, WebAssembly) and
+`write_segmentation` (Python) take a description, the images and the frames' pixels. The description has the
+members above and those of `--seg-info` that say where the frames lie, so that one that was read can be
+written again:
+
+```json
+{
+  "type": "binary", "layout": "planes",
+  "segments": [{ "number": 1, "label": "Lesion" }],
+  "planes": [{ "source": 11 }, { "source": 12 }],
+  "frames": { "segment": [1, 1], "plane": [0, 1] }
+}
+```
+
+- A plane with `source`, the index of an image (or of `references`, when given), takes its place from that
+  image, and `sourceFrame` from that frame of it. `position` and `orientation` say it outright; then
+  `pixelSpacing` and `frameOfReferenceUid` are needed too if they aren't the first image's.
+- `layout` is `planes`, `image` for images without a position (every plane with its `source`), or `slide`: then
+  the first image is the slide's level that the pixels are of, `rows` and `columns` are a tile's size, and
+  `frames.column` and `frames.row` say where in the level each tile starts.
+- `rows` and `columns` default to the first image's.
+- `bytesPerPixel` is 2 in a label map with numbers over 255.
+- A description that contradicts itself or the images is refused with the reason, and so are pixels that
+  aren't of a segment.
 
 ### Vendor slide files (SVS, TIFF, OME-TIFF, SCN, BIF, NDPI)
 

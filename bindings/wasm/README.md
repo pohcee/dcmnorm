@@ -275,7 +275,11 @@ All functions operate synchronously on in-memory `Uint8Array` buffers after `awa
   `decodeFrame(frame, bytes)`: 0 or 1 (binary), 0 to `maxFractionalValue` (fractional) or segment
   numbers (label map). `frameRange` is `null` for a file that is deflated as a whole, which is read at
   once: give `decodeFrame` an empty array. `free()` it when done. Errors carry a `code` (the table in
-  `src/segmentation.rs`).
+  `src/segmentation.rs`). `writeSegmentation(spec, sources, data)` writes one and returns the file as a
+  `Uint8Array`: `spec` is a description ([its members](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#write-a-segmentation-with---seg-create),
+  and what `describe()` gives) with a `sopInstanceUid` and `seriesInstanceUid`, `sources` the headers of
+  the images that it is of as DICOM JSON (what `readJson` gives), and `data` the pixels of all frames one
+  after the other, or a function that returns those of frame `i`.
 - Video, for a page that decodes in pieces: `indexVideo(source)` reads a file once and returns
   its frames, rate, segments, what is lost around the stream and which frames are unreadable.
   `new VideoSegmentDecoder(bytes, segment.index, index, firstFrame, frameCount)` then gives the

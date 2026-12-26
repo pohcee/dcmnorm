@@ -903,4 +903,5 @@ module.exports.videoFrameCountNote = nativeBinding.videoFrameCountNote
 module.exports.vrOf = nativeBinding.vrOf
 module.exports.writeDicomdir = nativeBinding.writeDicomdir
 module.exports.writeJson = nativeBinding.writeJson
+module.exports.writeSegmentation = nativeBinding.writeSegmentation
 module.exports.writeSpatialRegistration = nativeBinding.writeSpatialRegistration
