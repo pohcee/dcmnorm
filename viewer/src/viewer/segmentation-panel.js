@@ -29,6 +29,8 @@
   const editor = () => DV.segmentationEditor || null;
   // Whether the reader can change it: made here, and not for reading only.
   const canChange = (record) => !!(editor() && editor().canDraw && record.isOwn && record.model && !record.model.readOnly);
+  // The save controller, while the study can be saved.
+  const saving = () => (typeof DVStudySave !== "undefined" && DVStudySave.isActive() ? DVStudySave : null); // eslint-disable-line no-undef
   const isOpen = () => !!(typeof DVFindingsPanel !== "undefined" && DVFindingsPanel.currentTab && DVFindingsPanel.currentTab() === "segments"); // eslint-disable-line no-undef
 
   // The open study's own first, then those of the others that are open.
@@ -94,9 +96,35 @@
   function groupActions(record) {
     const e = editor();
     if (!e || !e.canDraw || !record.model) return "";
-    if (canChange(record)) return `<div class="seg-actions">${button("new", record.id, t("New segment"))}${button("remove", record.id, t("Delete all"))}</div>`;
+    if (canChange(record)) {
+      const canDownload = saving() && !saving().can("seg") && ctx.store.needsSave(record);
+      return `<div class="seg-actions">${button("new", record.id, t("New segment"))}${button("remove", record.id, t("Delete all"))}${canDownload ? button("download", record.id, t("Download")) : ""}</div>`;
+    }
     if (record.isPartial) return "";
-    return `<div class="seg-actions">${button("copy", record.id, t("Edit a copy"))}</div>`;
+    return `<div class="seg-actions">${button("copy", record.id, ctx.store.mine.has(record.sop) ? t("Edit") : t("Edit a copy"))}</div>`;
+  }
+
+  // Whether the study has it as it is here.
+  function savedText(record) {
+    const { store } = ctx;
+    if (!record.isOwn || !record.model || record.model.readOnly || !saving()) return "";
+    if (!store.needsSave(record)) return record.savedAs ? t("Saved") : "";
+    return saving().can("seg") ? t("Not saved") : t("Not saved: this storage takes no segmentations");
+  }
+
+  // Two saves that didn't know of each other: both are in the list.
+  function isOneOfTwo(record) {
+    const { mine } = ctx.store;
+    const id = record.isOwn ? record.id : mine.get(record.sop);
+    if (!id) return false;
+    return ctx.store.all().some((r) => r !== record && (r.isOwn ? r.id : mine.get(r.sop)) === id);
+  }
+
+  // Another user's unsaved segments, which no draft could take, stay on the page for them.
+  function heldHtml() {
+    const name = editor() ? editor().heldFor : "";
+    if (!name) return "";
+    return `<div class="seg-held" role="status">${esc(t("These segments are {name}'s unsaved work, held on this page: they can't be changed", { name }))}<button type="button" class="btn btn-default btn-xs" data-seg-act="discard" data-seg-key="discard">${esc(t("Discard held work"))}</button></div>`;
   }
 
   function recordHtml(record) {
@@ -104,7 +132,7 @@
     const isWhole = store.isWhole(record);
     const { model } = record;
     const title = record.title || t("Segmentation");
-    const about = [model && model.origin && model.origin.creator.split("=")[0].split("^").filter(Boolean).join(" "), DV.segmentationDate(record), record.kind === "fractional" ? t("probabilities") : ""].filter(Boolean).join(" · ");
+    const about = [model && model.origin && model.origin.creator.split("=")[0].split("^").filter(Boolean).join(" "), DV.segmentationDate(record), record.kind === "fractional" ? t("probabilities") : "", savedText(record), isOneOfTwo(record) ? t("one of two versions") : ""].filter(Boolean).join(" · ");
     let state = "";
     if (record.state === "reading" || record.state === "listed") state = t("Reading...");
     else if (record.problem) state = record.problem;
@@ -138,7 +166,7 @@
     for (const record of list) if (record.state === "ready" && !ctx.store.isWhole(record) && !record.isPartial) ctx.store.want(record, record.loading.at);
     const focused = box.contains(document.activeElement) ? document.activeElement.getAttribute("data-seg-key") : null;
     const names = `<datalist id="seg-names">${DV.segmentCodes.names().map((name) => `<option value="${esc(name)}"></option>`).join("")}</datalist>`;
-    box.innerHTML = list.length ? styleHtml(ctx.store.style) + list.map(recordHtml).join("") + names : `<div class="fm-hint">${esc(t("No segmentations in this study."))}</div>`;
+    box.innerHTML = list.length ? styleHtml(ctx.store.style) + heldHtml() + list.map(recordHtml).join("") + names : `<div class="fm-hint">${esc(t("No segmentations in this study."))}</div>`;
     if (focused) {
       const again = [...box.querySelectorAll("[data-seg-key]")].find((el) => el.getAttribute("data-seg-key") === focused);
       if (again) again.focus();
@@ -190,6 +218,11 @@
     const { store } = ctx;
     const mode = button.getAttribute("data-seg-mode");
     if (mode) return void store.setStyle({ mode });
+    if (button.getAttribute("data-seg-act") === "discard") {
+      const name = editor().heldFor;
+      if (window.confirm(t("Discard {name}'s unsaved segments? They are not kept anywhere else and can't be brought back.", { name }))) saving().discardHeld(["segmentations"]);
+      return;
+    }
     const ref = refOf(button);
     if (!ref) return;
     const failed = (error) => ctx && DV.setStatusText((error && error.message) || t("Could not show the segment"));
@@ -229,6 +262,9 @@
           if (ctx && copy.model.segments[0]) ctx.chosen = `${copy.id}|${copy.model.segments[0].uid}`;
           schedule();
         }, failed);
+        break;
+      case "download":
+        saving().downloadPart("segmentations").then(schedule, failed);
         break;
       case "plain":
         plain(ref.segmentation).catch(failed);

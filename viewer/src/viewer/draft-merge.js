@@ -165,6 +165,32 @@
     };
   }
 
+  // ---- segmentations ----
+
+  // Each has its versions in itself (segmentation-part.js). Two that don't know of each other are both kept, the stored one under an id
+  // that follows from what it is, so that every window gives it the same. -> {part, fromB}
+  function mergeSegmentations(a, b, settled) {
+    const listIn = (part) => listOf(isObj(part) ? part.list : null).filter((e) => isObj(e) && e.id);
+    const token = (e) => `${e.gone ? "-" : ""}${e.sum}`;
+    const knows = (e, other) => token(e) === token(other) || listOf(e.was).includes(token(other));
+    const list = listIn(a);
+    let fromB = 0;
+    for (const e of listIn(b)) {
+      if (settled.some((s) => s.id === e.id && listOf(s.sums).includes(token(e)))) continue;
+      const at = list.findIndex((x) => x.id === e.id);
+      if (at >= 0 && (knows(list[at], e) || (e.gone && !knows(e, list[at])))) continue;
+      fromB += 1;
+      if (at < 0) list.push(e);
+      else if (knows(e, list[at])) list[at] = e;
+      else {
+        const id = `2.25.${BigInt(`0x${/^[0-9a-f]+$/.test(e.sum) ? e.sum : "0"}`)}`;
+        if (list.some((x) => x.id === id)) fromB -= 1;
+        else list.push({ ...e, id });
+      }
+    }
+    return { part: { list }, fromB };
+  }
+
   // ---- entries ----
 
   /** Whether an entry has work, and not only notes of what is gone. */
@@ -175,14 +201,14 @@
   /**
    * `a` this viewer's, `b` the stored one. settled: {<part>: [{root, h}]}: what this viewer has saved; base: its own
    * last write (for the parts of a host's own, which have no histories); keyOf(item): a key image's key. -> an entry
-   * with `_merge` {measurements, keyImages: how many came from b; report: whether it is b's; reportKept}
+   * with `_merge` {measurements, keyImages, segmentations: how many came from b; report: whether it is b's; reportKept}
    */
   function mergeEntries(a, b, { settled = {}, base = null, keyOf } = {}) {
     const pa = (a && a.parts) || {};
     const pb = (b && b.parts) || {};
     const bNewer = timeOf(b) > timeOf(a);
     const out = {};
-    const info = { measurements: 0, keyImages: 0, report: false, reportKept: false };
+    const info = { measurements: 0, keyImages: 0, segmentations: 0, report: false, reportKept: false };
     const done = (name) => listOf(settled[name]);
     const notesOf = (name) =>
       Versions.mergeNotes(isObj(a.gone) ? a.gone[name] : null, isObj(b.gone) ? b.gone[name] : null);
@@ -205,6 +231,11 @@
         info.keyImages = m.added;
         fromB[name] = m.fromB;
         versions[name] = Object.entries(m.part.hist).map(([key, h]) => ({ root: key, h }));
+      } else if (name === "segmentations" && (isObj(x) || isObj(y))) {
+        const m = mergeSegmentations(x, y, whole(name) ? [] : done(name));
+        if (isObj(x) || m.part.list.length) out[name] = m.part;
+        info.segmentations = m.fromB;
+        fromB[name] = m.fromB > 0;
       } else if (name === "report") continue;
       else if (x !== undefined || !mine(name)) {
         fromB[name] = x === undefined || (y !== undefined && bNewer && !mine(name));

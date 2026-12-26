@@ -88,6 +88,8 @@ const SCRIPTS = [
   "../viewer/measurement-part.js",
   "../viewer/key-image-part.js",
   "../viewer/report-part.js",
+  "../viewer/segmentation-pack.js",
+  "../viewer/segmentation-part.js",
   "../viewer/study-save.js",
   "../viewer/report-tab.js",
   "../viewer/hanging-protocol.js",

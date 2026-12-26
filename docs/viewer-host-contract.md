@@ -1,9 +1,10 @@
 # Viewer host contract: storage, loading and windows
 
-Status: **contract 1.3, as built.** `dcmnorm-viewer` implements it from its first published version; how to use it is in
+Status: **contract 1.4, as built.** `dcmnorm-viewer` implements it from its first published version; how to use it is in
 [viewer.md](viewer.md). Contract 1.0 was never published: 1.1 is the first published version. 1.2 adds byte ranges on demand
 (§3.5), which a host may offer or not: a 1.1 host works with a 1.2 viewer unchanged. 1.3 adds protocols for a pair of studies,
-saved states and protocol files (§9.2); a 1.2 host works with a 1.3 viewer, but see there what a store has to keep.
+saved states and protocol files (§9.2); a 1.2 host works with a 1.3 viewer, but see there what a store has to keep. 1.4 adds segmentations
+(§9.3, §10); a 1.3 host works with a 1.4 viewer unchanged.
 
 This is what dcmnorm's viewer offers, and what it relies on, when a web application (**the host**) embeds it as its main
 viewer and supplies studies from its own storage, not from files the user opens.
@@ -67,7 +68,7 @@ const session = await mount(document.querySelector("#viewer"), {
   persistence,               // "browser" (default) or "none": nothing of a study in the browser's own storage, optional
   chrome,                    // "full" (default) or "compact": no top bar, optional
 });
-session.contract             // "1.3"
+session.contract             // "1.4"
 session.statusSlot()         // the host's element in the status bar's row
 session.features             // FEATURES of the package: see Versions
 ```
@@ -128,6 +129,9 @@ session.features             // FEATURES of the package: see Versions
 
 ### Versions
 
+- 1.4: segmentations are drawn and saved (feature `segmentations`). A sink (§10.1) may take objects of the kind `seg`, and keep the bytes
+  that drafts name with `saveDraftData` and `loadDraftData` (§10.2). A sink without any of it works as before: segments can be drawn, and
+  the reader is told that they aren't saved there.
 - 1.3: hanging protocols (§9.2) may have `studies` in the place of `match`, for one study or up to four of a patient, and
   their panes `study: "third"` and `"fourth"`, `blank`, `sameSeriesAs`, `imageTypes`, `words`, `look` and `linked`, with more in
   `fuse`, also a `study`. The layouts 2x3, 3x2 and 3x4 came, for protocols and `session.layout` (which gives them where it gave
@@ -1038,6 +1042,16 @@ finish(session);
 
 `saveDraft` / `loadDraft`: work not yet saved, per user and study. The host treats a draft as opaque, so its format has a
 version, and a newer viewer can read an older one. An older viewer leaves a newer draft alone.
+
+**Bytes beside the draft** (1.4). The pixels of drawn segments don't fit in a draft. A sink with `saveDraftData(studyUid, key, bytes)` and
+`loadDraftData(studyUid, key)` keeps them, and the draft names them by `key`, which holds digits, letters, dots and one slash and has
+at most 100 characters.
+- The bytes are stored before the draft that names them is written. A key is never given other bytes, so a write that is repeated changes nothing.
+- `bytes: null` removes them: the viewer asks for it once the draft that it has written names them no more. A window that was closed at the
+  wrong moment leaves some that nothing names; a host may drop what no draft of the study has named for a week.
+- `loadDraftData` gives the bytes, or `null` where there are none. They are as opaque as the draft, and patient data as it is.
+- Without the two methods segments are in no draft, and leaving the study asks first. The viewer's own sinks have them (IndexedDB).
+- They are written half a second after a stroke, and can't be as the page goes: `session.unsaved()` is `true` until they are stored.
 
 Several viewers may have one draft open. Every unsaved change in it names the version it was made from, and a deletion
 names the version it deleted, so what came after what is told without the clock: no edit is lost and no deletion undone,

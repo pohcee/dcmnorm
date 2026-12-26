@@ -56,12 +56,12 @@
       const steps = sorted.slice(1).map((s, i) => s.at - sorted[i].at);
       if (steps.every((step) => step > SAME_MM)) {
         return {
-          kind: "planes", frameOfReference: first.frameOfReference, matrix: null, planes: sorted.map(({ image }) => plane(image, image.geometry)),
+          kind: "planes", isOfImages: true, frameOfReference: first.frameOfReference, matrix: null, planes: sorted.map(({ image }) => plane(image, image.geometry)),
           stepMm: steps.length ? [...steps].sort((a, b) => a - b)[steps.length >> 1] : null,
         };
       }
     }
-    return { kind: "image", frameOfReference: null, matrix: null, stepMm: null, planes: images.map((image) => plane(image, null)) };
+    return { kind: "image", isOfImages: true, frameOfReference: null, matrix: null, stepMm: null, planes: images.map((image) => plane(image, null)) };
   }
 
   /** One step of the history while it is made, and after. */
@@ -90,7 +90,7 @@
 
     removeRecord(record) {
       const { store } = this.editor;
-      this._do({ redo: () => store.removeOwn(record), undo: () => store.addOwn(record) });
+      this._do({ redo: () => store.removeOwn(record, { isDeleted: true }), undo: () => store.addOwn(record) });
       this._note({ segmentation: record.id, what: "removed" });
     }
 
@@ -240,6 +240,7 @@
       this.tool = { size: 0.04, ball: false, cut: false, ...this._readTool() };
       this._listeners = new Set();
       this._busy = null;
+      this.heldFor = "";
       this._offStore = store.on(({ changes }) => changes.some((c) => c.what === "removed") && this._leaveMissing());
     }
 
@@ -284,9 +285,17 @@
       this._tell("tool");
     }
 
+    /** The segments on the page are the unsaved work of `name`, who isn't the user any more (study-save.js): they stay as they are. "" ends that. */
+    setHeld(name) {
+      if (name === this.heldFor) return;
+      this.heldFor = name;
+      this._setActive(null, "code");
+      this._tell("tool");
+    }
+
     /** Whether the reader may draw. */
     get canDraw() {
-      return !DV.viewerConfig || (DV.viewerConfig.allowed("segment") && !DV.viewerConfig.toolOff("segment"));
+      return !this.heldFor && (!DV.viewerConfig || (DV.viewerConfig.allowed("segment") && !DV.viewerConfig.toolOff("segment")));
     }
 
     setTool(change) {
@@ -474,14 +483,13 @@
     }
 
     /** The record of a new segmentation, not in the store yet. */
-    newRecord(studyUid, { grid, on, title = "", readOnly = false, extension = null }) {
-      const id = newUid();
+    newRecord(studyUid, { grid, on, title = "", readOnly = false, extension = null, id = newUid() }) {
       const own = this.store.all().filter((r) => r.isOwn).length;
       const name = title || (own ? t("Segmentation {number}", { number: own + 1 }) : t("Segmentation"));
       const model = new M.Segmentation({ id, title: name, grid, on, readOnly, extension, encoding: this.config.encoding || "binary" });
       return {
         id, studyUid, seriesUid: "", sop: null, sopClass: null, seriesNumber: null, title: name, state: "ready", visible: true, model, isOwn: true,
-        problem: "", loading: null, kind: model.encoding, warnings: [], patientId: "", savedVersion: null,
+        problem: "", loading: null, kind: model.encoding, warnings: [], patientId: "", savedVersion: null, savedAs: "", savedIsEmpty: false, from: "",
       };
     }
 
@@ -666,7 +674,7 @@
 
     // ---- a copy to edit ----
 
-    /** Resolves with the record of the copy, which takes the place of the original on the screen. */
+    /** Resolves with the record of the copy, which takes the place of the original on the screen; of the reader's own, also with the next save. */
     async copyOf(id, { by = "reader", extension = null } = {}) {
       const { store } = this;
       const record = store.record(id);
@@ -683,14 +691,16 @@
       const used = new Set(from.layers.flatMap((l) => [...l.planes.keys()]));
       const reached = new Set(places.filter(Boolean).map((p) => p.plane));
       const isSame = [...used].every((p) => reached.has(p)) && places.every((p) => !p || (isIdentity(p.matrix) && from.grid.planes[p.plane].rows === grid.planes[0].rows && from.grid.planes[p.plane].columns === grid.planes[0].columns));
+      const mine = store.mine.get(record.sop);
       const own = isSame ? { grid, planeOf: places.map((p) => (p ? p.plane : -1)) } : M.extendGrid(from.grid, grid);
-      const copy = this.newRecord(record.studyUid, { grid: own.grid, on, title: record.title, extension });
-      copy.model.encoding = copy.kind = record.kind === "fractional" ? "fractional" : this.config.encoding || "binary";
+      const copy = this.newRecord(record.studyUid, { grid: own.grid, on, title: record.title, extension, ...(mine && !store.record(mine) ? { id: mine } : {}) });
+      copy.model.encoding = copy.kind = mine || record.kind === "fractional" ? record.kind : this.config.encoding || "binary";
       copy.model.copyFrom(from, own.planeOf);
-      copy.copyOf = { sop: record.sop, sopClass: record.sopClass, seriesUid: record.seriesUid };
+      if (mine) Object.assign(copy, { from: record.sop, savedVersion: copy.model.version });
+      else copy.copyOf = { sop: record.sop, sopClass: record.sopClass, seriesUid: record.seriesUid };
       this.change(by, (step) => {
         step.addRecord(copy);
-        step.set(record, null, { visible: false }, "visible");
+        if (!mine) step.set(record, null, { visible: false }, "visible");
       });
       const [first] = copy.model.segments;
       if (first) this._setActive({ segmentation: copy.id, segment: first.uid }, by);

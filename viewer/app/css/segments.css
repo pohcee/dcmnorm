@@ -82,3 +82,7 @@ body.dv-touch .seg-name { min-height: 40px; justify-content: center; }
 .seg-edit .form-control { flex: 1 1 0; min-width: 0; height: 24px; padding: 2px 6px; font-size: 12px; }
 .seg-row.active { box-shadow: inset 2px 0 0 var(--primary-color); }
 .seg-new { width: 100%; margin-top: 8px; }
+
+/* Another user's unsaved segments, held on the page. */
+.seg-held { margin-top: 6px; padding: 4px 6px; border: 1px solid #ffb547; border-radius: 3px; color: #ffd28a; line-height: 1.4; }
+.seg-held .btn { margin-left: 6px; }

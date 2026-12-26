@@ -16,7 +16,7 @@
 
 import { memoryDisk } from "./disks.js";
 
-const CONTRACT = "1.3";
+const CONTRACT = "1.4";
 
 const coded = (code, message) => Object.assign(new Error(message), { code });
 const clone = (value) => JSON.parse(JSON.stringify(value));

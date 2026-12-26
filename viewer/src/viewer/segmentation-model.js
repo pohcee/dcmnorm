@@ -173,6 +173,11 @@
       return tile && typeof tile.v !== "number" ? tile.v.byteLength : 0;
     }
 
+    /** A tile with these values, one number or all of them. */
+    newTile(v) {
+      return { v, rev: nextRev() };
+    }
+
     /** Puts `tile` (or nothing) in its place; what was there is returned. */
     putTile(layer, plane, index, tile) {
       let tiles = layer.planes.get(plane);
@@ -787,7 +792,7 @@
         number: s.number, uid: s.trackingUid || `${d.sopInstanceUid}#${s.number}`, name: s.label || (s.type && s.type.codeMeaning) || "",
         description: s.description || "", trackingId: s.trackingId || "",
         ...(rgb ? { color: rgb } : {}),
-        category: codeOf(s.category), type: codeOf(s.type), anatomicRegion: codeOf(s.anatomicRegion),
+        category: codeOf(s.category), type: codeOf(s.type), anatomicRegion: codeOf(s.anatomicRegion), laterality: s.laterality || null,
         source: { kind: SOURCE_KINDS[s.algorithmType] || "manual", ...(s.algorithmName ? { name: s.algorithmName } : {}), ...(s.algorithmVersion ? { version: s.algorithmVersion } : {}) },
       }, { fraction: d.type === "fractional" });
       // Two segments of a file with one tracking UID (a lesion's parts): each is told apart all the same.

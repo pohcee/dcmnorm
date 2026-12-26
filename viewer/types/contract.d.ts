@@ -64,7 +64,7 @@ export interface DicomJsonElement {
 
 // ---- 3. Storage -----------------------------------------------------------------------------------------------------
 
-/** The host's studies (`mount`'s `storage`). `contract` is the version it was written for, "1.0", "1.1", "1.2" or "1.3". */
+/** The host's studies (`mount`'s `storage`). `contract` is the version it was written for, "1.0", "1.1", "1.2", "1.3" or "1.4". */
 export interface StudyStorage {
   contract: string;
   open(studyUid: string, opts?: { signal?: AbortSignal }): Promise<StudyHandle>;
@@ -996,7 +996,7 @@ export interface ProtocolWindow {
 
 // ---- 10. Saving -----------------------------------------------------------------------------------------------------
 
-export type StoredObjectKind = "gsps" | "kos" | "reg" | "sr" | "sc" | "pdf";
+export type StoredObjectKind = "gsps" | "kos" | "reg" | "sr" | "sc" | "pdf" | "seg"; // "seg": 1.4, a Segmentation or a Label Map Segmentation
 
 export interface StoredObject {
   kind: StoredObjectKind;
@@ -1058,6 +1058,14 @@ export interface StudySink {
    * merges them, and its next write replaces them all.
    */
   loadDraft?(studyUid: string): Promise<unknown | null>;
+  /**
+   * 1.4: what a draft names and doesn't fit in it (the pixels of drawn segments), by a key of up to 100 characters: digits, letters, dots and a
+   * slash. A key is never given other bytes. `null` removes them, which the viewer asks for once no draft of its own names the key. Both or
+   * neither: without them segments are in no draft, and leaving the study asks first.
+   */
+  saveDraftData?(studyUid: string, key: string, bytes: Uint8Array | null): Promise<void>;
+  /** The bytes, or `null` where there are none. */
+  loadDraftData?(studyUid: string, key: string): Promise<Uint8Array | null>;
   /**
    * The sink takes a `last` draft (DraftHint) of up to so many bytes, as JSON in UTF-8: what it can still send as the page goes
    * (a `keepalive` request: less than 64 KiB, all that are under way together). Left out: it is never given one, and a change

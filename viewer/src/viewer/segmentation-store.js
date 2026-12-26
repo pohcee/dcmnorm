@@ -26,6 +26,7 @@
   const MODES = ["both", "outline", "fill"];
   const DEFAULT_STYLE = Object.freeze({ mode: "both", width: 2, opacity: 0.35 });
   const MAX_BYTES = 512 * 1024 * 1024; // of tiles, all segmentations together
+  const OUR_SERIES = "Segmentations"; // src/core/objects/common.js SERIES.seg
   const BATCH_FRAMES = 24; // frames asked for at once
   const BATCHES = 2; // requests of one file on their way
 
@@ -63,10 +64,13 @@
     constructor({ source, studyStore, grid = null, storage = null, setStatus = () => {} }) {
       Object.assign(this, { source, studyStore, grid, storage, setStatus });
       this._studies = new Map(); // study uid -> [record]
+      this._listed = new Set(); // the studies whose series list was gone through
       this._listeners = new Set();
       this._changes = [];
       this._telling = false;
       this.closed = false;
+      this.mine = new Map(); // setMine
+      this.deleted = new Set(); // records whose stored object is to go with the next save, or has gone
       this.style = { ...DEFAULT_STYLE, ...this._readStyle() };
       this._onStudy = (event) => event.detail && this.refresh(event.detail.studyInstanceUID);
       if (typeof document !== "undefined") document.addEventListener("dv:study-metadata-changed", this._onStudy);
@@ -121,25 +125,74 @@
 
     /** One that was made here, not read from the study. */
     addOwn(record) {
-      const list = this.records(record.studyUid);
+      const list = this._listOf(record.studyUid);
       if (!list.includes(record)) list.push(record);
+      this.deleted.delete(record);
+      if (this.baseOf(record)) this.refresh(record.studyUid);
     }
 
-    removeOwn(record) {
-      const list = this.records(record.studyUid);
+    /** `isDeleted`: the reader deleted it, and with it what is in the study of it. */
+    removeOwn(record, { isDeleted = false } = {}) {
+      const list = this._listOf(record.studyUid);
       if (list.includes(record)) list.splice(list.indexOf(record), 1);
+      if (isDeleted && this.baseOf(record)) this.deleted.add(record);
+      if (this.baseOf(record)) this.refresh(record.studyUid);
+    }
+
+    /** The object that the next save of a record replaces: what it was saved as last, or was made from. "" none. */
+    baseOf(record) {
+      return record.savedAs || record.from || "";
+    }
+
+    hasPixels(record) {
+      const { model } = record;
+      if (!record.pixels || record.pixels.version !== model.version) {
+        const isFull = (tile) => (typeof tile.v === "number" ? tile.v > 0 : tile.v.some((v) => v > 0));
+        const any = model.layers.some((layer) => [...layer.planes.values()].some((tiles) => [...tiles.values()].some(isFull)));
+        record.pixels = { version: model.version, any };
+      }
+      return record.pixels.any;
+    }
+
+    /** Whether what is here of the reader's own is another than what was saved: also that nothing is left of it. */
+    needsSave(record) {
+      if (!record.isOwn || !record.model || record.model.readOnly) return false;
+      if (this.deleted.has(record) || !this.hasPixels(record)) return !!this.baseOf(record) && !record.savedIsEmpty;
+      return record.savedVersion !== record.model.version;
+    }
+
+    /** `sop` is the record as it was in `version`; isEmpty: a tombstone, nothing is left of it. */
+    setSaved(record, sop, { version = null, isEmpty = false } = {}) {
+      const base = this.baseOf(record);
+      if (base && base !== sop) record.past = [...new Set([...(record.past || []), base])];
+      Object.assign(record, { savedAs: sop, savedVersion: isEmpty ? null : version, savedIsEmpty: isEmpty });
+    }
+
+    // Objects of which the reader has the later version here, or has it on its way.
+    _replaced() {
+      return new Set([...this.all().filter((r) => r.isOwn), ...this.deleted].flatMap((r) => [this.baseOf(r), ...(r.past || [])]).filter(Boolean));
+    }
+
+    /** `mine`: Map of the reader's own objects in the study (SOP Instance UID -> the segmentation's id), told by segmentation-part.js. */
+    setMine(mine) {
+      const same = mine.size === this.mine.size && [...mine].every(([sop, id]) => this.mine.get(sop) === id);
+      this.mine = mine;
+      if (!same) this._tell();
     }
 
     /** The study's list as its metadata has it now. Of what is read of one that stays, all stays. */
     refresh(studyUid) {
       const entry = this.studyStore.getEntry(studyUid);
+      if (entry && entry.seriesList) this._listed.add(studyUid);
       const known = new Map((this._studies.get(studyUid) || []).map((r) => [r.id, r]));
       const list = [];
+      const replaced = this._replaced();
       for (const series of (entry && entry.seriesList) || []) {
         for (const inst of series.instances || []) {
           const isPlain = DV.plainSegmentations && DV.plainSegmentations.has(inst.sopInstanceUID);
           if (inst.kind !== "segmentation" && !isPlain) continue;
           const id = inst.sopInstanceUID;
+          if (replaced.has(id)) continue;
           list.push(known.get(id) || this._newRecord(studyUid, series, inst));
           known.delete(id);
         }
@@ -163,12 +216,18 @@
     }
 
     records(studyUid) {
-      if (!this._studies.has(studyUid)) {
+      if (!this._listed.has(studyUid)) {
         const entry = this.studyStore.getEntry(studyUid);
-        if (!entry || !entry.seriesList) return [];
-        this._studies.set(studyUid, []);
+        if (!entry || !entry.seriesList) return this._studies.get(studyUid) || [];
         this.refresh(studyUid);
       }
+      return this._studies.get(studyUid);
+    }
+
+    // To add to: also of a study that isn't read yet (a draft's).
+    _listOf(studyUid) {
+      this.records(studyUid);
+      if (!this._studies.has(studyUid)) this._studies.set(studyUid, []);
       return this._studies.get(studyUid);
     }
 
@@ -254,7 +313,8 @@
     }
 
     _take(record, d) {
-      const name = record.title || d.seriesDescription || d.contentDescription || d.contentLabel || t("Segmentation");
+      const isOurs = record.title === OUR_SERIES && d.contentDescription; // the series is of all that the viewer saves
+      const name = (isOurs ? d.contentDescription : record.title) || d.seriesDescription || d.contentDescription || d.contentLabel || t("Segmentation");
       const { model, frames, values } = M.fromDescription(d, { id: record.id, title: name });
       const byPlane = new Map();
       for (const frame of frames) {
@@ -441,7 +501,7 @@
       const found = this.find(ref);
       if (!found || !found.segment) return false;
       Object.assign(found.segment, change);
-      found.record.model.touch();
+      if (Object.keys(change).some((key) => key !== "opacity")) found.record.model.touch(); // an opacity isn't saved
       this._tell([{ segmentation: found.record.id, segment: found.segment.uid, what: "properties", by }]);
       return true;
     }
@@ -486,7 +546,7 @@
         const { model } = record;
         const { study, series, sop } = model.on || {};
         return {
-          id: record.id, title: record.title, readOnly: !!model.readOnly, saved: !record.isOwn || record.savedVersion === model.version,
+          id: record.id, title: record.title, readOnly: !!model.readOnly, saved: !record.isOwn || (record.savedVersion === model.version && !model.readOnly),
           on: { study: study || record.studyUid, series: series || "", ...(sop ? { sop } : {}) },
           extension: model.extension || null,
           visible: record.visible,

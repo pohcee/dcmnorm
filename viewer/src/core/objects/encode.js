@@ -11,12 +11,14 @@ export async function initObjects(module) {
 }
 
 /**
- * @param {{kind: string, dataset: object, sopInstanceUid: string, seriesInstanceUid: string, bulk?: Uint8Array}} built
+ * @param {{kind: string, dataset: object, sopInstanceUid: string, seriesInstanceUid: string, bulk?: Uint8Array}} built; of a segmentation
+ *   with {spec, sources, data} for writeSegmentation (seg.js), where `dataset` is only what isn't of its pixels
  * @returns {{kind, sopInstanceUid, studyUid, seriesUid, bytes: Uint8Array, suggestedPath: string}} suggestedPath is "" for an
  *   unsafe UID: the sink fails it.
  */
-export function encodeObject({ kind, dataset, sopInstanceUid, seriesInstanceUid, bulk }) {
+export function encodeObject({ kind, dataset, sopInstanceUid, seriesInstanceUid, bulk, spec, sources, data }) {
   if (!ready) throw new Error("initObjects() has not run");
+  if (kind === "seg") return stored({ kind, dataset, sopInstanceUid, seriesInstanceUid }, wasm.writeSegmentation(spec, sources, data));
   let json = dataset;
   if (bulk) {
     const tags = Object.keys(dataset).filter((t) => dataset[t] && dataset[t].vr === "OB" && dataset[t].BulkDataURI !== undefined);
@@ -24,7 +26,10 @@ export function encodeObject({ kind, dataset, sopInstanceUid, seriesInstanceUid,
     json = { ...dataset, [tags[0]]: { ...dataset[tags[0]], BulkDataURI: `?offset=0&length=${bulk.length}` } };
   }
   const options = bulk ? { format: "standard", bulkDataSource: bulk } : { format: "standard" };
-  const bytes = wasm.writeJson(JSON.stringify(json), options);
+  return stored({ kind, dataset, sopInstanceUid, seriesInstanceUid }, wasm.writeJson(JSON.stringify(json), options));
+}
+
+function stored({ kind, dataset, sopInstanceUid, seriesInstanceUid }, bytes) {
   const p = objectPath({ seriesUid: seriesInstanceUid, sopInstanceUid });
   const study = dataset["0020000D"];
   return {

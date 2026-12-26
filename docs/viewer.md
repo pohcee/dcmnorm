@@ -476,7 +476,7 @@ or `window.DV_AUTOSTART = false` before `page.js` runs.
 
 ```ts
 interface StoredObject {
-  kind: "gsps" | "kos" | "reg" | "sr" | "sc" | "pdf";
+  kind: "gsps" | "kos" | "reg" | "sr" | "sc" | "pdf" | "seg";
   sopInstanceUid: string; studyUid: string; seriesUid: string;
   bytes: Uint8Array;        // a DICOM Part 10 file, built in the browser
   suggestedPath: string;    // "dcmnorm-viewer/<SeriesInstanceUID>/<SOPInstanceUID>.dcm"; "" for an unsafe UID
@@ -491,6 +491,8 @@ interface StudySink {
   saveDraft?(studyUid: string, draft: unknown | null,   // null removes it
     hint?: { base: unknown | null | undefined; last?: true }): Promise<void>;
   loadDraft?(studyUid: string): Promise<unknown | null>;
+  saveDraftData?(studyUid: string, key: string, bytes: Uint8Array | null): Promise<void>;   // null removes them
+  loadDraftData?(studyUid: string, key: string): Promise<Uint8Array | null>;
   readonly lastDraftMaxBytes?: number;   // it takes a `last` draft of that size as the page goes
 }
 ```
@@ -527,7 +529,8 @@ interface StudySink {
     failed while the viewer was closed is offered again the next time.
 - `capabilities` is a set, tested with `sink.capabilities.has("kos")`. A kind the sink lacks hides its UI: no `kos`, no
   key images; no `sc`, no Save as DICOM; no `reg`, no "Save registration to study" (unless the host has a
-  `registrationStore`); no `sr`, no Report tab; no `pdf`, no "Also save a PDF".
+  `registrationStore`); no `sr`, no Report tab; no `pdf`, no "Also save a PDF". Without `seg` segments can still be drawn: they count as
+  unsaved, and the Segments tab offers them as a download.
 - `otherStudies: true` says that `store()` takes an object of another study of the patient than the open one, by its `studyUid`.
   Only an image (`sc`) is ever that ([which study it goes to](#saving)). Without it every object is of the open study, and
   the Save menu has no "Save images to". The built-in sinks have it.
@@ -543,6 +546,8 @@ interface StudySink {
   UIDs, which for the viewer's own objects are UIDs it makes (or a series UID already in the study), so in practice they
   all pass that check.
 - Without `saveDraft` / `loadDraft` no draft is kept; the work lasts only for the page.
+- `saveDraftData` / `loadDraftData` keep what doesn't fit in a draft: the pixels of drawn segments, which the draft names by `key`. Without
+  them segments are in no draft, and leaving asks first. More in [viewer-host-contract.md](viewer-host-contract.md) section 10.2.
 - `hint` says what a draft was made from, so that a sink whose store is shared can refuse a write over a newer one, and that it is the
   `last` one of a page that goes: [viewer-host-contract.md](viewer-host-contract.md) section 10.2, with an example. Both are optional.
 
@@ -1891,6 +1896,7 @@ re-opens it as editable work.
 | A registration | Spatial Registration (REG) | 9908 "Registration" |
 | The Report tab | Comprehensive SR (TID 2000) | 9902 "Report" |
 | "Also save a PDF" | Encapsulated PDF of the report | 9906 "Report PDF" |
+| Segments | Segmentation (SEG, binary or fractional) or Label Map Segmentation; one for each segmentation that changed | 9910 "Segmentations" |
 
 A picture that is saved (Save as DICOM, Save Image, Save Movie) is of the images as they are when it is stored. Over a host's
 storage one of them can be replaced, withdrawn or corrected while you give your name or the picture is made, or before
@@ -2114,6 +2120,21 @@ old one. Only your own objects are superseded, never another user's.
   report.
 - The report and its PDF go out in one `store()`. If the SR fails and the PDF is stored, the report stays unsaved, and
   the next save supersedes that PDF.
+
+**Segmentations.** Each segmentation that you made or changed is an object of its own, on the images that you drew on, with only the frames that
+have something. (See [Drawing segments](#drawing-segments).)
+- Your next save replaces the object that you started from. A segmentation of someone else, or of another system, is never replaced: "Edit a
+  copy" makes one of your own, which names the original (Referenced Instance Sequence). One of your own has "Edit" instead.
+- Deleting a saved one, or erasing all of it, saves an empty object over it, as with measurements.
+- Saved from two places, or in two windows that didn't know of each other: both are in the Segments tab, marked "one of two versions". Two masks
+  are never merged, and a save replaces only the one that it was made from.
+- How a segment came to be is written with it: manual; automatic with the algorithm's name for one that code made and nobody changed; semi-automatic
+  once you have changed it.
+- **In a draft** the pixels are apart from the rest: compressed in IndexedDB (`dcmnorm-viewer-drafts`), under a name that follows from what they
+  are, and the draft names them. They are written half a second after a stroke, and unlike the rest of a draft they can't be written as the page
+  goes: a stroke of that last half second can be lost, and the page asks before it is left. What comes back then is the segmentation before that stroke. Pixels
+  that are damaged or gone aren't shown, and the status line says so.
+- What code made with `readOnly: true` is no unsaved work, and no save has it.
 
 **What can't be saved.** Measurements on an MPR or 3D view (no source image), on colour images (no grayscale pipeline
 for a GSPS), on an image of unknown SOP class, and on an image whose size (Rows, Columns) is unknown stay in the draft.
@@ -2639,7 +2660,9 @@ images in color or grey, the frames of a loop or video (drawing stops it), and t
   coded meaning (SNOMED CT); any other name is written as "Tissue".
 - **Copy to next image** and **previous**: the segment as it is on this image, and the image after it is shown.
 - **Undo** (Ctrl+Z) and Redo go through the last 100 changes, or 128 MB of them, whoever made them: the reader's, those in the tab, and a call from code each count as one.
-- **What a file has can't be changed.** "Edit a copy" in the tab takes the place of it, and the original is hidden, not lost.
+- **What a file has can't be changed.** "Edit a copy" in the tab takes the place of it, and the original is hidden, not lost. One that you saved yourself has "Edit":
+  your next save replaces it.
+- **Save** writes them, and an unsaved one is kept as a draft: [Saving](#saving).
 - Of a series whose images have different sizes a segmentation is of the one image, or of the stack, that was drawn on.
 
 ### Segments from code

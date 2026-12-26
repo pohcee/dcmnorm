@@ -10,7 +10,7 @@
  *     studies() -> [{studyInstanceUID, studyDate, studyTime?, studyDescription, modalities, refusal?}]: the patient's studies as
  *     the series panel lists them, the open one too; refusal: why no pane may show that one, or "".
  *   ready() -> Promise       the draft restored and the first hydration started (tests wait for it)
- *   state() -> {dirty: {measurements: number, keyImages: boolean, report: boolean, objects?: number}, unsavable, saving,
+ *   state() -> {dirty: {measurements: number, keyImages: boolean, report: boolean, segmentations?: number, objects?: number}, unsavable, saving,
  *               queued, queuedParts, failures, discardable, lastError: {kind, error} | null, downloadFallback, downloaded, status, statusSeq}
  *     queued: how many objects are on their way to the server (safe on this computer: not in `dirty`); queuedParts: the part
  *     names of the current user's. failures: [{sopInstanceUid, kind, part, error}], what of theirs failed after it was sent,
@@ -58,6 +58,7 @@
  *   can(capability) -> boolean   whether the session's sink has it ("sc": the Save as DICOM buttons show)
  *   downloadInstead() -> Promise<{stored, failed}>   the last failed objects again, through a new DVSinks.DownloadSink;
  *     what downloads counts as stored (as with a DownloadSink session: the user keeps the files next to the study).
+ *   downloadPart(name) -> Promise<{stored, failed}>   the unsaved work of a part as files (the Segments tab, when the sink has no "seg")
  *   changeName() -> Promise<{name, key} | null>   the name modal again (the Save menu's Change...); the previous user's records go
  *     read-only, the new user's become editable; null when cancelled or the identity can't be set. A name confirmed while a
  *     save runs (one started through the API while the modal was open) takes effect when that save is done.
@@ -95,7 +96,9 @@
  *     first: the first load) and onUser(key, previous) (the user became known or changed).
  *     On a name change the previous user's unsaved work (measurements, key image list, report) goes to their own draft
  *     entry and leaves the session; the new user's stored work, and their own draft entry, come in.
- *     This file registers "measurements" and, when key images are active, "keyImages"; the Report tab registers reportPart.
+ *     optional, for bytes that a draft only names (segmentation-part.js): flush(draft) -> Promise<{draft, error}> before it is written,
+ *     written(entries) after it, loaded() -> Promise.
+ *     This file registers "measurements", "segmentations" and, when key images are active, "keyImages"; the Report tab registers reportPart.
  *
  * Drafts: DVHooks onMeasurementsChanged / onKeyImagesChanged and changed() debounce 500 ms into sink.saveDraft(studyUid,
  * {v: 2, users: {"<user key>": {parts: {name: part.draft()}, changedAt, gone?: {name: notes}, previousReport?: [text],
@@ -155,6 +158,7 @@
   const MeasurementPart = inNode ? require("./measurement-part.js") : root.DVMeasurementPart;
   const KeyImagePart = inNode ? require("./key-image-part.js") : root.DVKeyImagePart;
   const ReportPart = inNode ? require("./report-part.js") : root.DVReportPart;
+  const SegmentationPart = inNode ? require("./segmentation-part.js") : root.DVSegmentationPart;
   const { hasWork } = DraftMerge;
 
   const DEBOUNCE_MS = 500;
@@ -177,6 +181,10 @@
       case "pdf_failed": return t("the PDF could not be made");
       case "not_image": return t("not an image");
       case "bad_frame": return t("no such frame");
+      case "no_seg_sink": return t("this storage takes no segmentations");
+      case "seg_overlap": return t("segments overlap, which a label map can't have");
+      case "seg_slide": return t("on a slide");
+      case "still_loading": return t("still being read");
       case "no_sr_sink": return t("on a slide: this storage takes no SR");
       default: return String(reason || "unknown");
     }
@@ -185,6 +193,7 @@
   function partNotSaved(name, n, reasons) {
     if (name === "measurements") return tn("{n} measurement not saved ({reasons})", "{n} measurements not saved ({reasons})", n, { reasons });
     if (name === "keyImages") return tn("{n} key image not saved ({reasons})", "{n} key images not saved ({reasons})", n, { reasons });
+    if (name === "segmentations") return tn("{n} segmentation not saved ({reasons})", "{n} segmentations not saved ({reasons})", n, { reasons });
     if (name === "report") return tn("{n} report item not saved ({reasons})", "{n} report items not saved ({reasons})", n, { reasons });
     return tn("{n} item not saved ({reasons})", "{n} items not saved ({reasons})", n, { reasons });
   }
@@ -456,7 +465,7 @@
       // Dirty key images or report missing from what was written (their draft() threw, so the snapshot left them out):
       // not kept either. Held as the unkept ones are, or the change refused.
       const dropped = unkept === null && !c.restoring
-        ? ["keyImages", "report"].filter((n) => parts.has(n) && !c.held.has(n) && savableOrUnknown(parts.get(n)) &&
+        ? HOLDABLE.filter((n) => parts.has(n) && !c.held.has(n) && savableOrUnknown(parts.get(n)) &&
           !(wrote && wrote.parts && wrote.parts[n] !== undefined))
         : [];
       if (dropped.length) {
@@ -469,7 +478,7 @@
         setStatus(c, heldUnkept(prevName, dropped, why));
       }
       if (unkept !== null) {
-        const others = ["keyImages", "report"].filter((n) => parts.has(n) && savableOrUnknown(parts.get(n)));
+        const others = HOLDABLE.filter((n) => parts.has(n) && savableOrUnknown(parts.get(n)));
         if (others.length && refuseUnkept) {
           setStatus(c, t("The name was not changed: {name}'s unsaved {parts} could not be kept as a draft ({why}); save them first", { name: prevName, parts: partsText(others), why: unkept }));
           return { refused: true };
@@ -574,7 +583,13 @@
   }
 
   const nameOf = (c, key) => (c.names.get(key) || key);
-  const partsText = (names) => (names.length > 1 ? t("key images and report") : names[0] === "report" ? t("report") : t("key images"));
+  // The parts whose work stays on the page, held for its user, when no draft can take it.
+  const HOLDABLE = ["keyImages", "report", "segmentations"];
+  function partsText(names) {
+    if (names.length === 2 && !names.includes("segmentations")) return t("key images and report");
+    const one = { keyImages: () => t("key images"), report: () => t("report"), segmentations: () => t("segmentations") };
+    return HOLDABLE.filter((n) => names.includes(n)).map((n) => one[n]()).reduce((a, b) => t("{a} and {b}", { a, b }));
+  }
   // "Ana's unsaved report could not be kept as a draft (why): ..." of held parts, and of measurements.
   const heldUnkept = (name, names, why) =>
     t("{name}'s unsaved {parts} could not be kept as a draft ({why}): they stay on the page, held for {name} and not saved as yours; {keep}", {
@@ -653,7 +668,7 @@
   }
 
   // "Ana's unsaved report was discarded" / "key images and report were".
-  const several = (names) => names.length > 1 || names[0] === "keyImages";
+  const several = (names) => names.length > 1 || names[0] !== "report";
   const heldDiscarded = (who, names) =>
     several(names)
       ? t("{name}'s unsaved {parts} were discarded", { name: who, parts: partsText(names) })
@@ -687,6 +702,7 @@
     const out = [];
     if (b.measurements) out.push(tn("{n} measurement", "{n} measurements", b.measurements));
     if (b.keyImages) out.push(tn("{n} key image", "{n} key images", b.keyImages));
+    if (b.segmentations) out.push(tn("{n} segmentation", "{n} segmentations", b.segmentations));
     if (b.report) out.push(t("the report"));
     return out.join(", ");
   }
@@ -744,6 +760,7 @@
     return {
       measurements: sent.has("measurements") ? 0 : info.measurements,
       keyImages: keepLive.has("keyImages") || sent.has("keyImages") ? 0 : info.keyImages,
+      segmentations: keepLive.has("segmentations") || sent.has("segmentations") ? 0 : info.segmentations,
       report: keepLive.has("report") || sent.has("report") ? false : info.report,
       reportKept: keepLive.has("report") ? false : info.reportKept,
     };
@@ -848,6 +865,7 @@
     if (p.name === "measurements") return t("measurements");
     if (p.name === "keyImages") return t("key images");
     if (p.name === "report") return t("report");
+    if (p.name === "segmentations") return t("segmentations");
     return t("other work");
   }
   // A part that a save leaves out because of an error, for the save's answer and the status line. why: UNTOLD (it can't
@@ -902,6 +920,12 @@
     sentSet: (user, set) => sentSet(user, set),
     scheduleDraft: () => scheduleDraft(),
     changed: () => partChanged(),
+    touched() {
+      scheduleDraft(true);
+      notify();
+    },
+    notify: () => notify(),
+    say: (text) => setStatus(ctx, text),
     discardHeld: (names) => discardHeld(names),
     kiOverText: (n) => kiOverText(n),
   };
@@ -1001,6 +1025,11 @@
     }
     if (clearing) return;
     c.lastError = { kind: "draft", error };
+    if (code === "DV_DRAFT_SEGMENTS") {
+      if (!c.segmentsShown) setStatus(c, t("Segments aren't kept as a draft here; save them to the study"));
+      c.segmentsShown = true;
+      return;
+    }
     if (code === "DV_DRAFT_NEWER") {
       if (!c.newerShown) setStatus(c, t("A newer version of the viewer kept unsaved work of this study: it is left as it is, and unsaved work isn't kept as a draft here; save it to the study"));
       c.newerShown = true;
@@ -1162,6 +1191,8 @@
         if (root.console) root.console.warn(`[save] the ${p.name} draft could not be made:`, error);
       }
     }
+    // Bytes that a draft only names are stored before it is (flushSnap).
+    const flushes = [...parts.values()].filter((p) => typeof p.flush === "function" && out[p.name] !== undefined && !heldOf(p));
     const settled = {};
     for (const p of parts.values()) {
       if (heldOf(p)) {
@@ -1186,7 +1217,7 @@
             ...(c.downloaded ? { downloaded: true } : {}),
           }
         : null;
-    return { key: c.me || "", entry, stale, settled };
+    return { key: c.me || "", entry, stale, settled, flushes, isFlushed: !flushes.length };
   }
 
   // What isn't in a part to be seen (its deletions and saved versions, record-versions.js notes), and which of its
@@ -1245,8 +1276,27 @@
   // wrote is kept). Work made before the name was known ("") is the user's once they are known: that entry goes, whatever
   // else is written. An entry of this user that this session has not read yet is never cleared or replaced: merged.
   // -> true once written; false when the write failed (c.lastDraftError; `quiet`: no status line, the caller says it).
-  function persistDraft(c, snap, opts) {
-    return underLock(c, () => persistDraftNow(c, snap, opts));
+  async function persistDraft(c, snap, opts = {}) {
+    const problem = await flushSnap(snap);
+    const written = await underLock(c, () => persistDraftNow(c, snap, opts));
+    if (!problem || !written) return written;
+    // The rest of the work is in the draft; not all of the segments are.
+    c.lastDraftError = problem;
+    if (!opts.quiet) draftProblem(c, problem, false);
+    return false;
+  }
+
+  // -> why not all bytes that the snapshot names are stored, or null; it names only those that are, then
+  async function flushSnap(snap) {
+    let problem = null;
+    for (const p of snap.flushes || []) {
+      const { draft, error } = await p.flush(snap.entry.parts[p.name]);
+      snap.entry.parts[p.name] = draft;
+      problem = problem || error;
+    }
+    snap.flushes = [];
+    snap.isFlushed = !problem;
+    return problem;
   }
 
   // write() while no other tab of this browser updates the same draft: its read-modify-write and this one never interleave. The
@@ -1366,6 +1416,7 @@
       if (base) c.ownBase.set(snap.key, base);
       else c.ownBase.delete(snap.key);
       if (c.lastError && c.lastError.kind === "draft") c.lastError = null;
+      for (const p of ctx === c ? parts.values() : []) if (typeof p.written === "function") p.written(entries);
       if (held.size && ctx === c) heldWritten(c, held);
       if (ctx === c && snap.key === c.me && !c.saving && !c.restoring) meetDraft(c, entries[snap.key]);
       return true;
@@ -1479,6 +1530,7 @@
     const code = error && error.code;
     if (code === "DV_DRAFT_QUOTA") return t("browser storage is full");
     if (code === "DV_DRAFT_TOO_LARGE") return t("it is too large");
+    if (code === "DV_DRAFT_SEGMENTS") return t("the draft store takes no segments");
     if (code === "DV_DRAFTS_UNAVAILABLE") return /UID/.test(msg(error)) ? t("this study's UID makes no draft key") : t("browser storage is blocked");
     if (code === "DV_DRAFT_READ") return t("the stored draft could not be read");
     if (code === "DV_DRAFT_NEWER") return t("a newer version of the viewer keeps this study's draft");
@@ -1634,7 +1686,7 @@
   // draft is known to have and that can't be handed over either.
   function wouldLose() {
     const c = ctx;
-    const gap = (one, snap) => changes(one, snap) && !lastDraft(one, snap);
+    const gap = (one, snap) => changes(one, snap) && (!snap.isFlushed || !lastDraft(one, snap));
     if (keptNowhere().length || unsavedText({ onlyLost: true })) return true;
     if (c && c.everOffered && pending(c) && canDraft(c) && gap(c, draftSnapshot(c))) return true;
     return [...closing].some(([one, snap]) => gap(one, snap));
@@ -1828,6 +1880,8 @@
       }
     }
     await becomeUser(c, me);
+    for (const p of parts.values()) if (typeof p.loaded === "function") await inTime(c, p.loaded());
+    if (ctx !== c) return;
     const metadata = await whenLoaded(c);
     if (ctx !== c || !metadata) return;
     // Before the stored work is read: what an earlier session sent is in the study from here on.
@@ -3545,6 +3599,38 @@
     return res;
   }
 
+  // The unsaved work of one part as files, for a sink that doesn't take what it makes. What is downloaded counts as stored, as with
+  // Download instead. -> {stored, failed}
+  async function downloadPart(name) {
+    const c = ctx;
+    const nothing = { stored: [], failed: [] };
+    const p = parts.get(name);
+    if (!c || !p || c.saving || !downloadSinkClass() || stopped(c)) return nothing;
+    try {
+      const who = await identityApi().ensure(c.identity, { doc: root.document });
+      if (ctx !== c) return nothing;
+      c.names.set(who.key, String(who.name));
+      await becomeUser(c, who.key);
+      await objectsReady(c);
+      const metadata = currentMetadata();
+      if (ctx !== c || heldOf(p)) return nothing;
+      if (!metadata) throw new Error("the study is not loaded yet");
+      const now = new Date();
+      const b = p.build({ facts: factsOf(metadata), metadata, user: who.key, by: who.name, now, saveId: newSaveId(now) });
+      const { encoded, failed } = encodeAll(b.objects);
+      const skipped = (b.skipped || []).map((s) => ({ ...s, part: name }));
+      if (!encoded.length) {
+        setStatus(c, describe(c, { stored: [], failed, skipped }, "Downloaded"));
+        return { stored: [], failed };
+      }
+      setLastFailed(c, { objects: encoded, supersedes: supersedesOf(encoded), handlers: [{ name, onStored: b.onStored, kept: b.kept, sops: encoded.map((o) => o.sopInstanceUid) }] });
+    } catch (error) {
+      if (ctx === c) setStatus(c, error && error.name === "AbortError" ? t("Not saved: no name was given") : t("Not saved: {why}", { why: shownReason(msg(error)) }));
+      return nothing;
+    }
+    return downloadInstead();
+  }
+
   // The name asked for again (the Save menu's Change...), whatever is stored: the modal, then the identity's set(). The
   // previous user's records go read-only and the new user's become editable. -> {name, key} | null (cancelled, or an
   // identity that can't be changed: a host's plugin without set()).
@@ -3889,6 +3975,10 @@
     const KI = keyImagesApi();
     const kept = !!KI && ["isActive", "isOpen"].some((name) => typeof KI[name] === "function" && KI[name]());
     if (kept && typeof KI.fromMetadata === "function") register(KeyImagePart.create(host));
+    if (DV.segmentations && DV.segmentationEditor) {
+      const part = register(SegmentationPart.create(host));
+      ctx.offs.push(() => part.close());
+    }
     const hooks = hooksApi();
     if (hooks && typeof hooks.add === "function") {
       for (const name of ["onMeasurementsChanged", "onKeyImagesChanged"]) ctx.offs.push(hooks.add(name, () => { scheduleDraft(true); notify(); }));
@@ -3936,7 +4026,7 @@
     for (const p of parts.values()) {
       const d = dirtyOf(p);
       unsavable += d.unsavable;
-      if (p.name === "measurements") dirty.measurements = d.savable + d.unsavable;
+      if (p.name === "measurements" || p.name === "segmentations") dirty[p.name] = d.savable + d.unsavable;
       else dirty[p.name] = !!(d.savable || d.unsavable);
     }
     const c = ctx;
@@ -4018,6 +4108,7 @@
     user: () => (ctx ? ctx.me : ""),
     can,
     downloadInstead,
+    downloadPart,
     changeName,
     register,
     part: (name) => parts.get(name) || null,

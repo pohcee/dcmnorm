@@ -11,6 +11,8 @@ export const SOP_CLASS = Object.freeze({
   GSPS: "1.2.840.10008.5.1.4.1.1.11.1",
   ENCAPSULATED_PDF: "1.2.840.10008.5.1.4.1.1.104.1",
   REG: "1.2.840.10008.5.1.4.1.1.66.1",
+  SEG: "1.2.840.10008.5.1.4.1.1.66.4",
+  LABELMAP: "1.2.840.10008.5.1.4.1.1.66.7",
 });
 
 // One series per object kind of the viewer's own objects.
@@ -22,6 +24,7 @@ export const SERIES = Object.freeze({
   pdf: Object.freeze({ number: 9906, description: "Report PDF", modality: "DOC" }),
   reg: Object.freeze({ number: 9908, description: "Registration", modality: "REG" }),
   slideSr: Object.freeze({ number: 9909, description: "Slide Measurements", modality: "SR" }),
+  seg: Object.freeze({ number: 9910, description: "Segmentations", modality: "SEG" }),
 });
 
 // The private block: creator at (0099,0020), so records at (0099,2010) and the supersede marker at (0099,2011).
@@ -241,11 +244,12 @@ export function privateRecords(ds, json) {
 
 /**
  * (0099,2011): whose object this is and which earlier objects of that user it replaces. JSON {v: 1, user, set: "kos" |
- * "gsps:<image series>" | "slide:<slide series>" | ..., supersedes: [SOP Instance UIDs], savedAt, empty?: true (a tombstone: nothing is left)}.
+ * "gsps:<image series>" | "slide:<slide series>" | ..., supersedes: [SOP Instance UIDs], savedAt, empty?: true (a tombstone: nothing is left),
+ * sum?: which version of a segmentation it is (segmentation-part.js)}.
  */
-export function privateMarker(ds, { user, set, supersedes, savedAt, empty: isEmpty }) {
+export function privateMarker(ds, { user, set, supersedes, savedAt, empty: isEmpty, sum }) {
   ds[PRIVATE.creatorTag] = el("LO", PRIVATE.creator);
-  ds[PRIVATE.markerTag] = el("UT", JSON.stringify({ v: 1, user: String(user || ""), set, supersedes: supersedes || [], savedAt, ...(isEmpty ? { empty: true } : {}) }));
+  ds[PRIVATE.markerTag] = el("UT", JSON.stringify({ v: 1, user: String(user || ""), set, supersedes: supersedes || [], savedAt, ...(isEmpty ? { empty: true } : {}), ...(sum ? { sum } : {}) }));
   return ds;
 }
 

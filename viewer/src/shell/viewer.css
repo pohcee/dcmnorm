@@ -3395,6 +3395,8 @@
 .dv-viewer:not(#_) .seg-edit .form-control { flex: 1 1 0; min-width: 0; height: 24px; padding: 2px 6px; font-size: 12px; }
 .dv-viewer:not(#_) .seg-row.active { box-shadow: inset 2px 0 0 var(--primary-color); }
 .dv-viewer:not(#_) .seg-new { width: 100%; margin-top: 8px; }
+.dv-viewer:not(#_) .seg-held { margin-top: 6px; padding: 4px 6px; border: 1px solid #ffb547; border-radius: 3px; color: #ffd28a; line-height: 1.4; }
+.dv-viewer:not(#_) .seg-held .btn { margin-left: 6px; }
 /* app/css/phone.css */
 .dv-viewer:not(#_).dv-phone { --dv-safe-top: env(safe-area-inset-top, 0px); --dv-safe-right: env(safe-area-inset-right, 0px); --dv-safe-bottom: env(safe-area-inset-bottom, 0px); --dv-safe-left: env(safe-area-inset-left, 0px); --dv-phone-row: 44px; --dv-phone-bar: 48px; --dv-phone-bar-h: calc(var(--dv-phone-bar) + var(--dv-safe-bottom)); --dv-phone-sheet-bg: #1c2129; }
 .dv-viewer:not(#_).dv-phone.dv-phone-land { --dv-phone-row: 40px; --dv-phone-bar: 42px; }
