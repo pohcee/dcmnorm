@@ -227,7 +227,12 @@ async function loadCurrentStudyAndRelated({ live, say, laidOut }, windowsReady) 
   if (studyArrival) studyArrival.onReloaded = () => { if (live()) layoutState.seriesCame(); };
   // The hanging protocol's layout and panes, fitted to the screens there are.
   console.log("[viewer] hanging the study");
-  const { initial: initialMainPromise } = await hangingController.open({ entry, protocols: protocolsPromise });
+  const { initial: initialMainPromise } = await hangingController.open({
+    entry,
+    protocols: protocolsPromise,
+    // A source that needn't look for them: a protocol for two of the patient's studies is hung at once.
+    related: typeof studySource.related === "function" ? null : sourceRelatedStudies(studySource),
+  });
   if (!live()) return;
   surfaceManager.start(hangingController.surfaceInput);
   layoutState.open();

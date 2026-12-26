@@ -82,6 +82,8 @@ const SCRIPTS = [
   "../viewer/study-save.js",
   "../viewer/report-tab.js",
   "../viewer/hanging-protocol.js",
+  "../viewer/hanging-save.js",
+  "../viewer/hanging-look.js",
   "../viewer/hanging-protocol-client.js",
   "../viewer/hanging-dialogs.js",
   "../viewer/toolbar-overflow.js",
