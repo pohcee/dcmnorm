@@ -1036,7 +1036,7 @@ fn offset_table_spans<R: Read + Seek + ?Sized>(
 }
 
 /// The EOT and its lengths, when both are present with one entry per frame.
-fn extended_offset_table(
+pub(super) fn extended_offset_table(
     object: &DefaultDicomObject,
     frames: usize,
 ) -> Option<(Vec<u64>, Vec<u64>)> {

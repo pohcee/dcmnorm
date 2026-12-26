@@ -3,7 +3,7 @@ use std::io::{self, ErrorKind};
 
 use dcmnorm_core::dictionary::{DataDictionary, DataDictionaryEntry, VirtualVr};
 use dcmnorm_core::header::Header;
-use dcmnorm_core::value::MAX_SEQUENCE_DEPTH;
+use dcmnorm_core::value::{DataSetSequence, MAX_SEQUENCE_DEPTH};
 use dcmnorm_core::{PrimitiveValue, Tag, VR};
 use dcmnorm_dictionary::{tags, StandardDataDictionary};
 use dcmnorm_object::{DefaultDicomObject, FileMetaTable, InMemDicomObject, InMemElement};
@@ -323,6 +323,15 @@ pub(super) fn text_to_primitive(vr: VR, text: &str) -> Result<PrimitiveValue, St
     })
 }
 
+/// The element for a value given as text ([`text_to_primitive`]). Empty text also makes a sequence
+/// with no items, as an attribute of Type 2 may have.
+fn element_from_text(tag: Tag, vr: VR, text: &str) -> Result<InMemElement, String> {
+    if vr == VR::SQ && text.is_empty() {
+        return Ok(InMemElement::new(tag, vr, DataSetSequence::empty()));
+    }
+    Ok(InMemElement::new(tag, vr, text_to_primitive(vr, text)?))
+}
+
 /// Whether the pixel values of `dataset` are signed, when it says so.
 fn signed_pixels(dataset: &InMemDicomObject) -> Option<bool> {
     dataset
@@ -407,7 +416,7 @@ impl SetPlan<'_> {
                     .ok_or_else(|| {
                         refused("its VR is not known; use a standard DICOM attribute".to_owned())
                     })?;
-                let value = text_to_primitive(vr, self.value).map_err(|mut problem| {
+                let element = element_from_text(*tag, vr, self.value).map_err(|mut problem| {
                     // the value would do if the element did not have its VR already
                     if vr == VR::US
                         && self.vr.is_none()
@@ -424,8 +433,7 @@ impl SetPlan<'_> {
                     }
                     refused(problem)
                 })?;
-                self.elements
-                    .push((items.to_vec(), InMemElement::new(*tag, vr, value)));
+                self.elements.push((items.to_vec(), element));
                 return Ok(());
             }
             [DicomPathSegment::Sequence { tag, index }, rest @ ..] => (*tag, *index, rest),
@@ -729,11 +737,11 @@ pub fn parse_attribute_override(assignment: &str) -> Result<(Tag, VR, String), i
             )
         })?;
 
-    if vr == VR::SQ {
+    if vr == VR::SQ && !raw_value.is_empty() {
         return Err(io::Error::new(
             ErrorKind::InvalidInput,
             format!(
-                "--set does not currently support sequence attributes ({key}); set non-sequence elements instead"
+                "--set can only empty a sequence attribute ({key}=); to change what is in it, set the attributes of its items, for example {key}[0].KEY=VALUE"
             ),
         ));
     }
@@ -745,8 +753,8 @@ pub fn parse_attribute_override(assignment: &str) -> Result<(Tag, VR, String), i
 ///
 /// `value` is text, read by VR: numbers for US, SS, UL, SL, UV, SV, FL and FD, tags or keywords
 /// for AT, several values separated by backslashes; the text itself for the text VRs. Empty text
-/// makes an empty element. A value that is not one of the VR, and any text for a VR that has no
-/// text form (OB, OD, OF, OL, OV, OW, UN, SQ), is an error that names the attribute, the VR and
+/// makes an empty element, for SQ a sequence with no items. A value that is not one of the VR, and
+/// any text for a VR that has no text form (OB, OD, OF, OL, OV, OW, UN, SQ), is an error that names the attribute, the VR and
 /// the value, and leaves the object as it was.
 ///
 /// For an attribute whose VR depends on the data set ("US or SS", "OB or OW", "US or OW"), the VR

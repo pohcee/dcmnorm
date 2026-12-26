@@ -23,6 +23,7 @@ mod histogram;
 mod io;
 mod jpeg2000_openjpeg;
 mod jpeg_ls;
+mod jpeg_tile;
 mod jpeg_xl;
 mod json;
 mod kakadu;
@@ -84,6 +85,9 @@ mod volume_render;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod volume_render_tests;
 mod wsi;
+mod wsi_edit;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod wsi_edit_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod wsi_layout_tests;
 
@@ -246,6 +250,12 @@ pub use wsi::{
 #[cfg(not(target_arch = "wasm32"))]
 pub use wsi::{
     describe_wsi_files, describe_wsi_layout_files, is_whole_slide_file, render_wsi_files,
+};
+#[cfg(not(target_arch = "wasm32"))]
+pub use wsi_edit::edit_wsi_files;
+pub use wsi_edit::{
+    edit_wsi_bytes, edit_wsi_instance, plan_wsi_edit, wsi_edit_report_json, WsiEditOptions,
+    WsiEditPlan, WsiEditReport, WsiImageKind,
 };
 pub mod dicom_edit;
 pub use dicom_edit::{
