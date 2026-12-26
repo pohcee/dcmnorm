@@ -10,6 +10,7 @@ import type {
   NewSavedState,
   SavedState,
   StoredObject,
+  PriorRule,
   StudyRule,
   StudySink,
   StudyStorage,
@@ -186,7 +187,7 @@ export interface ViewerSession {
       /** For one kind of study, any one of the modalities. Rejected when two kinds are on the screens. */
       match?: Protocol["match"];
       /** 1.3: over what is derived from the screens, a rule for each kind of study there. Not with `match`. */
-      studies?: StudyRule[];
+      studies?: (StudyRule | PriorRule)[];
     }): Promise<Protocol>;
     /** 1.3: the reader's and the organisation's protocols as the viewer knows them now. */
     list(): Protocol[];

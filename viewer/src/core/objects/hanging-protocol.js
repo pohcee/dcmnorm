@@ -6,8 +6,8 @@
 //     Throws an Error with a code: "not-a-protocol", "no-panes".
 //
 // The standard part says what the standard has words for: which modalities, a pane's series by its attributes, planes, 3D,
-// slabs, fused series, a palette, the CT windows it names, the linked panes. The rest (words of a description, "the second
-// such series", a window of any other width, "shortest rule for a pair") has none, so the protocol as it is goes along in the
+// slabs, fused series, a palette, the CT windows it names, the linked panes, the nth or the oldest prior. The rest (words of a description, "the second
+// such series", a window of any other width, an overlay of another study than the pane's) has none, so the protocol as it is goes along in the
 // private block, (0099,2012), and that is what this viewer reads back. A file without it is read as far as it can be, and
 // notes says what is left: { code, pane?, what? }, put into words by hanging-dialogs.js.
 //
@@ -137,23 +137,27 @@ export function buildHangingProtocol(protocol, { rules, now = new Date(), equipm
   if (!checked.valid) throw Object.assign(new Error(checked.errors.join("; ")), { code: "invalid_protocol", errors: checked.errors });
   const kept = Object.fromEntries(CONTENT.filter((key) => protocol[key] !== undefined).map((key) => [key, protocol[key]]));
   const screens = rules.protocolScreens(protocol);
-  const panes = protocol.panes.map((pane) => resolved(protocol.panes, pane));
+  // A blended display is of one image set: a pane with an overlay of another study is written as the series that is under it.
+  const isAcross = (pane) => !!pane.fuse && !!pane.fuse.study && pane.fuse.study !== pane.study;
+  const panes = protocol.panes.map((pane) => resolved(protocol.panes, pane)).map((pane) => (isAcross(pane) ? { ...pane, fuse: undefined } : pane));
   const studies = protocol.studies || [protocol.match || {}];
-  const hasPrior = panes.some((pane) => pane.study === "prior" && !pane.blank);
   const modalitiesOf = (rule) => ((rule && rule.modalities) || []).map(cs).filter(Boolean);
 
-  // One set of images for the open study and one for the other. A prior is of the same kind unless a rule of its own says.
-  const roles = hasPrior ? ["current", "prior"] : ["current"];
+  // One set of images for the open study and one for each other. A prior is of the same kind unless a rule of its own says.
+  const roles = rules.HP_ROLES.filter((role) => role === "current" || panes.some((pane) => pane.study === role && !pane.blank));
   const setItems = roles.map((role, i) => {
-    const wanted = modalitiesOf(studies[i] || studies[0]);
+    const rule = studies[rules.HP_ROLES.indexOf(role)] || { prior: 1 };
     const isCurrent = role === "current";
+    const wanted = modalitiesOf(isCurrent || rule.prior === undefined ? rule : studies[0]);
+    // The nth prior is n\n, the oldest -1\-1. Another kind of study: the latest that its modalities find.
+    const place = rule.prior === "oldest" ? -1 : rule.prior || 1;
     return {
       "00720022": seq({ "00720024": el("CS", wanted.length ? "NO_MATCH" : "MATCH"), ...selector(T.modality, wanted.length ? wanted : ANY_MODALITY) }),
       "00720030": seq({
         "00720032": el("US", i + 1),
         "00720034": el("CS", isCurrent ? "RELATIVE_TIME" : "ABSTRACT_PRIOR"),
-        ...(isCurrent ? { "00720038": el("US", 0, 0), "0072003A": el("CS", "SECONDS") } : { "0072003C": el("SS", 1, 1) }),
-        "00720040": el("LO", isCurrent ? "Current" : "Prior"),
+        ...(isCurrent ? { "00720038": el("US", 0, 0), "0072003A": el("CS", "SECONDS") } : { "0072003C": el("SS", place, place) }),
+        "00720040": el("LO", isCurrent ? "Current" : rule.prior === "oldest" ? "Oldest prior" : place > 1 ? `Prior ${place}` : "Prior"),
       }),
     };
   });
@@ -174,7 +178,7 @@ export function buildHangingProtocol(protocol, { rules, now = new Date(), equipm
       "00720202": el("US", number),
       "00720203": el("LO", `Pane ${i + 1}`),
       "00720204": el("US", 1),
-      "00720032": el("US", pane.study === "prior" ? 2 : 1),
+      "00720032": el("US", roles.indexOf(pane.study) + 1),
       "00720300": seq({
         "00720302": el("US", 1),
         "00720108": el("FD", ...boxOf(cell, shapeOf(rules, screens[screen].layout), screen, screens.length)),
@@ -211,7 +215,7 @@ export function buildHangingProtocol(protocol, { rules, now = new Date(), equipm
       ? seq(...wanted.map((modality) => definition({ [T.modality]: el("CS", modality) })))
       : seq(definition({ "00082218": seq(code("38266002", "SCT", "Entire body")), [T.laterality]: empty("CS") })),
     "0072000E": empty("SQ"),
-    "00720014": el("US", hasPrior ? 1 : 0),
+    "00720014": el("US", roles.length - 1),
     "00720020": seq(...setItems),
     "00720100": el("US", screens.length),
     "00720102": seq(...screens.map((_, i) => ({
@@ -308,8 +312,9 @@ function merge(into, rule, clash) {
   }
 }
 
-// The sets of images: number -> { role: "current" | "prior" | null, rule }, null for a third study.
-function readSets(dataset, note) {
+// The sets of images: number -> { role, prior?, rule }: role is null for more studies than a protocol can have, prior the place
+// among the priors, as a rule of `studies` has it.
+function readSets(dataset, { HP_ROLES, HP_MAX_PRIOR }, note) {
   const out = new Map();
   const priors = [];
   for (const item of items(dataset, "00720020")) {
@@ -331,14 +336,21 @@ function readSets(dataset, note) {
         const unit = { SECONDS: 1 / 86400, MINUTES: 1 / 1440, HOURS: 1 / 24, DAYS: 1, WEEKS: 7, MONTHS: 30, YEARS: 365 }[text(one, "0072003A")] || 1;
         const isNth = abstract.length > 0;
         const back = isNth ? (abstract[0] < 0 ? Infinity : abstract[0]) : Math.min(...(time.length ? time : [0])) * unit;
-        priors.push({ set, back, isPlain: isNth && abstract[0] === 1 && (abstract[1] === 1 || abstract.length === 1) });
+        priors.push({ set, back, isNth, isOne: isNth && (abstract.length === 1 || abstract[0] === abstract[1]) });
       }
     }
   }
   priors.sort((a, b) => a.back - b.back);
-  // Sets of one study (its CT, its PET) are one prior; the next further back is a third study.
-  for (const prior of priors) if (prior.back === priors[0].back) prior.set.role = "prior";
-  if (priors.length && !priors[0].isPlain) note("prior");
+  // Sets of one study (its CT, its PET) are one prior; the next further back is another study.
+  const steps = unique(priors.map((prior) => prior.back));
+  for (const { set, back, isNth, isOne } of priors) {
+    const step = steps.indexOf(back);
+    set.role = HP_ROLES[step + 1] || null;
+    if (!set.role) continue;
+    set.prior = back === Infinity ? "oldest" : Math.min(isNth ? Math.max(1, back) : step + 1, HP_MAX_PRIOR);
+    // A time, or several priors at once: the nearest that the viewer has.
+    if (!isOne || (isNth && set.prior !== "oldest" && set.prior !== back)) note("prior");
+  }
   return out;
 }
 
@@ -505,7 +517,7 @@ export function parseHangingProtocol(dataset, { rules }) {
   }).filter(Boolean);
   if (!placed.length) fail("no-panes", "the file's protocol has no place on the screen for any images");
 
-  const sets = readSets(dataset, note);
+  const sets = readSets(dataset, rules, note);
   const rolesOf = (role) => [...sets.values()].filter((set) => set.role === role).map((set) => set.rule);
 
   // Which screen each is on: the one its middle is in.
@@ -554,18 +566,26 @@ export function parseHangingProtocol(dataset, { rules }) {
       descriptions: unique(held.flatMap((rule) => rule.studyDescriptions || [])),
     };
   };
-  const [current, prior] = [ruleOf("current"), ruleOf("prior")];
-  const isPair = panes.some((pane) => pane.study === "prior") && current.modalities.length > 0 && prior.modalities.length > 0
-    && !current.modalities.some((modality) => prior.modalities.includes(modality));
+  const current = ruleOf("current");
+  const lastRole = Math.max(...panes.map((pane) => rules.HP_ROLES.indexOf(pane.study)));
+  // The other studies: of another kind, where they have no modality of the open one's, else priors.
+  const others = rules.HP_ROLES.slice(1, lastRole + 1).map((role) => {
+    const rule = ruleOf(role);
+    const isKind = current.modalities.length > 0 && rule.modalities.length > 0 && !current.modalities.some((modality) => rule.modalities.includes(modality));
+    return isKind ? rule : { prior: ([...sets.values()].find((set) => set.role === role) || {}).prior || 1 };
+  });
+  const isPair = others.some((rule) => rule.prior === undefined);
+  const isMany = others.length > 1 || others.some((rule) => rule.prior !== 1);
   const match = { modalities: defined.length ? defined : current.modalities, bodyParts: regions, descriptions: current.descriptions };
-  const compact = (rule) => Object.fromEntries(Object.entries(rule).filter(([, list]) => list.length));
+  const compact = (rule) => (rule.prior === undefined ? Object.fromEntries(Object.entries(rule).filter(([, list]) => list.length)) : rule);
+  const opened = isPair ? current : { ...match, modalities: current.modalities.length ? current.modalities : defined };
 
   const protocol = {
     name: text(dataset, "00720004") || text(dataset, "00720002") || "DICOM",
     layout: layouts[0],
     link: false,
     ...(layouts.length > 1 ? { screens: layouts.map((layout) => ({ layout })) } : {}),
-    ...(isPair ? { match: compact(current), studies: [compact(current), compact(prior)] } : { match }),
+    ...(isMany ? { match: compact(opened), studies: [opened, ...others].map(compact) } : { match }),
     // One that names no study would be hung on every one: the reader picks it, or says so.
     ...(!isPair && !Object.keys(compact(match)).length ? { auto: false } : {}),
     panes,

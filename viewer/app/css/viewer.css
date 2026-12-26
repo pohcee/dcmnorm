@@ -998,6 +998,10 @@ body {
   font-size: 13px;
 }
 
+.hp-save-prior {
+  margin-bottom: 12px;
+}
+
 .hp-save-fields {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
@@ -1551,6 +1555,22 @@ body {
 
 .viewport-grid-3x3 {
   grid-template-columns: repeat(3, 1fr);
+  grid-template-rows: repeat(3, 1fr);
+}
+
+.viewport-grid-2x3 {
+  grid-template-columns: repeat(3, 1fr);
+  grid-template-rows: 1fr 1fr;
+}
+
+.viewport-grid-3x2 {
+  grid-template-columns: 1fr 1fr;
+  grid-template-rows: repeat(3, 1fr);
+}
+
+/* A mammogram, the one before it and the baseline on one window: the oldest on top. */
+.viewport-grid-3x4 {
+  grid-template-columns: repeat(4, 1fr);
   grid-template-rows: repeat(3, 1fr);
 }
 

@@ -88,6 +88,20 @@ test("mammography keeps its two screens, orientation and justification in the st
   assert.deepEqual([protocol.panes[7].study, protocol.panes[7].screen, protocol.panes[7].laterality, protocol.panes[7].viewPosition], ["prior", 1, "L", "MLO"]);
 });
 
+test("the prior and the baseline are the first and the oldest prior in the standard part; an overlay of another study isn't in it", () => {
+  const baseline = rules.BUILTIN_PROTOCOLS.find((protocol) => protocol.id === "builtin:mg-baseline");
+  const { protocol, notes, dataset } = roundTrip(baseline, standardOnly);
+  assert.deepEqual(notes, []);
+  assert.deepEqual(v(dataset, "00720014"), [2]);
+  assert.deepEqual(v(dataset, "00720020").slice(1).map((set) => v(v(set, "00720030")[0], "0072003C")), [[1, 1], [-1, -1]]);
+  assert.deepEqual(protocol.studies, baseline.studies);
+  assert.deepEqual(protocol.panes.map((pane) => [pane.study, pane.screen || 0]), baseline.panes.map((pane) => [pane.study, pane.screen || 0]));
+
+  const over = { name: "Prior PET", layout: "1x1", studies: [{ modalities: ["CT"] }], panes: [{ study: "current", modality: "CT", fuse: { modality: "PT", study: "prior" } }] };
+  assert.deepEqual(roundTrip(over).protocol.panes, over.panes);
+  assert.deepEqual(roundTrip(over, standardOnly).protocol.panes, [{ study: "current", modality: "CT" }]);
+});
+
 // ---- A file of another maker ----
 
 const el = (vr, ...Value) => ({ vr, Value });
@@ -126,16 +140,17 @@ const fromFile = (dataset) => O.parseHangingProtocol(read(wasm.writeJson(JSON.st
 test("a file of another maker hangs, and what isn't used is listed", () => {
   const { protocol, notes } = fromFile(foreign());
   assert.equal(protocol.name, "Chest CT with prior");
-  assert.deepEqual(protocol.match, { modalities: ["CT"], bodyParts: ["CHEST"], descriptions: [] });
+  assert.deepEqual(protocol.match, { modalities: ["CT"], bodyParts: ["CHEST"] });
+  assert.deepEqual(protocol.studies, [{ modalities: ["CT"], bodyParts: ["CHEST"] }, { prior: 1 }, { prior: 2 }]);
   assert.equal(protocol.layout, "2x2");
   assert.deepEqual(protocol.panes, [
     { modality: "CT", descriptions: ["LUNG 1.0"], study: "current", look: { window: { center: -600, width: 1500, unit: "HU" } }, linked: { group: "A" } },
     { modality: "CT", study: "prior", linked: { group: "A" } },
     { study: "current", blank: true },
-    { study: "current", blank: true },
+    { modality: "CT", study: "third", linked: { group: null } },
   ]);
   assert.deepEqual(notes.map(({ code, pane, what }) => [code, pane, what].filter((x) => x !== undefined).join(" ")).sort(), [
-    "layout", "rule 1 Slice Thickness", "rule Procedure Code", "shown 2 POST_FOSSA", "steps 2", "study 4",
+    "layout", "rule 1 Slice Thickness", "rule Procedure Code", "shown 2 POST_FOSSA", "steps 2",
   ]);
   // It hangs: the lung series and the prior's CT.
   const series = (seriesDescription) => ({ modality: "CT", seriesDescription, seriesInstanceUID: seriesDescription, instances: new Array(50).fill({}), imageCount: 50 });

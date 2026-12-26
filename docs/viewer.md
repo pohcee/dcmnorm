@@ -410,7 +410,7 @@ const off = session.on("layout-changed", (state) => {});
   while the first still loads. The panes it lays out count as the reader's choice. No protocol is in force after it, and `get()`
   names none. What a protocol had begun on the screens that aren't named is finished: a prior that is still looked up or
   still to come is shown in its pane when it is there, and a plane that is being made stays. That ends for a pane that the
-  reader fills, and for all of them when a protocol is chosen. Layouts are 1x1, 1x2, 1x3, 1x4, 2x2, 2x4, 3x3 and 4x4 (rows x columns): anything else gets the smallest
+  reader fills, and for all of them when a protocol is chosen. Layouts are 1x1, 1x2, 1x3, 1x4, 2x2, 2x3, 2x4, 3x2, 3x3, 3x4 and 4x4 (rows x columns): anything else gets the smallest
   that holds it, or 4x4. `view` can ask for a stack, `"axial"`, `"coronal"`, `"sagittal"` and `"3d"`. Without a `study`
   a series is of the open one. A pane that can't show what was asked (a series that isn't there, another patient's
   study) is `"failed"`. A series that the storage hasn't listed yet, while it is still listing the study, or one that the
@@ -1371,11 +1371,12 @@ session.on("protocols-changed", ({ source, protocols, added, updated, removed, r
 
 **From the host's own buttons.** `session.hanging.edit(id)` shows a protocol in "Manage my protocols" and returns whether
 there is one. `session.hanging.saveCurrentAs({ name, scope, auto, match, studies })` stores what is on the screens and resolves
-with the protocol; only `name` is needed. The studies it is for come from the screens: a rule for each kind of study there,
-one or two. `studies` replaces members of those rules (one object for each), and `match` makes it a protocol for one kind of
+with the protocol; only `name` is needed. The studies it is for come from the screens: a rule for each study there,
+one to four; the latest prior alone needs none. `studies` replaces members of those rules (one object for each; `{ prior: 1 }`
+or `{ prior: "oldest" }` for an earlier study like the first), and `match` makes it a protocol for one kind of
 study with any one of its modalities. It rejects when there is nothing on the screen, when `scope` is neither `"personal"` nor
 `"org"`, when a member of a rule (`modalities`, `bodyParts`, `descriptions`) is no list of texts, when both `match` and
-`studies` are given, for `match` with two kinds of studies on the screens, and for `"org"` without `stores.protocols` or while
+`studies` are given, for `match` with more than one rule, and for `"org"` without `stores.protocols` or while
 `allow.editOrgProtocols` is false.
 
 `session.hanging.exportDicom(id)` resolves with the bytes of a DICOM Hanging Protocol file, and
@@ -1642,8 +1643,9 @@ before are still listed). When the browser refuses to store a state, the viewer 
 **The Save dialog** derives a protocol from what is on the screen, and shows it to be changed first:
 
 - **Use when a patient has:** the modalities, the body part and, if the reader types them, words of the study's description.
-  When two studies are on the screen, the protocol is for the pair, with a rule for each. A study has to have all the
-  modalities of its rule, so a protocol made of a PET/CT isn't hung for a CT alone.
+  With more studies on the screen (up to four) there is a rule for each: another kind of study by its own modalities, an
+  earlier one of the same kind by its place, as the most recent, the second or third most recent, or the oldest (the
+  baseline). A study has to have all the modalities of its rule, so a protocol made of a PET/CT isn't hung for a CT alone.
 - **Panes:** a line for each, with the shortest rule that finds its series among those of the study: the modality alone where
   that is enough, else a plane, an image type or a word of the description. The list beside it has the other rules that find it.
   A pane can be left empty.
@@ -1656,27 +1658,35 @@ window in HU, a PET's range in SUV, the colour map, an inverted picture, the sla
 opacity, and the link groups. It leaves out an MR's window (the values differ between scanners), the range of a PET without
 SUV, the slice, zoom, pan, crops, and the place and magnification on a slide.
 
-**A protocol for a pair of studies** hangs from either of the two, whichever is older. The patient's other studies are often
+**A protocol for several studies** (current, prior and baseline of a mammogram; a PET/CT and slides) hangs from any of those
+that it has a rule of modalities for, whichever is older, and is applied by itself only for a patient who has all of them.
+From the menu it hangs what there is, and the other panes say which study is missing. "Mammography: with baseline" in the
+menu is one: a screen for each study, or the three above each other on one window, the oldest on top. The patient's other studies are often
 known only a moment after the first images: the viewer changes to such a protocol by itself within 15 seconds of the opening, and
 only while the reader hasn't changed anything on the screen. After that a line of text says that it is in the menu. Of several
-studies that fit the second rule, the closest in date is taken, and only one whose Patient ID and birth date agree.
+studies that fit a rule of modalities, the closest in date is taken, and only one whose Patient ID and birth date agree.
+
+**An overlay may be of another study than the pane's**, such as last year's PET over today's CT. It comes when that study is
+there. Two studies are in two frames of reference, so the overlay needs a registration: with Link on and both studies on
+the screen the viewer makes one by itself, and the overlay follows; if there is none after 30 seconds, or Link is off, the
+viewer says what to do. One that the reader has to confirm keeps the overlay hidden until then, as always.
 
 ### Protocols as DICOM files
 
 "Manage my protocols" exports a protocol as a DICOM Hanging Protocol object (SOP class `1.2.840.10008.5.1.4.38.1`) and imports
 one. The object is about no patient and names no person.
 
-Its standard attributes say what the standard has words for: the modalities, the current study and the prior, each display's
+Its standard attributes say what the standard has words for: the modalities, the current study and its priors (the nth, or the oldest), each display's
 place on the screens, its series by Modality, Body Part Examined, Laterality, View Position, Image Type and plane, MPR, slab and
 3D, fusion, the standard palettes, the CT windows that have a VOI Type, the patient's orientation, true size, and the displays
 that scroll together. The whole protocol goes along as JSON in a private element, `(0099,2012)` UT under the creator
 `DCMNORM VIEWER`, and this viewer reads that one back, so nothing is lost between two of them. Another product sees the
 standard part only: a series found by words of its description, "the second such series", opacity, a window other than those
-named and a PET's range aren't in it.
+named, a PET's range and an overlay of another study aren't in it.
 
 A file of another product is read from its standard attributes. The dialog lists what it asks for that this viewer doesn't do:
-rules on other attributes, a third study, further presentation groups, tiled and cine boxes, other orders of the images,
-other VOI types, procedure codes, and priors by their age (the most recent one is taken). Its places on the screen go to the
+rules on other attributes, a fifth study, further presentation groups, tiled and cine boxes, other orders of the images,
+other VOI types, procedure codes, and priors by their age (they are taken by their order). Its places on the screen go to the
 nearest of the viewer's layouts. A protocol that names no modality or body part isn't applied automatically until the reader
 says so.
 
@@ -1707,7 +1717,7 @@ import { planOpen, selectPrior, selectProtocol, validate, describe } from "dcmno
 
 const { priors, order, priorOrder, volumes } = planOpen({
   current: { summary, headers },           // headers: DICOM JSON (PS3.18 F.2)
-  candidates: [otherStudySummary],         // the patient's other studies
+  candidates: [otherStudySummary],         // the patient's other studies, all of them
   priorHeaders: { [studyUid]: headers },   // of the candidates whose headers you have
   protocols,                               // the organisation's and the reader's; the built-in ones are always there
   station: { screens: [{ role: "primary" }, { role: "viewer" }] },
@@ -1722,9 +1732,12 @@ const { priors, order, priorOrder, volumes } = planOpen({
   only while there are none. So keep the study-level attributes (Study Date, Study Description) in the headers.
 - `volumes`: by study, the series that a pane will show in MPR or 3D, whose volume is worth preparing (the preparer's
   `volumes`, [Preparing without a viewer](#preparing-without-a-viewer)). Empty when no pane has a view.
-- `priors`: the studies that will be hung, at most one today. Empty when the protocol for the study shows no prior, when
+- `priors`: the studies that will be hung beside the current one, up to three: what to download. Which they are depends on
+  the protocol, so give all the patient's studies as `candidates`, not one that `selectPrior` chose: a protocol for a
+  PET/CT and slides needs the slides, which are no prior of the PET/CT. Without `headers` it answers by the summaries
+  alone. Empty when the protocol for the study shows no prior, when
   no candidate fits, or when the prior's headers don't have the same Patient ID and birth date.
-- `order`: the current study's images, the one needed first at the top. `priorOrder[uid]` is the prior's, empty until
+- `order`: the current study's images, the one needed first at the top. `priorOrder[uid]` is each prior's, empty until
   you give its headers. An item is `{ sop?, series?, frames?: [first, count], priority }`.
 
 **The order** is the list's. Fetch in that order, not by `priority`, which only says how the viewer would ask for the
@@ -1744,11 +1757,12 @@ ones you gave no header for are listed together, as their `series`. With every h
 `complete` (or give the count in each header), and nothing is listed by `series`. The same input always gives the same
 output.
 
-`selectProtocol(study, protocols, related)` gives the protocol for `{ modalities, bodyParts, description }`. One for a pair of
-studies is chosen only when `related`, the summaries of the patient's other studies, has the other one; give `study` its
-`studyInstanceUID` and `studyDate` then. `planOpen` does so with its `candidates`, and the companion is in `priors`.
-`selectPrior(current, related)` gives the prior's summary, or `null` (see [Prior studies](#prior-studies)).
-`validate(protocol)` gives `{ valid, errors }`, and `describe(protocol)` one line of text.
+`selectProtocol(study, protocols, related)` gives the protocol for `{ modalities, bodyParts, description }`. One for
+several studies is chosen only when `related`, the summaries of the patient's other studies, has all the others; give `study` its
+`studyInstanceUID` and `studyDate` then. `planOpen` does so with its `candidates`, and those studies are in `priors`.
+`selectPrior(current, related)` gives the latest prior's summary, or `null` (see [Prior studies](#prior-studies)).
+`validate(protocol)` gives `{ valid, errors }`: a host's server can accept or refuse a protocol by it. A member it doesn't
+know is an error, so it has to be of the version of the viewer that wrote the protocol, or a later one. And `describe(protocol)` one line of text.
 
 `viewer/src/hanging/vectors.json` has inputs with their expected answers (`spineLevels`, `priors`, `planOpen`) and names
 of one spine level (`spineNames`), for a host that checks code of its own against these rules.

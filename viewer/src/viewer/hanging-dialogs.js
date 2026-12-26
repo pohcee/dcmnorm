@@ -78,9 +78,25 @@
   function studiesPart(draft, onChange) {
     const $part = $("<div class='hp-save-studies'></div>");
     $part.append($("<h5></h5>").text(t("Use when a patient has")));
+    const { isPriorRule, HP_MAX_PRIOR } = DV.hangingRules;
+    const isMany = draft.rules.length > 2;
     draft.rules.forEach((rule, i) => {
       const $study = $("<fieldset class='hp-save-study'></fieldset>");
-      if (draft.rules.length > 1) $study.append($("<legend></legend>").text(i === 0 ? t("One study that fits") : t("And another that fits")));
+      const legend = i === 0 ? t("One study that fits") : isPriorRule(rule) ? t("And an earlier study like the first") : t("And another that fits");
+      if (draft.rules.length > 1) $study.append($("<legend></legend>").text(isMany ? `${i + 1}. ${legend}` : legend));
+      if (isPriorRule(rule)) {
+        const $which = $("<select class='form-control input-sm hp-save-prior'></select>").attr("aria-label", legend);
+        const option = (value, label) => $which.append($("<option></option>").val(value).text(label));
+        option(1, t("The most recent one"));
+        for (let n = 2; n <= Math.min(HP_MAX_PRIOR, Math.max(3, Number(rule.prior) || 0)); n++) option(n, t("Number {n}, the newest first", { n }));
+        option("oldest", t("The oldest one (baseline)"));
+        $which.val(String(rule.prior)).on("change", () => {
+          rule.prior = $which.val() === "oldest" ? "oldest" : Number($which.val());
+          onChange();
+        });
+        $part.append($study.append($which));
+        return;
+      }
       const $fields = $("<div class='hp-save-fields'></div>").appendTo($study);
       for (const [key, id, label] of RULES) {
         const $field = textField(i ? `${id}-${i + 1}` : id, label(), (rule[key] || []).join(", "));
@@ -92,8 +108,9 @@
       }
       $part.append($study);
     });
-    $part.append($("<p class='help-block'></p>").text(draft.rules.length > 1
-      ? t("Separate several values with commas; an empty field fits any study. The protocol opens from either of the two, whichever is older; of several that fit, the closest in date is taken.")
+    $part.append($("<p class='help-block'></p>").text(isMany || draft.rules.some(isPriorRule)
+      ? t("Separate several values with commas; an empty field fits any study. The protocol is applied by itself only when the patient has all of these studies.")
+      : draft.rules.length > 1 ? t("Separate several values with commas; an empty field fits any study. The protocol opens from either of the two, whichever is older; of several that fit, the closest in date is taken.")
       : t("Separate several values with commas; an empty field fits any study.")));
     return $part;
   }
@@ -174,7 +191,7 @@
     const $body = $m.find(".modal-body");
     // Every window with panes is one screen of the protocol.
     if (screen.screens) $body.append($("<p class='help-block hp-save-screens'></p>").text(t("Saves the panes of all {count} screens, each with its own layout.", { count: screen.screens.length })));
-    $body.append(textField("hp-save-name", t("Name"), source ? source.name : defaultName(draft.rules.map((rule) => rule.modalities), layoutOf(screen))));
+    $body.append(textField("hp-save-name", t("Name"), source ? source.name : defaultName(draft.rules.map((rule) => rule.modalities || []), layoutOf(screen))));
     $body.append($("<div class='hp-name-error text-danger' role='alert' hidden></div>"));
 
     const given = () => ({
@@ -239,8 +256,14 @@
   }
 
   const MATCH = ["modalities", "bodyParts", "descriptions"];
-  function checkRule(rule, what) {
+  function checkRule(rule, what, canBePrior = false) {
     if (typeof rule !== "object" || !rule || Array.isArray(rule)) throw new Error(`saveCurrentAs: ${what} must be an object of lists`);
+    if (canBePrior && rule.prior !== undefined) {
+      const max = DV.hangingRules.HP_MAX_PRIOR;
+      if (Object.keys(rule).length > 1) throw new Error(`saveCurrentAs: ${what} must have prior alone, or lists`);
+      if (rule.prior !== "oldest" && !(Number.isInteger(rule.prior) && rule.prior >= 1 && rule.prior <= max)) throw new Error(`saveCurrentAs: ${what}.prior must be a number from 1 to ${max}, or "oldest"`);
+      return;
+    }
     for (const [key, list] of Object.entries(rule)) {
       if (!MATCH.includes(key)) throw new Error(`saveCurrentAs: ${what}.${key} is not known`);
       if (list !== undefined && !(Array.isArray(list) && list.every((word) => typeof word === "string"))) {
@@ -257,7 +280,7 @@
     if (match != null) checkRule(match, "match");
     if (studies == null) return;
     if (!Array.isArray(studies)) throw new Error("saveCurrentAs: studies must be a list of rules");
-    studies.forEach((rule, i) => checkRule(rule, `studies[${i}]`));
+    studies.forEach((rule, i) => checkRule(rule, `studies[${i}]`, i > 0));
   }
 
   async function saveAs({ store, controller, given }) {
@@ -270,10 +293,15 @@
     const draft = hangingSave.draftOf(screen);
     if (given.studies) {
       if (given.studies.length !== draft.rules.length) throw new Error(`saveCurrentAs: studies must have ${draft.rules.length} (one for each study on screen)`);
-      draft.rules = draft.rules.map((rule, i) => ({ ...rule, ...given.studies[i] }));
+      // A rule of the other sort takes the place of the draft's; of the same sort, only what it says.
+      draft.rules = draft.rules.map((rule, i) => {
+        const wanted = given.studies[i];
+        if (wanted.prior !== undefined || !Object.keys(wanted).length) return { ...rule, ...wanted };
+        return rule.prior != null ? { modalities: [], bodyParts: [], descriptions: [], ...wanted } : { ...rule, ...wanted };
+      }).map((rule) => (rule.prior != null ? { prior: rule.prior } : rule));
     }
     const isPair = draft.rules.length > 1;
-    if (given.match && isPair) throw new Error("saveCurrentAs: two kinds of studies are on screen, which studies says, not match");
+    if (given.match && isPair) throw new Error("saveCurrentAs: several studies are on screen, which studies says, not match");
     const protocol = hangingSave.protocolOf(draft, { name, scope: given.scope, auto: given.auto });
     if (given.match) {
       // The rule as a host has always given it: any one of its modalities will do.

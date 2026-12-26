@@ -5,7 +5,7 @@
 export function protocolChecks(hanging) {
   const SCOPES = ["builtin", "org", "personal"];
   const FOLDS = ["rows", "columns"];
-  const STUDIES = ["current", "prior"];
+  const STUDIES = [...hanging.HP_ROLES];
   const PLANES = ["axial", "coronal", "sagittal"];
   const VIEWS = [...PLANES, "3d"];
   const CAMERAS = ["anterior", "posterior", "left", "right", "superior", "inferior"];
@@ -31,6 +31,8 @@ export function protocolChecks(hanging) {
     bodyParts: [isTextList, "a list of words"],
     descriptions: [isTextList, "a list of words"],
   };
+  const isPriorPlace = (value) => value === "oldest" || (Number.isInteger(value) && value >= 1 && value <= hanging.HP_MAX_PRIOR);
+  const PRIOR = { prior: [isPriorPlace, `1 to ${hanging.HP_MAX_PRIOR}, or "oldest"`] };
   const DISPLAY = {
     orient: [
       (value) => !!hanging.hpDirections(value, 2, true),
@@ -100,17 +102,20 @@ export function protocolChecks(hanging) {
     }
   }
 
-  // One rule for each study that the protocol needs; of two, each has to say something, or any study would do.
+  // One rule for each study that the protocol needs: an earlier study like the first one's, or another kind, which has to say
+  // something, or any study would do.
   function checkStudies(studies, errors) {
     if (!Array.isArray(studies) || studies.length < 1 || studies.length > MAX_STUDIES) {
       errors.push(`studies must be a list of 1 to ${MAX_STUDIES}`);
       return;
     }
+    const kinds = studies.filter((rule, i) => i === 0 || !isObject(rule) || rule.prior === undefined).length;
     studies.forEach((rule, i) => {
       const where = `study ${i + 1}`;
       if (!isObject(rule)) return void errors.push(`${where}: must be an object`);
+      if (i > 0 && rule.prior !== undefined) return void checkMembers(rule, PRIOR, where, errors);
       checkMembers(rule, MATCH, where, errors);
-      if (studies.length > 1 && !Object.values(rule).some((list) => listOf(list).length)) errors.push(`${where}: needs a rule that tells it from the other`);
+      if (kinds > 1 && !Object.values(rule).some((list) => listOf(list).length)) errors.push(`${where}: needs a rule that tells it from the other`);
     });
   }
 
@@ -142,6 +147,8 @@ export function protocolChecks(hanging) {
 
     const hung = hanging.protocolScreens({ layout, screens });
     const perScreen = hung.map(() => 0);
+    // Without rules for them a protocol has the open study and its latest prior.
+    const known = STUDIES.slice(0, Math.max(2, listOf(studies).length));
     panes.forEach((pane, i) => {
       const where = `pane ${i + 1}`;
       if (!isObject(pane)) {
@@ -150,11 +157,15 @@ export function protocolChecks(hanging) {
       }
       if (pane.study === undefined) errors.push(`${where}: study is missing`);
       checkMembers(pane, PANE, where, errors);
+      const isUnknown = (study) => STUDIES.includes(study) && !known.includes(study);
+      if (isUnknown(pane.study)) errors.push(`${where}: studies has no rule for "${pane.study}"`);
       if (isObject(pane.display)) checkMembers(pane.display, DISPLAY, `${where}: display`, errors);
       if (isObject(pane.look)) checkMembers(pane.look, LOOK, `${where}: look`, errors);
       if (isObject(pane.linked)) checkMembers(pane.linked, LINKED, `${where}: linked`, errors);
       if (isObject(pane.fuse)) {
-        const { look, ...selector } = pane.fuse;
+        const { look, study, ...selector } = pane.fuse;
+        if (study !== undefined && !STUDIES.includes(study)) errors.push(`${where}: fuse: study must be ${PANE.study[1]}`);
+        else if (isUnknown(study)) errors.push(`${where}: fuse: studies has no rule for "${study}"`);
         checkMembers(selector, SELECTOR, `${where}: fuse`, errors);
         if (look !== undefined && !isObject(look)) errors.push(`${where}: fuse: look must be an object`);
         else checkMembers(look || {}, FUSE_LOOK, `${where}: fuse: look`, errors);
@@ -177,22 +188,24 @@ export function protocolChecks(hanging) {
 
   const quoted = (words) => words.map((word) => `"${word}"`).join(" or ");
 
-  function describePane(pane) {
+  // which(role): what a study is called.
+  function describePane(pane, which) {
     if (!isObject(pane)) return "nothing";
     if (pane.blank) return "empty";
-    const prior = pane.study === "prior";
+    const study = which(pane.study);
     if (Number.isInteger(pane.sameAsPane))
-      return prior ? `the prior's series like pane ${pane.sameAsPane + 1}` : `the stack of pane ${pane.sameAsPane + 1}`;
+      return study ? `the ${study}'s series like pane ${pane.sameAsPane + 1}` : `the stack of pane ${pane.sameAsPane + 1}`;
     const words = [pane.modality, pane.bodyPart, pane.laterality, pane.viewPosition, pane.plane].filter(Boolean);
     words.push(...listOf(pane.imageTypes));
     for (const key of ["descriptions", "words"]) if (listOf(pane[key]).length) words.push(quoted(pane[key]));
     if (pane.view) words.push(pane.view === "3d" ? "3D" : `${pane.view} MPR`);
     if (pane.rank || !words.length) words.push(pane.rank ? `series ${pane.rank + 1}` : "the main series");
-    if (pane.fuse) words.push(`fused with ${pane.fuse.modality}`);
-    return `${prior ? "prior " : ""}${words.join(" ")}`;
+    if (pane.fuse) words.push(`fused with ${pane.fuse.study ? `the ${which(pane.fuse.study) || "current study"}'s ` : ""}${pane.fuse.modality}`);
+    return `${study ? `${study} ` : ""}${words.join(" ")}`;
   }
 
   function describeRule(rule, between) {
+    if (isObject(rule) && rule.prior !== undefined) return { 1: "the prior", oldest: "the oldest prior" }[rule.prior] || `prior ${rule.prior}`;
     const [modalities, bodyParts, descriptions] = ["modalities", "bodyParts", "descriptions"].map((key) =>
       listOf((rule || {})[key]),
     );
@@ -207,11 +220,18 @@ export function protocolChecks(hanging) {
     const rules = Array.isArray(protocol.studies) && protocol.studies.length ? protocol.studies : null;
     // Of `match` any of the modalities will do, of a rule of `studies` all of them are needed.
     const studies = rules ? rules.map((rule) => describeRule(rule, "/")).join(" and ") : describeRule(match, ", ");
+    const which = (role) => {
+      const at = STUDIES.indexOf(role);
+      if (at < 1) return "";
+      const rule = listOf(rules)[at];
+      if (at === 1 && (!rules || rules.length < 3)) return "prior";
+      return isObject(rule) && rule.prior !== undefined ? describeRule(rule).replace(/^the /, "") : `study ${at + 1}`;
+    };
     const layout = hanging
       .protocolScreens(protocol)
       .map((screen) => screen.layout)
       .join(" + ");
-    return `${studies}: ${layout}${link ? ", linked" : ""}; ${listOf(panes).map(describePane).join(", ")}`;
+    return `${studies}: ${layout}${link ? ", linked" : ""}; ${listOf(panes).map((pane) => describePane(pane, which)).join(", ")}`;
   }
 
   return { validate, describe };

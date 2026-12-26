@@ -140,7 +140,7 @@ function studyOrder(entry, { shown, lead, withNext, whole }) {
 /**
  * What the viewer will show of a study and its priors, and in which order it needs it.
  * current: { summary, headers }: DICOM JSON, one per series is enough.
- * candidates: summaries of the patient's other studies.
+ * candidates: summaries of the patient's other studies, all of them: which of them are hung depends on the protocol.
  * priorHeaders: study UID -> headers. protocols: the organisation's and the reader's (the built-ins are always there).
  * complete: UIDs of the studies whose every instance is among the headers given; their items are all instances.
  * station: { screens: [{ role }] }, the ones that show images being "primary" and "viewer"; none is one screen.
@@ -157,62 +157,72 @@ export function planOpen({ current, candidates, priorHeaders, protocols, station
   if (entry && entry.seriesList.length === 0) return nothing;
 
   const related = listOf(candidates);
-  // Of a protocol for a pair of studies the "prior" is the other one, older or newer.
-  const { protocol, companion } = hanging.bindProtocol(hanging.selectProtocol(summary, listOf(protocols), related), summary, related);
-  const row = hanging.isPaired(protocol) ? companion : hanging.selectPrior(summary, related);
-  const priorUid = row ? row.studyInstanceUID : null;
-  let prior = priorUid ? loadStudy(priorUid, (priorHeaders || {})[priorUid], isComplete) : null;
-  const priorKnown = !!prior;
-  // As the viewer does once it has the prior's metadata: only as provably the same patient.
-  if (prior && entry && (prior.seriesList.length === 0 || !hanging.isSamePatient(entry.metadata, prior.metadata)))
-    prior = null;
-  const awaited = !!priorUid && (!priorKnown || !entry); // chosen by its summary; its series aren't known
+  // The protocol's other studies, by the role that its panes name them by: of one that says which studies it needs they may be
+  // older or newer, and several.
+  const chosen = hanging.selectProtocol(summary, listOf(protocols), related);
+  const { protocol } = hanging.bindProtocol(chosen, summary, related);
+  const companions = hanging.companionsOf(protocol, summary, related);
+  const others = new Map();
+  for (const role of hanging.HP_ROLES.slice(1)) {
+    const row = companions[hanging.HP_ROLES.indexOf(role)];
+    const uid = row ? row.studyInstanceUID : null;
+    let study = uid ? loadStudy(uid, (priorHeaders || {})[uid], isComplete) : null;
+    const isKnown = !!study;
+    // As the viewer does once it has the prior's metadata: only as provably the same patient.
+    if (study && entry && (study.seriesList.length === 0 || !hanging.isSamePatient(entry.metadata, study.metadata))) study = null;
+    // awaited: chosen by its summary; its series aren't known.
+    others.set(role, { uid, study, awaited: !!uid && (!isKnown || !entry) });
+  }
 
   const screens = listOf(station && station.screens).filter((screen) => screen && PANE_ROLES.has(screen.role)).length;
   const studyOf = (e) => ({ studyUid: e.studyInstanceUID, seriesList: e.seriesList });
+  const planned = (role) => {
+    const { study, awaited } = others.get(role);
+    return awaited ? "pending" : study && studyOf(study);
+  };
   const { fit, sections } = hanging.planSections({
     protocol,
     sectionCount: Math.max(1, screens),
     currentOnMain: true, // as when the viewer picks the protocol by itself
     current: entry ? studyOf(entry) : { studyUid: summary.studyInstanceUID, seriesList: [] },
-    prior: awaited ? "pending" : prior && studyOf(prior),
+    prior: planned("prior"),
+    others: { third: planned("third"), fourth: planned("fourth") },
   });
-  const hangsPrior = hanging.protocolHangsPrior(fit.protocol);
-  const priors =
-    hangsPrior && (awaited || (prior && sections.flat().some((a) => a.study === "prior"))) ? [priorUid] : [];
+  const isShown = (role) => sections.flat().some((a) => a.study === role || (a.fuse && a.fuse.study === role));
+  const hung = hanging.rolesHung(fit.protocol).filter((role) => others.get(role).awaited || (others.get(role).study && isShown(role)));
+  const priors = hung.map((role) => others.get(role).uid);
   const priorOrder = Object.fromEntries(priors.map((uid) => [uid, []]));
   if (!entry) return { priors, order: [], priorOrder, volumes: {} };
 
-  // Cells in pane order, the main screen's first, each with whether its pane is the protocol's prior one: those are
-  // filled last, once the prior is known (or known to be missing, when they take a series of the current study).
+  // Cells in pane order, the main screen's first, each with whether its pane is for another study: those are filled last,
+  // once that study is known (or known to be missing, when a prior's take a series of the current study).
   const cells = sections.flatMap((assignments, s) =>
     assignments.map((assignment, i) => {
       const pane = fit.protocol.panes[fit.sections[s].panes[i]];
-      return { assignment, late: !!pane && pane.study === "prior" };
+      return { assignment, late: !!pane && !!pane.study && pane.study !== "current" };
     }),
   );
   const shownOf = (study) => {
-    const mine = [...cells.filter((c) => !c.late), ...cells.filter((c) => c.late)]
-      .map((c) => c.assignment)
-      .filter((a) => a.study === study);
-    return [
-      ...new Set([...mine.map((a) => a.seriesIndex), ...mine.filter((a) => a.fuse).map((a) => a.fuse.seriesIndex)]),
-    ];
+    const all = [...cells.filter((c) => !c.late), ...cells.filter((c) => c.late)].map((c) => c.assignment);
+    const mine = all.filter((a) => a.study === study);
+    const over = all.filter((a) => a.fuse && !a.fuse.pending && (a.fuse.study || a.study) === study);
+    return [...new Set([...mine.map((a) => a.seriesIndex), ...over.map((a) => a.fuse.seriesIndex)])];
   };
-  const leadOf = (study) =>
-    (cells.find((c) => c.assignment.study === study) || { assignment: { seriesIndex: -1 } }).assignment.seriesIndex;
+  // A study that is only an overlay is led by that.
+  const leadOf = (study) => {
+    const cell = cells.find((c) => c.assignment.study === study);
+    return cell ? cell.assignment.seriesIndex : (shownOf(study)[0] ?? -1);
+  };
   // The first pane is the active one, and what comes next follows its study.
-  const leads = !cells.length || cells[0].assignment.study !== "prior";
+  const leads = !cells.length || !cells[0].assignment.study || cells[0].assignment.study === "current";
   const order = studyOrder(entry, { shown: shownOf("current"), lead: leadOf("current"), withNext: leads, whole: true });
-  if (priors.length && !awaited) {
-    priorOrder[priorUid] = studyOrder(prior, {
-      shown: shownOf("prior"),
-      lead: leadOf("prior"),
-      withNext: false,
-      whole: false,
-    });
+  const loaded = hung.filter((role) => !others.get(role).awaited);
+  for (const role of loaded) {
+    const { uid, study } = others.get(role);
+    priorOrder[uid] = studyOrder(study, { shown: shownOf(role), lead: leadOf(role), withNext: false, whole: false });
   }
-  return { priors, order, priorOrder, volumes: volumesOf(cells, { current: entry, prior: priors.length && !awaited ? prior : null }) };
+  const studies = { current: entry, ...Object.fromEntries(loaded.map((role) => [role, others.get(role).study])) };
+  return { priors, order, priorOrder, volumes: volumesOf(cells, studies) };
 }
 
 // The series that a pane shows in MPR or 3D, by study: what a host prepares the volume of (the preparer's `volumes`).

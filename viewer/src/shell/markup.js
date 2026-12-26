@@ -311,8 +311,11 @@ export const MARKUP = `
             <li><a href="#" data-layout="1x3">1 x 3</a></li>
             <li><a href="#" data-layout="1x4">1 x 4</a></li>
             <li><a href="#" data-layout="2x2">2 x 2</a></li>
+            <li><a href="#" data-layout="2x3">2 x 3</a></li>
             <li><a href="#" data-layout="2x4">2 x 4</a></li>
+            <li><a href="#" data-layout="3x2">3 x 2</a></li>
             <li><a href="#" data-layout="3x3">3 x 3</a></li>
+            <li><a href="#" data-layout="3x4">3 x 4</a></li>
             <li><a href="#" data-layout="4x4">4 x 4</a></li>
           </ul>
         </div>

@@ -128,8 +128,10 @@ session.features             // FEATURES of the package: see Versions
 
 ### Versions
 
-- 1.3: hanging protocols (§9.2) may have `studies` in the place of `match`, for one study or a pair, and their panes `blank`,
-  `sameSeriesAs`, `imageTypes`, `words`, `look` and `linked`, with more in `fuse`. The viewer writes them, so a host's store MUST keep
+- 1.3: hanging protocols (§9.2) may have `studies` in the place of `match`, for one study or up to four of a patient, and
+  their panes `study: "third"` and `"fourth"`, `blank`, `sameSeriesAs`, `imageTypes`, `words`, `look` and `linked`, with more in
+  `fuse`, also a `study`. The layouts 2x3, 3x2 and 3x4 came, for protocols and `session.layout` (which gives them where it gave
+  a larger one). `planOpen`'s `priors` may be several studies. The viewer writes them, so a host's store MUST keep
   members that it doesn't know, and a server that runs the headless module needs the one of this version: an older `validate` calls
   such a protocol wrong. `match` is still written beside `studies`, for an older viewer. Protocols from before work as they did.
   `selectProtocol` has a third argument, the patient's other studies. `stores.states` came, and
@@ -188,7 +190,7 @@ session.features             // FEATURES of the package: see Versions
   | `playback` | `session.on("playback")` (§8): a pane's cine started or stopped; a prepared colour JPEG cine's frames (§5.1) |
   | `languages` | `config.language` and `config.messages` (§9.1): the viewer's words in another language, Spanish (Latin America) in the package, and `dateFormat: "DD/MM/YYYY"`; a viewer without it names both keys on the console as unknown and is in English |
   | `ranged-reads` | byte ranges on demand (§3.5): a handle's `onDemand`, `ranges` in a demand item, parts with holes, `received`; a viewer without it reads a slide's objects whole |
-  | `paired-protocols` | a protocol's `studies` and what 1.3 added to its panes (§9.2); a viewer without it reads `match` and leaves out what it doesn't know, and its `validate` calls the protocol wrong |
+  | `paired-protocols` | a protocol's `studies`, for up to four studies of a patient, what 1.3 added to its panes, and the layouts 2x3, 3x2 and 3x4 (§9.2); a viewer without it reads `match` and leaves out what it doesn't know, and its `validate` calls the protocol wrong |
   | `saved-states` | `stores.states` (§9.2): the screens of one patient, to come back to; a viewer without it names the store on the console as unknown |
   | `protocol-files` | `session.hanging.exportDicom` and `importDicom`: a protocol as a DICOM Hanging Protocol object |
   | `protocol-changes` | `stores.protocols.onChange`, `session.on("protocols-changed")`, `session.hanging.list()` and `refresh()` (§8, §9.2); a viewer without it reads the host's protocols as a study is opened and as its dialog is, and tells nothing |
@@ -582,12 +584,12 @@ already pure functions; expose them:
 ```ts
 planOpen({
   current: { summary, headers },                 // headers: one per series is enough; more is better
-  candidates: StudySummary[],                    // possible priors
+  candidates: StudySummary[],                    // all the patient's other studies
   priorHeaders?: Record<string, DicomJson[]>,
   protocols, station: StationSummary,
   complete?: string[];                           // studies whose every instance is in the headers given
 }): {
-  priors: string[];                              // studies that will be hung, best first
+  priors: string[];                              // the other studies that will be hung: what to download
   order: DemandItem[];                           // current study first image to last; same shape as §4
   priorOrder: Record<string, DemandItem[]>;
   volumes: Record<string, string[]>;             // by study: the series a pane shows in MPR or 3D (`mpr-volumes`)
@@ -855,15 +857,22 @@ stores: {
 - 1.3: a store that others change too SHOULD have `onChange`: the host calls its listener after any change, and the viewer reads
   `list` again. `session.hanging.refresh()` does the same once, and rejects when the list can't be read. The viewer tells of every difference with `protocols-changed` (§8),
   and with `source` whether it was made here. It never hangs a study again because of one.
-- 1.3: `studies` says which studies a protocol is for, one rule or two. A study has to have all the modalities of its rule (of
-  `match`, any one). Of a pair, the panes' `"current"` is the first rule's study and `"prior"` the second's, whichever is open and
-  whichever is older; the other study is one of the same patient (§7 rule 4), the closest in date.
+- 1.3: `studies` says which studies a protocol is for, one rule to four. A study has to have all the modalities of its rule (of
+  `match`, any one). The panes' `study` names them in the rules' order: `"current"`, `"prior"`, `"third"`, `"fourth"`. A rule after
+  the first is of modalities, body parts and descriptions, for another kind of study, the closest in date; or `{ prior: n }` (1 is the
+  latest) or `{ prior: "oldest" }`, for an earlier study like the first. Any study that a rule of the first sort is for may be the
+  open one, and whichever is older; all are the same patient's (§7 rule 4). The viewer picks such a protocol by itself only when
+  all its studies are there. `fuse.study` is the study of an overlay that isn't the pane's own.
+- 1.3: a host that downloads before it opens MUST choose what by `planOpen` with **all** the patient's studies as `candidates` (§6;
+  summaries are enough), and take every study in `priors`. `selectPrior` knows only the latest prior of the same kind: with its
+  answer alone a protocol for other studies is never chosen.
 - 1.3: `states` keeps the screens of one patient as a reader left them. A state has the UIDs of its studies, series and images: it
   is patient data and belongs to the reader who made it. The host gives it its `id`, and gives the rest back unchanged. The viewer
   lists them in its Protocol menu and never applies one by itself. Without the store they are in the browser's storage, which doesn't
   know one reader from another: a host whose readers share a browser profile SHOULD have it, or use `persistence: "none"`.
 - The headless module `dcmnorm-viewer/hanging` has the same rules without a viewer: `validate`, `describe`, `selectProtocol`,
-  `selectPrior`, `planOpen` (§6). It comes with its test vectors, since a host's server picks priors by the same rules.
+  `selectPrior`, `planOpen` (§6). A server MAY accept or refuse protocols by `validate`; it calls members that it doesn't know wrong, so
+  it has to be at least of the viewer's version. It comes with its test vectors, since a host's server picks priors by the same rules.
 - `preferences` holds the reader's own settings. Without it they're kept in the browser. Never patient data.
 
 ### 9.3 Extensions

@@ -241,6 +241,7 @@ export async function show(element: Element, storage: StudyStorage, files: File[
   });
   session.configure({ dateFormat: "MM/DD/YYYY", overlay: null, tools: { mouse: null } });
   if (!session.hanging.edit("p1")) await session.hanging.saveCurrentAs({ name: "Mine", match: { modalities: ["CT"] } });
+    await session.hanging.saveCurrentAs({ name: "With the baseline", studies: [{ modalities: ["MG"] }, { prior: 1 }, { prior: "oldest" }] });
     await session.hanging.saveCurrentAs({ name: "A pair", studies: [{ modalities: ["CT", "PT"] }, { modalities: ["SM"] }] });
     session.on("protocols-changed", ({ source, protocols, added, reordered }) => source === "viewer" && console.log(protocols.length, added.join(), reordered));
     console.log(session.hanging.list().length, (await session.hanging.refresh()).length);

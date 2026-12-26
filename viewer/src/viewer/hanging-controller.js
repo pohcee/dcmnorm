@@ -23,10 +23,13 @@
  *  - A prior that the host refuses (PRIOR_REFUSED) gives way to the next one, whose pane says that there is another.
  *  - Of a source that says so (studyState) a study may have nothing to show yet: its panes stay reserved until the prior's
  *    first series comes, and seriesArrived fills what the protocol left empty.
- *  - A paired protocol (hanging-protocol.js `studies`) hangs another kind of study beside the open one: this.protocol is it
- *    as bindProtocol turned it for the open study, and "the prior" below is that other study, older or newer (_aimPrior).
- *    It is chosen by itself only once the related studies are known: where they come after the study was hung, it takes the
+ *  - A protocol may say which other studies it hangs beside the open one, up to three (hanging-protocol.js `studies`):
+ *    another kind of study, older or newer, or several priors. this.protocol is it as bindProtocol turned it for the open
+ *    study. What holds for "the prior" below holds for each of them: a PriorSlot by the role its panes name (_slot).
+ *    Such a protocol is chosen by itself only once the related studies are known: where they come after the study was hung, it takes the
  *    place of the first choice if the reader has done nothing yet (_betterProtocol).
+ *  - An overlay of another study than the pane's (`fuse.study`) comes once that study is there, and once the two series are
+ *    registered where they are in two frames of reference (_fuse). What the pane shows doesn't wait for it.
  *  - How a pane shows its series (`look`, `linked`, the overlay's look) is applied once the series shows (hanging-look.js).
  *  - A protocol that the viewer picks by itself has the open study on the main window (planSections' currentOnMain); one
  *    that the reader or the host asks for hangs what it says.
@@ -46,6 +49,25 @@ const { t } = typeof DVI18n !== "undefined" ? DVI18n : require("./i18n.js");
 // What a host's open() throws of a study that may not be shown.
 const PRIOR_REFUSED = new Set(["DV_ACCESS_DENIED", "DV_STUDY_NOT_FOUND"]);
 
+// One other study of the protocol: which it is, and how far it has come. Another study in its place is another slot, so
+// that what still comes for the last one is seen to be over.
+class PriorSlot {
+  constructor(rule) {
+    this.rule = rule; // which study it is, as the protocol says (studyRules)
+    this.row = null; // the related-search row chosen, null when there is none (or it could not be used)
+    this.study = null; // { studyUid, seriesList } once loaded
+    this.entry = null;
+    this.refused = ""; // why the study of `row` isn't shown, as the reader is told
+    this.toCome = null; // the loaded study that has no series (yet)
+    this.loading = false;
+    this.retry = null; // the timer for the next try at a study that could not be opened
+    this.message = HangingController.RESERVED_MESSAGE; // what its panes say meanwhile
+  }
+}
+
+const roleOf = (cell) => (cell && cell.study) || "prior"; // of a cell that is pending, waiting or missing
+const LATEST_PRIOR = JSON.stringify({ prior: 1 });
+
 class HangingController {
   // In the viewer's language when they are read (a viewer mounted again may speak another).
   static get RESERVED_MESSAGE() { return t("Looking for prior..."); }
@@ -57,6 +79,7 @@ class HangingController {
   static get WAITS() { return new Set([HangingController.RESERVED_MESSAGE, HangingController.PRIOR_TO_COME]); }
   static PRIOR_RETRY_MS = 5000;
   static WAIT_MS = 15000; // how long a pane waits for a series its protocol names before the study counts as complete
+  static REGISTRATION_MS = 30000; // how long an overlay waits for the registration by itself before the reader is told
   static FALLBACK_MS = 5000; // how long after it shows a fallback that the reader left alone gives way to the named series
   static READER_INPUTS = ["pointerdown", "wheel", "keydown"]; // what the reader does, in any window of the viewer
   static MODIFIERS = ["Alt", "Shift", "Control", "Meta"]; // pressed alone they do nothing
@@ -87,9 +110,9 @@ class HangingController {
     this._waitedOut = new Set(); // the studies whose series count as all known: they took longer than WAIT_MS
     this._waitTimers = new Map(); // study uid -> the timer that ends its wait
     this._fallbacks = new Map(); // pane -> what a protocol's fallback showed there, until the reader touches it
-    this._priorToCome = null; // the loaded prior that has no series (yet)
-    this._reservedMessage = HangingController.RESERVED_MESSAGE; // what the panes for a prior say meanwhile
-    this._priorRetry = null; // the timer for the next try at a prior that could not be opened
+    this._slots = new Map(); // "prior" | "third" | "fourth" -> PriorSlot
+    this._fuseWaits = new Map(); // pane -> what ends its wait for a registration that its overlay needs
+    this._fused = new WeakMap(); // pane -> the generation whose protocol gave it an overlay of another study
     this.grid = grid;
     this.studyStore = studyStore;
     this.store = store;
@@ -112,23 +135,17 @@ class HangingController {
     this.activeSeriesIndex = null; // Compare to prior's series, so a later plan keeps it
     this.station = null; // { sections: viewer sections (primary + secondaries), calibration: [mmPerPx or null per section] }
     this.relatedState = "searching"; // "searching" | "settled"
-    this.priorRow = null; // the related-search row chosen, null when there is none (or it could not be used)
-    this.priorStudy = null; // { studyUid, seriesList } once loaded
-    this.priorEntry = null;
-    this.priorRefused = ""; // why the prior of priorRow isn't shown, as the reader is told
     this._hostRefused = new Map(); // studyInstanceUID -> { row, why } of the priors that the host doesn't open
     grid.priorNote = (entry) => this.priorNote(entry);
     this.automatic = true; // whether nobody asked for this.protocol
-    this._aim = "prior"; // what priorRow is: "prior", or the paired protocol whose other study it is
-    this._priorTurn = 0; // another prior is asked for: what still comes for the last one is not
+    this._aim = "prior"; // which studies the slots are for: "prior", or the rules of a protocol that says which it needs
     this._linked = new WeakMap(); // pane -> the generation whose protocol set its link group
     this._touched = false; // the reader has done something since the study was opened
-    this._priorLoading = false;
     this._linkFromProtocol = false;
     this.fit = null; // fitToStation's answer for this.protocol
     this.mainPlan = []; // per main cell
     this.secondaryPlans = []; // per secondary screen (n - 1): { layout, assignments: per cell }
-    this._priorSections = new Set(); // the sections with a pane that waits for the prior, by the last plan
+    this._priorSections = new Map(); // role -> the sections with a pane that waits for that study, by the last plan
 
     this.hung = Promise.resolve(); // settles once the loads of the last hanging have, in every window; never rejects
     // SurfaceManager.start's `hanging`: screen(n) -> { layout, assignments } for secondary n (1-based), or null.
@@ -152,6 +169,25 @@ class HangingController {
     }
   }
 
+  _slot(role) {
+    if (!this._slots) this._slots = new Map();
+    if (!this._slots.has(role)) this._slots.set(role, new PriorSlot(role === "prior" ? LATEST_PRIOR : ""));
+    return this._slots.get(role);
+  }
+
+  _slotOfStudy(studyUid) {
+    return [...(this._slots || new Map()).values()].find((slot) => slot.study && slot.study.studyUid === studyUid) || null;
+  }
+
+  // The slot "prior", which is what most protocols have.
+  get priorRow() { return this._slot("prior").row; }
+  set priorRow(row) { this._slot("prior").row = row; }
+  get priorStudy() { return this._slot("prior").study; }
+  set priorStudy(study) { this._slot("prior").study = study; }
+  get priorEntry() { return this._slot("prior").entry; }
+  set priorEntry(entry) { this._slot("prior").entry = entry; }
+  get priorRefused() { return this._slot("prior").refused; }
+
   get closed() {
     return !!this._closed;
   }
@@ -160,7 +196,8 @@ class HangingController {
   close() {
     this.generation++;
     this._closed = true;
-    clearTimeout(this._priorRetry);
+    for (const role of [...(this._slots || new Map()).keys()]) this._dropSlot(role);
+    this._endFuseWaits();
     for (const timer of (this._waitTimers || new Map()).values()) clearTimeout(timer);
     if (this._waitTimers) this._waitTimers.clear();
     this._forgetFallbacks();
@@ -194,7 +231,7 @@ class HangingController {
     if (related) this._related = related;
     if (this._aim && this._aim !== "prior") {
       this._aim = "prior";
-      this._resetPrior();
+      for (const role of [...this._slots.keys()]) this._dropSlot(role);
     }
     this._readStation();
     if (entry.seriesList.length === 0) {
@@ -210,7 +247,7 @@ class HangingController {
     this.automatic = true;
     // The related studies may have come while the study had nothing to choose a prior by (its series were still to come):
     // the prior is chosen now, so that the plan reserves its pane and no series of this study goes there meanwhile.
-    if (this.relatedState === "settled" && !this.priorRow && !this.priorStudy && !this.priorRefused) this._settlePrior();
+    if (this.relatedState === "settled") this._settleMissing();
     this._watchTouch();
     return { initial: this._hang(DV.selectProtocol(this.summary, list, this._related), generation) };
   }
@@ -287,13 +324,14 @@ class HangingController {
     }
   }
 
-  // What planHanging gets for the prior. _plan() starts its load, or the pane that waits for it (_apply).
-  _priorForPlan(protocol) {
-    if (!DV.protocolHangsPrior(protocol)) return null;
+  // What planHanging gets for the study of `role`. _plan() starts its load, or the pane that waits for it (_apply).
+  _priorForPlan(protocol, role = "prior") {
+    if (!DV.rolesHung(protocol).includes(role)) return null;
+    const { study, entry, row } = this._slot(role);
     // The entry's own list: a reload replaces it.
-    if (this.priorStudy) return this.priorEntry ? { studyUid: this.priorStudy.studyUid, seriesList: this.priorEntry.seriesList } : this.priorStudy;
+    if (study) return entry ? { studyUid: study.studyUid, seriesList: entry.seriesList } : study;
     // That there is no prior is known only once the open study's series are: until then, another may be chosen by them.
-    return this.relatedState !== "settled" || this.priorRow || !this._isComplete(this.entry.studyInstanceUID) ? "pending" : null;
+    return this.relatedState !== "settled" || row || !this._isComplete(this.entry.studyInstanceUID) ? "pending" : null;
   }
 
   // Whether all of the study's series are known, or it is no use waiting for them any longer.
@@ -316,16 +354,19 @@ class HangingController {
       if (this._closed) return;
       this._waitedOut.add(studyUid);
       console.warn("[hanging] the series that a protocol names did not all come in time: the panes waiting for them fall back");
-      if (this.entry) this.seriesArrived(studyUid === this.entry.studyInstanceUID ? this.entry : this.priorEntry || this.entry);
+      if (!this.entry) return;
+      const slot = studyUid === this.entry.studyInstanceUID ? null : this._slotOfStudy(studyUid);
+      this.seriesArrived((slot && slot.entry) || this.entry);
     }, HangingController.WAIT_MS));
   }
 
-  // Whether a screen is there that the protocol fills and that has a pane for the prior, by the last plan. Only then is
+  // Whether a screen is there that the protocol fills and that has a pane for the study of `role`, by the last plan. Only then is
   // the host asked to open it. While the whole protocol is in force the answer is yes: a window that was closed may be
   // opened again, and shows it then.
-  _isPriorNeeded() {
+  _isPriorNeeded(role) {
     if (!this.finishing) return true;
-    return [...this.grid.surfaces.values()].some((surface) => this._priorSections.has(this.finishing.sections.get(surface)));
+    const sections = this._priorSections.get(role) || new Set();
+    return [...this.grid.surfaces.values()].some((surface) => sections.has(this.finishing.sections.get(surface)));
   }
 
   // The protocol that the panes are filled by: the one in force, or the one that still finishes some screens.
@@ -350,14 +391,16 @@ class HangingController {
     // One WebGL context per window allows every screen full; one per pane keeps the old 14.
     const sharedContexts = typeof DV.gpuPaneContextsShared === "function" ? DV.gpuPaneContextsShared() : true;
     const studyUid = this.entry.studyInstanceUID;
-    const priorUid = this.priorStudy ? this.priorStudy.studyUid : null;
-    const complete = { current: this._isComplete(studyUid), prior: this._isComplete(priorUid) };
+    const others = DV.HP_ROLES.slice(1);
+    const uids = Object.fromEntries(others.map((role) => [role, this._slot(role).study ? this._slot(role).study.studyUid : null]));
+    const complete = { current: this._isComplete(studyUid), ...Object.fromEntries(others.map((role) => [role, this._isComplete(uids[role])])) };
     const { fit, sections } = DV.planSections({
       protocol,
       sectionCount: station ? station.sections : 1,
       maxPanes: DV.hpStationPaneLimit(sharedContexts),
       current: { studyUid, seriesList: this.entry.seriesList },
       prior: (fitted) => this._priorForPlan(fitted),
+      others: (fitted) => Object.fromEntries(others.slice(1).map((role) => [role, this._priorForPlan(fitted, role)])),
       activeSeriesIndex: this.activeSeriesIndex,
       currentOnMain: this.automatic,
       complete,
@@ -366,15 +409,18 @@ class HangingController {
     // A pane waits for a series: for how long at most.
     if (sections.some((cells) => cells.some((cell) => cell.waiting || cell.pending))) {
       if (!complete.current) this._waitAtMost(studyUid);
-      if (priorUid && !complete.prior) this._waitAtMost(priorUid);
+      for (const role of others) if (uids[role] && !complete[role]) this._waitAtMost(uids[role]);
     }
-    this._priorSections = new Set([...sections.keys()].filter((i) => sections[i].some((cell) => cell.pending)));
-    // The other study of a paired protocol isn't there: its panes say what they are for.
-    for (const cells of sections) cells.forEach((cell, i) => { if (cell.missing) cells[i] = { empty: true, refused: this._missingText() }; });
-    // The panes of a prior that is refused say so; nothing is coming for them.
-    if (this.priorRefused) {
-      const refused = { empty: true, refused: this._withRefusals(this.priorRefused) };
-      for (const cells of sections) cells.forEach((cell, i) => { if (cell.pending) cells[i] = refused; });
+    const waitsFor = (cell, role) => (cell.pending ? roleOf(cell) === role : !!(cell.fuse && cell.fuse.pending) && cell.fuse.study === role);
+    this._priorSections = new Map(others.map((role) => [role, new Set([...sections.keys()].filter((i) => sections[i].some((cell) => waitsFor(cell, role))))]));
+    for (const cells of sections) {
+      cells.forEach((cell, i) => {
+        const { refused } = this._slot(roleOf(cell));
+        // A study that the protocol needs isn't there: its panes say what they are for.
+        if (cell.missing) cells[i] = { empty: true, refused: this._missingText(roleOf(cell)) };
+        // The panes of a prior that is refused say so; nothing is coming for them.
+        else if (cell.pending && refused) cells[i] = { empty: true, refused: this._withRefusals(refused) };
+      });
     }
     if (station && typeof DV.fillEmptySections === "function") {
       const filled = DV.fillEmptySections(sections, { studyUid: this.entry.studyInstanceUID, seriesList: this.entry.seriesList });
@@ -382,13 +428,16 @@ class HangingController {
     }
     this.mainPlan = this._isFollowing(DV.ViewportGrid.MAIN_SURFACE) ? this._currentFirst(sections[0] || []) : [];
     this.secondaryPlans = station ? fit.sections.slice(1).map((section, i) => ({ layout: section.layout, assignments: sections[i + 1] })) : [];
-    // Only a protocol that hangs a prior, as fitted, has its study loaded.
-    if (DV.protocolHangsPrior(fit.protocol)) this._startPrior();
+    this._startPriors();
   }
 
-  // Asks for the prior, once, when it is known which one it is.
-  _startPrior() {
-    if (this.relatedState === "settled" && !this.priorStudy && !this.priorRefused) this._loadPrior();
+  // Asks for the studies that the protocol hangs, as fitted: each once, when it is known which one it is.
+  _startPriors() {
+    if (this.relatedState !== "settled" || !this.fit) return;
+    for (const role of DV.rolesHung(this.fit.protocol)) {
+      const { study, refused } = this._slot(role);
+      if (!study && !refused) this._loadPrior(role);
+    }
   }
 
   // The main grid's layout by the fit; one the grid does not know (a protocol saved by a newer page) is 1x1.
@@ -423,13 +472,15 @@ class HangingController {
     if (!Array.isArray(seriesRemap)) return;
     const to = (index) => (Number.isInteger(index) && index >= 0 && index < seriesRemap.length ? seriesRemap[index] : -1);
     const remapCell = (cell) => {
-      if (!cell || cell.studyUid !== studyUid) return cell;
+      if (!cell) return cell;
+      const isFused = !!cell.fuse && Number.isInteger(cell.fuse.seriesIndex) && (cell.fuse.studyUid || cell.studyUid) === studyUid;
+      if (cell.studyUid !== studyUid && !isFused) return cell;
       const out = { ...cell };
-      if (Number.isInteger(out.seriesIndex)) {
+      if (cell.studyUid === studyUid && Number.isInteger(out.seriesIndex)) {
         out.seriesIndex = to(out.seriesIndex);
         if (out.seriesIndex < 0) return { empty: true };
       }
-      if (out.fuse && Number.isInteger(out.fuse.seriesIndex)) {
+      if (isFused) {
         const fuse = to(out.fuse.seriesIndex);
         if (fuse < 0) delete out.fuse;
         else out.fuse = { ...out.fuse, seriesIndex: fuse };
@@ -443,7 +494,9 @@ class HangingController {
     this.mainPlan = this.mainPlan.map(remapCell);
     this.secondaryPlans = this.secondaryPlans.map((planned) => ({ ...planned, assignments: (planned.assignments || []).map(remapCell) }));
     // The prior's list is the store entry's own array, replaced by a reload.
-    if (this.priorStudy && this.priorEntry && this.priorEntry.studyInstanceUID === studyUid) this.priorStudy = { ...this.priorStudy, seriesList: this.priorEntry.seriesList };
+    for (const slot of (this._slots || new Map()).values()) {
+      if (slot.study && slot.entry && slot.entry.studyInstanceUID === studyUid) slot.study = { ...slot.study, seriesList: slot.entry.seriesList };
+    }
   }
 
   // The newest plan's assignment for a pane on any window, or null.
@@ -457,28 +510,29 @@ class HangingController {
     return (planned && planned.assignments[index]) || null;
   }
 
-  _missingText() {
-    const { modalities = [], bodyParts = [], descriptions = [] } = (this.protocol || this.finishing.protocol).studies[1];
+  _missingText(role) {
+    const rule = DV.studyRules(this._filling)[DV.HP_ROLES.indexOf(role)];
+    if (!rule || rule.prior != null) {
+      return this._withRefusals(rule && rule.prior === 1 ? t("This patient has no prior study for this pane") : t("This patient has no further prior study for this pane"));
+    }
+    const { modalities = [], bodyParts = [], descriptions = [] } = rule;
     return t("No study of this patient for this pane: {rules}", { rules: [modalities.join(" + "), ...bodyParts, ...descriptions].filter(Boolean).join(", ") });
   }
 
-  // Which study "the prior" is depends on the protocol, for a paired one on its rule for the other study (which the host may
-  // have changed since it was hung): another one than the last asked for is looked for anew.
+  // Which studies the slots are for depends on the protocol, for one with `studies` on its rules for the others (which the
+  // host may have changed since it was hung): where they are not the last ones asked for, they are looked for anew.
   _aimPrior() {
-    const aim = DV.isPaired && DV.isPaired(this.protocol) ? JSON.stringify(this.protocol.studies[1]) : "prior";
+    const aim = DV.isPaired && DV.isPaired(this.protocol) ? JSON.stringify(this.protocol.studies.slice(1)) : "prior";
     if (aim === (this._aim || "prior")) return;
     this._aim = aim;
-    this._resetPrior();
-    if (this.relatedState === "settled") this._settlePrior();
+    if (this.relatedState === "settled") this._settlePriors();
   }
 
-  _resetPrior() {
-    this._priorTurn = (this._priorTurn || 0) + 1;
-    clearTimeout(this._priorRetry);
-    this.priorRow = this.priorStudy = this.priorEntry = this._priorToCome = null;
-    this.priorRefused = "";
-    this._priorLoading = false;
-    this._reservedMessage = HangingController.RESERVED_MESSAGE;
+  // What still comes for the study of this slot is not wanted any more.
+  _dropSlot(role) {
+    const slot = this._slots.get(role);
+    if (slot) clearTimeout(slot.retry);
+    this._slots.delete(role);
   }
 
   // Lays out and fills every pane by `protocol`. -> the first load (rejects when that load does).
@@ -489,6 +543,7 @@ class HangingController {
     this._aimPrior();
     this.finishing = null;
     this.unlaid = false;
+    this._endFuseWaits();
     // The crosshair point and the panes' link groups belong to the panes as they were hung: a new
     // hanging starts with every pane in one group.
     this.grid.paneLink.resetPaneLinks();
@@ -556,11 +611,12 @@ class HangingController {
     if (!assignment.pending) this._forgetFallback(controller);
     if (assignment.pending) {
       if (!controller.isReserved) {
-        controller.showReserved(this._reservedMessage, { waits: HangingController.WAITS.has(this._reservedMessage) });
+        const { message } = this._slot(roleOf(assignment));
+        controller.showReserved(message, { waits: HangingController.WAITS.has(message) });
         this._relabel();
       }
       // The plan may be one that no pane waited by when it was made (_isPriorNeeded).
-      this._startPrior();
+      this._startPriors();
       return;
     }
     if (assignment.refused) {
@@ -587,7 +643,7 @@ class HangingController {
       try {
         await this.grid.activateSeriesInPane(this.grid.controllers.indexOf(controller), assignment.studyUid, assignment.seriesIndex, undefined, {
           source: "protocol",
-          prefetch: assignment.study === "prior" ? "series" : undefined,
+          prefetch: assignment.study && assignment.study !== "current" ? "series" : undefined,
           isStale,
           display,
         });
@@ -635,17 +691,101 @@ class HangingController {
     } else if (showing && controller.mprController.active) {
       controller.exitMpr();
     }
-    const isOurs = () => !isStale() && !controller.destroyed && !controller.userAssigned && !!controller.studyEntry
+    if (assignment.look && this._isAsHung(controller, assignment, isStale)) DV.hangingLook.applyLook(controller, assignment.look);
+    if (assignment.fuse) {
+      // The study of the overlay may have come while this one loaded.
+      const latest = assignment.fuse.pending ? this.assignmentOf(controller) : assignment;
+      if (latest && latest.studyUid === assignment.studyUid && latest.seriesIndex === assignment.seriesIndex) await this._fuse(controller, latest, isStale);
+    }
+  }
+
+  // Whether the pane shows what the protocol hung there, and nobody has chosen anything for it since.
+  _isAsHung(controller, assignment, isStale) {
+    return !isStale() && !controller.destroyed && !controller.userAssigned && !!controller.studyEntry
       && controller.studyEntry.studyInstanceUID === assignment.studyUid && controller.seriesIndex === assignment.seriesIndex;
-    if (assignment.look && isOurs()) DV.hangingLook.applyLook(controller, assignment.look);
-    // `fuse`: the protocol's overlay on this pane's series, once it shows (never over a reader's own choice).
-    if (assignment.fuse && typeof DV.PaneFusion !== "undefined" && !isStale() && !controller.destroyed
-      && !controller.userAssigned && controller.studyEntry && controller.studyEntry.studyInstanceUID === assignment.studyUid) {
-      const overlay = controller.studyEntry.seriesList[assignment.fuse.seriesIndex];
-      const fusion = DV.PaneFusion.for(controller);
-      const look = overlay && assignment.fuse.look ? DV.hangingLook.overlayLook(fusion, controller.studyEntry, overlay, assignment.fuse.look) : undefined;
-      if (overlay && !(fusion.overlay && fusion.overlay.seriesInfo === overlay)) await fusion.startOverlay(controller.studyEntry, overlay, look);
-      else if (overlay && look) DV.hangingLook.relookOverlay(fusion, look);
+  }
+
+  // ---- overlays ----
+
+  // `fuse`: the protocol's overlay on this pane's series, once that shows (never over a reader's own choice). One of another
+  // study than the pane's (fuse.studyUid) may need a registration first: then it comes when there is one.
+  async _fuse(controller, assignment, isStale) {
+    const { fuse } = assignment;
+    if (!fuse || fuse.pending || typeof DV.PaneFusion === "undefined" || !this._isAsHung(controller, assignment, isStale)) return;
+    const entry = fuse.studyUid ? this._entryOf(fuse.studyUid) : controller.studyEntry;
+    const overlay = entry && entry.seriesList[fuse.seriesIndex];
+    if (!overlay) return;
+    const fusion = DV.PaneFusion.for(controller);
+    const look = fuse.look ? DV.hangingLook.overlayLook(fusion, entry, overlay, fuse.look) : undefined;
+    if (fuse.studyUid) {
+      this._fused.set(controller, this.generation);
+      if (!fusion._transformFor(entry, overlay) && !DV.PaneFusion.overlayRefusal(controller, entry, overlay)) {
+        this._fuseOnceRegistered(controller, () => this._fuse(controller, assignment, isStale), () => {
+          if (this._isAsHung(controller, assignment, isStale)) return fusion._transformFor(entry, overlay) ? "ready" : "waits";
+          return "over";
+        }, () => fusion.startOverlay(entry, overlay, look)); // which says that it isn't registered, and what to do
+        return;
+      }
+    }
+    if (!(fusion.overlay && fusion.overlay.seriesInfo === overlay)) await fusion.startOverlay(entry, overlay, look);
+    else if (look) DV.hangingLook.relookOverlay(fusion, look);
+  }
+
+  _entryOf(studyUid) {
+    if (this.entry && this.entry.studyInstanceUID === studyUid) return this.entry;
+    const slot = this._slotOfStudy(studyUid);
+    return slot ? slot.entry : null;
+  }
+
+  // state() -> "ready" | "waits" | "over", asked whenever a registration changes. With Link on the viewer registers what is on
+  // screen by itself: only after REGISTRATION_MS is the reader told (tell) that it has to be done by hand. An overlay that
+  // is registered later still comes, as long as the pane is as it was hung.
+  _fuseOnceRegistered(controller, start, state, tell) {
+    this._endFuseWait(controller);
+    const { paneLink } = this.grid;
+    const { registry } = paneLink;
+    if (!registry || typeof registry.onChange !== "function") return void tell();
+    let timer = null;
+    const wait = {};
+    const off = registry.onChange(() => {
+      // After whoever else follows the registry, once for what changes together.
+      queueMicrotask(() => {
+        if (this._fuseWaits.get(controller) !== wait) return;
+        const now = state();
+        if (now === "waits") return;
+        this._endFuseWait(controller);
+        if (now === "ready") start().catch((error) => console.warn("[hanging] an overlay could not be shown", error && error.message ? error.message : error));
+      });
+    });
+    wait.end = () => {
+      clearTimeout(timer);
+      if (typeof off === "function") off();
+    };
+    this._fuseWaits.set(controller, wait);
+    if (paneLink.enabled) timer = setTimeout(() => { if (state() === "waits") tell(); }, HangingController.REGISTRATION_MS);
+    else tell();
+  }
+
+  _endFuseWait(controller) {
+    const wait = this._fuseWaits.get(controller);
+    this._fuseWaits.delete(controller);
+    if (wait) wait.end();
+  }
+
+  _endFuseWaits() {
+    for (const controller of [...(this._fuseWaits || new Map()).keys()]) this._endFuseWait(controller);
+  }
+
+  // The panes that already show their series and whose overlay is of a study that has come since, in every window.
+  _fuseRest() {
+    const { generation } = this;
+    for (const controller of this.grid.controllers || []) {
+      const assignment = controller && this._fused && this._fused.get(controller) !== generation ? this.assignmentOf(controller) : null;
+      if (!assignment || !assignment.fuse || !assignment.fuse.studyUid) continue;
+      const taken = this._taken.get(controller);
+      this._fuse(controller, assignment, () => generation !== this.generation || taken !== this._taken.get(controller)).catch((error) => {
+        console.warn("[hanging] an overlay could not be shown", error && error.message ? error.message : error);
+      });
     }
   }
 
@@ -752,21 +892,29 @@ class HangingController {
 
   // The panes that wait for a prior say why, in every window, and not those that wait for what a host has laid out there.
   // "No prior" is said only when that is known.
-  _sayReserved(message) {
-    this._reservedMessage = this._withRefusals(message);
+  _sayReserved(role, message) {
+    this._slot(role).message = this._withRefusals(message);
     this._showReserved();
   }
 
   _showReserved() {
-    DV.eachPane(this.grid.controllers, "why a pane waits", (controller) => controller.isReserved && !controller.userAssigned && !(this._waiting && this._waiting.has(controller)) && controller.showReserved(this._reservedMessage, { waits: HangingController.WAITS.has(this._reservedMessage) }));
+    DV.eachPane(this.grid.controllers, "why a pane waits", (controller) => {
+      if (!controller.isReserved || controller.userAssigned || (this._waiting && this._waiting.has(controller))) return;
+      const assignment = this.assignmentOf(controller);
+      const { message } = this._slot(assignment && assignment.pending ? roleOf(assignment) : "prior");
+      controller.showReserved(message, { waits: HangingController.WAITS.has(message) });
+    });
   }
 
-  // The prior to hang: one that the host refused only when there is no other.
-  _choosePrior() {
+  // The other studies to hang -> the row or null, for each rule of the protocol: one that the host refused only when there is
+  // no other for its place.
+  _choosePriors() {
     const related = this._related || [];
-    const choose = this._aim && this._aim !== "prior" && this.protocol
-      ? (rows) => DV.companionOf(this.protocol, this.summary, rows) : (rows) => DV.selectPrior(this.summary, rows);
-    return choose(related.filter((row) => !this._hostRefused.has(row.studyInstanceUID))) || choose(related);
+    const protocol = this._aim && this._aim !== "prior" ? this.protocol : null;
+    const isRefused = (row) => !!row && this._hostRefused.has(row.studyInstanceUID);
+    const chosen = DV.companionsOf(protocol, this.summary, related.filter((row) => !isRefused(row)));
+    const best = DV.companionsOf(protocol, this.summary, related);
+    return DV.studyRules(protocol).map((rule, i) => ({ role: DV.HP_ROLES[i], rule: JSON.stringify(rule), row: chosen[i] || (isRefused(best[i]) ? best[i] : null) })).slice(1);
   }
 
   // A line for each prior that the host refused, the newest first. -> [] while there is none.
@@ -783,32 +931,62 @@ class HangingController {
 
   // What a pane with the study `entry` says beside its date when a better prior was refused: { text, title }, or null.
   priorNote(entry) {
-    if (!this._hostRefused.size || !this.priorStudy || entry.studyInstanceUID !== this.priorStudy.studyUid) return null;
-    const newer = [...this._hostRefused.values()].some(({ row }) => String(row.studyDate) > String(this.priorRow.studyDate));
+    const slot = this._hostRefused.size ? this._slotOfStudy(entry.studyInstanceUID) : null;
+    if (!slot || !slot.row) return null;
+    const refused = [...this._hostRefused.values()].map(({ row }) => String(row.studyDate));
+    const own = String(slot.row.studyDate);
+    // The oldest is the one asked for however many there are after it.
+    if (slot.rule.includes("oldest") && !refused.some((date) => date < own)) return null;
+    const newer = !slot.rule.includes("oldest") && refused.some((date) => date > own);
     return { text: newer ? t("(a newer one can't be shown)") : t("(another one can't be shown)"), title: this._refusals().join("\n") };
   }
 
   // The related studies could not be looked up, and are looked up again (relatedSettled).
   relatedFailed() {
     if (this._closed || this.relatedState === "settled") return;
-    this._sayReserved(HangingController.LOOKUP_FAILED);
+    for (const role of DV.HP_ROLES.slice(1)) this._sayReserved(role, HangingController.LOOKUP_FAILED);
   }
 
   // related: the search's rows (only this study when it failed or found nothing). Never rejects.
   relatedSettled(related) {
     this.relatedState = "settled";
     this._related = related;
-    this._reservedMessage = HangingController.RESERVED_MESSAGE;
+    for (const slot of this._slots.values()) slot.message = HangingController.RESERVED_MESSAGE;
     if (!this.entry || this._closed) return;
-    this._settlePrior();
+    this._settlePriors();
     if (this._hangBetter()) return;
     this._fillReserved();
   }
 
-  // The prior by what is known of the open study and its related ones, and what its panes say meanwhile.
-  _settlePrior() {
-    this.priorRow = this._choosePrior();
-    if (this.priorRow && this._hostRefused.has(this.priorRow.studyInstanceUID)) this._reservedMessage = this._refusals().join("\n");
+  // The other studies by what is known of the open one and its related ones, and what their panes say meanwhile.
+  // onlyMissing: those that were found before stay. -> the roles that had another study before, which may be on screen.
+  _settlePriors({ onlyMissing = false } = {}) {
+    const uidOf = (row) => (row ? row.studyInstanceUID : null);
+    const chosen = this._choosePriors();
+    const changed = [];
+    for (const role of [...this._slots.keys()]) if (!chosen.some((c) => c.role === role)) this._dropSlot(role);
+    for (const { role, rule, row } of chosen) {
+      const last = this._slot(role);
+      const isTaken = () => chosen.some((c) => c.role !== role && uidOf(this._slot(c.role).row) === uidOf(row));
+      if (onlyMissing && (last.row || last.study || last.refused || last.loading || (row && isTaken()))) continue;
+      const isSame = uidOf(last.row) === uidOf(row);
+      // The host refused it and there is no other: that is what its panes say.
+      if (!isSame && !row && last.rule === rule && this._hostRefused.has(uidOf(last.row))) continue;
+      if (!isSame && last.row) {
+        if (last.study) changed.push(role);
+        this._dropSlot(role);
+      }
+      const slot = this._slot(role);
+      slot.rule = rule;
+      slot.row = row;
+      if (row && this._hostRefused.has(uidOf(row))) slot.message = this._refusals().join("\n");
+    }
+    return changed;
+  }
+
+  // No study was found for a place by what was known of the open one: what has come since may find it.
+  _settleMissing() {
+    if (this._related && this._choosePriors().some(({ role }) => { const s = this._slot(role); return !s.row && !s.study && !s.refused && !s.loading; })) this._settlePriors({ onlyMissing: true });
   }
 
   // The study was hung again (it had nothing to show before): what is known of the related ones counts for that too.
@@ -816,83 +994,93 @@ class HangingController {
     if (this._related) this.relatedSettled(this._related);
   }
 
-  async _loadPrior(wait = HangingController.PRIOR_RETRY_MS) {
-    if (this._priorLoading || !this.priorRow || !this._isPriorNeeded()) return;
-    this._priorLoading = true;
-    const turn = this._priorTurn;
-    const isOver = () => this._closed || turn !== this._priorTurn;
+  async _loadPrior(role, wait = HangingController.PRIOR_RETRY_MS) {
+    const slot = this._slot(role);
+    if (slot.loading || !slot.row || !this._isPriorNeeded(role)) return;
+    slot.loading = true;
+    const isOver = () => this._closed || this._slots.get(role) !== slot;
     // Of a source that looks for the related studies: what it named is there, and a failure isn't the last word.
     const named = !!this.grid.source && typeof this.grid.source.related === "function";
     let prior = null;
     try {
-      const entry = await this.studyStore.getOrLoadStudy(this.priorRow.studyInstanceUID);
+      const entry = await this.studyStore.getOrLoadStudy(slot.row.studyInstanceUID);
       if (isOver()) return;
-      this.priorRefused = DV.studyRefusal(this.grid.source, this.entry, entry);
-      if (!this.priorRefused && entry.seriesList.length === 0 && (named || this.arriving(entry.studyInstanceUID))) {
-        this._priorToCome = entry; // _priorLoading stays set: it still is
-        this._sayReserved(this.arriving(entry.studyInstanceUID) ? HangingController.PRIOR_TO_COME : HangingController.PRIOR_EMPTY);
+      slot.refused = DV.studyRefusal(this.grid.source, this.entry, entry);
+      if (!slot.refused && entry.seriesList.length === 0 && (named || this.arriving(entry.studyInstanceUID))) {
+        slot.toCome = entry; // `loading` stays set: it still is
+        this._sayReserved(role, this.arriving(entry.studyInstanceUID) ? HangingController.PRIOR_TO_COME : HangingController.PRIOR_EMPTY);
         return;
       }
-      if (!this.priorRefused && entry.seriesList.length > 0) {
-        this.priorEntry = entry;
+      if (!slot.refused && entry.seriesList.length > 0) {
+        slot.entry = entry;
         prior = { studyUid: entry.studyInstanceUID, seriesList: entry.seriesList };
       }
     } catch (error) {
       console.warn("[hanging] prior study failed to load", error && error.message ? error.message : error);
       if (isOver()) return;
-      if (named && !this._closed && PRIOR_REFUSED.has(error && error.code)) {
+      if (named && PRIOR_REFUSED.has(error && error.code)) {
         // The host's last word: it isn't asked for again, and the next one is hung in its place.
-        this._hostRefused.set(this.priorRow.studyInstanceUID, { row: this.priorRow, why: error.message || t("it may not be opened") });
-        const next = this._choosePrior();
-        if (next && !this._hostRefused.has(next.studyInstanceUID)) {
-          this.priorRow = next;
-          this._sayReserved(HangingController.RESERVED_MESSAGE);
-          this._priorLoading = false;
-          this._loadPrior();
-          return;
-        }
-        this.priorRow = next || this.priorRow; // none: the open study was corrected meanwhile, and is older than they are
-        this._reservedMessage = this._refusals().join("\n");
+        const { row } = slot;
+        this._hostRefused.set(row.studyInstanceUID, { row, why: error.message || t("it may not be opened") });
+        const changed = this._settlePriors();
+        const next = this._slot(role);
+        if (next.row && !this._hostRefused.has(next.row.studyInstanceUID)) next.message = this._withRefusals(HangingController.RESERVED_MESSAGE);
+        else Object.assign(next, { loading: true, message: this._refusals().join("\n") }); // there is none to ask for
+        // Each of the other places may have another study now. A place without any has a line that says so.
+        if (changed.length || !next.row) this._hangOthers(changed);
         this._showReserved();
-        return; // _priorLoading stays set: there is none to ask for
+        this._startPriors();
+        return;
       }
-      if (named && !this._closed) {
-        this._sayReserved(t("The prior study could not be opened: {reason}. Trying again.", { reason: (error && error.message) || t("it failed") }));
-        this._priorRetry = setTimeout(() => {
-          this._priorLoading = false;
-          this._loadPrior(Math.min(wait * 2, 60000));
+      if (named) {
+        this._sayReserved(role, t("The prior study could not be opened: {reason}. Trying again.", { reason: (error && error.message) || t("it failed") }));
+        slot.retry = setTimeout(() => {
+          slot.loading = false;
+          this._loadPrior(role, Math.min(wait * 2, 60000));
         }, wait);
         return;
       }
     }
     if (isOver()) return;
-    this._priorKnown(prior);
+    this._priorKnown(slot, prior);
   }
 
-  _priorKnown(prior) {
-    this._priorLoading = false;
-    this.priorStudy = prior;
-    if (!prior && !this.priorRefused) this.priorRow = null;
+  _priorKnown(slot, prior) {
+    slot.loading = false;
+    slot.study = prior;
+    if (!prior && !slot.refused) slot.row = null;
     this._fillReserved();
   }
 
-  // The metadata of a study that is loaded was read again: the prior may be provably the same patient's now, or not any
+  // The metadata of a study that is loaded was read again: a prior may be provably the same patient's now, or not any
   // more. The panes that are for it follow, but for those that the reader filled.
   metadataChanged(studyUid) {
-    if (this._closed || !this.entry || !this.priorRow || this._priorLoading) return;
-    const priorUid = this.priorRow.studyInstanceUID;
-    if (studyUid !== this.entry.studyInstanceUID && studyUid !== priorUid) return;
-    const prior = this.studyStore.getEntry(priorUid);
-    if (!prior || !prior.loaded) return; // asked when it is
-    const refused = DV.studyRefusal(this.grid.source, this.entry, prior);
-    if (refused === this.priorRefused) return;
-    this.priorRefused = refused;
-    const usable = !refused && prior.seriesList.length > 0;
-    this.priorEntry = usable ? prior : null;
-    this.priorStudy = usable ? { studyUid: priorUid, seriesList: prior.seriesList } : null;
+    if (this._closed || !this.entry) return;
+    const changed = [];
+    for (const [role, slot] of this._slots) {
+      if (!slot.row || slot.loading) continue;
+      const priorUid = slot.row.studyInstanceUID;
+      if (studyUid !== this.entry.studyInstanceUID && studyUid !== priorUid) continue;
+      const prior = this.studyStore.getEntry(priorUid);
+      if (!prior || !prior.loaded) continue; // asked when it is
+      const refused = DV.studyRefusal(this.grid.source, this.entry, prior);
+      if (refused === slot.refused) continue;
+      slot.refused = refused;
+      const usable = !refused && prior.seriesList.length > 0;
+      slot.entry = usable ? prior : null;
+      slot.study = usable ? { studyUid: priorUid, seriesList: prior.seriesList } : null;
+      changed.push(role);
+    }
+    if (!changed.length) return;
+    this._hangOthers(changed);
+    this._sayNoPrior();
+  }
+
+  // Plans again, and hangs anew the panes that are for the studies of `roles`, but for those that the reader filled.
+  _hangOthers(roles) {
     if (!this._filling) return;
     this._plan();
-    const only = (assignment) => assignment.study === "prior" || !!assignment.refused;
+    const only = (assignment) => (roles.includes(roleOf(assignment)) && (assignment.pending || !!assignment.studyUid)) || !!assignment.refused;
     this._mainPanes().forEach((controller, i) => {
       if (controller.userAssigned || !this.mainPlan[i] || !only(this.mainPlan[i])) return;
       this._apply(controller, this.mainPlan[i], this.generation).catch((error) => {
@@ -901,7 +1089,7 @@ class HangingController {
     });
     const surfaces = this.getSurfaceManager();
     if (surfaces) surfaces.hangingChanged({ only });
-    this._sayNoPrior();
+    this._fuseRest();
   }
 
   // Compare to prior, without one that can be compared.
@@ -925,6 +1113,7 @@ class HangingController {
     });
     const surfaces = this.getSurfaceManager();
     if (surfaces) surfaces.hangingChanged({ only });
+    this._fuseRest();
     this._sayNoPrior();
   }
 
@@ -932,20 +1121,21 @@ class HangingController {
   // something, or that the reader chose or emptied, stays; so does the layout.
   seriesArrived(entry) {
     if (!this._filling || this._closed) return;
-    if (entry === this._priorToCome) {
+    const slots = [...(this._slots || new Map())];
+    const [role, coming] = slots.find(([, slot]) => slot.toCome === entry) || [];
+    if (coming) {
       if (entry.seriesList.length === 0) {
-        this._sayReserved(this.arriving(entry.studyInstanceUID) ? HangingController.PRIOR_TO_COME : HangingController.PRIOR_EMPTY);
+        this._sayReserved(role, this.arriving(entry.studyInstanceUID) ? HangingController.PRIOR_TO_COME : HangingController.PRIOR_EMPTY);
         return;
       }
-      this._priorToCome = null;
-      this.priorEntry = entry;
-      this._priorKnown(entry.seriesList.length ? { studyUid: entry.studyInstanceUID, seriesList: entry.seriesList } : null);
+      coming.toCome = null;
+      coming.entry = entry;
+      this._priorKnown(coming, { studyUid: entry.studyInstanceUID, seriesList: entry.seriesList });
       return;
     }
-    if (entry !== this.entry && entry !== this.priorEntry) return;
+    if (entry !== this.entry && !slots.some(([, slot]) => slot.entry === entry)) return;
     this.summary = DV.studySummary(this.entry);
-    // No prior was found by what was known of the open study: what has come since may find one.
-    if (entry === this.entry && this.relatedState === "settled" && this._related && !this.priorRow && !this.priorStudy && !this.priorRefused && !this._priorLoading) this._settlePrior();
+    if (entry === this.entry && this.relatedState === "settled") this._settleMissing();
     if (entry === this.entry && this._hangBetter()) return;
     this._plan();
     const shown = (assignment) => this.grid.controllers.some((c) => c.studyEntry && c.studyEntry.studyInstanceUID === assignment.studyUid && c.seriesIndex === assignment.seriesIndex);
@@ -963,6 +1153,7 @@ class HangingController {
     }
     const surfaces = this.getSurfaceManager();
     if (surfaces) surfaces.hangingChanged({ only, keepLayout: true });
+    this._fuseRest();
   }
 
   // ---- reader actions ----
@@ -1043,6 +1234,7 @@ class HangingController {
     this.unlaid = false;
     this.protocol = null;
     this._forgetFallbacks();
+    this._endFuseWaits();
     for (const controller of this.grid.controllers || []) if (controller) controller.waitsForSeries = false;
     this.mainPlan = [];
     this.secondaryPlans = [];
@@ -1251,7 +1443,8 @@ class HangingController {
       }
       const fuse = pane.view === "3d" ? null : DV.hangingLook.fuseOf(controller);
       if (fuse) {
-        pane.fuse = { studyUid: fuse.studyUid, seriesIndex: entry.seriesList.indexOf(fuse.series), look: fuse.look };
+        studies.set(fuse.studyUid, fuse.entry);
+        pane.fuse = { studyUid: fuse.studyUid, seriesIndex: fuse.entry.seriesList.indexOf(fuse.series), look: fuse.look };
         pane.leftOut = [...pane.leftOut, ...fuse.leftOut];
       }
       if (controller.displayRule) pane.display = controller.displayRule;

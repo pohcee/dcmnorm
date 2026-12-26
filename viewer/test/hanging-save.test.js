@@ -175,10 +175,14 @@ test("an earlier study of the same kind is a prior, as before, and its panes fol
   // The older one open: the newer is still the one the protocol is for.
   const turned = HS.draftOf(screenOf(then, [now], panes));
   assert.deepEqual([turned.roles.current, turned.roles.prior, turned.roles.paired], ["6.2", "6.1", false]);
-  // Another, newer study of that kind is there: the prior would be that one.
+  // Another, newer study of that kind is there: what is on screen is not the latest prior but the oldest one.
   const nearer = study("6.15", "20250901", "CT CHEST", list, { bodyParts: ["CHEST"] });
   const screen = screenOf(now, [then], panes);
   const crowded = HS.draftOf({ ...screen, related: [...screen.related, nearer.summary] });
+  const oldest = HS.protocolOf(crowded, { name: "x" });
+  assert.deepEqual(oldest.studies[1], { prior: "oldest" });
+  assert.deepEqual(HS.replay(crowded, oldest), ["", "", "", ""]);
+  crowded.rules[1].prior = 1;
   assert.deepEqual(HS.replay(crowded, HS.protocolOf(crowded, { name: "x" })).map(Boolean), [false, false, true, true]);
 });
 
@@ -196,11 +200,45 @@ test("the dialog's draft: a pane switched off is empty, a wider rule is marked w
   assert.deepEqual(HS.replay(draft, other), ["Another series would be taken: HE normal", ""]);
 });
 
-test("a third study is saved as an empty pane, and said", () => {
-  const third = study("1.9", "20260401", "MR", [stack("MR", "T1")]);
-  const draft = HS.draftOf(screenOf(PET, [WSI, third], [...DEMO.slice(0, 2), { studyUid: "1.9", seriesIndex: 0 }, { studyUid: "1.2", seriesIndex: 0 }]));
-  assert.equal(HS.protocolOf(draft, { name: "x" }).panes[2].blank, true);
+test("a fifth study is saved as an empty pane, and said; the four with the most panes are kept", () => {
+  const more = ["MR", "US", "DX"].map((modality, i) => study(`1.9${i}`, "20260401", modality, [stack(modality, "T1")]));
+  const of = (uid) => ({ studyUid: uid, seriesIndex: 0 });
+  const draft = HS.draftOf(screenOf(PET, [WSI, ...more], [of("1.1"), of("1.2"), of("1.92"), of("1.90"), of("1.91"), of("1.90"), of("1.91"), of("1.2")], { layout: "2x4" }));
+  const protocol = HS.protocolOf(draft, { name: "x" });
+  assert.equal(protocol.panes[2].blank, true);
   assert.equal(draft.notes.length, 1);
+  assert.deepEqual(protocol.studies.map((rule) => rule.modalities[0]).sort(), ["CT", "MR", "SM", "US"]);
+  assert.deepEqual(HS.replay(draft, protocol), Array(8).fill(""));
+});
+
+test("a mammogram with its prior and the baseline: saved with a rule for each, from whichever is open", () => {
+  const views = [["R", "CC"], ["L", "CC"]].map(([laterality, viewPosition]) => ({ modality: "MG", laterality, viewPosition, imageCount: 1 }));
+  const [now, prior, between, first] = [["7.4", "20260101"], ["7.3", "20250101"], ["7.2", "20230101"], ["7.1", "20190101"]].map(([uid, date]) => study(uid, date, "MAMMO", views, { bodyParts: ["BREAST"] }));
+  const panes = ["7.1", "7.3", "7.4"].flatMap((studyUid) => [0, 1].map((seriesIndex) => ({ studyUid, seriesIndex })));
+  for (const open of [now, prior, first]) {
+    const others = [now, prior, first].filter((s) => s !== open);
+    const screen = screenOf(open, others, panes, { layout: "3x2" });
+    const draft = HS.draftOf({ ...screen, related: [...screen.related, between.summary] });
+    const protocol = HS.protocolOf(draft, { name: "x" });
+    assert.deepEqual(protocol.studies, [{ modalities: ["MG"], bodyParts: ["BREAST"] }, { prior: 1 }, { prior: "oldest" }], open.uid);
+    assert.deepEqual(protocol.panes.map((pane) => [pane.study, pane.sameAsPane]), [["third", 4], ["third", 5], ["prior", 4], ["prior", 5], ["current", undefined], ["current", undefined]]);
+    assert.deepEqual(HS.replay(draft, protocol), Array(6).fill(""));
+    assert.match(HS.describe(draft, 0), /^Study 3: /);
+  }
+});
+
+test("the prior's PET over today's CT: the overlay's rule names its study, also when that shows in no pane", () => {
+  const now = study("8.2", "20260101", "CT", [stack("CT", "CT WB")]);
+  const then = petCt("8.1", "20250101");
+  for (const panes of [[{ studyUid: "8.2", seriesIndex: 0, fuse: { studyUid: "8.1", seriesIndex: 1 } }], [{ studyUid: "8.2", seriesIndex: 0, fuse: { studyUid: "8.1", seriesIndex: 1 } }, { studyUid: "8.1", seriesIndex: 0 }]]) {
+    const draft = HS.draftOf(screenOf(now, [then], panes, { layout: "1x2" }));
+    const protocol = HS.protocolOf(draft, { name: "x" });
+    assert.deepEqual(protocol.panes[0].fuse, { modality: "PT", study: "prior" });
+    assert.deepEqual(HS.leftOutWords(draft, 0), []);
+    const plan = HP.planHanging({ protocol, current: { studyUid: "8.2", seriesList: now.seriesList }, prior: { studyUid: "8.1", seriesList: then.seriesList } });
+    assert.deepEqual(plan[0].fuse, { seriesIndex: 1, study: "prior", studyUid: "8.1" });
+    assert.deepEqual(HS.replay(draft, protocol), panes.map(() => ""));
+  }
 });
 
 test("an MPR of the CT beside one of the PET: each its own stack", () => {

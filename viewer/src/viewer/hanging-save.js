@@ -13,8 +13,9 @@
  *                          display?, look?, linked?, fuse?: { studyUid, seriesIndex, look? }, leftOut?: [codes], screen? }
  *   }
  *   draftOf(screen) -> { roles, rules, panes, notes }: a draft to look at and change.
- *     roles    { current, prior, paired }: the uid of the study that the protocol's "current" and "prior" panes show
- *     rules    one { modalities, bodyParts, descriptions } per study
+ *     roles    { current, prior, third?, fourth?, paired }: the uid of the study that the protocol's panes for each show;
+ *              paired: the protocol says which studies it needs (not where the other one is only the latest prior)
+ *     rules    one { modalities, bodyParts, descriptions } or { prior } per study
  *     panes    per cell { on, isBlank, study, choices, choice, withLook, look, ... }
  *   protocolOf(draft, { name, scope, auto }) -> the protocol, for a store
  *   replay(draft, protocol) -> per cell "" or what would be there instead, for a person
@@ -113,27 +114,55 @@ function studyRule(summary, withParts) {
   return { modalities, bodyParts, descriptions: [] };
 }
 
-// Which study on screen is the protocol's "current", which its "prior", and whether they are a pair of different kinds.
+const daysOf = (summary) => {
+  const [, y, m, d] = /^(\d{4})(\d{2})(\d{2})/.exec(String(summary.studyDate || "")) || [];
+  return y ? Date.UTC(y, m - 1, d) / 86400000 : NaN;
+};
+
+// Which study on screen has which role in the protocol, and the rule for each. The open study and those like it on screen are
+// one study to open, the newest of them, and its priors; any other is another kind of study. With more than a protocol can
+// have, those with the fewest panes have no role.
 function rolesOf(screen) {
   const counts = new Map();
-  for (const pane of screen.panes) if (!pane.blank && pane.studyUid !== screen.open) counts.set(pane.studyUid, (counts.get(pane.studyUid) || 0) + 1);
-  const other = [...counts].sort((a, b) => b[1] - a[1]).map(([uid]) => uid)[0] || null;
-  if (!other) return { current: screen.open, prior: null, paired: false };
+  for (const pane of screen.panes) {
+    if (pane.blank) continue;
+    counts.set(pane.studyUid, (counts.get(pane.studyUid) || 0) + 1);
+    if (pane.fuse && !counts.has(pane.fuse.studyUid)) counts.set(pane.fuse.studyUid, 0);
+  }
+  counts.delete(screen.open);
+  const others = [...counts].sort((a, b) => b[1] - a[1]).map(([uid]) => uid).slice(0, rules.HP_MAX_STUDIES - 1);
   const summaryOf = (uid) => screen.studies.find((s) => s.uid === uid).summary;
-  const [open, second] = [summaryOf(screen.open), summaryOf(other)];
-  // An earlier study of the same kind is a prior, and the newer of the two is the one to open.
-  if (rules.selectPrior(open, [second])) return { current: screen.open, prior: other, paired: false };
-  if (rules.selectPrior(second, [open])) return { current: other, prior: screen.open, paired: false };
-  return { current: screen.open, prior: other, paired: true };
+  const isPriorOf = (uid, of) => uid !== of && !!rules.selectPrior(summaryOf(of), [summaryOf(uid)]);
+  const alike = [screen.open, ...others.filter((uid) => isPriorOf(uid, screen.open) || isPriorOf(screen.open, uid))];
+  const current = alike.find((uid) => alike.every((other) => other === uid || isPriorOf(other, uid))) || screen.open;
+  const all = rules.selectPriors(summaryOf(current), screen.related.filter((row) => row.studyInstanceUID !== current)).map((row) => row.studyInstanceUID);
+  // By their place among all the priors that the patient has; one that isn't among them (replay says so) as the next.
+  const priors = alike.filter((uid) => isPriorOf(uid, current)).map((uid) => ({ uid, place: all.indexOf(uid) }))
+    .sort((a, b) => (a.place < 0) - (b.place < 0) || a.place - b.place);
+  const priorRules = priors.map(({ place }, i) => {
+    if (place > 0 && place === all.length - 1) return { prior: "oldest" };
+    return { prior: Math.min(place < 0 ? i + 1 : place + 1, rules.HP_MAX_PRIOR) };
+  });
+  // Of two that fit one rule the closest in date is taken first.
+  const far = (uid) => Math.abs(daysOf(summaryOf(uid)) - daysOf(summaryOf(current))) || 0;
+  const kinds = others.concat(current === screen.open ? [] : [screen.open]).filter((uid) => uid !== current && !priors.some((p) => p.uid === uid)).sort((a, b) => far(a) - far(b));
+  const roles = { current, prior: null };
+  [...priors.map((p) => p.uid), ...kinds].forEach((uid, i) => { roles[rules.HP_ROLES[i + 1]] = uid; });
+  // The latest prior alone is what any protocol with a "prior" pane has.
+  const isPlain = !kinds.length && (!priors.length || (priors.length === 1 && priorRules[0].prior === 1));
+  const own = studyRule(summaryOf(current), !kinds.length);
+  roles.paired = !isPlain;
+  return { roles, rules: isPlain ? [own] : [own, ...priorRules, ...kinds.map((uid) => studyRule(summaryOf(uid), false))] };
 }
 
 function draftOf(screen) {
-  const roles = rolesOf(screen);
+  const { roles, rules: studyRules } = rolesOf(screen);
+  const roleOf = (uid) => rules.HP_ROLES.find((role) => roles[role] === uid) || null;
   const studyOf = (uid) => screen.studies.find((s) => s.uid === uid);
   const notes = [];
   const panes = screen.panes.map((pane, i) => {
-    const study = pane.blank ? null : pane.studyUid === roles.current ? "current" : pane.studyUid === roles.prior ? "prior" : null;
-    const out = { source: pane, screen: pane.screen, study: study || "current", isBlank: !study, isThird: !pane.blank && !study, on: true, choices: [], choice: 0, withLook: true, leftOut: [...(pane.leftOut || [])] };
+    const study = pane.blank ? null : roleOf(pane.studyUid);
+    const out = { source: pane, screen: pane.screen, study: study || "current", isBlank: !study, isOver: !pane.blank && !study, on: true, choices: [], choice: 0, withLook: true, leftOut: [...(pane.leftOut || [])] };
     if (!study) return out;
     const { seriesList: list } = studyOf(pane.studyUid);
     out.series = list[pane.seriesIndex];
@@ -147,25 +176,28 @@ function draftOf(screen) {
     const twin = screen.panes.findIndex((p) => !p.blank && p.studyUid === pane.studyUid && p.seriesIndex === pane.seriesIndex);
     if (twin < i) out.twin = twin;
     if (pane.fuse) {
-      if (pane.fuse.studyUid !== pane.studyUid) out.leftOut.push("fusion-of-other-study");
+      const role = roleOf(pane.fuse.studyUid);
+      if (!role) out.leftOut.push("fusion-of-other-study");
       else {
-        const stacks = diagnostic.filter((s) => s !== pane.seriesIndex && isStack(list[s]));
-        const choices = selectorsFor(list, pane.fuse.seriesIndex, stacks, forbidden);
-        out.fuse = { ...choices[choices.length - 1].selector, ...(pane.fuse.look ? { look: pane.fuse.look } : {}) };
+        const isOther = role !== study;
+        const { seriesList: from } = studyOf(pane.fuse.studyUid);
+        const stacks = diagnosticOf(from).filter((s) => (isOther || s !== pane.seriesIndex) && isStack(from[s]));
+        const choices = selectorsFor(from, pane.fuse.seriesIndex, stacks, forbiddenOf(studyOf(pane.fuse.studyUid)));
+        out.fuse = { ...choices[choices.length - 1].selector, ...(isOther ? { study: role } : {}), ...(pane.fuse.look ? { look: pane.fuse.look } : {}) };
       }
     }
     return out;
   });
-  // A prior of the same kind hangs like the open study's pane that shows the most similar series.
-  if (roles.prior && !roles.paired) panes.forEach((pane, i) => followOf(screen, panes, pane, i));
-  const third = panes.filter((pane) => pane.isThird).length;
-  if (third) notes.push(tn("{n} pane shows a third study and is saved as empty: a protocol has two studies at most.", "{n} panes show a third study and are saved as empty: a protocol has two studies at most.", third));
-  const rulesOf = roles.paired ? [roles.current, roles.prior].map((uid) => studyRule(studyOf(uid).summary, false)) : [studyRule(studyOf(roles.current).summary, true)];
-  return { screen, roles, rules: rulesOf, panes, notes };
+  // A prior hangs like the current study's pane that shows the most similar series.
+  const priors = rules.HP_ROLES.slice(1).filter((role, i) => roles[role] && (!roles.paired || rules.isPriorRule(studyRules[i + 1])));
+  panes.forEach((pane, i) => { if (priors.includes(pane.study)) followOf(screen, panes, pane, i); });
+  const over = panes.filter((pane) => pane.isOver).length;
+  if (over) notes.push(tn("{n} pane shows a fifth study and is saved as empty: a protocol has four studies at most.", "{n} panes show a fifth study and are saved as empty: a protocol has four studies at most.", over));
+  return { screen, roles, rules: studyRules, panes, notes };
 }
 
 function followOf(screen, panes, pane, i) {
-  if (pane.study !== "prior" || pane.isBlank || pane.twin != null) return;
+  if (pane.isBlank || pane.twin != null) return;
   const candidates = panes.map((p, k) => ({ p, k })).filter(({ p }) => p.study === "current" && !p.isBlank && p.twin == null && lower(p.series.modality) === lower(pane.series.modality)
     && lower(p.series.laterality) === lower(pane.series.laterality) && lower(p.series.viewPosition) === lower(pane.series.viewPosition));
   if (!candidates.length) return;
@@ -176,7 +208,7 @@ function followOf(screen, panes, pane, i) {
   const score = ({ p, k }) => (rules.classifySeries(p.series).plane === plane ? 100 : 0)
     + [...wordsIn(p.series)].filter((word) => mine.has(word)).length
     + ((screen.panes[k].screen || 0) !== (screen.panes[i].screen || 0) && cellOf(k) === cellOf(i) ? 0.5 : 0);
-  const taken = new Set(panes.map((p) => p.follows).filter((k) => k != null));
+  const taken = new Set(panes.filter((p) => p.study === pane.study).map((p) => p.follows).filter((k) => k != null));
   const best = candidates.filter(({ k }) => !taken.has(k)).sort((a, b) => score(b) - score(a))[0];
   if (best) pane.follows = best.k;
 }
@@ -185,7 +217,7 @@ const isLeft = (pane) => pane.isBlank || !pane.on;
 
 function protocolOf(draft, { name, scope, auto } = {}) {
   const { screen, roles } = draft;
-  const list = draft.rules.map((rule) => Object.fromEntries(MATCH_KEYS.filter((key) => (rule[key] || []).length).map((key) => [key, [...rule[key]]])));
+  const list = draft.rules.map((rule) => (rules.isPriorRule(rule) ? { prior: rule.prior } : Object.fromEntries(MATCH_KEYS.filter((key) => (rule[key] || []).length).map((key) => [key, [...rule[key]]]))));
   const panes = draft.panes.map((pane, i) => {
     const out = { study: pane.study };
     if (pane.screen != null) out.screen = pane.screen;
@@ -231,13 +263,16 @@ function replay(draft, protocol) {
   const current = studyOf(roles.current);
   const bound = rules.bindProtocol(protocol, current.summary, screen.related);
   const isTurned = !!bound && bound.protocol !== protocol;
-  const chosen = roles.paired ? bound && bound.companion : roles.prior ? rules.selectPrior(current.summary, screen.related) : null;
-  const isOther = !!roles.prior && (isTurned || !chosen || chosen.studyInstanceUID !== roles.prior);
-  const of = (study) => (study ? { studyUid: study.uid, seriesList: study.seriesList } : null);
-  const plan = rules.planHanging({ protocol, current: of(current), prior: of(studyOf(roles.prior)) });
+  const chosen = roles.paired ? (bound && bound.companions) || [] : [null, roles.prior ? rules.selectPrior(current.summary, screen.related) : null];
+  const isOther = (role) => {
+    const i = rules.HP_ROLES.indexOf(role);
+    return i > 0 && (isTurned || !chosen[i] || chosen[i].studyInstanceUID !== roles[role]);
+  };
+  const of = (uid) => (uid ? { studyUid: uid, seriesList: studyOf(uid).seriesList } : null);
+  const plan = rules.planHanging({ protocol, current: of(roles.current), prior: of(roles.prior), others: { third: of(roles.third), fourth: of(roles.fourth) } });
   return draft.panes.map((pane, i) => {
     if (isLeft(pane)) return "";
-    if (isOther && pane.study === "prior") return t("Another study would be taken here");
+    if (isOther(pane.study) || (pane.withLook && pane.fuse && isOther(pane.fuse.study))) return t("Another study would be taken here");
     const a = plan[i];
     if (!a || !Number.isInteger(a.seriesIndex)) return t("This pane would stay empty");
     if (a.studyUid === pane.source.studyUid && a.seriesIndex === pane.source.seriesIndex) return "";
@@ -286,17 +321,20 @@ function shownWords(pane) {
   return [
     pane.view && (pane.view === "3d" ? "3D" : t("{plane} plane", { plane: VIEWS[pane.view] })),
     ...lookWords(pane.look),
-    fuse && [t("fused with {modality}", { modality: fuse.modality }), ...lookWords(fuse.look)].join(", "),
+    fuse && [fuse.study && pane.isMany ? t("fused with {modality} of study {n}", { modality: fuse.modality, n: rules.HP_ROLES.indexOf(fuse.study) + 1 })
+      : fuse.study ? t("fused with {modality} of another study", { modality: fuse.modality }) : t("fused with {modality}", { modality: fuse.modality }), ...lookWords(fuse.look)].join(", "),
   ].filter(Boolean).join(", ");
 }
 
 function describe(draft, i) {
   const pane = draft.panes[i];
   if (pane.isBlank) return t("Empty");
-  const words = shownWords({ view: pane.source.view, ...(pane.withLook ? { look: pane.source.look, fuse: pane.fuse } : {}) });
+  const words = shownWords({ isMany: draft.rules.length > 2, view: pane.source.view, ...(pane.withLook ? { look: pane.source.look, fuse: pane.fuse } : {}) });
   const follows = pane.follows != null && !isLeft(draft.panes[pane.follows]);
   const series = follows ? t("the prior's series like pane {n}", { n: pane.follows + 1 }) : selectorWords(pane.choices[pane.choice].selector);
-  return [series, words].filter(Boolean).join("; ");
+  const line = [series, words].filter(Boolean).join("; ");
+  // Of more than two studies the reader is told which.
+  return draft.rules.length > 2 ? t("Study {n}: {series}", { n: rules.HP_ROLES.indexOf(pane.study) + 1, series: line }) : line;
 }
 
 function noteOf(draft, i) {

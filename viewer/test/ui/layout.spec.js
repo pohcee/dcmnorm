@@ -73,7 +73,7 @@ test("one window: get, set and the event", async ({ page }) => {
   expect((await set(page, now)).screens).toMatchObject(now.screens.map((s) => ({ rows: s.rows, cols: s.cols })));
   await expect.poll(async () => (await get(page)).screens, { timeout: 20000 }).toEqual(now.screens);
   // The smallest grid there is that holds it.
-  expect((await set(page, { screens: [{ screenId, rows: 2, cols: 3, panes: [] }] })).screens[0]).toMatchObject({ rows: 2, cols: 4 });
+  expect((await set(page, { screens: [{ screenId, rows: 2, cols: 3, panes: [] }] })).screens[0]).toMatchObject({ rows: 2, cols: 3 });
   // 4x4 is the largest: sixteen panes, and what is larger gets it.
   expect(await page.evaluate(() => window.__host.session.features.includes("layout-4x4"))).toBe(true);
   const sixteen = await set(page, { screens: [{ screenId, rows: 4, cols: 4, panes: [{ study: A1, series: many.uid, view: "stack" }] }] });

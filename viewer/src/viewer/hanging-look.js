@@ -84,7 +84,7 @@ function fuseOf(pane) {
     if (own) look.window = own;
     else leftOut.push(leftOutCode(modalityOf(seriesInfo)));
   }
-  return { studyUid: studyEntry.studyInstanceUID, series: seriesInfo, look, leftOut };
+  return { studyUid: studyEntry.studyInstanceUID, entry: studyEntry, series: seriesInfo, look, leftOut };
 }
 
 function linkedOf(paneLink, pane) {

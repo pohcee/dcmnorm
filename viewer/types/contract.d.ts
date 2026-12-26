@@ -738,7 +738,12 @@ export interface Identity {
 
 export type ProtocolScope = "builtin" | "org" | "personal";
 /** Rows x columns. */
-export type ProtocolLayout = "1x1" | "1x2" | "1x3" | "2x2" | "1x4" | "2x4" | "3x3" | "4x4";
+export type ProtocolLayout = "1x1" | "1x2" | "1x3" | "2x2" | "1x4" | "2x4" | "3x3" | "4x4" | "2x3" | "3x2" | "3x4"; // the last three: 1.3
+/**
+ * Which rule of `studies` a pane goes by, in their order; "prior" without a second rule is the latest prior. "third" and
+ * "fourth": 1.3.
+ */
+export type ProtocolStudy = "current" | "prior" | "third" | "fourth";
 export type Plane = "axial" | "coronal" | "sagittal";
 
 /** Rules only: never UIDs, dates or patient data. `validate` (dcmnorm-viewer/hanging) checks one. */
@@ -755,10 +760,11 @@ export interface Protocol {
   /** Any one of the modalities will do. Not read where there are `studies`. */
   match?: StudyRule;
   /**
-   * 1.3: the studies it is for, one or two of a patient; a study has to have all the modalities of its rule. Of two, a pane's
-   * "current" is the first rule's study and "prior" the second's, whichever is open and whichever is older.
+   * 1.3: the studies of a patient it is for, one to four; a study has to have all the modalities of its rule. The panes name
+   * them in this order (`ProtocolStudy`). A rule after the first may be a place among the priors of the first's study. Which
+   * of the others is open, and whether it is older, makes no difference.
    */
-  studies?: [StudyRule] | [StudyRule, StudyRule];
+  studies?: [StudyRule, ...(StudyRule | PriorRule)[]];
   screens?: { layout: ProtocolLayout }[];
   panes: ProtocolPane[];
 }
@@ -767,6 +773,11 @@ export interface StudyRule {
   modalities?: string[];
   bodyParts?: string[];
   descriptions?: string[];
+}
+
+/** 1.3: an earlier study like the first rule's: the nth most recent (1 to 9), or the oldest that no other rule has taken. */
+export interface PriorRule {
+  prior: number | "oldest";
 }
 
 /** Which series: every member that is there has to fit. */
@@ -787,7 +798,7 @@ export interface SeriesSelector {
 }
 
 export interface ProtocolPane extends SeriesSelector {
-  study: "current" | "prior";
+  study: ProtocolStudy;
   /** 1.3: nothing is hung here. */
   blank?: boolean;
   /** Another pane's index. */
@@ -800,8 +811,8 @@ export interface ProtocolPane extends SeriesSelector {
   preset?: string;
   camera?: "anterior" | "posterior" | "left" | "right" | "superior" | "inferior";
   active?: boolean;
-  /** The series fused over it. 1.3: any selector of it, and its look. */
-  fuse?: SeriesSelector & { modality: string; look?: { window?: ProtocolWindow; colormap?: string; opacity?: number } };
+  /** The series fused over it. 1.3: any selector of it, its look, and `study` where it isn't of the pane's own. */
+  fuse?: SeriesSelector & { modality: string; study?: ProtocolStudy; look?: { window?: ProtocolWindow; colormap?: string; opacity?: number } };
   /** 1.3: how it is shown, only where that means the same for another patient. */
   look?: {
     window?: ProtocolWindow;
