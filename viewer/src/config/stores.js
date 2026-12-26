@@ -1,6 +1,6 @@
 // The host's stores (docs/viewer-host-contract.md section 9.2) as the viewer's own parts use them:
 //   adaptStores(stores, deps) -> { plugins, preferences, problems, close() }
-// `plugins` goes to DcmnormViewer.start: protocolStore (the methods of DVHangingProtocols.createStore()),
+// `plugins` goes to DcmnormViewer.start: protocolStore (the methods of DVHangingProtocols.createStore()), stateStore (saved-states-client.js'),
 // registrationStore (registration-controller.js: every answer { status, body }) and identity. `preferences` has Storage's
 // methods, for the few settings the viewer keeps. A store that rejects, throws, answers late or never answers is named on
 // the console and never holds the images up; after close() an answer changes nothing.
@@ -17,6 +17,7 @@
 
 const METHODS = {
   protocols: ["list", "create", "update", "remove", "reorder"],
+  states: ["list", "save", "remove"],
   registrations: ["list", "put", "remove"],
   preferences: ["load", "save"],
   identity: ["current"],
@@ -63,6 +64,8 @@ function protocolStore(host, deps, deadlines) {
   let closed = false;
   let asked = 0; // the newest list asked for
   let reading = 0; // how many are on their way
+  let landed = 0; // how many have come
+  let latest = null; // the newest one's promise
   const tell = () => {
     if (closed) return;
     for (const listener of [...listeners]) {
@@ -78,7 +81,13 @@ function protocolStore(host, deps, deadlines) {
     list = next;
     tell();
   };
-  const read = async () => {
+  // One that a newer one has overtaken gives what that one brings.
+  const read = () => {
+    const mine = readOnce(() => (latest === mine ? list.slice() : latest));
+    latest = mine;
+    return mine;
+  };
+  const readOnce = async (overtaken) => {
     const mine = ++asked;
     reading++;
     let given;
@@ -90,8 +99,15 @@ function protocolStore(host, deps, deadlines) {
     const clean = deps.clean(given);
     if (!clean) throw new Error("list() must give a list");
     const known = clean.filter((p) => !deps.builtinIds.includes(p.id));
-    if (mine === asked) take(known);
+    if (mine !== asked) return overtaken();
+    landed++;
+    take(known);
     return list.slice();
+  };
+  const inTime = async () => {
+    const got = await within(deadlines.answer, read);
+    if (got === LATE) throw failure({ message: "stores.protocols.list() did not answer", status: 0 });
+    return got;
   };
   // The list in time, or what there is; a later one only fills the menu.
   const ask = async () => {
@@ -108,6 +124,21 @@ function protocolStore(host, deps, deadlines) {
     asked++;
     take(next);
     if (reading && !closed) read().catch((error) => closed || warn(`stores.protocols.list() failed: ${why(error)}`));
+  };
+  // After a change that the host answered. Where others change the list too, one read meanwhile may be newer than the
+  // answer, and only the list says where the host puts a new one: it is read again. `next()`: the list with the answer in
+  // it, for a host that nobody else changes, or whose list doesn't come. `before`: what `landed` was when it was asked.
+  const settle = async (before, next, holds = () => true) => {
+    if (typeof host.onChange === "function" || landed !== before) {
+      try {
+        await inTime();
+        if (holds()) return;
+      } catch (error) {
+        if (!closed) warn(`stores.protocols.list() failed: ${why(error)}`);
+      }
+      if (closed) throw failure({ message: "the viewer is closed", code: "closed" });
+    }
+    changed(next());
   };
   // The host gave nothing back for a change: its list says whether it was made. -> the protocol `find` gives of it.
   const confirmed = async (name, find) => {
@@ -138,27 +169,59 @@ function protocolStore(host, deps, deadlines) {
     if (got === LATE) throw failure({ message: `stores.protocols.${name}() did not answer`, status: 0 });
     return got;
   };
+  // Changed at the host by someone else: the list is read again, once more for what was told while it was being read.
+  let isFollowing = false;
+  let isStale = false;
+  const follow = async () => {
+    isStale = true;
+    if (isFollowing) return;
+    isFollowing = true;
+    while (isStale && !closed) {
+      isStale = false;
+      try {
+        if ((await within(deadlines.answer, read)) === LATE && !closed) warn("stores.protocols.list() did not answer after a change");
+      } catch (error) {
+        if (!closed) warn(`stores.protocols.list() failed: ${why(error)}`);
+      }
+    }
+    isFollowing = false;
+  };
+  let unfollow = null;
+  if (typeof host.onChange === "function") {
+    try {
+      unfollow = host.onChange(() => void follow());
+    } catch (error) {
+      warn(`stores.protocols.onChange() failed: ${why(error)}`);
+    }
+  }
   const usable = (value) => (deps.clean([value]) || [])[0];
   return {
     hasOrg: true, // "Organization" can be chosen for a protocol
     load: ask,
-    refresh: ask,
+    // As load, but what is wrong is told: a caller has to know that the list is still the old one.
+    refresh: () => inTime().catch((error) => Promise.reject(asFailure(error))),
     list: () => list.slice(),
     async save(protocol) {
       guard(protocol.scope);
       const before = new Set(list.map((p) => p.id));
+      const had = landed;
       const saved = usable(await change("create", () => host.create(protocol)));
       if (!saved) {
         const made = (p) => !before.has(p.id) && p.name === protocol.name && p.scope === protocol.scope;
         return confirmed("create", made);
       }
-      changed([saved, ...list.filter((p) => p.id !== saved.id)]);
+      await settle(
+        had,
+        () => [saved, ...list.filter((p) => p.id !== saved.id)],
+        () => list.some((p) => p.id === saved.id),
+      );
       return saved;
     },
     async update(id, { version, ...changes }) {
       const before = list.find((p) => p.id === id);
       if (!before) throw failure({ message: "Not found", status: 404 });
       const next = { ...before, ...changes };
+      const had = landed;
       guard(before.scope, next.scope);
       const saved = usable(await change("update", () => host.update(id, next, version ?? before.version)));
       if (!saved) {
@@ -166,20 +229,22 @@ function protocolStore(host, deps, deadlines) {
         const made = (p) => p.id === id && (!same(p, before) || same({ ...p, ...changes }, p));
         return confirmed("update", made);
       }
-      changed(list.map((p) => (p.id === id ? saved : p)));
+      await settle(had, () => list.map((p) => (p.id === id && !(p.version > saved.version) ? saved : p)));
       return saved;
     },
     async remove(id) {
       guard(scopeOf(id));
+      const had = landed;
       await change("remove", () => host.remove(id));
-      changed(list.filter((p) => p.id !== id));
+      await settle(had, () => list.filter((p) => p.id !== id));
     },
     async reorder(scope, ids) {
       guard(scope);
+      const had = landed;
       const given = await change("reorder", () => host.reorder(scope, ids));
       asked++;
       if (!Array.isArray(given)) return ask(); // an order of their own may have changed in them
-      changed(deps.clean(given).filter((p) => !deps.builtinIds.includes(p.id)));
+      await settle(had, () => deps.clean(given).filter((p) => !deps.builtinIds.includes(p.id)));
       return list.slice();
     },
     on(listener) {
@@ -189,6 +254,11 @@ function protocolStore(host, deps, deadlines) {
     close() {
       closed = true;
       listeners.clear();
+      try {
+        if (typeof unfollow === "function") unfollow();
+      } catch (error) {
+        warn(`stores.protocols.onChange(): ${why(error)}`);
+      }
     },
   };
 }
@@ -439,6 +509,30 @@ function preferencesOf(host, deps) {
   };
 }
 
+// Saved states (src/viewer/saved-states-client.js), as the menu and the dialogs use them: in time, or an error.
+function stateStore(host, deadlines) {
+  let closed = false;
+  const ask = async (name, run) => {
+    let got;
+    try {
+      got = await within(deadlines.answer, run);
+    } catch (error) {
+      throw asFailure(error);
+    }
+    if (closed) throw failure({ message: "the viewer is closed", code: "closed" });
+    if (got === LATE) throw failure({ message: `stores.states.${name}() did not answer`, status: 0 });
+    return got;
+  };
+  return {
+    list: (studyUids) => ask("list", () => host.list(studyUids)),
+    save: (state) => ask("save", () => host.save(state)),
+    remove: (id) => ask("remove", () => host.remove(id)),
+    close() {
+      closed = true;
+    },
+  };
+}
+
 /** The stores that can be used, and a line for each that can't. */
 export function readStores(given) {
   const problems = [];
@@ -464,6 +558,7 @@ export function adaptStores(given, deps) {
   const preferences = stores.preferences ? preferencesOf(stores.preferences, deps) : null;
   const plugins = {};
   if (stores.protocols) plugins.protocolStore = protocolStore(stores.protocols, deps, deadlines);
+  if (stores.states) plugins.stateStore = stateStore(stores.states, deadlines);
   if (stores.registrations) plugins.registrationStore = registrationStore(stores.registrations, deps, deadlines);
   if (stores.identity) plugins.identity = identityOf(stores.identity, deps, deadlines);
   return {

@@ -45,10 +45,14 @@ export interface OpenPlan {
 /** What the viewer will show and in which order it needs it. The same input always gives the same answer. */
 export function planOpen(input?: PlanOpenInput): OpenPlan;
 
-/** The protocol the viewer hangs such a study by: there always is one. */
+/**
+ * The protocol the viewer hangs such a study by: there always is one. One for a pair of studies is taken only when `related`,
+ * the patient's other studies, has the other of the two, and `study` its `studyInstanceUID`.
+ */
 export function selectProtocol(
-  study: { modalities?: string[]; bodyParts?: string[]; description?: string },
+  study: { modalities?: string[]; bodyParts?: string[]; description?: string; studyInstanceUID?: string; studyDate?: string },
   protocols?: Protocol[],
+  related?: StudySummary[] | null,
 ): Protocol;
 
 /** The prior that is hung beside `current`, or `null`. */

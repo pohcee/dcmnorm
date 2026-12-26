@@ -697,6 +697,26 @@ test("null puts the viewer's own back, also inside a section", async () => {
   ]);
 });
 
+test("states: the host's store is asked and answered as it is, a rejection keeps its code, a silent one is given up", async () => {
+  const kept = [];
+  const states = {
+    list: async (uids) => kept.filter((state) => state.studies.some((uid) => uids.includes(uid))),
+    save: async (state) => {
+      if (kept.some((held) => held.name === state.name)) throw Object.assign(new Error("taken"), { code: "name_taken" });
+      kept.push({ ...state, id: "7" });
+    },
+    remove: () => new Promise(() => {}),
+  };
+  const { plugins, problems } = await adapt({ states }, { deadlines: { open: 5, answer: 20 } });
+  assert.deepEqual(problems, []);
+  await plugins.stateStore.save({ name: "a", studies: ["1"] });
+  assert.deepEqual(await plugins.stateStore.list(["1"]), [{ name: "a", studies: ["1"], id: "7" }]);
+  assert.deepEqual(await plugins.stateStore.list(["2"]), []);
+  await assert.rejects(plugins.stateStore.save({ name: "a", studies: ["1"] }), { code: "name_taken" });
+  await assert.rejects(plugins.stateStore.remove("7"), { status: 0 });
+  assert.match((await adapt({ states: { list() {} } })).problems[0], /stores\.states: has no save\(\), remove\(\)/);
+});
+
 test("a store without its methods is named and not used", async () => {
   const { plugins, problems } = await adapt({ protocols: { list() {} }, sweets: {}, identity: 5 });
   assert.deepEqual(plugins, {});
