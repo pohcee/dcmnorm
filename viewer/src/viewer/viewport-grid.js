@@ -1,5 +1,5 @@
 /**
- * ViewportGrid - manages the 1x1/1x2/1x3/1x4/2x2/2x4/3x3/4x4 layout of ViewportController panes,
+ * ViewportGrid - manages the 1x1/1x2/1x3/1x4/2x2/2x3/2x4/3x2/3x3/3x4/4x4 layout of ViewportController panes,
  * coordinating them against the shared StudyStore/SeriesPanel:
  *  - creates/destroys ViewportControllers as the layout changes, preserving pane 0's
  *    content across a resize (it's never destroyed, only additional panes are added
@@ -31,7 +31,7 @@
 const { t } = typeof DVI18n !== "undefined" ? DVI18n : require("./i18n.js");
 
 class ViewportGrid {
-  static PANE_COUNT_BY_LAYOUT = { "1x1": 1, "1x2": 2, "1x3": 3, "1x4": 4, "2x2": 4, "2x4": 8, "3x3": 9, "4x4": 16 };
+  static PANE_COUNT_BY_LAYOUT = { "1x1": 1, "1x2": 2, "1x3": 3, "1x4": 4, "2x2": 4, "2x4": 8, "3x3": 9, "4x4": 16, "2x3": 6, "3x2": 6, "3x4": 12 };
   static MAIN_SURFACE = "main";
   // When the line of a veiled pane comes (src/shell/viewer.css).
   static LINE_MS = 400;
@@ -492,6 +492,19 @@ class ViewportGrid {
     this.paneLink.setEnabled(!!on);
     $("#btn-tool-link").toggleClass("active", this.paneLink.enabled);
     this._afterLinkMembershipChanged();
+  }
+
+  // What linked panes share, and the Link panel's boxes for it. aspects: { linkCrosshair, linkScroll, linkWindowLevel,
+  // linkZoomPan, linesFromEveryPane }; one that is no boolean stays as it is.
+  setLinkAspects(aspects) {
+    const boxes = { linkCrosshair: "crosshair", linkScroll: "scroll", linkWindowLevel: "windowlevel", linkZoomPan: "zoompan", linesFromEveryPane: "lines" };
+    for (const [name, box] of Object.entries(boxes)) {
+      const on = aspects[name];
+      if (typeof on !== "boolean") continue;
+      if (name === "linesFromEveryPane") this.paneLink.setLinesFromEveryPane(on);
+      else this.paneLink.setAspect(name, on);
+      $(`#link-${box}-checkbox`).prop("checked", on);
+    }
   }
 
   // Crosshair stops being actionable the moment a pane leaves the link (Link off, or its group set to "not linked";

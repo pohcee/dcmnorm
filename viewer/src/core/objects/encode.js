@@ -37,3 +37,6 @@ export function encodeObject({ kind, dataset, sopInstanceUid, seriesInstanceUid,
     suggestedPath: p.error ? "" : p.path,
   };
 }
+
+/** The dataset of a Part 10 file as DICOM JSON, keyed by tags in hex; throws when the bytes are no DICOM. */
+export const readDataset = (bytes) => JSON.parse(wasm.readJson(bytes, { format: "standard", keyStyle: "hex" }));

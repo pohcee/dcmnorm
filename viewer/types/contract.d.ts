@@ -54,7 +54,7 @@ export interface DicomJsonElement {
 
 // ---- 3. Storage -----------------------------------------------------------------------------------------------------
 
-/** The host's studies (`mount`'s `storage`). `contract` is the version it was written for, "1.0", "1.1" or "1.2". */
+/** The host's studies (`mount`'s `storage`). `contract` is the version it was written for, "1.0", "1.1", "1.2" or "1.3". */
 export interface StudyStorage {
   contract: string;
   open(studyUid: string, opts?: { signal?: AbortSignal }): Promise<StudyHandle>;
@@ -341,6 +341,25 @@ export interface ViewerStores {
     update(id: string, protocol: Protocol, version?: number): Promise<Protocol | void>;
     remove(id: string): Promise<unknown>;
     reorder(scope: ProtocolScope, ids: string[]): Promise<Protocol[] | void>;
+    /**
+     * 1.3: the viewer listens from the start of the session. Call `listener` when the protocols were changed by anyone else: the
+     * viewer reads `list` again. -> ends it, called when the session closes.
+     */
+    onChange?(listener: () => void): (() => void) | void;
+  };
+  /**
+   * 1.3: the screens of one patient as a reader left them, under a name. They are of these studies: patient data, unlike a
+   * protocol. Without this store they are in the browser's storage (with `persistence: "none"` in the page's memory).
+   */
+  states?: {
+    /** The reader's own that have any of these studies among their `studies`, in the order the menu lists them. */
+    list(studyUids: string[]): Promise<SavedState[]>;
+    /**
+     * A new one, which the host gives its `id`; the list is read again. Reject with the code "name_taken" where one of its
+     * studies has a state of that name.
+     */
+    save(state: NewSavedState): Promise<unknown>;
+    remove(id: string): Promise<unknown>;
   };
   /**
    * `false` refuses, as a rejection does. With `{ status: 409, registration }` as the rejection, the stored one is shown:
@@ -357,6 +376,22 @@ export interface ViewerStores {
   /** The reader's own settings. Never patient data. */
   preferences?: { load(): Promise<object | null | void>; save(partial: object): Promise<unknown> };
   identity?: { current(): Identity | null | Promise<Identity | null> };
+}
+
+/** A saved state as the viewer makes it. Opaque but for these. */
+export interface NewSavedState {
+  version: number;
+  name: string;
+  /** ISO 8601. */
+  savedAt: string;
+  /** The Study Instance UIDs of what its panes show. */
+  studies: string[];
+  [member: string]: unknown;
+}
+
+/** Give back what was given, with an `id`. */
+export interface SavedState extends NewSavedState {
+  id: string;
 }
 
 /** The same `id` for the same pair of frames. A host that keeps versions gives each record its `version`. */
@@ -767,7 +802,12 @@ export interface Identity {
 
 export type ProtocolScope = "builtin" | "org" | "personal";
 /** Rows x columns. */
-export type ProtocolLayout = "1x1" | "1x2" | "1x3" | "2x2" | "1x4" | "2x4" | "3x3" | "4x4";
+export type ProtocolLayout = "1x1" | "1x2" | "1x3" | "2x2" | "1x4" | "2x4" | "3x3" | "4x4" | "2x3" | "3x2" | "3x4"; // the last three: 1.3
+/**
+ * Which rule of `studies` a pane goes by, in their order; "prior" without a second rule is the latest prior. "third" and
+ * "fourth": 1.3.
+ */
+export type ProtocolStudy = "current" | "prior" | "third" | "fourth";
 export type Plane = "axial" | "coronal" | "sagittal";
 
 /** Rules only: never UIDs, dates or patient data. `validate` (dcmnorm-viewer/hanging) checks one. */
@@ -781,34 +821,82 @@ export interface Protocol {
   auto?: boolean;
   link?: boolean;
   fold?: "rows" | "columns";
-  match?: { modalities?: string[]; bodyParts?: string[]; descriptions?: string[] };
+  /** Any one of the modalities will do. Not read where there are `studies`. */
+  match?: StudyRule;
+  /**
+   * 1.3: the studies of a patient it is for, one to four; a study has to have all the modalities of its rule. The panes name
+   * them in this order (`ProtocolStudy`). A rule after the first may be a place among the priors of the first's study. Which
+   * of the others is open, and whether it is older, makes no difference.
+   */
+  studies?: [StudyRule, ...(StudyRule | PriorRule)[]];
   screens?: { layout: ProtocolLayout }[];
   panes: ProtocolPane[];
 }
 
-export interface ProtocolPane {
-  study: "current" | "prior";
+export interface StudyRule {
+  modalities?: string[];
+  bodyParts?: string[];
+  descriptions?: string[];
+}
+
+/** 1.3: an earlier study like the first rule's: the nth most recent (1 to 9), or the oldest that no other rule has taken. */
+export interface PriorRule {
+  prior: number | "oldest";
+}
+
+/** Which series: every member that is there has to fit. */
+export interface SeriesSelector {
+  /** Of those that fit, the first (0) or a later one. */
   rank?: number;
-  /** Another pane's index. */
-  sameAsPane?: number;
-  /** A screen's index. */
-  screen?: number;
   modality?: string;
   bodyPart?: string;
   laterality?: string;
   viewPosition?: string;
+  /** Anywhere in the series' description or protocol name; any of them. */
   descriptions?: string[];
+  /** 1.3: whole words of them; any of them. */
+  words?: string[];
+  /** 1.3: values of Image Type, all of them. */
+  imageTypes?: string[];
   plane?: Plane;
+}
+
+export interface ProtocolPane extends SeriesSelector {
+  study: ProtocolStudy;
+  /** 1.3: nothing is hung here. */
+  blank?: boolean;
+  /** Another pane's index. */
+  sameAsPane?: number;
+  /** 1.3: the index of an earlier pane, whose series is shown here too, in its own way. */
+  sameSeriesAs?: number;
+  /** A screen's index. */
+  screen?: number;
   view?: Plane | "3d";
   preset?: string;
   camera?: "anterior" | "posterior" | "left" | "right" | "superior" | "inferior";
   active?: boolean;
-  fuse?: { modality: string };
+  /** The series fused over it. 1.3: any selector of it, its look, and `study` where it isn't of the pane's own. */
+  fuse?: SeriesSelector & { modality: string; study?: ProtocolStudy; look?: { window?: ProtocolWindow; colormap?: string; opacity?: number } };
+  /** 1.3: how it is shown, only where that means the same for another patient. */
+  look?: {
+    window?: ProtocolWindow;
+    colormap?: string;
+    invert?: boolean;
+    slab?: { mm: number; projection: "mip" | "minip" | "average" };
+  };
+  /** 1.3: of a protocol with `link`: the pane's group (`null`: none), and what it doesn't take part in (`false`). */
+  linked?: { group?: "A" | "B" | "C" | null; window?: boolean; zoomPan?: boolean };
   display?: {
     orient?: string | string[];
     align?: string | string[];
     size?: string;
   };
+}
+
+export interface ProtocolWindow {
+  center: number;
+  width: number;
+  unit: "HU" | "SUVbw";
 }
 
 // ---- 10. Saving -----------------------------------------------------------------------------------------------------
@@ -902,4 +990,4 @@ export type Feature =
   | "draft-base" | "kept-fusion" | "shown-values" | "pane-state" | "annotation-links" | "work-events" | "start-screen" | "disc"
   | "save" | "document-titles" | "layout-4x4" | "persistence" | "playback" | "mpr-volumes"
   | "compact-chrome" | "status-slot" | "linked-windows" | "quiet-open" | "touch-input" | "phone-layout" | "tablet-layout"
-  | "languages" | "ranged-reads" | "segmentations";
+  | "languages" | "ranged-reads" | "paired-protocols" | "saved-states" | "protocol-files" | "protocol-changes" | "segmentations";

@@ -9,6 +9,16 @@
  * imageOrientation, presentationIntent); any of them may be missing, and a missing tag simply matches no rule that asks for it.
  *
  * A protocol holds rules, never UIDs, dates or patient data, so it is safe to cache and works on any study.
+ *
+ * `studies` says which studies a protocol is for: one rule, or up to four for one that hangs several studies of a patient (a
+ * PET/CT and a slide; a mammogram, the one before it and the baseline). Panes name them in the rules' order: "current", "prior",
+ * "third", "fourth" (HP_ROLES). A rule is of one of two sorts:
+ *   { modalities, bodyParts, descriptions }  another kind of study, whichever is older: the closest in date
+ *   { prior: 1 | 2 | ... | "oldest" }        an earlier study like the first rule's (selectPriors): the nth most recent, or the
+ *                                            oldest, which is none of the others
+ * Any study that a rule of the first sort is for may be the open one: bindProtocol turns the protocol round for it (the open
+ * study's panes are then "current") and finds the others. A protocol without a second rule has { prior: 1 } for its "prior"
+ * panes, and hangs without one too.
  */
 (function (DV, isModule) {
 // As a module of the headless hanging entry (src/hanging/rules.js), without the viewer: English.
@@ -150,6 +160,16 @@ const BUILTIN_PROTOCOLS = hpDeepFreeze([
     id: "builtin:mg-mlo", scope: "builtin", name: "Mammography: MLO compare", enabled: true, auto: false, match: { modalities: ["MG"] }, layout: "2x2", link: false,
     panes: [HP_MG_PANE("prior", "R", "MLO"), HP_MG_PANE("prior", "L", "MLO"), HP_MG_PANE("current", "R", "MLO"), HP_MG_PANE("current", "L", "MLO")],
   },
+  // The current study, the prior and the baseline (the oldest one), one a screen; on one window 3x4, the oldest row on top.
+  {
+    id: "builtin:mg-baseline", scope: "builtin", name: "Mammography: with baseline", enabled: true, auto: false, match: { modalities: ["MG"] },
+    studies: [{ modalities: ["MG"] }, { prior: 1 }, { prior: "oldest" }],
+    layout: "2x2", screens: [{ layout: "2x2" }, { layout: "2x2" }, { layout: "2x2" }], fold: "rows", link: false,
+    panes: [
+      HP_MG_PANE("current", "R", "CC"), HP_MG_PANE("current", "L", "CC"), HP_MG_PANE("current", "R", "MLO"), HP_MG_PANE("current", "L", "MLO"),
+      ...["prior", "third"].flatMap((study, i) => [0, 1, 2, 3].map((sameAsPane) => ({ study, sameAsPane, screen: i + 1 }))),
+    ],
+  },
   {
     id: "builtin:default", scope: "builtin", name: "Single series", enabled: true, auto: true, match: {}, layout: "1x1", link: false,
     panes: [HP_CURRENT_FIRST],
@@ -198,6 +218,7 @@ function protocolLabel(protocol) {
       case "builtin:mg": return t("Mammography");
       case "builtin:mg-cc": return t("Mammography: CC compare");
       case "builtin:mg-mlo": return t("Mammography: MLO compare");
+      case "builtin:mg-baseline": return t("Mammography: with baseline");
       case "builtin:default": return t("Single series");
       case "builtin:mpr-quad": return t("MPR quad");
       case "builtin:mpr-3d": return t("MPR + 3D");
@@ -224,7 +245,6 @@ const HP_MONTH_WORDS = new Set([
 ]);
 // Rules match any word by substring, so these would match nearly anything ("with" also matches "without").
 const HP_FILLER_WORDS = new Set(["with", "and", "the", "for", "without"]);
-const HP_SAVED_DESCRIPTION_WORDS = 4;
 // Per screen (the largest layout, 4x4); a protocol holds at most HP_MAX_TOTAL_PANES in all (four full 3x3 screens).
 // The old 14 came from WebGL alone (one context per pane, ~16 per browser process: 9 + 9 lost the 2 oldest). Since
 // a window's panes share one context, so a station shows up to 36; with one context per pane again (?gpuShared=0, or a
@@ -237,9 +257,10 @@ const HP_MAX_PANES_PER_PANE_CONTEXTS = 14;
 function hpStationPaneLimit(sharedContexts = true) {
   return sharedContexts ? HP_MAX_TOTAL_PANES : HP_MAX_PANES_PER_PANE_CONTEXTS;
 }
-const HP_LAYOUT_BY_PANE_COUNT = { 1: "1x1", 2: "1x2", 3: "1x3", 4: "2x2", 8: "2x4" };
 // ViewportGrid's layouts as [rows, columns], in the order "the smallest layout holding n panes" tries them (2x2 before 1x4).
-const HP_LAYOUT_SHAPES = { "1x1": [1, 1], "1x2": [1, 2], "1x3": [1, 3], "2x2": [2, 2], "1x4": [1, 4], "2x4": [2, 4], "3x3": [3, 3], "4x4": [4, 4] };
+const HP_LAYOUT_SHAPES = { "1x1": [1, 1], "1x2": [1, 2], "1x3": [1, 3], "2x2": [2, 2], "1x4": [1, 4], "2x4": [2, 4], "3x3": [3, 3], "4x4": [4, 4],
+  // Last: what a number of panes gets by itself stays what it was before there were these.
+  "2x3": [2, 3], "3x2": [3, 2], "3x4": [3, 4] };
 
 const hpText = (value) => String(Array.isArray(value) ? value.join(" ") : value == null ? "" : value).trim();
 
@@ -346,9 +367,15 @@ function hpMatchSpecificity(match, study) {
 // never chosen nor listed.
 const hpIsObject = (value) => !!value && typeof value === "object" && !Array.isArray(value);
 const hpIsWordList = (value) => value == null || Array.isArray(value);
+const hpIsMatch = (match) => ["modalities", "bodyParts", "descriptions"].every((key) => hpIsWordList((match || {})[key]));
+const HP_ROLES = Object.freeze(["current", "prior", "third", "fourth"]); // which rule of `studies` a pane goes by
+const HP_MAX_STUDIES = HP_ROLES.length;
+const HP_MAX_PRIOR = 9; // of { prior: n }
 const hpHangable = (protocol) => hpIsObject(protocol) && Array.isArray(protocol.panes) && protocol.panes.length > 0
-  && protocol.panes.every((pane) => hpIsObject(pane) && hpIsWordList(pane.descriptions))
-  && ["modalities", "bodyParts", "descriptions"].every((key) => hpIsWordList((protocol.match || {})[key]));
+  && protocol.panes.every((pane) => hpIsObject(pane) && hpIsWordList(pane.descriptions) && hpIsWordList(pane.words) && hpIsWordList(pane.imageTypes))
+  && hpIsMatch(protocol.match)
+  && (protocol.studies == null || (Array.isArray(protocol.studies) && protocol.studies.length > 0
+    && protocol.studies.length <= HP_MAX_STUDIES && protocol.studies.every((rule) => hpIsObject(rule) && hpIsMatch(rule))));
 
 const hpScopeOrder = (protocol) => (protocol.scope === "personal" ? 0 : protocol.scope === "org" ? 1 : 2);
 
@@ -374,16 +401,134 @@ const hpCompareOrder = (a, b) => {
 };
 
 const hpCompareCandidates = (a, b) => hpScopeOrder(a.protocol) - hpScopeOrder(b.protocol)
+  || Number(isPaired(b.protocol)) - Number(isPaired(a.protocol))
   || b.score - a.score
   || hpCompareOrder(a.protocol, b.protocol);
 
+// ---- Protocols for several studies ----
+
+// A protocol that says which other studies it needs.
+const isPaired = (protocol) => !!protocol && Array.isArray(protocol.studies) && protocol.studies.length >= 2;
+const isPriorRule = (rule) => !!rule && rule.prior != null;
+const hpRole = (pane) => (pane && HP_ROLES.includes(pane.study) ? pane.study : "current");
+const HP_ANY_PRIOR = Object.freeze({ prior: 1 });
+// The rule for the study of each role that the protocol's panes can name.
+const studyRules = (protocol) => (isPaired(protocol) ? protocol.studies : [((protocol || {}).studies || [])[0] || null, HP_ANY_PRIOR]);
+
+// The roles of the other studies that the protocol's panes show, also as an overlay alone.
+function rolesHung(protocol) {
+  const shown = new Set(((protocol && protocol.panes) || []).filter((pane) => pane && !pane.blank).flatMap((pane) => [hpRole(pane), (pane.fuse && pane.fuse.study) || "current"]));
+  return HP_ROLES.slice(1).filter((role) => shown.has(role));
+}
+
+// How well a study fits one rule of `studies`, -1 when it doesn't. Unlike `match`, the study has to have every modality
+// that the rule names ("CT, PT" is a PET/CT, not any CT); the more it names, the more specific it is.
+function hpFitsStudyRule(rule, study) {
+  const wanted = hpModalities((rule || {}).modalities);
+  const held = hpModalities(study.modalities);
+  if (!wanted.every((modality) => held.includes(modality))) return -1;
+  const score = hpMatchSpecificity(rule, { ...study, description: study.description || study.studyDescription });
+  return score < 0 ? -1 : score + Math.min(0.9, Math.max(0, wanted.length - 1) * 0.3);
+}
+
+const hpDay = (row) => {
+  const date = /^(\d{4})(\d{2})(\d{2})$/.exec(String((row && row.studyDate) || ""));
+  return date ? Date.UTC(Number(date[1]), Number(date[2]) - 1, Number(date[3])) / 86400000 : null;
+};
+
+// The related study that fits `rule`: the closest in date to the open one, of two as close the newer. One without a date
+// comes after those with one.
+function hpCompanion(rule, study, related) {
+  const day = hpDay(study);
+  const distance = (row) => (day == null || hpDay(row) == null ? Infinity : Math.abs(hpDay(row) - day));
+  const key = (row) => `${row.studyDate || ""}${row.studyTime || ""}`;
+  return (related || [])
+    .filter((row) => row && row.studyInstanceUID && row.studyInstanceUID !== study.studyInstanceUID && hpFitsStudyRule(rule, row) >= 0)
+    .sort((a, b) => {
+      const [one, two] = [distance(a), distance(b)];
+      return one === two ? key(b).localeCompare(key(a)) : one - two;
+    })[0] || null;
+}
+
+// The other studies of a protocol as bindProtocol gives it (turned for the open one), among `related`. -> the row for each
+// rule of studyRules, null for the first (the open study) and for one that isn't there. No study is taken twice.
+function companionsOf(protocol, study, related) {
+  const open = study || {};
+  const wanted = studyRules(protocol);
+  const out = wanted.map(() => null);
+  const taken = new Set([open.studyInstanceUID]);
+  const take = (i, row) => {
+    out[i] = row || null;
+    if (row) taken.add(row.studyInstanceUID);
+  };
+  const left = () => (related || []).filter((row) => row && !taken.has(row.studyInstanceUID));
+  wanted.forEach((rule, i) => {
+    if (i && !isPriorRule(rule)) take(i, hpCompanion(rule, open, left()));
+  });
+  // Earlier ones of the first rule's study, which isn't the open one where the protocol was turned.
+  const priors = wanted.map((rule, i) => ({ rule, i })).filter(({ rule, i }) => i && isPriorRule(rule));
+  if (!priors.length) return out;
+  const { of = 0 } = priors[0].rule;
+  const anchor = of ? out[of] : open;
+  const earlier = anchor ? selectPriors(anchor, left()) : [];
+  for (const { rule, i } of priors) if (rule.prior !== "oldest") take(i, earlier[rule.prior - 1]);
+  for (const { rule, i } of priors) {
+    if (rule.prior === "oldest") take(i, earlier.findLast((row) => !taken.has(row.studyInstanceUID)));
+  }
+  return out;
+}
+
+// The protocol with the roles of its first study and of number `k` changed.
+function hpTurn(protocol, k) {
+  if (!k) return protocol;
+  const swapped = (role) => (role === HP_ROLES[0] ? HP_ROLES[k] : role === HP_ROLES[k] ? HP_ROLES[0] : role);
+  const studies = protocol.studies.map((rule) => (isPriorRule(rule) ? { ...rule, of: k } : rule));
+  [studies[0], studies[k]] = [studies[k], studies[0]];
+  return {
+    ...protocol,
+    studies,
+    panes: protocol.panes.map((pane) => ({
+      ...pane, study: swapped(hpRole(pane)), ...(pane.fuse && pane.fuse.study ? { fuse: { ...pane.fuse, study: swapped(pane.fuse.study) } } : {}),
+    })),
+  };
+}
+
+// The protocol as it hangs with `study` open -> { protocol, companions, companion, score }: companions as companionsOf gives
+// them ([] for a protocol that doesn't say which other studies it needs), companion the second. null: the study fits no rule.
+function bindProtocol(protocol, study, related) {
+  const open = study || {};
+  if (!isPaired(protocol)) return { protocol, companions: [], companion: null, score: hpProtocolScore(protocol, open) };
+  const kinds = protocol.studies.map((rule, i) => ({ rule, i })).filter(({ rule }) => !isPriorRule(rule));
+  if (!kinds.length || kinds[0].i !== 0 || (kinds.length > 1 && !kinds.every(({ rule }) => hpHasMatchRule(rule)))) return null;
+  const ways = kinds.map(({ rule, i }) => ({ i, score: hpFitsStudyRule(rule, open) })).filter((way) => way.score >= 0).map((way) => {
+    const turned = hpTurn(protocol, way.i);
+    const companions = companionsOf(turned, open, related);
+    return { protocol: turned, companions, companion: companions[1], score: way.score };
+  });
+  const found = (way) => way.companions.filter(Boolean).length;
+  return ways.sort((a, b) => found(b) - found(a))[0] || null;
+}
+
+// How well the open study fits a protocol, -1 when it doesn't. One that says which other studies
+// it needs fits only with all of them among `related`.
+function hpProtocolScore(protocol, study, related) {
+  if (isPaired(protocol)) {
+    const bound = bindProtocol(protocol, study, related);
+    return bound && bound.companions.slice(1).every(Boolean) ? bound.score : -1;
+  }
+  const rule = Array.isArray(protocol.studies) ? protocol.studies[0] : null;
+  return rule ? hpFitsStudyRule(rule, study) : hpMatchSpecificity(protocol.match, study);
+}
+
 // study: { modalities, bodyParts, description }. protocols: the org and personal ones; BUILTIN_PROTOCOLS are added here,
 // so the catch-all guarantees a result and the caller never concatenates. Personal, then org, then built-in; within a
-// scope the most specific match (description, then body part, then modality), then the order the list is set in.
-function selectProtocol(study, protocols) {
+// scope a paired one first, then the most specific match (description, then body part, then modality), then the order the
+// list is set in. related: the patient's other studies, as selectPrior takes them; a paired protocol is chosen only when its
+// other study is among them, and never without them.
+function selectProtocol(study, protocols, related = null) {
   const candidates = [...(protocols || []), ...BUILTIN_PROTOCOLS]
     .filter((protocol) => hpHangable(protocol) && hpAppliesAutomatically(protocol))
-    .map((protocol) => ({ protocol, score: hpMatchSpecificity(protocol.match, study || {}) }))
+    .map((protocol) => ({ protocol, score: hpProtocolScore(protocol, study || {}, related) }))
     .filter((candidate) => candidate.score >= 0);
   candidates.sort(hpCompareCandidates);
   return candidates[0].protocol;
@@ -396,11 +541,12 @@ const hpManualBuiltin = (protocol) => protocol.scope === "builtin" && protocol.a
 // protocol that does not apply automatically included. others: the rest by name. Disabled protocols are in neither, nor
 // are the two generic manual built-ins (Compare to prior, MPR quad: their own menu items). A manual built-in with match
 // rules (the mammography reading steps) is a step for its own studies: listed when it fits, never under others.
-function protocolCandidates(study, protocols) {
+// related: selectProtocol's; a paired protocol whose other study isn't among them is one of the others.
+function protocolCandidates(study, protocols, related = null) {
   const usable = [...(protocols || []), ...BUILTIN_PROTOCOLS].filter((protocol) => hpHangable(protocol)
     && protocol.enabled !== false
     && !(hpManualBuiltin(protocol) && !hpHasMatchRule(protocol.match)));
-  const scored = usable.map((protocol) => ({ protocol, score: hpMatchSpecificity(protocol.match, study || {}) }));
+  const scored = usable.map((protocol) => ({ protocol, score: hpProtocolScore(protocol, study || {}, related) }));
   return {
     matching: scored.filter((c) => c.score >= 0).sort(hpCompareCandidates).map((c) => c.protocol),
     others: scored.filter((c) => c.score < 0 && !hpManualBuiltin(c.protocol)).map((c) => c.protocol)
@@ -442,7 +588,7 @@ function paneDisplay(protocol, paneIndex) {
   const pane = panes[paneIndex];
   if (!pane) return null;
   if (pane.display) return pane.display;
-  const reference = pane.study === "prior" && typeof pane.sameAsPane === "number" ? panes[pane.sameAsPane] : null;
+  const reference = hpIsPriorPane(pane) && typeof pane.sameAsPane === "number" ? panes[pane.sameAsPane] : null;
   return (reference && reference.display) || null;
 }
 
@@ -457,9 +603,9 @@ const hpLayoutOfShape = (rows, columns) => Object.keys(HP_LAYOUT_SHAPES)
 // The smallest known layout holding count panes; the largest when none does.
 const HP_LARGEST_LAYOUT = "4x4";
 const hpSmallestLayout = (count) => Object.keys(HP_LAYOUT_SHAPES).find((name) => hpLayoutCells(name) >= count) || HP_LARGEST_LAYOUT;
-const hpIsPriorPane = (pane) => !!pane && pane.study === "prior";
+const hpIsPriorPane = (pane) => hpRole(pane) !== "current"; // of any other study than the open one
 // A pane that says which series it wants, rather than only following another pane.
-const HP_PLACEMENT_MEMBERS = new Set(["study", "sameAsPane", "screen", "display"]);
+const HP_PLACEMENT_MEMBERS = new Set(["study", "sameAsPane", "sameSeriesAs", "screen", "display", "look", "linked"]);
 const hpHasOwnSelector = (pane) => Object.keys(pane || {}).some((key) => !HP_PLACEMENT_MEMBERS.has(key));
 
 function hpCopyDisplay(display) {
@@ -492,7 +638,9 @@ function hpSectionInOrder(indexes, panes) {
 function hpFoldScreens(screens, fold, panes) {
   if (fold === "rows") {
     const isPrior = (screen) => screen.items.length > 0 && screen.items.every((index) => hpIsPriorPane(panes[index]));
-    const ordered = [...screens.filter(isPrior), ...screens.filter((screen) => !isPrior(screen))];
+    // The third study above the second: the oldest on top.
+    const age = (screen) => Math.max(...screen.items.map((index) => HP_ROLES.indexOf(hpRole(panes[index]))));
+    const ordered = [...screens.filter(isPrior).sort((a, b) => age(b) - age(a)), ...screens.filter((screen) => !isPrior(screen))];
     const columns = Math.max(1, ...ordered.map((screen) => screen.items.length));
     const layout = hpLayoutOfShape(ordered.length, columns);
     if (!layout) return hpSectionInOrder(ordered.flatMap((screen) => screen.items), panes);
@@ -543,7 +691,8 @@ function fitToStation({ protocol, sectionCount, maxPanes = HP_MAX_TOTAL_PANES, c
   const currentItems = screens[0].items.filter((index) => !hpIsPriorPane(panes[index]));
   // MPR quad and other protocols with MPR views are one stack shown several ways: not split, their secondaries take extras.
   const hasViews = panes.some((pane) => pane.view);
-  if (screens.length === 1 && sectionTotal >= 2 && currentItems.length && !hasViews) {
+  // Nor a paired protocol: its other study has panes of its own, side by side with the open one's as they were saved.
+  if (screens.length === 1 && sectionTotal >= 2 && currentItems.length && !hasViews && !isPaired(source)) {
     // Split: the current panes on the primary, the prior on the secondary. Prior panes with selectors of their own (CC
     // compare's prior RCC/LCC) keep them; otherwise the mirror replaces any that only follow a pane (CT's).
     const ownPriors = screens[0].items.filter((index) => hpIsPriorPane(panes[index]) && hpHasOwnSelector(panes[index]));
@@ -551,9 +700,14 @@ function fitToStation({ protocol, sectionCount, maxPanes = HP_MAX_TOTAL_PANES, c
     const secondary = { layout: hpSmallestLayout(ownPriors.length), items: ownPriors };
     if (!ownPriors.length) {
       secondary.layout = primary.layout;
+      const mirrored = new Map(currentItems.map((index, k) => [index, panes.length + k]));
       for (const index of currentItems) {
-        secondary.items.push(panes.length);
-        panes.push({ study: "prior", sameAsPane: index, screen: 1 });
+        const { blank, sameSeriesAs, look, linked, fuse } = panes[index];
+        const like = mirrored.has(sameSeriesAs) ? { sameSeriesAs: mirrored.get(sameSeriesAs) } : { sameAsPane: index };
+        // With how that pane shows its series, where the protocol says so (one from before `look` has nothing to add).
+        const shown = look || linked ? { ...(look && { look }), ...(linked && { linked }), ...(fuse && { fuse }) } : {};
+        secondary.items.push(mirrored.get(index));
+        panes.push(blank ? { study: "prior", blank: true, screen: 1 } : { study: "prior", ...like, screen: 1, ...shown });
       }
     }
     screens.splice(0, 1, primary, secondary);
@@ -621,9 +775,10 @@ function fitToStation({ protocol, sectionCount, maxPanes = HP_MAX_TOTAL_PANES, c
   const renumbered = new Map(order.map((index, k) => [index, k]));
   const fittedPanes = order.map((index) => {
     const pane = { ...panes[index], screen: sectionOf.get(index) };
-    if (typeof pane.sameAsPane === "number") {
-      if (renumbered.has(pane.sameAsPane)) pane.sameAsPane = renumbered.get(pane.sameAsPane);
-      else delete pane.sameAsPane;
+    for (const key of ["sameAsPane", "sameSeriesAs"]) {
+      if (typeof pane[key] !== "number") continue;
+      if (renumbered.has(pane[key])) pane[key] = renumbered.get(pane[key]);
+      else delete pane[key];
     }
     if (displays[index]) pane.display = hpCopyDisplay(displays[index]);
     else delete pane.display;
@@ -874,14 +1029,14 @@ function spineLevels(study) {
 
 const hpIntersects = (a, b) => [...a].some((value) => b.has(value));
 
-// The prior to hang next to `current`, or null. Rows: { studyInstanceUID, studyDate, studyTime, studyDescription,
+// The priors to hang next to `current`, the most recent first; [] for none. Rows: { studyInstanceUID, studyDate, studyTime, studyDescription,
 // modalities, accessionNumber } (optionally bodyParts). A prior is dated on or before the
 // current study (one without a date is none); the most recent comes first.
 // An unknown modality family on either side is no match: a knee hung beside a chest misleads.
 // Two studies that share only the spine have to share a level of it when both name theirs and no word could be one
 // more (a lumbar spine says nothing about a cervical one). With a level known for the current study, a spine prior
-// naming none comes after every one that matches.
-function selectPrior(current, related) {
+// naming none counts only where none matches, and so does one that doesn't say what it is of.
+function selectPriors(current, related) {
   const study = current || {};
   const currentKey = `${study.studyDate || ""}${study.studyTime || ""}`;
   const priors = (related || [])
@@ -890,27 +1045,30 @@ function selectPrior(current, related) {
     .filter((row) => !study.studyDate || `${row.studyDate}${row.studyTime || ""}` <= currentKey)
     .sort((a, b) => `${b.studyDate}${b.studyTime || ""}`.localeCompare(`${a.studyDate}${a.studyTime || ""}`));
   const families = hpStudyFamilies(study);
-  if (families.size === 0) return null;
+  if (families.size === 0) return [];
   const regions = hpStudyRegions(study);
   const levels = spineLevels(study);
-  let noLevelMatch = null;
-  let noRegionMatch = null;
+  const matches = [];
+  const noLevelMatches = [];
+  const noRegionMatches = [];
   for (const row of priors) {
     if (!hpIntersects(families, hpStudyFamilies(row))) continue;
     const rowRegions = hpStudyRegions(row);
     if (regions.size && rowRegions.size) {
       const shared = [...regions].filter((region) => rowRegions.has(region));
       if (!shared.length) continue; // a knee beside a chest
-      if (shared.length > 1 || shared[0] !== "spine" || !levels.size) return row; // most recent region match
-      const rowLevels = spineLevels(row);
-      if (hpIntersects(levels, rowLevels)) return row;
-      if (!rowLevels.size && !noLevelMatch) noLevelMatch = row;
+      const rowLevels = shared.length > 1 || shared[0] !== "spine" || !levels.size ? null : spineLevels(row);
+      if (!rowLevels || hpIntersects(levels, rowLevels)) matches.push(row);
+      else if (!rowLevels.size) noLevelMatches.push(row);
       continue;
     }
-    if (!noRegionMatch) noRegionMatch = row;
+    noRegionMatches.push(row);
   }
-  return noLevelMatch || noRegionMatch;
+  return [matches, noLevelMatches, noRegionMatches].find((rows) => rows.length) || [];
 }
+
+// The prior to hang next to `current`, or null.
+const selectPrior = (current, related) => selectPriors(current, related)[0] || null;
 
 // ---- planHanging ----
 
@@ -920,9 +1078,17 @@ function hpSelectorMatches(pane, series, plane) {
   if (pane.plane && plane !== pane.plane) return false;
   if (pane.laterality && hpText(series.laterality).toUpperCase() !== String(pane.laterality).toUpperCase()) return false;
   if (pane.viewPosition && hpText(series.viewPosition).toUpperCase() !== String(pane.viewPosition).toUpperCase()) return false;
+  if (pane.imageTypes && pane.imageTypes.length) {
+    const tokens = hpImageTypeTokens(series);
+    if (!pane.imageTypes.every((rule) => tokens.includes(String(rule).toUpperCase()))) return false;
+  }
   if (pane.descriptions && pane.descriptions.length) {
     const text = `${hpText(series.seriesDescription)} ${hpText(series.protocolName)}`.toLowerCase();
     if (!pane.descriptions.some((rule) => text.includes(String(rule).toLowerCase()))) return false;
+  }
+  if (pane.words && pane.words.length) {
+    const words = `${hpText(series.seriesDescription)} ${hpText(series.protocolName)}`.toLowerCase().split(/[^a-z0-9]+/);
+    if (!pane.words.some((rule) => words.includes(String(rule).toLowerCase()))) return false;
   }
   return true;
 }
@@ -940,7 +1106,7 @@ function hpPlanContext(study, label) {
     ranked,
     diagnostic: ranked.filter((index) => info[index].diagnostic),
     used: new Set(),
-    viewSeries: null,
+    viewStacks: new Map(), // the series that panes with a view show -> whether one without a rank does
   };
 }
 
@@ -958,15 +1124,18 @@ function hpTake(ctx, index, view, pane) {
 
 const hpNextUnused = (ctx, indexes) => indexes.find((index) => !ctx.used.has(index));
 
-// A pane with `view` shows an MPR of one stack, and every view pane of that study shares it.
+// A pane with `view` shows an MPR of one stack, and every view pane of that study shares it, but for one whose selector
+// is for another (the CT's planes beside the PET's). With a rank, the stack of that rank among those that match; a pane
+// without one takes that stack only when there is no other.
 function hpPickView(ctx, pane) {
-  if (ctx.viewSeries == null) {
-    const stack = ctx.diagnostic.find((index) => !ctx.used.has(index) && hpIsStack(ctx.list[index])
-      && hpSelectorMatches(pane, ctx.list[index], ctx.info[index].plane));
-    if (stack == null) return null;
-    ctx.viewSeries = stack;
-  }
-  return hpTake(ctx, ctx.viewSeries, pane.view, pane);
+  const matches = (index) => hpIsStack(ctx.list[index]) && hpSelectorMatches(pane, ctx.list[index], ctx.info[index].plane);
+  const rank = Number(pane.rank) || 0;
+  const stack = rank ? ctx.diagnostic.filter(matches)[rank]
+    : [...ctx.viewStacks.keys()].find((index) => ctx.viewStacks.get(index) && matches(index))
+      ?? ctx.diagnostic.find((index) => !ctx.used.has(index) && matches(index)) ?? [...ctx.viewStacks.keys()].find(matches);
+  if (stack == null) return null;
+  ctx.viewStacks.set(stack, !rank || ctx.viewStacks.get(stack) === true);
+  return hpTake(ctx, stack, pane.view, pane);
 }
 
 // The nth diagnostic match of a selector (`rank`, default 0), moving on past series already hung. Null when none.
@@ -979,6 +1148,33 @@ function hpPickBySelector(ctx, pane) {
   const index = hpNextUnused(ctx, matches.slice(Number(pane.rank) || 0));
   return index == null ? null : hpTake(ctx, index);
 }
+
+// For a pane that asks for the third slide of a study with two: the last one that matches and hangs nowhere. After every
+// pane has had its own (hpPickBySelector).
+function hpPickBelowRank(ctx, pane) {
+  if (!pane.rank || !hpNamesSeries(pane)) return null;
+  const matches = ctx.diagnostic.filter((index) => !ctx.used.has(index) && hpSelectorMatches(pane, ctx.list[index], ctx.info[index].plane));
+  return matches.length ? hpTake(ctx, matches[matches.length - 1], hpIsStack(ctx.list[matches[matches.length - 1]]) ? pane.view : undefined, pane) : null;
+}
+
+// `sameSeriesAs`: the series of another pane of the same study, shown its own way (a CT in a lung and in a bone window).
+// Where that pane is gone or empty, the pane's own selector counts.
+function hpPickSameSeries(ctx, slot, slots) {
+  const other = slots.find((s) => s.protoIndex === slot.pane.sameSeriesAs && s !== slot && hpRole(s.pane) === hpRole(slot.pane));
+  if (other && other.waiting) {
+    slot.waiting = true;
+    return;
+  }
+  const shown = other && other.assignment;
+  if (!shown || !Number.isInteger(shown.seriesIndex) || shown.study !== ctx.label) {
+    slot.assignment = hpMatched(hpPickBySelector(ctx, slot.pane));
+    return;
+  }
+  slot.assignment = hpTake(ctx, shown.seriesIndex, hpIsStack(ctx.list[shown.seriesIndex]) ? slot.pane.view : undefined, slot.pane);
+  if (shown.matched) slot.assignment.matched = true;
+  if (shown.fallback) slot.assignment.fallback = true;
+}
+const hpSharesSeries = (pane) => typeof pane.sameSeriesAs === "number";
 
 // Lowercase tokens to compare two descriptions; keeps "t1" against "t2", which a saved protocol's words drop.
 function hpComparisonWords(series) {
@@ -1031,7 +1227,7 @@ function hpPickLikeSeries(ctx, reference, referencePlane, referenceMatched = fal
 // without a match it waits while more of the study's series may come.
 const HP_NAMING_KEYS = ["modality", "bodyPart", "plane", "laterality", "viewPosition"];
 function hpNamesSeries(pane) {
-  return HP_NAMING_KEYS.some((key) => pane[key] != null && String(pane[key]) !== "") || (Array.isArray(pane.descriptions) && pane.descriptions.length > 0);
+  return HP_NAMING_KEYS.some((key) => pane[key] != null && String(pane[key]) !== "") || ["descriptions", "words", "imageTypes"].some((key) => Array.isArray(pane[key]) && pane[key].length > 0);
 }
 
 // Whether the study has an unused diagnostic series of the reference's modality and view: what a prior pane that follows it
@@ -1052,16 +1248,16 @@ const hpMatched = (assignment) => {
 function hpEffectivePanes(protocol, paneCount, priorsLast) {
   const panes = ((protocol && protocol.panes) || []).map((pane, protoIndex) => ({ pane, protoIndex }));
   if (!priorsLast) return panes.slice(0, paneCount);
-  const priors = panes.filter((slot) => slot.pane.study === "prior").slice(0, paneCount);
-  const keep = new Set([...panes.filter((slot) => slot.pane.study !== "prior").slice(0, paneCount - priors.length), ...priors]);
+  const priors = panes.filter((slot) => hpIsPriorPane(slot.pane)).slice(0, paneCount);
+  const keep = new Set([...panes.filter((slot) => !hpIsPriorPane(slot.pane)).slice(0, paneCount - priors.length), ...priors]);
   return panes.filter((slot) => keep.has(slot));
 }
 
 // Which series goes in which pane. current: { studyUid, seriesList }. prior: the same, or "pending" while the related
-// search runs, or null when no relevant prior exists. paneCount defaults to the protocol's own panes. A station's protocol
+// search runs, or null when no relevant prior exists. others: { third?, fourth? }, the same for a protocol's further studies. paneCount defaults to the protocol's own panes. A station's protocol
 // comes from fitToStation, and its paneCount is that protocol's panes.
 // -> an array of length paneCount of { study: "current"|"prior", studyUid, seriesIndex, view?, matched?, display? } |
-// { pending: true } | { waiting: true, study } | { empty: true }. matched: the series is the one the pane's selector asked for (for a prior pane
+// { pending: true } | { waiting: true, study } | { empty: true, missing?, blank? }. missing: a paired protocol's other study isn't there; blank: the protocol leaves the pane empty. matched: the series is the one the pane's selector asked for (for a prior pane
 // following another, the same view as there); a fallback is not. display: the pane's display rules (its own or inherited,
 // paneDisplay), only on a matched assignment: a rule never flips an image it was not written for.
 //
@@ -1090,20 +1286,24 @@ function hpEffectivePanes(protocol, paneCount, priorsLast) {
 //     does a pane that follows it (sameAsPane), nor a prior pane following a current one while the prior has no series
 //     of that modality and view. Once the study is complete such a pane falls back as above, and its assignment has
 //     `fallback: true`. Without it every study counts as complete and nothing is marked.
-function planHanging({ protocol, current, prior, paneCount, priorsLast = false, activeSeriesIndex = null, complete = null }) {
+function planHanging({ protocol, current, prior, others = null, paneCount, priorsLast = false, activeSeriesIndex = null, complete = null }) {
   const marking = !!complete;
-  const currentComplete = !complete || complete.current !== false;
-  const priorComplete = !complete || complete.prior !== false;
+  const isAllOf = (role) => !complete || complete[role] !== false;
+  const currentComplete = isAllOf("current");
   const count = paneCount != null ? Math.max(0, Number(paneCount) || 0) : ((protocol && protocol.panes) || []).length;
   const cur = hpPlanContext(current, "current");
-  const hasPriorStudy = !!(prior && typeof prior === "object" && (prior.seriesList || []).length > 0);
-  const pri = hpPlanContext(hasPriorStudy ? prior : null, "prior");
+  const given = { ...others, prior };
+  const hasStudy = (role) => !!(given[role] && typeof given[role] === "object" && (given[role].seriesList || []).length > 0);
+  const contexts = { current: cur };
+  for (const role of HP_ROLES.slice(1)) contexts[role] = hpPlanContext(hasStudy(role) ? given[role] : null, role);
 
   const slots = hpEffectivePanes(protocol, count, priorsLast);
   const byProtoIndex = new Map(slots.map((slot) => [slot.protoIndex, slot]));
-  const currentSlots = slots.filter((slot) => slot.pane.study !== "prior" && !slot.pane.extra);
-  const extraSlots = slots.filter((slot) => slot.pane.study !== "prior" && slot.pane.extra);
-  const priorSlots = slots.filter((slot) => slot.pane.study === "prior");
+  const paired = isPaired(protocol);
+  const hung = slots.filter((slot) => !slot.pane.blank && !hpSharesSeries(slot.pane));
+  const currentSlots = hung.filter((slot) => !hpIsPriorPane(slot.pane) && !slot.pane.extra);
+  const extraSlots = hung.filter((slot) => !hpIsPriorPane(slot.pane) && slot.pane.extra);
+  const sharing = (role) => slots.filter((slot) => !slot.pane.blank && hpSharesSeries(slot.pane) && hpRole(slot.pane) === role);
 
   // Current selectors.
   for (const slot of currentSlots) {
@@ -1123,6 +1323,9 @@ function planHanging({ protocol, current, prior, paneCount, priorsLast = false, 
       slot.waiting = true;
     }
   }
+  for (const slot of currentSlots) {
+    if (!slot.assignment && !slot.waiting) slot.assignment = hpMatched(hpPickBelowRank(cur, slot.pane));
+  }
   // Current panes that matched nothing, then panes beyond the protocol's.
   for (const slot of currentSlots) {
     if (slot.assignment || slot.waiting) continue;
@@ -1130,6 +1333,7 @@ function planHanging({ protocol, current, prior, paneCount, priorsLast = false, 
     slot.assignment = index == null ? null : hpTake(cur, index);
     if (slot.assignment && marking && hpNamesSeries(slot.pane)) slot.assignment.fallback = true;
   }
+  for (const slot of sharing("current")) hpPickSameSeries(cur, slot, slots);
   for (const slot of extraSlots) {
     const index = hpNextUnused(cur, cur.ranked);
     slot.assignment = index == null ? null : hpTake(cur, index);
@@ -1144,85 +1348,128 @@ function planHanging({ protocol, current, prior, paneCount, priorsLast = false, 
     openSlots[0].assignment = hpTake(cur, cur.ranked[0]);
   }
 
-  // Prior panes: their own selectors first, as for the current panes (a missing prior RCC must not take the LCC).
-  if (hasPriorStudy) {
-    for (const slot of priorSlots) {
-      if (typeof slot.pane.sameAsPane === "number") continue;
-      slot.assignment = hpMatched(hpPickBySelector(pri, slot.pane));
-      if (!slot.assignment && !priorComplete && hpNamesSeries(slot.pane)) slot.waiting = true;
-    }
-  }
-  for (const slot of priorSlots) {
-    if (prior === "pending") {
-      slot.assignment = { pending: true };
-      continue;
-    }
-    if (slot.waiting) continue;
-    if (hasPriorStudy && !slot.assignment) {
-      const pane = slot.pane;
-      if (typeof pane.sameAsPane === "number") {
-        const reference = byProtoIndex.get(pane.sameAsPane);
-        const followed = reference && reference.assignment && reference.assignment.study === "current" ? reference.assignment : null;
-        const like = followed ? hpHasLike(pri, cur.list[followed.seriesIndex]) : true;
-        if ((reference && reference.waiting) || (!like && !priorComplete)) {
-          slot.waiting = true;
-          continue;
-        }
-        slot.assignment = followed
-          ? hpPickLikeSeries(pri, cur.list[followed.seriesIndex], cur.info[followed.seriesIndex].plane, followed.matched === true)
-          : hpPickLikeSeries(pri, null);
-        if (slot.assignment && marking && !like) slot.assignment.fallback = true;
-      } else {
-        slot.assignment = hpPickLikeSeries(pri, null);
-        if (slot.assignment && marking && hpNamesSeries(pane)) slot.assignment.fallback = true;
+  // The other studies' panes: their own selectors first, as for the current panes (a missing prior RCC must not take the
+  // LCC). Where the protocol was turned, those that others follow may be of any role: the followed go first.
+  const slotsOf = (role) => hung.filter((slot) => hpRole(slot.pane) === role);
+  const follows = (role) => slotsOf(role).some((slot) => typeof slot.pane.sameAsPane === "number");
+  const roles = HP_ROLES.slice(1).filter((role) => slotsOf(role).length || sharing(role).length);
+  for (const role of [...roles.filter((r) => !follows(r)), ...roles.filter(follows)]) {
+    const pri = contexts[role];
+    const isAll = isAllOf(role);
+    const isPending = given[role] === "pending";
+    // Of a protocol that says which studies it needs, the pane is for that study, and for nothing of this one.
+    const isOnlyFor = paired || role !== "prior";
+    const which = role === "prior" ? {} : { study: role };
+    if (hasStudy(role)) {
+      for (const slot of slotsOf(role)) {
+        if (typeof slot.pane.sameAsPane === "number") continue;
+        slot.assignment = hpMatched(hpPickBySelector(pri, slot.pane));
+        if (!slot.assignment && !isAll && hpNamesSeries(slot.pane)) slot.waiting = true;
+      }
+      for (const slot of slotsOf(role)) {
+        if (!slot.assignment && !slot.waiting) slot.assignment = hpMatched(hpPickBelowRank(pri, slot.pane));
       }
     }
-    if (!slot.assignment) {
-      const index = hpNextUnused(cur, cur.diagnostic);
-      slot.assignment = index == null ? null : hpTake(cur, index);
-      // A series of the open study where the prior's is to go: one of the prior that comes later is better.
-      if (slot.assignment && marking) slot.assignment.fallback = true;
+    for (const slot of slotsOf(role)) {
+      if (isPending) {
+        slot.assignment = { pending: true, ...which };
+        continue;
+      }
+      if (slot.waiting) continue;
+      if (hasStudy(role) && !slot.assignment) {
+        const pane = slot.pane;
+        if (typeof pane.sameAsPane === "number") {
+          const reference = byProtoIndex.get(pane.sameAsPane);
+          const followed = reference && reference.assignment && reference.assignment.study && reference.assignment.study !== role && Number.isInteger(reference.assignment.seriesIndex) ? reference.assignment : null;
+          const ref = followed && contexts[followed.study];
+          const like = followed ? hpHasLike(pri, ref.list[followed.seriesIndex]) : true;
+          if ((reference && reference.waiting) || (!like && !isAll)) {
+            slot.waiting = true;
+            continue;
+          }
+          slot.assignment = followed
+            ? hpPickLikeSeries(pri, ref.list[followed.seriesIndex], ref.info[followed.seriesIndex].plane, followed.matched === true)
+            : hpPickLikeSeries(pri, null);
+          if (slot.assignment && pane.view && hpIsStack(pri.list[slot.assignment.seriesIndex])) {
+            slot.assignment = { ...hpTake(pri, slot.assignment.seriesIndex, pane.view, pane), ...slot.assignment };
+          }
+          if (slot.assignment && marking && !like) slot.assignment.fallback = true;
+        } else {
+          slot.assignment = hpPickLikeSeries(pri, null);
+          if (slot.assignment && marking && hpNamesSeries(pane)) slot.assignment.fallback = true;
+        }
+      }
+      if (isOnlyFor) {
+        if (!hasStudy(role)) slot.assignment = { empty: true, missing: true, ...which };
+      } else if (!slot.assignment) {
+        const index = hpNextUnused(cur, cur.diagnostic);
+        slot.assignment = index == null ? null : hpTake(cur, index);
+        // A series of the open study where the prior's is to go: one of the prior that comes later is better.
+        if (slot.assignment && marking) slot.assignment.fallback = true;
+      }
+    }
+    for (const slot of sharing(role)) {
+      if (isPending) slot.assignment = { pending: true, ...which };
+      else if (hasStudy(role)) hpPickSameSeries(pri, slot, slots);
+      else if (isOnlyFor) slot.assignment = { empty: true, missing: true, ...which };
     }
   }
   if (slots.length && !slots.some((slot) => slot.assignment || slot.waiting) && !extras.some((slot) => slot.assignment) && cur.ranked.length) {
-    slots[0].assignment = hpTake(cur, cur.ranked[0]);
+    // Not over a pane that is empty on purpose, unless there is no other.
+    (slots.find((slot) => !slot.pane.blank) || slots[0]).assignment = hpTake(cur, cur.ranked[0]);
   }
   for (const slot of slots) {
     const display = slot.assignment && slot.assignment.matched ? paneDisplay(protocol, slot.protoIndex) : null;
     if (display) slot.assignment.display = hpCopyDisplay(display);
+    // How the pane shows its series, for the series it was written for; which panes it is linked with, whatever it shows.
+    if (slot.assignment && slot.assignment.matched && slot.pane.look) slot.assignment.look = slot.pane.look;
+    if (slot.assignment && slot.pane.linked) slot.assignment.linked = slot.pane.linked;
   }
-  // `fuse`: the pane's series fused with the first diagnostic stack of that modality in the same study (it may also
-  // hang in another pane: fusing uses no pane). None, or only the pane's own series: the pane hangs unfused.
+  // `fuse`: the pane's series fused with the diagnostic stack that its selector asks for, else the first of that modality,
+  // in the same study or the one that `fuse.study` names (it may also hang in another pane: fusing uses no pane). None, or only
+  // the pane's own series: the pane hangs unfused.
   for (const slot of slots) {
     const a = slot.assignment;
     if (!a || !slot.pane.fuse || !Number.isInteger(a.seriesIndex)) continue;
-    const ctx = a.study === "prior" ? pri : cur;
+    const role = slot.pane.fuse.study || a.study;
+    const isOther = role !== a.study;
+    if (isOther && given[role] === "pending") {
+      a.fuse = { pending: true, study: role };
+      continue;
+    }
+    const ctx = contexts[role];
     const modality = hpText(slot.pane.fuse.modality).toUpperCase();
-    const index = ctx.diagnostic.find((i) => i !== a.seriesIndex && hpIsStack(ctx.list[i]) && hpText(ctx.list[i].modality).toUpperCase() === modality);
-    if (index != null) a.fuse = { seriesIndex: index };
+    const stacks = ctx.diagnostic.filter((i) => (isOther || i !== a.seriesIndex) && hpIsStack(ctx.list[i]) && hpText(ctx.list[i].modality).toUpperCase() === modality);
+    const matches = stacks.filter((i) => hpSelectorMatches(slot.pane.fuse, ctx.list[i], ctx.info[i].plane));
+    const index = matches[Number(slot.pane.fuse.rank) || 0] ?? matches[0] ?? stacks[0];
+    if (index == null) continue;
+    a.fuse = { seriesIndex: index, ...(isOther ? { study: role, studyUid: ctx.studyUid } : {}) };
+    if (slot.pane.fuse.look) a.fuse.look = slot.pane.fuse.look;
   }
 
-  const out = [...slots, ...extras].map((slot) => slot.assignment || (slot.waiting ? { waiting: true, study: slot.pane.study === "prior" ? "prior" : "current" } : { empty: true }));
+  const out = [...slots, ...extras].map((slot) => slot.assignment || (slot.waiting ? { waiting: true, study: hpRole(slot.pane) } : slot.pane && slot.pane.blank ? { empty: true, blank: true } : { empty: true }));
   if (!priorsLast) return out;
   // Series first, so the front (the primary window) gets the same answer however the prior turns out.
-  const isPriorAssignment = (assignment) => assignment.pending === true || assignment.study === "prior";
-  const others = out.filter((a) => !isPriorAssignment(a));
-  return [...others.filter((a) => !a.empty), ...others.filter((a) => a.empty), ...out.filter(isPriorAssignment)];
+  const isPriorAssignment = (assignment) => assignment.pending === true || hpIsPriorPane(assignment);
+  const ofOpen = out.filter((a) => !isPriorAssignment(a));
+  return [...ofOpen.filter((a) => !a.empty), ...ofOpen.filter((a) => a.empty), ...out.filter(isPriorAssignment)];
 }
 
 // What every screen shows: the protocol fitted to sectionCount screens and planned over them. -> { fit, sections }: fit
 // is fitToStation's answer, sections[i] the assignments of screen i's cells. The viewer (HangingController) and
 // planOpen (src/hanging/plan-open.js) both hang by this.
-// prior: planHanging's, or a function of the fitted protocol that gives it: whether a prior is needed depends on the fit.
+// prior: planHanging's, or a function of the fitted protocol that gives it: whether a prior is needed depends on the fit. others:
+// the same for the third and the fourth study, as { third, fourth }.
 // currentOnMain: fitToStation's. complete: planHanging's.
 function planSections({
-  protocol, sectionCount = 1, maxPanes, current, prior, activeSeriesIndex = null, currentOnMain = false, complete = null,
+  protocol, sectionCount = 1, maxPanes, current, prior, others = null, activeSeriesIndex = null, currentOnMain = false, complete = null,
 }) {
   const fit = fitToStation({ protocol, sectionCount, maxPanes, currentOnMain });
   const plan = planHanging({
     protocol: fit.protocol,
     current,
     prior: typeof prior === "function" ? prior(fit.protocol) : prior,
+    others: typeof others === "function" ? others(fit.protocol) : others,
     paneCount: fit.protocol.panes.length,
     activeSeriesIndex,
     complete,
@@ -1244,10 +1491,12 @@ function fillEmptySections(sections, current) {
       if (cell && cell.studyUid === current.studyUid && Number.isInteger(cell.seriesIndex)) shown.add(cell.seriesIndex);
     }
   }
+  const isBlank = (cell) => !!cell && !!cell.blank; // empty on purpose
   const isBare = (cell) => !cell || (cell.empty && !cell.refused && !cell.pending);
   return sections.map((cells, i) => {
     if (i === 0 || !cells || !cells.length || !cells.every(isBare)) return cells;
     return cells.map((cell) => {
+      if (isBlank(cell)) return cell;
       const index = list.findIndex((series, at) => !shown.has(at) && classifySeries(series).diagnostic);
       if (index < 0) return cell;
       shown.add(index);
@@ -1256,7 +1505,7 @@ function fillEmptySections(sections, current) {
   });
 }
 
-const protocolHangsPrior = (protocol) => ((protocol && protocol.panes) || []).some(hpIsPriorPane);
+const protocolHangsPrior = (protocol) => rolesHung(protocol).length > 0;
 
 // Same patient by study metadata: PatientID and PatientBirthDate, both present and equal, and no other issuer of the
 // ID where both studies name one. Anything less is "not provably the same patient" and is refused. -> "" for the same
@@ -1346,20 +1595,9 @@ function detailLines({ differs, unsaid }) {
   ];
 }
 
-// ---- buildProtocolFromPanes ----
+// ---- What may be stored of a study (hanging-save.js) ----
 
-// Description words safe to store: lowercase, no digits, dates or punctuation, 3+ letters, at most 4, and none of the
-// patient's own name or identifiers should a description carry them.
-function hpSavedDescriptionWords(description, forbidden) {
-  const words = [];
-  for (const token of hpText(description).toLowerCase().split(/[^a-z0-9]+/)) {
-    if (!/^[a-z]{3,}$/.test(token) || HP_MONTH_WORDS.has(token) || HP_FILLER_WORDS.has(token) || forbidden.has(token) || words.includes(token)) continue;
-    words.push(token);
-    if (words.length === HP_SAVED_DESCRIPTION_WORDS) break;
-  }
-  return words;
-}
-
+// The words of the patient's names and numbers: none of them is stored, should a description carry them.
 function hpForbiddenWords(study) {
   const values = [study.patientName, study.PatientName, study.patientId, study.PatientID, study.accessionNumber, study.AccessionNumber];
   return new Set(values.flatMap((value) => hpText(value).toLowerCase().split(/[^a-z0-9]+/)).filter(Boolean));
@@ -1395,94 +1633,23 @@ function hpSavedDisplay(display) {
   return Object.keys(out).length ? out : null;
 }
 
-// "Save current layout". panes: [{ study:
-// "current"|"prior", series, sameAsPaneIndex?, view? (axial|coronal|sagittal|3d), preset?, camera?, screen?, display? }] as on screen, every window's in one list.
-// screens: [{ layout }] per window; with more than one the result has `screens`, `layout` is the first's and every pane
-// keeps its `screen`. -> a protocol ready for the dialog and for a host's protocol store. Rules only: no UID, date,
-// patient name or accession reaches the result; the study's description is not stored either. Optional
-// layout/link/scope override the defaults (layout from the pane count, no link, personal). At most HP_MAX_PANES panes
-// per screen and HP_MAX_TOTAL_PANES in all; a pane following one left out builds its own selector.
-function buildProtocolFromPanes({ name, study, panes, layout, link, scope, screens }) {
-  const source = study || {};
-  const forbidden = hpForbiddenWords(source);
-  const match = {};
-  const modalities = [...new Set(hpModalities(source.modalities).map(hpCodeValue).filter((m) => m && !HP_NON_DIAGNOSTIC_MODALITIES.has(m)))];
-  if (modalities.length) match.modalities = modalities;
-  const bodyParts = [...new Set(hpValues(source.bodyParts).map(hpCodeValue).filter(Boolean))];
-  if (bodyParts.length) match.bodyParts = bodyParts;
-
-  const savedScreens = (Array.isArray(screens) ? screens : []).filter((screen) => screen && screen.layout).map((screen) => ({ layout: String(screen.layout) }));
-  const multiScreen = savedScreens.length > 1;
-  const screenOf = (entry) => (multiScreen && Number.isInteger(entry.screen) && entry.screen >= 0 && entry.screen < savedScreens.length ? entry.screen : 0);
-  const perScreen = new Map();
-  const kept = new Map();
-  const selectors = [];
-  (panes || []).forEach((entry, entryIndex) => {
-    const screen = screenOf(entry || {});
-    if (!entry || selectors.length >= HP_MAX_TOTAL_PANES || (perScreen.get(screen) || 0) >= HP_MAX_PANES) return;
-    perScreen.set(screen, (perScreen.get(screen) || 0) + 1);
-    kept.set(entryIndex, selectors.length);
-    const paneStudy = entry.study === "prior" ? "prior" : "current";
-    let selector;
-    if (paneStudy === "prior" && kept.has(entry.sameAsPaneIndex) && entry.sameAsPaneIndex !== entryIndex) {
-      selector = { study: "prior", sameAsPane: kept.get(entry.sameAsPaneIndex) };
-    } else {
-      selector = { study: paneStudy };
-      const series = entry.series || {};
-      const modality = hpCodeValue(series.modality);
-      if (modality) selector.modality = modality;
-      const plane = classifySeries(series).plane;
-      if (plane) selector.plane = plane;
-      const laterality = hpText(series.laterality).toUpperCase();
-      if (laterality === "L" || laterality === "R") selector.laterality = laterality;
-      const viewPosition = hpCodeValue(series.viewPosition);
-      if (viewPosition) selector.viewPosition = viewPosition;
-      const words = hpSavedDescriptionWords(series.seriesDescription, forbidden);
-      if (words.length) selector.descriptions = words;
-      if (entry.view === "axial" || entry.view === "coronal" || entry.view === "sagittal") selector.view = entry.view;
-      // A 3D pane: its preset, and the side it is seen from when that is a standard side other than anterior.
-      if (entry.view === "3d") {
-        selector.view = "3d";
-        if (typeof entry.preset === "string" && /^[a-z0-9][a-z0-9-]{0,31}$/.test(entry.preset)) selector.preset = entry.preset;
-        if (["posterior", "left", "right", "superior", "inferior"].includes(entry.camera)) selector.camera = entry.camera;
-      }
-    }
-    if (multiScreen) selector.screen = screen;
-    const display = hpSavedDisplay(entry.display);
-    if (display) selector.display = display;
-    selectors.push(selector);
-  });
-
-  const protocol = {
-    scope: scope === "org" ? "org" : "personal",
-    name: hpText(name),
-    enabled: true,
-    auto: true,
-    match,
-    layout: multiScreen ? savedScreens[0].layout
-      : layout || (savedScreens[0] && savedScreens[0].layout) || HP_LAYOUT_BY_PANE_COUNT[selectors.length] || (selectors.length > hpLayoutCells("3x3") ? HP_LARGEST_LAYOUT : "3x3"),
-    link: !!link,
-    panes: selectors,
-  };
-  if (multiScreen) protocol.screens = savedScreens;
-  return protocol;
-}
-
 // The rules as one object: module.exports in node; DVHangingRules for the headless module (src/hanging/rules.js), which
 // loads this file as an ES module. A viewer on the same page keeps its own on DV then.
 const rules = {
   classifySeries, isForProcessing: hpIsForProcessing, hpPlaneFromOrientation, rankDiagnosticSeries, selectProtocol,
-  protocolCandidates, studySummary, spineLevels, selectPrior, planHanging, buildProtocolFromPanes,
+  protocolCandidates, bindProtocol, companionsOf, isPaired, isPriorRule, studyRules, rolesHung, HP_ROLES, studySummary, spineLevels, selectPrior, selectPriors, planHanging,
   protocolScreens, paneScreen, paneDisplay, fitToStation, sectionAssignments, planSections, protocolHangsPrior,
   fillEmptySections, isSamePatient, patientProblem, refusedText, studyRefusal, otherDetails, detailLines,
   BUILTIN_PROTOCOLS, protocolLabel, hpStationPaneLimit, hpDirections, hpLayoutCells, HP_LAYOUT_SHAPES,
-  HP_DISPLAY_SIZES, HP_MAX_PANES, HP_MAX_TOTAL_PANES, HP_MAX_PANES_PER_PANE_CONTEXTS,
+  HP_DISPLAY_SIZES, HP_MAX_PANES, HP_MAX_TOTAL_PANES, HP_MAX_PANES_PER_PANE_CONTEXTS, HP_MAX_STUDIES, HP_MAX_PRIOR,
+  hpSelectorMatches, hpForbiddenWords, hpCodeValue, hpText, hpModalities, hpValues, hpImageTypeTokens, hpIsStack, hpSavedDisplay, hpHangable,
+  HP_NON_DIAGNOSTIC_MODALITIES, HP_MONTH_WORDS, HP_FILLER_WORDS,
 };
 if (typeof module !== "undefined" && module.exports) module.exports = rules;
 if (isModule) globalThis.DVHangingRules = rules;
 // What other files use.
 else Object.assign(DV, { BUILTIN_PROTOCOLS, hpStationPaneLimit, classifySeries, hpIsForProcessing, selectProtocol,
-  protocolCandidates, studySummary, planSections, fillEmptySections, protocolHangsPrior, selectPrior, buildProtocolFromPanes, hpHangable,
+  protocolCandidates, bindProtocol, companionsOf, isPaired, studyRules, rolesHung, HP_ROLES, hangingRules: rules, studySummary, planSections, fillEmptySections, protocolHangsPrior, selectPrior, hpHangable,
   isSamePatient, patientProblem, refusedText, studyRefusal, otherDetails, detailLines, hpPlaneFromOrientation, protocolLabel });
 // At a file's top level `this` is undefined only in an ES module (a bundler keeps to that too). That one leaves no DV.
 })(this === undefined ? {} : (globalThis.DV = globalThis.DV || {}), this === undefined);
