@@ -53,6 +53,8 @@ mod scp;
 #[cfg(not(target_arch = "wasm32"))]
 mod secondary_capture;
 mod segmentation;
+#[cfg(test)]
+mod segmentation_shape_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod segmentation_tests;
 #[cfg(test)]
@@ -201,7 +203,7 @@ pub use secondary_capture::{write_reformatted_dicom_slice, SecondaryCaptureError
 pub use segmentation::{
     build_segmentation, build_segmentation_of_bytes, convert_segmentation,
     frame_length as segmentation_frame_length, is_segmentation_sop_class, read_segmentation,
-    SegmentInfo, Segmentation, SegmentationError, SegmentationFrame, SegmentationKind,
+    shapes, SegmentInfo, Segmentation, SegmentationError, SegmentationFrame, SegmentationKind,
     SegmentationLayout, SegmentationPlane, SegmentationReference,
     LABEL_MAP_SEGMENTATION_SOP_CLASS_UID, SEGMENTATION_SOP_CLASS_UID,
 };

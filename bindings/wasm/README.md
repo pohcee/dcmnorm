@@ -280,6 +280,14 @@ All functions operate synchronously on in-memory `Uint8Array` buffers after `awa
   and what `describe()` gives) with a `sopInstanceUid` and `seriesInstanceUid`, `sources` the headers of
   the images that it is of as DICOM JSON (what `readJson` gives), and `data` the pixels of all frames one
   after the other, or a function that returns those of frame `i`.
+- Masks as shapes, for a worker: a mask is a `Uint8Array` with a byte for each pixel, its size `[columns,
+  rows, slices]`. `maskToContours(mask, columns, rows)` gives the outlines as `{ points, offsets, parents }`
+  (flat typed arrays; holes name the line they are in), `contoursToMask(points, offsets, columns, rows)`
+  fills them again by the even-odd rule, and `joinHoles` makes one line of an outline and its holes.
+  `removeIslands`, `fillHoles`, `smoothMask` and `interpolateSlices` (the empty slices between two drawn ones)
+  give a new mask. `maskToMesh(mask, size, { toPatient, smoothing })` gives the closed surface as
+  `{ positions, triangles, volume, area }`. Points count from the outer corner of the first pixel, whose centre
+  is (0.5, 0.5). Errors have the code `DV_SHAPES_ARGUMENT`.
 - Video, for a page that decodes in pieces: `indexVideo(source)` reads a file once and returns
   its frames, rate, segments, what is lost around the stream and which frames are unreadable.
   `new VideoSegmentDecoder(bytes, segment.index, index, firstFrame, frameCount)` then gives the

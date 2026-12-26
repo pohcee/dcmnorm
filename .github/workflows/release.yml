@@ -833,6 +833,7 @@ jobs:
           node bindings/wasm/test/registration-parity.mjs
           node bindings/wasm/test/frames-prefix.mjs
           node bindings/wasm/test/segmentation.mjs
+          node bindings/wasm/test/shapes.mjs
 
       - name: Install the independent DICOMDIR readers (pydicom, dcmtk)
         run: |

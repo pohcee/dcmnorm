@@ -7,6 +7,7 @@ mod movie;
 mod objects;
 mod registration;
 mod segmentation;
+mod shapes;
 mod slide;
 mod texture;
 mod video;

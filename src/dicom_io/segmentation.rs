@@ -39,6 +39,7 @@ use super::volume_export::VolumeGeometry;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod mask;
+pub mod shapes;
 mod write;
 
 #[cfg(not(target_arch = "wasm32"))]
