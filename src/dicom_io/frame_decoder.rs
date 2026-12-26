@@ -232,6 +232,39 @@ pub fn frame_decoder_support(facts: &PixelFacts) -> Result<(), &'static str> {
     }
 }
 
+/// One encapsulated frame of one-bit pixels, still packed (the first pixel in the lowest bit). Only
+/// from the transfer syntaxes that hold native frames: the image codecs here have no one-bit form.
+pub(super) fn decode_one_bit_frame(
+    facts: &PixelFacts,
+    span: &[u8],
+) -> Result<Vec<u8>, FrameDecodeError> {
+    if !holds_native_frames(&facts.transfer_syntax_uid) {
+        return Err(FrameDecodeError::Unsupported("bits_allocated"));
+    }
+    let Some(Kind::Registry(reader)) = kind(&facts.transfer_syntax_uid) else {
+        return Err(FrameDecodeError::Unsupported("transfer_syntax"));
+    };
+    let codestream = span_items(span)?.concat();
+    let meta = FrameDecodeMeta {
+        transfer_syntax_uid: normalize_transfer_syntax_uid(&facts.transfer_syntax_uid).to_owned(),
+        rows: facts.rows,
+        cols: facts.columns,
+        samples_per_pixel: facts.samples_per_pixel,
+        bits_allocated: facts.bits_allocated,
+        bits_stored: facts.bits_stored,
+        photometric_interpretation: Some(facts.photometric_interpretation.clone()),
+    };
+    let view = SingleFramePixelDataObject {
+        meta: &meta,
+        codestream: &codestream,
+    };
+    let mut packed = Vec::new();
+    reader
+        .decode_frame(&view, 0, &mut packed)
+        .map_err(|error| FrameDecodeError::Codec(error.to_string()))?;
+    Ok(packed)
+}
+
 /// Decodes frames of one source (one set of [`PixelFacts`]); keeps a scratch buffer between
 /// frames.
 pub struct FrameDecoder {

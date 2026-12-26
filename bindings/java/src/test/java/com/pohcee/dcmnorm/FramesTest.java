@@ -76,8 +76,9 @@ public final class FramesTest {
         testLimits();
         testSingleFrameObject();
         testSpatialRegistration();
+        testSegmentations();
         testDescribeWsiLayout();
-        System.out.println("frame, registration and WSI layout tests passed");
+        System.out.println("frame, registration, segmentation and WSI layout tests passed");
     }
 
     /**
@@ -105,6 +106,46 @@ public final class FramesTest {
             throw new AssertionError("expected DcmnormException");
         } catch (DcmnormException expected) {
             // a missing file is an error, as for describeWsi
+        }
+    }
+
+    /** Against {@code test/files/seg/expected.json}: pydicom's reading of the files there. */
+    private static void testSegmentations() throws Exception {
+        Map<String, Object> expected = Json.asMap(Json.parse(Files.readString(fixture("seg/expected.json"))));
+        check(expected.size() >= 9, "expected.json has the segmentations");
+        for (Map.Entry<String, Object> entry : expected.entrySet()) {
+            String name = entry.getKey();
+            Path file = fixture("seg/" + name + ".dcm");
+            Map<String, Object> want = Json.asMap(entry.getValue());
+            Map<String, Object> description = Json.asMap(Json.parse(Dcmnorm.readSegmentation(file)));
+            checkEquals(want.get("type"), description.get("type"), name + ": type");
+            checkEquals(want.get("sopInstanceUid"), description.get("sopInstanceUid"), name + ": SOP Instance UID");
+            List<Object> frames = Json.asList(want.get("frames"));
+            checkEquals(frames.size(), Json.asInt(description.get("numberOfFrames")), name + ": frames");
+            int[] order = new int[frames.size()];
+            for (int i = 0; i < order.length; i++) {
+                order[i] = order.length - 1 - i;
+            }
+            byte[] pixels = Dcmnorm.readSegmentationFrames(file, order);
+            int size = pixels.length / order.length;
+            for (int i = 0; i < order.length; i++) {
+                checkEquals(Json.asMap(frames.get(order[i])).get("sha256"),
+                    sha256(Arrays.copyOfRange(pixels, i * size, (i + 1) * size)), name + ": frame " + order[i]);
+            }
+        }
+        for (int frame : new int[] {99, -1}) {
+            try {
+                Dcmnorm.readSegmentationFrames(fixture("seg/binary.dcm"), frame);
+                throw new AssertionError("expected DcmnormException");
+            } catch (DcmnormException error) {
+                check(error.getMessage().contains("there is no frame " + frame), error.getMessage());
+            }
+        }
+        try {
+            Dcmnorm.readSegmentation(fixture("ct.dcm"));
+            throw new AssertionError("a CT image is not a segmentation");
+        } catch (DcmnormException error) {
+            check(error.getMessage().contains("not a segmentation"), error.getMessage());
         }
     }
 

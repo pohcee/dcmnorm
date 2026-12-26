@@ -267,6 +267,15 @@ All functions operate synchronously on in-memory `Uint8Array` buffers after `awa
   arrives: call once `needBytes` is there, at most a few times a second or every few tens of
   megabytes. These reads are many and small: for a growing file let `read` use a sync access handle
   (`createSyncAccessHandle`), not a `Blob` (18,004 of them took 43 ms against 7.9 s in Chromium).
+- Segmentations: `readSegmentation(source)` reads the header of a segmentation (SEG, or label map) and
+  returns a `Segmentation`. `describe()` gives its segments with their codes and colours, the images it
+  was made from, and the segment and place of every frame, in the form of
+  [`dcmnorm --seg-info`](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#describe-a-segmentation-with---seg-info).
+  For a frame's pixels, read the bytes of `frameRange(frame)` (`[offset, length]`) and hand them to
+  `decodeFrame(frame, bytes)`: 0 or 1 (binary), 0 to `maxFractionalValue` (fractional) or segment
+  numbers (label map). `frameRange` is `null` for a file that is deflated as a whole, which is read at
+  once: give `decodeFrame` an empty array. `free()` it when done. Errors carry a `code` (the table in
+  `src/segmentation.rs`).
 - Video, for a page that decodes in pieces: `indexVideo(source)` reads a file once and returns
   its frames, rate, segments, what is lost around the stream and which frames are unreadable.
   `new VideoSegmentDecoder(bytes, segment.index, index, firstFrame, frameCount)` then gives the

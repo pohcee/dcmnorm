@@ -181,6 +181,8 @@ opt-level = 2
 openjph-core = "0.1.0"
 # Builds the JPEG tiles of the synthetic slide files the slide:: tests write.
 jpeg-encoder = "0.6"
+# The hashes of the frames in test/files/seg/expected.json.
+sha2 = "0.10"
 
 [build-dependencies]
 cc = "1.2"

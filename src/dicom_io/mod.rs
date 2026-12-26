@@ -51,6 +51,9 @@ mod render;
 mod scp;
 #[cfg(not(target_arch = "wasm32"))]
 mod secondary_capture;
+mod segmentation;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod segmentation_tests;
 mod spatial_registration;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod spatial_registration_tests;
@@ -189,6 +192,13 @@ pub use scp::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use secondary_capture::{write_reformatted_dicom_slice, SecondaryCaptureError, SliceGeometry};
+pub use segmentation::{
+    is_segmentation_sop_class, read_segmentation, SegmentInfo, Segmentation, SegmentationError,
+    SegmentationFrame, SegmentationKind, SegmentationLayout, SegmentationPlane,
+    SegmentationReference, LABEL_MAP_SEGMENTATION_SOP_CLASS_UID, SEGMENTATION_SOP_CLASS_UID,
+};
+#[cfg(not(target_arch = "wasm32"))]
+pub use segmentation::{SegmentationSamples, SegmentationVolume};
 #[cfg(not(target_arch = "wasm32"))]
 pub use spatial_registration::build_spatial_registration;
 pub use spatial_registration::{
@@ -223,7 +233,10 @@ pub use volume::{
     resample_volume, rotate_basis, Interpolation, PlaneParams, SlabProjection, Volume, VolumeError,
 };
 #[cfg(not(target_arch = "wasm32"))]
-pub use volume_export::{generate_uid, write_nifti, write_nrrd, VolumeExportError, VolumeGeometry};
+pub use volume_export::{
+    generate_uid, write_nifti, write_nifti_samples, write_nrrd, write_nrrd_samples,
+    VolumeExportError, VolumeGeometry, VolumeSamples,
+};
 pub use volume_frames::{
     finish_volume, finished_volume_size, pack_stored_layers, plan_volume_from_geometry,
     plan_volume_from_headers_bytes, SliceStackGeometry, StoredLayers, VolumeFramePlan,

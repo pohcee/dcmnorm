@@ -5,6 +5,7 @@ mod dicomdir;
 mod frames;
 mod movie;
 mod registration;
+mod segmentation;
 mod slide;
 mod texture;
 mod video;

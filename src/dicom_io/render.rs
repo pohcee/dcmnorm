@@ -3984,13 +3984,13 @@ pub(crate) fn encode_rendered_frame(
 }
 
 #[derive(Clone, Debug)]
-struct PaletteChannel {
-    entries: usize,
-    first_mapped: i32,
-    values: Vec<u8>,
+pub(super) struct PaletteChannel {
+    pub(super) entries: usize,
+    pub(super) first_mapped: i32,
+    pub(super) values: Vec<u8>,
 }
 
-fn read_palette_channel(
+pub(super) fn read_palette_channel(
     object: &DefaultDicomObject,
     descriptor_tag: dcmnorm_core::Tag,
     data_tag: dcmnorm_core::Tag,

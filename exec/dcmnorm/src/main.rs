@@ -34,6 +34,9 @@ use dcmnorm::dicom_io::{
     resolve_turntable_volume_render_params_about, resolve_volume_render_params, OrbitAxis,
     VolumeRenderError, VolumeRenderOptions, VolumeRenderParams,
 };
+use dcmnorm::dicom_io::{
+    read_segmentation, write_nifti_samples, write_nrrd_samples, SegmentationSamples, VolumeSamples,
+};
 use dcmnorm::perf;
 use dcmnorm::remove_private_tags_inplace;
 use dcmnorm_core::dictionary::{DataDictionary, DataDictionaryEntry};
@@ -787,6 +790,34 @@ struct Cli {
         display_order = 77
     )]
     wsi_layout: bool,
+
+    #[arg(
+        long,
+        action = ArgAction::SetTrue,
+        help = "Describe a segmentation (SEG or label map) as JSON to OUTPUT or stdout, instead of the default DICOM/JSON conversion: its segments (number, label, codes, colour, algorithm), the images it was made from, and where every frame lies: slices of a volume, frames of an X-ray or cine, or tiles of a slide. Reads only the header",
+        help_heading = "Segmentations",
+        display_order = 78
+    )]
+    seg_info: bool,
+
+    #[arg(
+        long,
+        action = ArgAction::SetTrue,
+        help = "Write the segments of INPUT, a segmentation of evenly spaced slices, as one volume: OUTPUT ends in .nii, .nii.gz or .nrrd. A voxel is the number of its segment, or 0; of a fractional segment its share, 0 to 1. Segments that overlap, and fractional ones, are written one at a time: choose with --segment",
+        help_heading = "Segmentations",
+        display_order = 79
+    )]
+    seg_export: bool,
+
+    #[arg(
+        long,
+        value_name = "N[,N...]",
+        value_delimiter = ',',
+        help = "With --seg-export, write only the segments of these numbers (default all; --seg-info lists them)",
+        help_heading = "Segmentations",
+        display_order = 80
+    )]
+    segment: Vec<u16>,
 
     #[arg(
         long,
@@ -1927,6 +1958,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     if cli.wsi_layout {
         return run_wsi_layout(&cli);
+    }
+    if cli.seg_info {
+        return run_seg_info(&cli);
+    }
+    if cli.seg_export {
+        return run_seg_export(&cli);
     }
 
     if cli.check_dicom {
@@ -4391,6 +4428,25 @@ enum MprOutputKind {
     Rendered(RenderFormat),
 }
 
+fn lowercase_file_name(path: &Path) -> String {
+    let name = path.file_name().and_then(|value| value.to_str());
+    name.unwrap_or("").to_ascii_lowercase()
+}
+
+/// The whole-volume format that `path`'s extension names, if any.
+fn volume_format_of(path: &Path) -> Option<VolumeFormat> {
+    let file_name = lowercase_file_name(path);
+    if file_name.ends_with(".nii.gz") {
+        Some(VolumeFormat::NiftiGz)
+    } else if file_name.ends_with(".nii") {
+        Some(VolumeFormat::Nifti)
+    } else if file_name.ends_with(".nrrd") {
+        Some(VolumeFormat::Nrrd)
+    } else {
+        None
+    }
+}
+
 /// Determines what kind of output `--mpr` should produce from `output_path`'s extension -
 /// checked BEFORE `resolve_render_format` (whose "unknown extension" error doesn't know about
 /// `.nii`/`.nii.gz`/`.nrrd`/`.dcm`).
@@ -4398,20 +4454,10 @@ fn resolve_mpr_output_kind(
     cli: &Cli,
     output_path: &Path,
 ) -> Result<MprOutputKind, Box<dyn std::error::Error>> {
-    let file_name = output_path
-        .file_name()
-        .and_then(|value| value.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if file_name.ends_with(".nii.gz") {
-        return Ok(MprOutputKind::Volume(VolumeFormat::NiftiGz));
+    if let Some(format) = volume_format_of(output_path) {
+        return Ok(MprOutputKind::Volume(format));
     }
-    if file_name.ends_with(".nii") {
-        return Ok(MprOutputKind::Volume(VolumeFormat::Nifti));
-    }
-    if file_name.ends_with(".nrrd") {
-        return Ok(MprOutputKind::Volume(VolumeFormat::Nrrd));
-    }
+    let file_name = lowercase_file_name(output_path);
     if file_name.ends_with(".dcm") || file_name.ends_with(".dicom") {
         return Ok(MprOutputKind::DicomSeries);
     }
@@ -5126,13 +5172,14 @@ fn validate_check_dicom_flags(cli: &Cli) -> Result<(), Box<dyn std::error::Error
     Ok(())
 }
 
-/// `--register`, `--write-registration`, `--index-frames` and `--wsi-layout` each run alone: all
-/// four are checked before any of them is dispatched.
+/// `--register`, `--write-registration`, `--index-frames`, `--wsi-layout`, `--seg-info` and
+/// `--seg-export` each run alone: all are checked before any of them is dispatched.
 fn validate_frame_and_registration_modes(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
     validate_register_flags(cli)?;
     validate_write_registration_flags(cli)?;
     validate_index_frames_flags(cli)?;
-    validate_wsi_layout_flags(cli)
+    validate_wsi_layout_flags(cli)?;
+    validate_segmentation_flags(cli)
 }
 
 /// Refuses an OUTPUT that is the INPUT (under any spelling), which writing would destroy.
@@ -5255,6 +5302,98 @@ fn run_index_frames(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
         Some(path) => fs::write(path, text + "\n")?,
         None => println!("{text}"),
     }
+    Ok(())
+}
+
+fn validate_segmentation_flags(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
+    let invalid = |message: &str| -> Result<(), Box<dyn std::error::Error>> {
+        Err(io::Error::new(ErrorKind::InvalidInput, message.to_owned()).into())
+    };
+    if !cli.segment.is_empty() && !cli.seg_export {
+        return invalid("--segment requires --seg-export");
+    }
+    if !cli.seg_info && !cli.seg_export {
+        return Ok(());
+    }
+    if (cli.seg_info && cli.seg_export)
+        || cli.register
+        || cli.write_registration
+        || cli.index_frames
+        || cli.wsi_layout
+        || cli.wsi
+        || cli.mpr_requested()
+        || cli.vr_requested()
+        || cli.histogram
+        || cli.check_dicom
+        || cli.check_dicom_logic
+    {
+        return invalid(
+            "--seg-info and --seg-export can't be combined with each other or with --register, --write-registration, --index-frames, --wsi-layout, --wsi, --mpr, --vr, --histogram, --check-dicom or --check-dicom-logic",
+        );
+    }
+    if cli.output_type.is_some() {
+        return invalid(
+            "--output-type is not valid with --seg-info (always JSON) or --seg-export (the format is that of OUTPUT's extension)",
+        );
+    }
+    if cli.seg_info && (cli.stdin_paths || !(1..=2).contains(&cli.paths.len())) {
+        return invalid("--seg-info takes INPUT [OUTPUT]");
+    }
+    if cli.seg_export
+        && (cli.stdin_paths || cli.paths.len() != 2 || volume_format_of(&cli.paths[1]).is_none())
+    {
+        return invalid(
+            "--seg-export takes INPUT OUTPUT, and OUTPUT ends in .nii, .nii.gz or .nrrd",
+        );
+    }
+    Ok(())
+}
+
+fn run_seg_info(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
+    let input = &cli.paths[0];
+    if let Some(output) = cli.paths.get(1) {
+        refuse_output_over_input(input, output, "--seg-info")?;
+    }
+    let segmentation = read_segmentation(&mut io::BufReader::new(fs::File::open(input)?))?;
+    let text = serde_json::to_string_pretty(&segmentation.to_json())?;
+    match cli.paths.get(1) {
+        Some(path) => fs::write(path, text + "\n")?,
+        None => println!("{text}"),
+    }
+    Ok(())
+}
+
+fn run_seg_export(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
+    let (input, output) = (&cli.paths[0], &cli.paths[1]);
+    refuse_output_over_input(input, output, "--seg-export")?;
+    let mut file = io::BufReader::new(fs::File::open(input)?);
+    let segmentation = read_segmentation(&mut file)?;
+    let volume = segmentation.read_volume(&mut file, &cli.segment)?;
+    let samples = match &volume.samples {
+        SegmentationSamples::Labels8(labels) => VolumeSamples::U8(labels),
+        SegmentationSamples::Labels16(labels) => VolumeSamples::U16(labels),
+        SegmentationSamples::Fraction(shares) => VolumeSamples::F32(shares),
+    };
+    let (dims, geometry) = (volume.dims, &volume.geometry);
+    let nifti = |gzip| {
+        write_nifti_samples(
+            samples,
+            dims,
+            geometry,
+            "dcmnorm segmentation",
+            output,
+            gzip,
+        )
+    };
+    match volume_format_of(output) {
+        Some(VolumeFormat::Nifti) => nifti(false)?,
+        Some(VolumeFormat::NiftiGz) => nifti(true)?,
+        Some(VolumeFormat::Nrrd) | None => write_nrrd_samples(samples, dims, geometry, output)?,
+    }
+    verbose_log(
+        cli,
+        format!("Wrote {} x {} x {} voxels", dims.0, dims.1, dims.2),
+    );
     Ok(())
 }
 
@@ -5872,6 +6011,9 @@ mod tests {
             index_frames_scan: false,
             wsi_layout: false,
             write_registration: false,
+            seg_info: false,
+            seg_export: false,
+            segment: Vec::new(),
         }
     }
 
@@ -8333,6 +8475,93 @@ mod tests {
         assert_eq!(written["method"], "scan");
         assert_eq!(written["frames"].as_array().unwrap().len(), 96);
         assert_eq!(written["values"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn segmentation_flags_are_validated() {
+        let check = |args: &[&str]| {
+            let args = ["dcmnorm"].iter().chain(args);
+            let cli = Cli::try_parse_from(args).unwrap().finalize();
+            super::validate_frame_and_registration_modes(&cli).map(|()| cli)
+        };
+        check(&["--seg-info", "a.dcm"]).unwrap();
+        check(&["--seg-info", "a.dcm", "a.json"]).unwrap();
+        let cli = check(&["--seg-export", "a.dcm", "a.NII.gz", "--segment", "1,3"]).unwrap();
+        assert_eq!(cli.segment, [1, 3]);
+        for args in [
+            &["--seg-info"][..],
+            &["--seg-info", "a", "b", "c"],
+            &["--seg-info", "a", "--segment", "1"],
+            &["--segment", "1", "a"],
+            &["--seg-export", "a"],
+            &["--seg-export", "a", "b.png"],
+            &["--seg-export", "a", "b.nii", "--output-type", "json"],
+            &["--seg-info", "--seg-export", "a", "b.nii"],
+            &["--seg-info", "--index-frames", "a"],
+            &["--seg-info", "--register", "a", "b"],
+            &["--seg-info", "--wsi-layout", "a"],
+            &["--seg-info", "--check-dicom", "a"],
+        ] {
+            assert!(check(args).is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn seg_info_writes_the_description() {
+        let out = temp_output_path("seg-info").with_extension("json");
+        let cli = Cli {
+            paths: vec![fixture_path("seg/binary.dcm"), out.clone()],
+            seg_info: true,
+            ..base_cli()
+        };
+        super::run_seg_info(&cli).unwrap();
+        let written: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&out).unwrap()).unwrap();
+        fs::remove_file(&out).ok();
+        assert_eq!(written["type"], "binary");
+        assert_eq!(written["layout"], "planes");
+        let of = |name: &str| Cli {
+            paths: vec![fixture_path(name)],
+            seg_info: true,
+            ..base_cli()
+        };
+        let error = super::run_seg_info(&of("ct.dcm")).unwrap_err();
+        assert!(error.to_string().contains("not a segmentation"), "{error}");
+    }
+
+    #[test]
+    fn seg_export_writes_volumes() {
+        let export = |name: &str, extension: &str, segment: &[u16]| {
+            let out = temp_output_path("seg-export").with_extension(extension);
+            let cli = Cli {
+                paths: vec![fixture_path(name), out.clone()],
+                seg_export: true,
+                segment: segment.to_vec(),
+                ..base_cli()
+            };
+            let result = super::run_seg_export(&cli);
+            let bytes = fs::read(&out).ok();
+            fs::remove_file(&out).ok();
+            result
+                .map(|()| bytes.unwrap())
+                .map_err(|error| error.to_string())
+        };
+        // Datatype and the number of voxels that belong to each segment.
+        let nifti = export("seg/binary.dcm", "nii", &[]).unwrap();
+        assert_eq!(nifti[70], 2);
+        assert!(nifti[352..].contains(&1) && nifti[352..].contains(&2));
+        let one = export("seg/binary.dcm", "nii", &[2]).unwrap();
+        assert!(!one[352..].contains(&1) && one[352..].contains(&2));
+        let nrrd = export("seg/labelmap16.dcm", "nrrd", &[]).unwrap();
+        assert!(String::from_utf8_lossy(&nrrd).contains("type: uint16\n"));
+        let gzip = export("seg/fractional.dcm", "nii.gz", &[1]).unwrap();
+        assert_eq!(gzip[..2], [0x1f, 0x8b]);
+
+        let error = export("seg/overlap.dcm", "nii", &[]).unwrap_err();
+        assert!(error.contains("one at a time"), "{error}");
+        export("seg/overlap.dcm", "nii", &[1]).unwrap();
+        assert!(export("seg/binary.dcm", "nii", &[9]).is_err());
+        assert!(export("seg/xray.dcm", "nii", &[]).is_err());
     }
 
     fn registration_spec(study: &str) -> serde_json::Value {

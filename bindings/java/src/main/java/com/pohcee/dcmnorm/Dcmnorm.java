@@ -880,6 +880,41 @@ public final class Dcmnorm {
     }
 
     // -----------------------------------------------------------------------------------------
+    // Segmentations: readSegmentation / readSegmentationFrames
+    // -----------------------------------------------------------------------------------------
+
+    /**
+     * Describes a DICOM segmentation (SEG 1.2.840.10008.5.1.4.1.1.66.4 or label map .66.7) from
+     * its header, as JSON: its segments (number, label, codes, colour), the images it was made
+     * from, and the segment and place of every frame. The same JSON as {@code dcmnorm --seg-info}
+     * (docs/cli.md, "Describe a segmentation"). Throws for any other object.
+     */
+    public static String readSegmentation(String filePath) throws DcmnormException {
+        return nativeReadSegmentation(Objects.requireNonNull(filePath, "filePath"));
+    }
+
+    /** {@link #readSegmentation(String)} for a {@link Path}. */
+    public static String readSegmentation(Path file) throws DcmnormException {
+        return readSegmentation(Objects.requireNonNull(file, "file").toString());
+    }
+
+    /**
+     * The pixels of the segmentation's {@code frames} (from 0), one frame after the other as asked
+     * for, each row by row: 0 or 1 in a binary segmentation, 0 to {@code maxFractionalValue} in a
+     * fractional one, segment numbers in a label map ({@code bytesPerPixel} each, little-endian).
+     * Only their bytes are read.
+     */
+    public static byte[] readSegmentationFrames(String filePath, int... frames) throws DcmnormException {
+        return nativeReadSegmentationFrames(Objects.requireNonNull(filePath, "filePath"),
+            Objects.requireNonNull(frames, "frames"));
+    }
+
+    /** {@link #readSegmentationFrames(String, int...)} for a {@link Path}. */
+    public static byte[] readSegmentationFrames(Path file, int... frames) throws DcmnormException {
+        return readSegmentationFrames(Objects.requireNonNull(file, "file").toString(), frames);
+    }
+
+    // -----------------------------------------------------------------------------------------
     // Spatial Registration: readSpatialRegistration / writeSpatialRegistration
     // -----------------------------------------------------------------------------------------
 
@@ -1051,6 +1086,11 @@ public final class Dcmnorm {
 
     static native byte[] nativeSingleFrameObject(byte[] header, int frameIndex, byte[] span, String factsJson)
         throws FrameException;
+
+    private static native String nativeReadSegmentation(String filePath) throws DcmnormException;
+
+    private static native byte[] nativeReadSegmentationFrames(String filePath, int[] frames)
+        throws DcmnormException;
 
     private static native String nativeReadSpatialRegistration(String filePath) throws DcmnormException;
 

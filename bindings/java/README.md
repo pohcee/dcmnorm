@@ -400,6 +400,19 @@ bytes, the longest `byte[]`, so a header claiming e.g. 65535 x 65535 RGB is refu
 anything is allocated; a span over 2 GiB is `codec`, "frame span too large", not `bad_span`, since
 re-indexing can't help).
 
+### Segmentations
+
+- `readSegmentation(String filePath | Path) -> String` - a segmentation (SEG, or label map) described
+  from its header, as JSON: its segments with their codes and colours, the images it was made from,
+  and the segment and place of every frame. The form is that of
+  [`dcmnorm --seg-info`](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#describe-a-segmentation-with---seg-info).
+- `readSegmentationFrames(String filePath | Path, int... frames) -> byte[]` - the pixels of these
+  frames (from 0), one frame after the other, each row by row: 0 or 1 (binary), 0 to
+  `maxFractionalValue` (fractional) or segment numbers (label map), in `bytesPerPixel` bytes each.
+  Only the bytes of these frames are read.
+
+Both throw `DcmnormException` for any other object.
+
 ### Spatial Registration
 
 - `writeSpatialRegistration(String specJson[, String outputPath]) -> WrittenSpatialRegistration`

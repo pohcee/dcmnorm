@@ -493,6 +493,16 @@ in [the CLI docs](../../docs/cli.md#register-two-volumes).
     below 0.3 when the search was too narrow to tell: no shift more than 20 mm from the answer was
     tried, or the answer is within 10 mm of the last one tried. Often low across modalities even
     when right, because the body's outline alone may not tell one height from another.
+- `readSegmentation(filePath): Promise<string>`
+  - What it does: describes a segmentation (SEG `.66.4`, or label map `.66.7`) from its header, as a
+    JSON string: its segments with their codes and colours, the images it was made from, and the
+    segment and place of every frame. The form is that of
+    [`dcmnorm --seg-info`](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#describe-a-segmentation-with---seg-info).
+  - Rejects any other SOP Class.
+- `readSegmentationFrames(filePath, frames: number[]): Promise<Buffer>`
+  - What it does: the pixels of these frames (from 0), one frame after the other, each row by row:
+    0 or 1 (binary), 0 to `maxFractionalValue` (fractional) or segment numbers (label map), in
+    `bytesPerPixel` bytes each. Only the bytes of these frames are read.
 - `readSpatialRegistration(filePath): Promise<string>`
   - What it does: a Spatial Registration object (`.66.1`, or the pre/post matrices of a
     Deformable `.66.3`) as a JSON string.

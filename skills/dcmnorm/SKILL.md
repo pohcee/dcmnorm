@@ -276,6 +276,18 @@ dcmnorm --index-frames cine.dcm index.json
 
 Useful to count frames, check a truncated file (`"complete": false`) or find why a file's frames can't be split (`"unsupported"`). The bindings' `indexFrames`/`index_frames` plus their frame decoders decode a single frame from it.
 
+## Segmentations (`--seg-info`, `--seg-export`)
+
+`--seg-info` describes a DICOM SEG or label map (its segments with label, codes, colour and algorithm, the images it was made from, and where each frame lies) from the header alone. `--seg-export` writes a segmentation of slices as one volume, whose voxels are the segments' numbers:
+
+```bash
+dcmnorm --seg-info organs.dcm                              # JSON to stdout
+dcmnorm --seg-export organs.dcm organs.nii.gz              # or .nii, .nrrd
+dcmnorm --seg-export organs.dcm liver.nii.gz --segment 1   # by the numbers that --seg-info lists
+```
+
+Segments that overlap, and fractional ones, are exported one at a time. Segmentations of X-rays, cines and slides have no volume; `--seg-info` describes them too.
+
 ## DICOM media (DICOMDIR)
 
 To put studies on a CD/DVD/USB stick that other viewers can open, files need PS3.10 File IDs (folders and names of 1-8 characters `A-Z 0-9 _`, no extension) and a `DICOMDIR` at the root:

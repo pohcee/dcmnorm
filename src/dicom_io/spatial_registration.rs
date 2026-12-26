@@ -75,21 +75,21 @@ impl std::error::Error for SpatialRegistrationError {}
 // Element helpers
 // ---------------------------------------------------------------------------------------------
 
-type Item = InMemDicomObject;
+pub(super) type Item = InMemDicomObject;
 
-fn text_of(item: &Item, tag: Tag) -> Option<String> {
+pub(super) fn text_of(item: &Item, tag: Tag) -> Option<String> {
     let value = item.get(tag)?.to_str().ok()?;
     let value = value.trim_matches(|c: char| c == '\0' || c.is_whitespace());
     (!value.is_empty()).then(|| value.to_owned())
 }
 
-fn items_of(item: &Item, tag: Tag) -> &[Item] {
+pub(super) fn items_of(item: &Item, tag: Tag) -> &[Item] {
     item.get(tag)
         .and_then(|element| element.value().items())
         .unwrap_or(&[])
 }
 
-fn floats_of(item: &Item, tag: Tag) -> Option<Vec<f64>> {
+pub(super) fn floats_of(item: &Item, tag: Tag) -> Option<Vec<f64>> {
     let text = item.get(tag)?.to_str().ok()?;
     let values: Vec<f64> = text
         .split('\\')
@@ -231,7 +231,7 @@ fn combined_type(types: &[String]) -> String {
     }
 }
 
-fn code_json(item: Option<&Item>) -> Json {
+pub(super) fn code_json(item: Option<&Item>) -> Json {
     match item {
         Some(code) => json!({
             "codeValue": text_of(code, tags::CODE_VALUE),
@@ -253,7 +253,7 @@ fn references_json(items: &[Item]) -> Vec<Json> {
 // Read
 // ---------------------------------------------------------------------------------------------
 
-fn sop_class_of(object: &DefaultDicomObject) -> String {
+pub(super) fn sop_class_of(object: &DefaultDicomObject) -> String {
     text_of(object, tags::SOP_CLASS_UID).unwrap_or_else(|| {
         object
             .meta()

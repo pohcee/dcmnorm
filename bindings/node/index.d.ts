@@ -970,6 +970,21 @@ export interface ReadJsonOptions {
 }
 
 /**
+ * Describes a DICOM segmentation (SEG 1.2.840.10008.5.1.4.1.1.66.4 or label map .66.7) from its
+ * header, as a JSON string: its segments (number, label, codes, colour), the images it was made
+ * from, and the segment and place of every frame. The same JSON as `dcmnorm --seg-info` (docs/cli.md,
+ * "Describe a segmentation"). Rejects any other object.
+ */
+export declare function readSegmentation(filePath: string): Promise<string>
+
+/**
+ * The pixels of the segmentation's `frames` (from 0), one frame after the other as asked for, each row
+ * by row: 0 or 1 in a binary segmentation, 0 to `maxFractionalValue` in a fractional one, segment
+ * numbers in a label map (`bytesPerPixel` each, little-endian). Only their bytes are read.
+ */
+export declare function readSegmentationFrames(filePath: string, frames: Array<number>): Promise<Buffer>
+
+/**
  * Reads a DICOM Spatial Registration object (1.2.840.10008.5.1.4.1.1.66.1; for a Deformable
  * one, .66.3, only its pre/post-deformation matrices) and resolves with its JSON form as a
  * string: the REG's own (registered) Frame of Reference, one entry per Registration Sequence

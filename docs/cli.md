@@ -166,6 +166,13 @@ Frames (see [Index the frames of a file](#index-the-frames-of-a-file-with---inde
 - `--index-frames-scan`
 - `--wsi-layout` (see [Describe a slide's tile layout](#describe-a-slides-tile-layout-with---wsi-layout))
 
+Segmentations (see [Describe a segmentation](#describe-a-segmentation-with---seg-info) and
+[Export a segmentation as a volume](#export-a-segmentation-as-a-volume-with---seg-export)):
+
+- `--seg-info`
+- `--seg-export`
+- `--segment <N[,N...]>`
+
 Vendor slide files (see [Vendor slide files](#vendor-slide-files-svs-tiff-ome-tiff-scn-bif-ndpi)):
 
 - `dcmnorm wsi convert SLIDE -o DIR [--attrs FILE|JSON] [--raw-encoding native|jpeg2000|htj2k] [--no-extras]`
@@ -543,6 +550,83 @@ for reading). Compare layouts as parsed JSON, not as text.
   i is taken to be the base's plane i.
 - `opticalPaths`: the base level's optical paths in order, with `description` and
   `objectiveLensPower` when present and whether the path has an ICC profile.
+
+### Describe a segmentation with `--seg-info`
+
+`dcmnorm --seg-info INPUT [OUTPUT]` describes a DICOM segmentation as JSON, to `OUTPUT` or stdout: a
+Segmentation (`1.2.840.10008.5.1.4.1.1.66.4`, binary or fractional) or a Label Map Segmentation
+(`.66.7`). It reads only the header, so one of thousands of frames takes milliseconds. (A file in
+Deflated Explicit VR Little Endian is inflated whole.) Any other object is refused.
+
+```bash
+dcmnorm --seg-info organs.dcm                    # its segments, images and frames
+dcmnorm --seg-info organs.dcm organs.json
+```
+
+Cut short, for a segmentation of a CT series:
+
+```json
+{
+  "type": "binary",
+  "rows": 512, "columns": 512, "numberOfFrames": 240, "bytesPerPixel": 1,
+  "segments": [{
+    "number": 1, "label": "Liver", "color": "#dd8265",
+    "category": { "codeValue": "123037004", "codingSchemeDesignator": "SCT", "codeMeaning": "Anatomical Structure" },
+    "type": { "codeValue": "10200004", "codingSchemeDesignator": "SCT", "codeMeaning": "Liver" },
+    "algorithmType": "AUTOMATIC", "algorithmName": "organs", "frames": 120
+  }],
+  "layout": "planes",
+  "planes": [{ "position": [-250, -250, 100], "orientation": [1, 0, 0, 0, 1, 0] }],
+  "references": [{ "sopClassUid": "1.2.840.10008.5.1.4.1.1.2", "sopInstanceUid": "1.2.3", "seriesInstanceUid": "1.2" }],
+  "frames": { "segment": [1], "plane": [0], "column": null, "row": null, "source": [0], "sourceFrame": [0] },
+  "problem": null,
+  "warnings": []
+}
+```
+
+- `type`: `binary` (a frame is of one segment, its pixels 0 or 1), `fractional` (of one segment, 0 to
+  `maxFractionalValue`; `fractionalType` says what the share means) or `labelmap` (of all segments: a
+  pixel is the number of its segment, and `background`, if given, the number of none).
+- `segments[]`: `number`, `label`, `description`, the codes `category`, `type` and `anatomicRegion`, the
+  algorithm, `trackingId` / `trackingUid`, `color` as sRGB (from the CIELab value, or a label map's
+  palette) and how many `frames` it has (null in a label map).
+- `layout` says where the frames lie, and with it what `planes` holds:
+  - `planes`: slices in the patient, each with `position` (the first pixel's centre, mm) and
+    `orientation`. Sorted along the normal when they are parallel.
+  - `image`: frames of an image without a position in the patient (an X-ray, an ultrasound cine), each
+    with the `source` image and its `sourceFrame`.
+  - `slide`: tiles of a whole slide image, placed by `frames.column` / `frames.row` in the
+    `totalPixelMatrix`; a plane is a focal plane (`zOffset`).
+  - `null`: the file doesn't say where the frames lie, or contradicts itself; `problem` says how.
+- `frames` has one list per property with an entry per frame: the `segment`'s number, the index in
+  `planes`, and the index in `references` of the image it was made from, with that image's frame. -1 is
+  none. Everything counts from 0, except the segments' numbers, which are the file's.
+- `warnings`: what is wrong in a file that can still be read, e.g. a frame of a segment that isn't listed.
+
+The bindings give the same description: `readSegmentation` (Node, Java, WebAssembly) and
+`read_segmentation` (Python), with the frames' pixels from `readSegmentationFrames` /
+`read_segmentation_frames`, or `decodeFrame` in WebAssembly.
+
+### Export a segmentation as a volume with `--seg-export`
+
+`dcmnorm --seg-export INPUT OUTPUT` writes a segmentation as one volume that other programs read:
+NIfTI (`.nii`, `.nii.gz`) or NRRD (`.nrrd`). It lies where the images lie in the patient.
+
+```bash
+dcmnorm --seg-export organs.dcm organs.nii.gz                 # all segments, by number
+dcmnorm --seg-export organs.dcm liver.nrrd --segment 1        # only segment 1
+dcmnorm --seg-export organs.dcm two.nii.gz --segment 1,4
+```
+
+- A voxel is the number of its segment (8 bits, or 16 when a number is over 255) or 0. Of a fractional
+  segment it is the share, 0 to 1, as 32-bit float; fractional segments go one at a time.
+- Segments that share a voxel can't be in one volume: they are refused, and `--segment` takes them one
+  at a time.
+- The volume reaches from the first slice in the file to the last. Slices between them that the file
+  leaves out are empty; empty slices of the images beyond them aren't there, since the segmentation
+  doesn't tell of them.
+- Only slices that are parallel, evenly spaced and straight above each other make a volume. Anything
+  else is refused with the reason: segmentations of X-rays, cines and slides too.
 
 ### Vendor slide files (SVS, TIFF, OME-TIFF, SCN, BIF, NDPI)
 

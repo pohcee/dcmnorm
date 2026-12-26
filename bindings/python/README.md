@@ -390,6 +390,17 @@ e.g. 32-bit RT Dose, or `unsupported:codestream_mismatch`), `bad_span` (not one 
 and `codec` (the codec failed, or "frame too large": a frame decodes to at most 2 GiB - 1
 bytes, so a header claiming e.g. 65535 x 65535 RGB is refused before anything is allocated).
 
+### Segmentations
+
+- `read_segmentation(path) -> str` - a segmentation (SEG, or label map) described from its header, as
+  JSON: its segments with their codes and colours, the images it was made from, and the segment and
+  place of every frame. The form is that of [`dcmnorm --seg-info`](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#describe-a-segmentation-with---seg-info).
+- `read_segmentation_frames(path, frames) -> bytes` - the pixels of these frames (from 0), one frame
+  after the other, each row by row: 0 or 1 (binary), 0 to `maxFractionalValue` (fractional) or segment
+  numbers (label map), in `bytesPerPixel` bytes each. Only the bytes of these frames are read.
+
+Both raise `DcmnormError` for any other object.
+
 ### Spatial Registration
 
 - `write_spatial_registration(spec, output_path=None) -> WrittenSpatialRegistration` - builds a

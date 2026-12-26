@@ -1,0 +1,546 @@
+{
+ "binary": {
+  "type": "binary",
+  "sopInstanceUid": "1.2.826.0.1.3680043.10.1561.11",
+  "transferSyntaxUid": "1.2.840.10008.1.2.1",
+  "rows": 33,
+  "columns": 35,
+  "bytesPerPixel": 1,
+  "segments": {
+   "1": "Liver",
+   "2": "Spleen"
+  },
+  "frames": [
+   {
+    "segment": 1,
+    "position": [
+     -10.5,
+     20.25,
+     110.0
+    ],
+    "source": "1.2.826.0.1.3680043.10.1561.8",
+    "sourceFrame": 0,
+    "sha256": "1977da0da9f17df1d780311df0b3d2e9c16ec59bf4e9cf79ad83ebc649e6c7c0",
+    "sum": 3
+   },
+   {
+    "segment": 1,
+    "position": [
+     -10.5,
+     20.25,
+     102.5
+    ],
+    "source": "1.2.826.0.1.3680043.10.1561.5",
+    "sourceFrame": 0,
+    "sha256": "2d19a2897fe026c1f43ee443d343318cb9929e60cf80b846a53f9404c7a04403",
+    "sum": 165
+   },
+   {
+    "segment": 1,
+    "position": [
+     -10.5,
+     20.25,
+     100.0
+    ],
+    "source": "1.2.826.0.1.3680043.10.1561.4",
+    "sourceFrame": 0,
+    "sha256": "2d19a2897fe026c1f43ee443d343318cb9929e60cf80b846a53f9404c7a04403",
+    "sum": 165
+   },
+   {
+    "segment": 2,
+    "position": [
+     -10.5,
+     20.25,
+     105.0
+    ],
+    "source": "1.2.826.0.1.3680043.10.1561.6",
+    "sourceFrame": 0,
+    "sha256": "0dd8b38a12cbb718834e47f095ae897cfbff76f668c15fc9a876be2d03791825",
+    "sum": 330
+   },
+   {
+    "segment": 2,
+    "position": [
+     -10.5,
+     20.25,
+     102.5
+    ],
+    "source": "1.2.826.0.1.3680043.10.1561.5",
+    "sourceFrame": 0,
+    "sha256": "0dd8b38a12cbb718834e47f095ae897cfbff76f668c15fc9a876be2d03791825",
+    "sum": 330
+   }
+  ]
+ },
+ "binary_deflated": {
+  "type": "binary",
+  "sopInstanceUid": "1.2.826.0.1.3680043.10.1561.11",
+  "transferSyntaxUid": "1.2.840.10008.1.2.1.99",
+  "rows": 33,
+  "columns": 35,
+  "bytesPerPixel": 1,
+  "segments": {
+   "1": "Liver",
+   "2": "Spleen"
+  },
+  "frames": [
+   {
+    "segment": 1,
+    "position": [
+     -10.5,
+     20.25,
+     110.0
+    ],
+    "source": "1.2.826.0.1.3680043.10.1561.8",
+    "sourceFrame": 0,
+    "sha256": "1977da0da9f17df1d780311df0b3d2e9c16ec59bf4e9cf79ad83ebc649e6c7c0",
+    "sum": 3
+   },
+   {
+    "segment": 1,
+    "position": [
+     -10.5,
+     20.25,
+     102.5
+    ],
+    "source": "1.2.826.0.1.3680043.10.1561.5",
+    "sourceFrame": 0,
+    "sha256": "2d19a2897fe026c1f43ee443d343318cb9929e60cf80b846a53f9404c7a04403",
+    "sum": 165
+   },
+   {
+    "segment": 1,
+    "position": [
+     -10.5,
+     20.25,
+     100.0
+    ],
+    "source": "1.2.826.0.1.3680043.10.1561.4",
+    "sourceFrame": 0,
+    "sha256": "2d19a2897fe026c1f43ee443d343318cb9929e60cf80b846a53f9404c7a04403",
+    "sum": 165
+   },
+   {
+    "segment": 2,
+    "position": [
+     -10.5,
+     20.25,
+     105.0
+    ],
+    "source": "1.2.826.0.1.3680043.10.1561.6",
+    "sourceFrame": 0,
+    "sha256": "0dd8b38a12cbb718834e47f095ae897cfbff76f668c15fc9a876be2d03791825",
+    "sum": 330
+   },
+   {
+    "segment": 2,
+    "position": [
+     -10.5,
+     20.25,
+     102.5
+    ],
+    "source": "1.2.826.0.1.3680043.10.1561.5",
+    "sourceFrame": 0,
+    "sha256": "0dd8b38a12cbb718834e47f095ae897cfbff76f668c15fc9a876be2d03791825",
+    "sum": 330
+   }
+  ]
+ },
+ "overlap": {
+  "type": "binary",
+  "sopInstanceUid": "1.2.826.0.1.3680043.10.1561.14",
+  "transferSyntaxUid": "1.2.840.10008.1.2.1",
+  "rows": 33,
+  "columns": 35,
+  "bytesPerPixel": 1,
+  "segments": {
+   "1": "Liver",
+   "2": "Spleen"
+  },
+  "frames": [
+   {
+    "segment": 1,
+    "position": [
+     -10.5,
+     20.25,
+     110.0
+    ],
+    "source": "1.2.826.0.1.3680043.10.1561.8",
+    "sourceFrame": 0,
+    "sha256": "1977da0da9f17df1d780311df0b3d2e9c16ec59bf4e9cf79ad83ebc649e6c7c0",
+    "sum": 3
+   },
+   {
+    "segment": 1,
+    "position": [
+     -10.5,
+     20.25,
+     102.5
+    ],
+    "source": "1.2.826.0.1.3680043.10.1561.5",
+    "sourceFrame": 0,
+    "sha256": "3a14f825d379e14b402646ea89c32540a10553c2fd5d3bf7a3f9d2a898c4cc22",
+    "sum": 215
+   },
+   {
+    "segment": 1,
+    "position": [
+     -10.5,
+     20.25,
+     100.0
+    ],
+    "source": "1.2.826.0.1.3680043.10.1561.4",
+    "sourceFrame": 0,
+    "sha256": "2d19a2897fe026c1f43ee443d343318cb9929e60cf80b846a53f9404c7a04403",
+    "sum": 165
+   },
+   {
+    "segment": 2,
+    "position": [
+     -10.5,
+     20.25,
+     105.0
+    ],
+    "source": "1.2.826.0.1.3680043.10.1561.6",
+    "sourceFrame": 0,
+    "sha256": "0dd8b38a12cbb718834e47f095ae897cfbff76f668c15fc9a876be2d03791825",
+    "sum": 330
+   },
+   {
+    "segment": 2,
+    "position": [
+     -10.5,
+     20.25,
+     102.5
+    ],
+    "source": "1.2.826.0.1.3680043.10.1561.5",
+    "sourceFrame": 0,
+    "sha256": "4288d38fda8c0318d975551dbd3ccc4c9994d8a14f7617dc7d46e2d49f6a80b1",
+    "sum": 390
+   }
+  ]
+ },
+ "fractional": {
+  "type": "fractional",
+  "sopInstanceUid": "1.2.826.0.1.3680043.10.1561.17",
+  "transferSyntaxUid": "1.2.840.10008.1.2.1",
+  "rows": 33,
+  "columns": 35,
+  "bytesPerPixel": 1,
+  "segments": {
+   "1": "Liver"
+  },
+  "frames": [
+   {
+    "segment": 1,
+    "position": [
+     -10.5,
+     20.25,
+     107.5
+    ],
+    "source": "1.2.826.0.1.3680043.10.1561.7",
+    "sourceFrame": 0,
+    "sha256": "533a9418d1eb0bde869c6f713420002ba279f64232ff86c75d1e374aa98042cf",
+    "sum": 72900
+   },
+   {
+    "segment": 1,
+    "position": [
+     -10.5,
+     20.25,
+     105.0
+    ],
+    "source": "1.2.826.0.1.3680043.10.1561.6",
+    "sourceFrame": 0,
+    "sha256": "533a9418d1eb0bde869c6f713420002ba279f64232ff86c75d1e374aa98042cf",
+    "sum": 72900
+   },
+   {
+    "segment": 1,
+    "position": [
+     -10.5,
+     20.25,
+     102.5
+    ],
+    "source": "1.2.826.0.1.3680043.10.1561.5",
+    "sourceFrame": 0,
+    "sha256": "533a9418d1eb0bde869c6f713420002ba279f64232ff86c75d1e374aa98042cf",
+    "sum": 72900
+   }
+  ]
+ },
+ "labelmap": {
+  "type": "labelmap",
+  "sopInstanceUid": "1.2.826.0.1.3680043.10.1561.20",
+  "transferSyntaxUid": "1.2.840.10008.1.2.1",
+  "rows": 33,
+  "columns": 35,
+  "bytesPerPixel": 1,
+  "segments": {
+   "0": "Background",
+   "1": "Liver",
+   "2": "Spleen"
+  },
+  "frames": [
+   {
+    "segment": null,
+    "position": [
+     -10.5,
+     20.25,
+     110.0
+    ],
+    "source": "1.2.826.0.1.3680043.10.1561.8",
+    "sourceFrame": 0,
+    "sha256": "1977da0da9f17df1d780311df0b3d2e9c16ec59bf4e9cf79ad83ebc649e6c7c0",
+    "sum": 3
+   },
+   {
+    "segment": null,
+    "position": [
+     -10.5,
+     20.25,
+     105.0
+    ],
+    "source": "1.2.826.0.1.3680043.10.1561.6",
+    "sourceFrame": 0,
+    "sha256": "1ac0ecd52d6a84f0f200d40573cd9bb2b0b1d772325a57aefae3df2f4e8969f5",
+    "sum": 660
+   },
+   {
+    "segment": null,
+    "position": [
+     -10.5,
+     20.25,
+     102.5
+    ],
+    "source": "1.2.826.0.1.3680043.10.1561.5",
+    "sourceFrame": 0,
+    "sha256": "75966bee7a31d1227e287b7e3c9ce4b992907b30e2cbdc3c036042397e090af6",
+    "sum": 825
+   },
+   {
+    "segment": null,
+    "position": [
+     -10.5,
+     20.25,
+     100.0
+    ],
+    "source": "1.2.826.0.1.3680043.10.1561.4",
+    "sourceFrame": 0,
+    "sha256": "2d19a2897fe026c1f43ee443d343318cb9929e60cf80b846a53f9404c7a04403",
+    "sum": 165
+   }
+  ]
+ },
+ "labelmap_rle": {
+  "type": "labelmap",
+  "sopInstanceUid": "1.2.826.0.1.3680043.10.1561.23",
+  "transferSyntaxUid": "1.2.840.10008.1.2.5",
+  "rows": 33,
+  "columns": 35,
+  "bytesPerPixel": 1,
+  "segments": {
+   "0": "Background",
+   "1": "Liver",
+   "2": "Spleen"
+  },
+  "frames": [
+   {
+    "segment": null,
+    "position": [
+     -10.5,
+     20.25,
+     110.0
+    ],
+    "source": "1.2.826.0.1.3680043.10.1561.8",
+    "sourceFrame": 0,
+    "sha256": "1977da0da9f17df1d780311df0b3d2e9c16ec59bf4e9cf79ad83ebc649e6c7c0",
+    "sum": 3
+   },
+   {
+    "segment": null,
+    "position": [
+     -10.5,
+     20.25,
+     105.0
+    ],
+    "source": "1.2.826.0.1.3680043.10.1561.6",
+    "sourceFrame": 0,
+    "sha256": "1ac0ecd52d6a84f0f200d40573cd9bb2b0b1d772325a57aefae3df2f4e8969f5",
+    "sum": 660
+   },
+   {
+    "segment": null,
+    "position": [
+     -10.5,
+     20.25,
+     102.5
+    ],
+    "source": "1.2.826.0.1.3680043.10.1561.5",
+    "sourceFrame": 0,
+    "sha256": "75966bee7a31d1227e287b7e3c9ce4b992907b30e2cbdc3c036042397e090af6",
+    "sum": 825
+   },
+   {
+    "segment": null,
+    "position": [
+     -10.5,
+     20.25,
+     100.0
+    ],
+    "source": "1.2.826.0.1.3680043.10.1561.4",
+    "sourceFrame": 0,
+    "sha256": "2d19a2897fe026c1f43ee443d343318cb9929e60cf80b846a53f9404c7a04403",
+    "sum": 165
+   }
+  ]
+ },
+ "labelmap16": {
+  "type": "labelmap",
+  "sopInstanceUid": "1.2.826.0.1.3680043.10.1561.28",
+  "transferSyntaxUid": "1.2.840.10008.1.2.1",
+  "rows": 33,
+  "columns": 35,
+  "bytesPerPixel": 2,
+  "segments": {
+   "0": "Background",
+   "1": "Liver",
+   "300": "Spleen"
+  },
+  "frames": [
+   {
+    "segment": null,
+    "position": [
+     -10.5,
+     20.25,
+     110.0
+    ],
+    "source": "1.2.826.0.1.3680043.10.1561.8",
+    "sourceFrame": 0,
+    "sha256": "41e96f85c741f6e041aba66e2aeddf43612a0c22b34013a3627be0f9674a552e",
+    "sum": 3
+   },
+   {
+    "segment": null,
+    "position": [
+     -10.5,
+     20.25,
+     105.0
+    ],
+    "source": "1.2.826.0.1.3680043.10.1561.6",
+    "sourceFrame": 0,
+    "sha256": "caebe14dea84876fc67ad72610199886c7e466dff6e5bec97ae05da125e3b564",
+    "sum": 99000
+   },
+   {
+    "segment": null,
+    "position": [
+     -10.5,
+     20.25,
+     102.5
+    ],
+    "source": "1.2.826.0.1.3680043.10.1561.5",
+    "sourceFrame": 0,
+    "sha256": "541cec4bccd9f48c50adf8828c609129aea091f2221f1b65ce256ddbfe0511f6",
+    "sum": 99165
+   },
+   {
+    "segment": null,
+    "position": [
+     -10.5,
+     20.25,
+     100.0
+    ],
+    "source": "1.2.826.0.1.3680043.10.1561.4",
+    "sourceFrame": 0,
+    "sha256": "946255e82396d3111909db80c2863ee03e81eaf6e07c07f6cf75e7779b7866ea",
+    "sum": 165
+   }
+  ]
+ },
+ "xray": {
+  "type": "binary",
+  "sopInstanceUid": "1.2.826.0.1.3680043.10.1561.35",
+  "transferSyntaxUid": "1.2.840.10008.1.2.1",
+  "rows": 33,
+  "columns": 35,
+  "bytesPerPixel": 1,
+  "segments": {
+   "1": "Liver",
+   "2": "Spleen"
+  },
+  "frames": [
+   {
+    "segment": 1,
+    "position": null,
+    "source": "1.2.826.0.1.3680043.10.1561.33",
+    "sourceFrame": 0,
+    "sha256": "2d19a2897fe026c1f43ee443d343318cb9929e60cf80b846a53f9404c7a04403",
+    "sum": 165
+   },
+   {
+    "segment": 2,
+    "position": null,
+    "source": "1.2.826.0.1.3680043.10.1561.33",
+    "sourceFrame": 0,
+    "sha256": "0dd8b38a12cbb718834e47f095ae897cfbff76f668c15fc9a876be2d03791825",
+    "sum": 330
+   }
+  ]
+ },
+ "cine": {
+  "type": "binary",
+  "sopInstanceUid": "1.2.826.0.1.3680043.10.1561.42",
+  "transferSyntaxUid": "1.2.840.10008.1.2.1",
+  "rows": 33,
+  "columns": 35,
+  "bytesPerPixel": 1,
+  "segments": {
+   "1": "Liver",
+   "2": "Spleen"
+  },
+  "frames": [
+   {
+    "segment": 1,
+    "position": null,
+    "source": "1.2.826.0.1.3680043.10.1561.40",
+    "sourceFrame": 0,
+    "sha256": "2d19a2897fe026c1f43ee443d343318cb9929e60cf80b846a53f9404c7a04403",
+    "sum": 165
+   },
+   {
+    "segment": 1,
+    "position": null,
+    "source": "1.2.826.0.1.3680043.10.1561.40",
+    "sourceFrame": 1,
+    "sha256": "2d19a2897fe026c1f43ee443d343318cb9929e60cf80b846a53f9404c7a04403",
+    "sum": 165
+   },
+   {
+    "segment": 1,
+    "position": null,
+    "source": "1.2.826.0.1.3680043.10.1561.40",
+    "sourceFrame": 4,
+    "sha256": "1977da0da9f17df1d780311df0b3d2e9c16ec59bf4e9cf79ad83ebc649e6c7c0",
+    "sum": 3
+   },
+   {
+    "segment": 2,
+    "position": null,
+    "source": "1.2.826.0.1.3680043.10.1561.40",
+    "sourceFrame": 1,
+    "sha256": "0dd8b38a12cbb718834e47f095ae897cfbff76f668c15fc9a876be2d03791825",
+    "sum": 330
+   },
+   {
+    "segment": 2,
+    "position": null,
+    "source": "1.2.826.0.1.3680043.10.1561.40",
+    "sourceFrame": 2,
+    "sha256": "0dd8b38a12cbb718834e47f095ae897cfbff76f668c15fc9a876be2d03791825",
+    "sum": 330
+   }
+  ]
+ }
+}

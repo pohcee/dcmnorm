@@ -404,11 +404,40 @@ def test_slide_file():
             raise AssertionError("expected DcmnormError")
 
 
+def test_segmentations():
+    """Against test/files/seg/expected.json: pydicom's reading of the files there (make.py)."""
+    with open(fixture("seg/expected.json")) as f:
+        expected = json.load(f)
+    for name, want in expected.items():
+        path = fixture("seg/%s.dcm" % name)
+        description = json.loads(dcmnorm.read_segmentation(path))
+        assert description["type"] == want["type"], name
+        assert description["sopInstanceUid"] == want["sopInstanceUid"], name
+        assert description["numberOfFrames"] == len(want["frames"]), name
+        order = list(reversed(range(len(want["frames"]))))
+        pixels = dcmnorm.read_segmentation_frames(path, order)
+        size = description["rows"] * description["columns"] * description["bytesPerPixel"]
+        assert len(pixels) == size * len(order), name
+        for at, frame in enumerate(order):
+            got = sha256(pixels[at * size:(at + 1) * size])
+            assert got == want["frames"][frame]["sha256"], (name, frame)
+    for call, words in (
+        (lambda: dcmnorm.read_segmentation(fixture("ct.dcm")), "not a segmentation"),
+        (lambda: dcmnorm.read_segmentation_frames(fixture("seg/binary.dcm"), [99]), "no frame 99"),
+    ):
+        try:
+            call()
+        except dcmnorm.DcmnormError as error:
+            assert words in str(error), str(error)
+        else:
+            raise AssertionError("expected DcmnormError")
+
+
 def main():
     for name, test in sorted(globals().items()):
         if name.startswith("test_") and callable(test):
             test()
-    print("frame, registration, WSI layout and slide file tests passed")
+    print("frame, registration, segmentation, WSI layout and slide file tests passed")
 
 
 if __name__ == "__main__":
