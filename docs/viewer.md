@@ -16,6 +16,7 @@ It shows:
 - 2D stacks, multi-frame images and videos, MPR and 3D;
 - fusion, hanging protocols and measurements;
 - key images, SR, KOS and PDF documents;
+- segmentations over the images they were made from;
 - whole slide images, DICOM or in the scanners' own file formats, in a deep-zoom viewport;
 - the patient's prior studies from the same files.
 
@@ -855,13 +856,14 @@ resolves when the study has been asked for already, so a new listener first hear
 study, if that is still so (not `study-changed`). Listeners that are added together hear those in the order in which
 they happened.
 
-**What the reader does.** Three more tell of the study that is open what an [extension](#extensions) can read, with extensions or
+**What the reader does.** Four more tell of the study that is open what an [extension](#extensions) can read, with extensions or
 without, and have all of it, so nothing has to be asked for:
 
 | `name` | With |
 | --- | --- |
 | `annotations-changed` | `{ study, annotations }`: the list of [measurements](#measurements-as-values) |
 | `key-images-changed` | `{ study, keyImages }` |
+| `segmentations-changed` | `{ study, segmentations, changes }`: the list as `segmentations.list()` gives it, and what was done since the last time, `[{ segmentation, segment?, what, by }]`: `what` is `"added"`, `"removed"`, `"mask"`, `"properties"` or `"visible"`, and `by` is `"reader"` or `"code"` |
 | `view-changed` | What the active pane shows: `{ pane, study, series, sop, frame, window, layout, view }`, as `view.state()` |
 
 ```js
@@ -1381,7 +1383,8 @@ and open `examples/extension/`.
 | `view.open(reference, { onMissing? })` | Shows it again in the active pane: any of `study`, `series`, `sop`, `frame`, `window`, a `view` that was kept, or a `measurement` by its id. Resolves with whether it is shown. |
 | `view.capture(pane?)` | What a pane shows, as a PNG `Blob`, without the text in its corners: the active one, the one with that number, or a place as `view.state()` or `text` gave it. `null` without an image, when the pane doesn't show that image any more, and when the image or the patient's details were replaced, corrected or withdrawn before the picture was made, or may have been (the host told of a change and didn't say within 5 s what it is). |
 | `annotations.list()`, `keyImages.list()` | The measurements, with their [values](#measurements-as-values), and the key images of the opened study. |
-| `on(event, listener)` | Calls `listener()` after `"annotations-changed"`, `"key-images-changed"` or `"view-changed"` (another active pane, image or plane, or another look of it), and `listener({ studyUid })` after `"study-opened"`. Gives the function that ends it. |
+| `segmentations` | `list()`, `setVisible({ segmentation, segment? }, visible)`, `goTo({ segmentation, segment? })`: the [segmentations](#segmentations) of the study and of the priors that are open. The page around the viewer has the same as `session.segmentations`. |
+| `on(event, listener)` | Calls `listener({ changes })` after `"segmentations-changed"`, `listener()` after `"annotations-changed"`, `"key-images-changed"` or `"view-changed"` (another active pane, image or plane, or another look of it), and `listener({ studyUid })` after `"study-opened"`. Gives the function that ends it. |
 | `before("close" \| "change-study", answer)` | Asked before the viewer closes, and before `session.openStudy` or "Open..." leaves the study. `answer()` gives true, or `false` or a reason (or a promise of it): then the reader is asked, and can stay. |
 
 A pane is `{ pane, study, series, sop, frame }`: its number, and what is in it. `frame` counts from 1 and is null for an
@@ -2464,6 +2467,29 @@ sopInstanceUID}` gives `{frames, declaredFrames, frameRate, codec, incomplete, d
 `videoStatus(studyUid, sopUid)` is the same at once, with the damage found since, or null before the video was opened.
 Error codes: `LOCAL_UNSUPPORTED_VIDEO` (with `reason` where there is one to give), `LOCAL_VIDEO_UNREADABLE`, `LOCAL_VIDEO_FRAME_DAMAGED` (a render of that frame).
 
+## Segmentations
+
+A DICOM Segmentation (SEG: binary, or fractional with probabilities) or Label Map Segmentation of the study is drawn over the
+images it was made from, whatever they are: CT, MR and PET stacks, X-rays and mammograms without a frame of reference, single
+frames of an ultrasound loop. `dcmnorm-wasm` reads it in the decode workers.
+
+- **On which image.** By the source image (and frame) that the object names; else, in the same frame of reference, on the parallel slice
+  that is nearest, within half the distance of two slices. An image of another series in that frame of reference has it too, at its place in
+  the patient. Without one of these it isn't drawn at all.
+- **How.** A fill and an outline, or one of them. The outline runs along the edges of the mask's own pixels and keeps its width at every
+  zoom; the fill is never smoothed when it is enlarged. Of a fractional segment the fill's opacity is the value, and the outline is at
+  one half. In a loop the mask of a frame is drawn with that frame, and never over another.
+- **The Segments tab** (beside Findings, there when the study has a segmentation) lists every segment with its color, name, code and volume, or
+  its area when it is on one image. The eye hides one, or all of a segmentation; a click on a name goes to the image that has the most of it. How segments
+  are drawn is remembered in the browser. A volume is given only over slices with an even step.
+- **In the series list** a segmentation has its own icon. A click shows it on its images, and says so when they aren't here. "Show as plain
+  frames" in the tab lists its frames as images, as they are stored. A hanging protocol doesn't choose one for a pane.
+- A saved picture of a pane (Save Image, Save to study, `view.capture`) and a movie of a loop have the segments that are shown.
+- The header is read first and then the frames, those of the image on the screen before the others, so a file of 100 MB shows its first slice
+  at once. Up to 512 MB of masks are held; what is beyond isn't drawn, and the tab says so.
+- `panels.hide: ["segments"]` takes the tab away. A `source` of the host's own shows segmentations when it has the capability `segmentations`
+  (`studies.segmentation` and `studies.segmentationFrames`, see `viewer/src/viewer/study-source.js`); the package's own do.
+
 ## Registering a prior
 
 With Link on, a CT, MR or PET series of another study (or frame of reference) of the same patient is registered to the
@@ -2588,7 +2614,7 @@ Save Movie writes an MP4 file (H.264), which is downloaded. The viewer's own ren
   FrameTimeVector included), or at the pane's cine rate if the file has none. One difference: a FrameTimeVector stored as UN,
   which is how one over 64 KB is written, is not read here, so the rate is then the video stream's or the cine rate. A movie has 0.1 to 120 frames per second; the
   dialog says so if the file's own rate is outside that. The movie has every frame, in order, whole and at the image's own
-  size, in the pane's colours, inverted if the pane is. A window that was set in the pane, or that a presentation state
+  size, in the pane's colours, inverted if the pane is, with the [segments](#segmentations) that are shown. A window that was set in the pane, or that a presentation state
   gives, is for all frames; otherwise each frame has its own, as with the `dcmnorm` command. The pane's zoom, pan, rotation and flips are not applied, and measurements and
   annotations are not drawn. Text that is part of the image, such as names and dates, is in the movie.
 - **A 3D pane**: the dialog asks for the axis (vertical or horizontal on the screen), the seconds for one turn and the

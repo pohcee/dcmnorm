@@ -1,0 +1,565 @@
+/**
+ * The segmentations of the session's studies: which there are, what is read of them, which images they are of and what of them is
+ * shown. One per session (viewer-main.js), at DV.segmentations.
+ *
+ *   records(studyUid)            -> the study's segmentations, in the order of its series list
+ *   shownFor(studyUid, image)    -> [{record, plane, matrix}] to draw over a frame of an image (planeFor's image), the first the lowest. What
+ *                                   isn't read yet is asked for, the frame's own plane first; on() tells when it has come
+ *   openSeries(grid, controller, studyUid, seriesIndex)   the reader chose a segmentation in the series list -> whether it is shown
+ *   goTo(ref), setVisible(ref, visible), setStyle(change), list(studyUid)
+ *   on(fn) -> off                fn({changes, draw}): changes [{segmentation, segment?, what, by, frames?}]; draw: only the pixels are other
+ *
+ * record {id, studyUid, seriesUid, sop, title, state, problem, model, visible, style...}
+ *   state: "listed" (nothing read), "reading" (its header), "ready", "failed" (problem says why, in words), "unshown" (a kind of object
+ *   that the viewer can't show, or a source that can't read one)
+ * A segment is named by its uid, a segmentation by its id: the SOP Instance UID of one that was read.
+ *
+ * A file can hold thousands of frames. The header says what they are of; the pixels of a plane are read when it is shown, and then the
+ * others from there outwards, so that a slice that comes next is there already.
+ */
+(function (DV) {
+  "use strict";
+  const { t } = typeof DVI18n !== "undefined" ? DVI18n : require("./i18n.js");
+  const M = typeof DVSegmentationModel !== "undefined" ? DVSegmentationModel : require("./segmentation-model.js");
+
+  const STYLE_KEY = "dv-viewer-segments";
+  const MODES = ["both", "outline", "fill"];
+  const DEFAULT_STYLE = Object.freeze({ mode: "both", width: 2, opacity: 0.35 });
+  const MAX_BYTES = 512 * 1024 * 1024; // of tiles, all segmentations together
+  const BATCH_FRAMES = 24; // frames asked for at once
+  const BATCHES = 2; // requests of one file on their way
+
+  const SEG_CLASSES = new Set(["1.2.840.10008.5.1.4.1.1.66.4", "1.2.840.10008.5.1.4.1.1.66.7"]);
+
+  const text = (value) => {
+    const v = Array.isArray(value) ? value[0] : value;
+    if (v && typeof v === "object") return text(v.Value || v.Alphabetic || "");
+    return v == null ? "" : String(v).trim();
+  };
+
+  /** The frame `frame` of an image as planeFor (segmentation-model.js) takes it, from the instance's metadata. */
+  function imageOf(sop, frame, metadata) {
+    const { iop, ipp, spacing } = DV.plgFrameGeometry ? DV.plgFrameGeometry(metadata, frame) : { iop: [], ipp: [], spacing: [] };
+    const hasGeometry = iop.length >= 6 && ipp.length >= 3 && spacing[0] > 0 && spacing[1] > 0;
+    return {
+      sop, frame,
+      rows: Number(metadata && metadata.Rows) || 0, columns: Number(metadata && metadata.Columns) || 0,
+      frameOfReference: text(metadata && metadata.FrameOfReferenceUID) || null,
+      geometry: hasGeometry ? { position: ipp.slice(0, 3), row: iop.slice(0, 3), column: iop.slice(3, 6), spacing: spacing.slice(0, 2) } : null,
+    };
+  }
+
+  function dateOf(record) {
+    const { date, time } = (record.model && record.model.origin) || {};
+    if (!date) return "";
+    const day = typeof DVDateFormat !== "undefined" ? DVDateFormat.format(date) : date;
+    return time && time.length >= 4 ? `${day} ${time.slice(0, 2)}:${time.slice(2, 4)}` : day;
+  }
+
+  class SegmentationStore {
+    constructor({ source, studyStore, grid = null, storage = null, setStatus = () => {} }) {
+      Object.assign(this, { source, studyStore, grid, storage, setStatus });
+      this._studies = new Map(); // study uid -> [record]
+      this._listeners = new Set();
+      this._changes = [];
+      this._telling = false;
+      this.closed = false;
+      this.style = { ...DEFAULT_STYLE, ...this._readStyle() };
+      this._onStudy = (event) => event.detail && this.refresh(event.detail.studyInstanceUID);
+      if (typeof document !== "undefined") document.addEventListener("dv:study-metadata-changed", this._onStudy);
+    }
+
+    close() {
+      this.closed = true;
+      if (typeof document !== "undefined") document.removeEventListener("dv:study-metadata-changed", this._onStudy);
+      this._listeners.clear();
+      this._studies.clear();
+    }
+
+    get canRead() {
+      return !!this.source && (typeof this.source.can !== "function" || this.source.can("segmentations"));
+    }
+
+    // ---- who listens ----
+
+    on(fn) {
+      this._listeners.add(fn);
+      return () => this._listeners.delete(fn);
+    }
+
+    // At once: what is drawn is another. `changes` are told together with it.
+    _tell(changes = []) {
+      if (this.closed) return;
+      for (const fn of [...this._listeners]) {
+        try {
+          fn({ changes, draw: !changes.length });
+        } catch (error) {
+          console.error("[viewer] a listener of the segmentations failed", error);
+        }
+      }
+    }
+
+    // ---- which there are ----
+
+    /** The study's list as its metadata has it now. Of what is read of one that stays, all stays. */
+    refresh(studyUid) {
+      const entry = this.studyStore.getEntry(studyUid);
+      const known = new Map((this._studies.get(studyUid) || []).map((r) => [r.id, r]));
+      const list = [];
+      for (const series of (entry && entry.seriesList) || []) {
+        for (const inst of series.instances || []) {
+          const isPlain = DV.plainSegmentations && DV.plainSegmentations.has(inst.sopInstanceUID);
+          if (inst.kind !== "segmentation" && !isPlain) continue;
+          const id = inst.sopInstanceUID;
+          list.push(known.get(id) || this._newRecord(studyUid, series, inst));
+          known.delete(id);
+        }
+      }
+      for (const [id, record] of known) if (record.isOwn) list.push(record) && known.delete(id);
+      this._studies.set(studyUid, list);
+      if (known.size) this._tell([...known.keys()].map((segmentation) => ({ segmentation, what: "removed", by: "code" })));
+      else this._tell();
+      return list;
+    }
+
+    _newRecord(studyUid, series, inst) {
+      const isSeg = SEG_CLASSES.has(inst.sopClassUID);
+      const state = isSeg && this.canRead ? "listed" : "unshown";
+      return {
+        id: inst.sopInstanceUID, studyUid, seriesUid: series.seriesInstanceUID, sop: inst.sopInstanceUID, sopClass: inst.sopClassUID,
+        seriesNumber: series.seriesNumber, title: series.seriesDescription || "", state, visible: true, model: null, isOwn: false,
+        problem: state === "listed" ? "" : isSeg ? t("This source can't show segmentations") : t("This kind of segmentation can't be shown yet"),
+        loading: null,
+      };
+    }
+
+    records(studyUid) {
+      if (!this._studies.has(studyUid)) {
+        const entry = this.studyStore.getEntry(studyUid);
+        if (!entry || !entry.seriesList) return [];
+        this._studies.set(studyUid, []);
+        this.refresh(studyUid);
+      }
+      return this._studies.get(studyUid);
+    }
+
+    /** All records there are, of any study. */
+    all() {
+      return [...this._studies.values()].flat();
+    }
+
+    record(id) {
+      return this.all().find((r) => r.id === id) || null;
+    }
+
+    find(ref) {
+      const record = ref && this.record(ref.segmentation);
+      const segment = record && record.model && ref.segment ? record.model.segment(ref.segment) : null;
+      return record && (segment || !ref.segment) ? { record, segment } : null;
+    }
+
+    /** Objects have other content, or are gone: what was read of them isn't theirs any more. */
+    replaced(sops) {
+      let any = false;
+      for (const record of this.all()) {
+        if (record.isOwn || !sops.has(record.sop) || record.state === "unshown") continue;
+        Object.assign(record, { model: null, state: "listed", problem: "", loading: null });
+        any = true;
+      }
+      if (any) this._tell();
+    }
+
+    // ---- reading ----
+
+    /** Reads the header of a segmentation. -> the record, whatever came of it */
+    describe(record) {
+      if (record.state !== "listed") return record.describing || Promise.resolve(record);
+      record.state = "reading";
+      const ids = { studyInstanceUID: record.studyUid, seriesInstanceUID: record.seriesUid, sopInstanceUID: record.sop };
+      const mine = (record.describing = this.source
+        .wsRequest("studies.segmentation", ids)
+        .then((d) => {
+          if (this.closed || record.describing !== mine) return record;
+          if (!d.layout) throw Object.assign(new Error(d.problem || "it doesn't say where its frames are"), { isOfFile: true });
+          this._take(record, d);
+          this._tell([{ segmentation: record.id, what: "added", by: "code" }]);
+          return record;
+        })
+        .catch((error) => {
+          if (this.closed || record.describing !== mine) return record;
+          console.warn(`[viewer] the segmentation ${record.sop} could not be read`, error && error.message ? error.message : error);
+          record.state = "failed";
+          record.problem = t("It can't be shown: {reason}", { reason: (error && error.message) || String(error) });
+          this._tell();
+          return record;
+        }));
+      return mine;
+    }
+
+    _take(record, d) {
+      const name = record.title || d.seriesDescription || d.contentDescription || d.contentLabel || t("Segmentation");
+      const { model, frames, values } = M.fromDescription(d, { id: record.id, title: name });
+      const byPlane = new Map();
+      for (const frame of frames) {
+        if (!byPlane.has(frame.plane)) byPlane.set(frame.plane, []);
+        byPlane.get(frame.plane).push(frame);
+      }
+      Object.assign(record, {
+        model, title: name, state: "ready", problem: "", kind: d.type, warnings: d.warnings || [], patientId: d.patientId || "",
+        // Which planes are still to be read, and what of each: {left: Map(plane -> frames), coming (asked for), wanted: [plane], running, at}
+        loading: { left: byPlane, coming: new Set(), wanted: [], running: 0, values, at: 0, scale: d.type === "fractional" ? 255 / (d.maxFractionalValue || 255) : 1, total: byPlane.size },
+      });
+      if (d.type === "fractional") model.encoding = "fractional";
+    }
+
+    /** Whether all of it is read. */
+    isWhole(record) {
+      return record.state === "ready" && (!record.loading || (!record.loading.left.size && !record.loading.running));
+    }
+
+    /** Asks for the pixels of a plane, before the others. */
+    want(record, plane) {
+      const { loading } = record;
+      if (!loading || (!loading.left.size && !loading.running)) return;
+      loading.at = plane;
+      if (loading.left.has(plane) && !loading.wanted.includes(plane)) loading.wanted.push(plane);
+      this._load(record);
+    }
+
+    /** Resolves with the record once every plane is read (or it can't be). */
+    async whole(record) {
+      await this.describe(record);
+      while (!this.closed && record.state === "ready" && !this.isWhole(record) && !record.isPartial) {
+        this.want(record, record.loading.at);
+        await this._change();
+      }
+      return record;
+    }
+
+    _bytes() {
+      return this.all().reduce((n, r) => n + (r.model ? r.model.bytes : 0), 0);
+    }
+
+    // The next frames: of the planes that are shown, then of those nearest to the last of them.
+    _nextBatch(loading) {
+      const batch = [];
+      const isWanted = loading.wanted.length > 0;
+      while (batch.length < BATCH_FRAMES && loading.left.size) {
+        let plane = loading.wanted.shift();
+        if (plane === undefined) {
+          if (isWanted && batch.length) break;
+          for (const p of loading.left.keys()) if (plane === undefined || Math.abs(p - loading.at) < Math.abs(plane - loading.at)) plane = p;
+        }
+        const frames = loading.left.get(plane);
+        if (!frames) continue;
+        loading.left.delete(plane);
+        batch.push(...frames);
+      }
+      return { batch, isWanted };
+    }
+
+    _load(record) {
+      const { loading, model } = record;
+      while (loading.running < BATCHES && loading.left.size) {
+        if (this._bytes() > MAX_BYTES) {
+          if (!record.isPartial) {
+            record.isPartial = true;
+            this.setStatus(t("{title} is too large to show whole", { title: record.title }));
+            this._tell();
+          }
+          return;
+        }
+        const { batch, isWanted } = this._nextBatch(loading);
+        if (!batch.length) return;
+        loading.running += 1;
+        const planes = [...new Set(batch.map((f) => f.plane))];
+        for (const plane of planes) loading.coming.add(plane);
+        const ids = { studyInstanceUID: record.studyUid, seriesInstanceUID: record.seriesUid, sopInstanceUID: record.sop };
+        this.source
+          .wsRequest("studies.segmentationFrames", { ...ids, frames: batch.map((f) => f.index), priority: isWanted ? "texture" : "background" })
+          .then(({ frames }) => {
+            if (this.closed || record.model !== model) return;
+            const crops = new Map(frames.map((f) => [f.index, f.crop]));
+            for (const frame of batch) {
+              const crop = crops.get(frame.index);
+              if (!crop) continue;
+              const placed = frame.x || frame.y ? { ...crop, x: crop.x + frame.x, y: crop.y + frame.y } : crop;
+              if (frame.slot === null) model.addLabels(frame.plane, placed, loading.values);
+              else model.addFrame(frame.slot, frame.plane, placed, { scale: loading.scale });
+            }
+          })
+          .catch((error) => {
+            if (this.closed || record.model !== model) return;
+            console.warn(`[viewer] frames of the segmentation ${record.sop} could not be read`, error && error.message ? error.message : error);
+            // Part of it would pass for all of it.
+            Object.assign(record, { state: "failed", model: null, problem: t("It can't be shown: {reason}", { reason: (error && error.message) || String(error) }) });
+          })
+          .finally(() => {
+            if (this.closed) return;
+            loading.running -= 1;
+            for (const plane of planes) loading.coming.delete(plane);
+            if (record.model === model) this._load(record);
+            const isDone = !loading.left.size && !loading.running;
+            this._tell(isDone && record.model === model ? [{ segmentation: record.id, what: "properties", by: "code" }] : []);
+          });
+      }
+    }
+
+    // ---- what to draw ----
+
+    /** Whether the segmentation is for a study: its own, or another of the same patient whose images it names. */
+    _isFor(record, studyUid, sop) {
+      if (record.studyUid === studyUid) return true;
+      if (!record.model || !record.patientId) return false;
+      const entry = this.studyStore.getEntry(studyUid);
+      const patient = text(entry && entry.metadata && entry.metadata.PatientID);
+      return patient === record.patientId && record.model.grid.planes.some((p) => p.sources.some((s) => s.sop === sop));
+    }
+
+    /** The plane of a record that is of `image`: {plane, matrix} or null. Remembered: a pane asks for every picture that it draws. */
+    placeOn(record, image) {
+      const { model } = record;
+      if (!model) return null;
+      if (record.placesOf !== model) Object.assign(record, { placesOf: model, places: new Map() });
+      const key = `${image.sop}/${image.frame}/${image.geometry ? image.geometry.position.join() : ""}`;
+      if (!record.places.has(key)) record.places.set(key, M.planeFor(model.grid, image));
+      return record.places.get(key);
+    }
+
+    shownFor(studyUid, image) {
+      const out = [];
+      this.records(studyUid);
+      for (const record of this.all()) {
+        if (!record.visible || record.state === "unshown" || record.state === "failed") continue;
+        if (record.state === "listed" && record.studyUid === studyUid) this.describe(record);
+        if (record.state !== "ready" || !this._isFor(record, studyUid, image.sop)) continue;
+        const place = this.placeOn(record, image);
+        if (!place) continue;
+        this.want(record, place.plane);
+        out.push({ record, ...place });
+      }
+      return out;
+    }
+
+    /** Resolves once what shownFor gives for the image is read, or can't be. */
+    async readyFor(studyUid, image) {
+      await Promise.all(this.records(studyUid).filter((r) => r.visible && (r.state === "listed" || r.state === "reading")).map((r) => this.describe(r)));
+      const isWaiting = () => this.shownFor(studyUid, image).some(({ record, plane }) => !record.isPartial && record.loading && (record.loading.left.has(plane) || record.loading.coming.has(plane)));
+      while (!this.closed && isWaiting()) await this._change();
+    }
+
+    // The next time anything is told.
+    _change() {
+      return new Promise((resolve) => {
+        const off = this.on(() => {
+          off();
+          resolve();
+        });
+      });
+    }
+
+    /** Whether any segmentation of the study is of the image, shown or not. */
+    isOnImage(record, studyUid, image) {
+      return record.state === "ready" && this._isFor(record, studyUid, image.sop) && !!this.placeOn(record, image);
+    }
+
+    // ---- the reader's and the host's ----
+
+    setVisible(ref, visible, by = "code") {
+      const found = this.find(ref);
+      if (!found) return false;
+      const of = found.segment || found.record;
+      if (of.visible === !!visible) return true;
+      of.visible = !!visible;
+      this._tell([{ segmentation: found.record.id, ...(found.segment ? { segment: found.segment.uid } : {}), what: "visible", by }]);
+      return true;
+    }
+
+    /** change: {opacity, color, name, locked...} of a segment. */
+    setSegment(ref, change, by = "code") {
+      const found = this.find(ref);
+      if (!found || !found.segment) return false;
+      Object.assign(found.segment, change);
+      this._tell([{ segmentation: found.record.id, segment: found.segment.uid, what: "properties", by }]);
+      return true;
+    }
+
+    setStyle(change) {
+      const next = { ...this.style, ...change };
+      if (!MODES.includes(next.mode)) next.mode = DEFAULT_STYLE.mode;
+      next.width = Math.max(1, Math.min(6, Number(next.width) || DEFAULT_STYLE.width));
+      next.opacity = Math.max(0, Math.min(1, Number.isFinite(Number(next.opacity)) ? Number(next.opacity) : DEFAULT_STYLE.opacity));
+      this.style = next;
+      try {
+        if (this.storage) this.storage().setItem(STYLE_KEY, JSON.stringify(next));
+      } catch {
+        // a private window: it isn't remembered
+      }
+      this._tell();
+    }
+
+    _readStyle() {
+      try {
+        const kept = this.storage && JSON.parse(this.storage().getItem(STYLE_KEY) || "null");
+        if (!kept || typeof kept !== "object") return {};
+        const { mode, width, opacity } = kept;
+        return { ...(MODES.includes(mode) ? { mode } : {}), ...(width >= 1 && width <= 6 ? { width } : {}), ...(opacity >= 0 && opacity <= 1 ? { opacity } : {}) };
+      } catch {
+        return {};
+      }
+    }
+
+    /** What an extension and the host read (docs/viewer-host-contract.md, "Segmentations"). */
+    list(studyUid) {
+      const records = studyUid ? this.records(studyUid) : this.all();
+      return records.filter((r) => r.state === "ready").map((record) => {
+        const { model } = record;
+        const { study, series, sop } = model.on || {};
+        return {
+          id: record.id, title: record.title, readOnly: !!model.readOnly, saved: !record.isOwn,
+          on: { study: study || record.studyUid, series: series || "", ...(sop ? { sop } : {}) },
+          extension: model.extension || null,
+          visible: record.visible,
+          segments: model.segments.map((s) => {
+            const measured = this.isWhole(record) ? model.measure(s.slot) : null;
+            return {
+              uid: s.uid, label: s.label || null, name: s.name, color: M.rgbToHex(s.color), visible: s.visible, locked: s.locked,
+              source: { ...s.source }, edited: s.edited, frames: measured ? measured.planes : 0,
+              volumeMl: measured ? measured.volumeMl : null, areaMm2: measured ? measured.areaMm2 : null,
+            };
+          }),
+        };
+      });
+    }
+
+    // ---- showing one ----
+
+    /** Where the middle of a segment, or of the segmentation, is: the plane, once enough is read to know it. */
+    async _middleOf(record, segment) {
+      const { model, loading } = record;
+      if (this.isWhole(record)) {
+        const slots = segment ? [segment.slot] : model.segments.map((s) => s.slot);
+        const best = slots.map((slot) => model.measure(slot)).sort((a, b) => b.pixels - a.pixels)[0];
+        if (best && best.middle != null) return best.middle;
+        return segment ? null : 0;
+      }
+      // Not all of it is read: the middle one of the planes that have a frame of it. A label map's frames don't say, so it is read first.
+      const planes = [];
+      if (record.kind === "labelmap" && segment) {
+        await this.whole(record);
+        return this.isWhole(record) ? this._middleOf(record, segment) : null;
+      }
+      for (const [plane, frames] of loading.left) if (!segment || frames.some((f) => f.slot === segment.slot)) planes.push(plane);
+      for (const layer of model.layers) for (const plane of layer.planes.keys()) if (!segment || model.pixelsByPlane(segment.slot).has(plane)) planes.push(plane);
+      planes.sort((a, b) => a - b);
+      return planes.length ? planes[planes.length >> 1] : null;
+    }
+
+    /** An image of the session's studies that the plane is of: {entry, seriesIndex, series, instance, frame} or null. */
+    imageOfPlane(record, plane) {
+      const entries = [record.studyUid, ...this._studies.keys()].filter((uid, i, all) => all.indexOf(uid) === i).map((uid) => this.studyStore.getEntry(uid)).filter((e) => e && e.seriesList);
+      const named = record.model.grid.planes[plane].sources;
+      const search = (test) => {
+        for (const entry of entries) {
+          for (let seriesIndex = 0; seriesIndex < entry.seriesList.length; seriesIndex++) {
+            const series = entry.seriesList[seriesIndex];
+            for (const instance of DV.getSeriesImageInstances(series)) {
+              const frame = test(entry, instance);
+              if (frame >= 0) return { entry, seriesIndex, series, instance, frame };
+            }
+          }
+        }
+        return null;
+      };
+      const byName = search((entry, inst) => {
+        const source = named.find((s) => s.sop === inst.sopInstanceUID);
+        return source ? source.frame : -1;
+      });
+      if (byName || record.model.grid.kind !== "planes") return byName;
+      return search((entry, inst) => {
+        if (entry.studyInstanceUID !== record.studyUid) return -1;
+        const metadata = DV.findInstanceMetadataInStudy(entry.metadata, inst.seriesInstanceUID, inst.sopInstanceUID);
+        for (let frame = 0; frame < DV.getFrameCountForInstance(inst); frame++) {
+          const place = this.placeOn(record, imageOf(inst.sopInstanceUID, frame, metadata));
+          if (place && place.plane === plane) return frame;
+          if (!place && frame === 0 && !imageOf(inst.sopInstanceUID, 0, metadata).geometry) return -1;
+        }
+        return -1;
+      });
+    }
+
+    /** Shows the middle of a segment (or of the segmentation) in the active pane, or in `controller`. -> whether it is shown */
+    async goTo(ref, { controller = null, by = "code" } = {}) {
+      const record = ref && this.record(ref.segmentation);
+      if (!record || !this.grid) return false;
+      await this.describe(record);
+      const found = this.find(ref);
+      if (this.closed || !found || record.state !== "ready") return false;
+      const plane = await this._middleOf(record, found.segment);
+      if (plane == null || this.closed || record.state !== "ready") return false;
+      const image = this.imageOfPlane(record, plane);
+      if (!image) return false;
+      if (!record.visible) this.setVisible({ segmentation: record.id }, true, by);
+      if (found.segment && !found.segment.visible) this.setVisible(ref, true, by);
+      const pane = controller && !controller.destroyed ? controller : this.grid.activeController;
+      if (!pane) return false;
+      return this._showImage(pane, image);
+    }
+
+    async _showImage(pane, { entry, seriesIndex, series, instance, frame }) {
+      const studyUid = entry.studyInstanceUID;
+      const isThere = pane.studyEntry && pane.studyEntry.studyInstanceUID === studyUid && pane.selectedSeries === series;
+      if (!isThere) await this.grid.activateSeriesInPane(this.grid.controllers.indexOf(pane), studyUid, seriesIndex);
+      if (this.closed || pane.destroyed) return false;
+      if (series.slide) return true;
+      const now = pane.getViewState && isThere ? pane.getViewState({}) : null;
+      const ref = DVViewState.buildReference({
+        studyUid, seriesUid: series.seriesInstanceUID, sopUid: instance.sopInstanceUID, sopClass: instance.sopClassUID,
+        frameIndex: frame, frameCount: DV.getFrameCountForInstance(instance), seriesNumber: series.seriesNumber, instanceNumber: instance.InstanceNumber,
+        view: now && !now.mpr ? now : undefined,
+      });
+      return !!(await pane.applyViewState(ref, { byReader: true }));
+    }
+
+    /**
+     * The reader chose a series that is a segmentation: it is shown on its images, in the pane. false: the series isn't one, or there is nothing
+     * to show it on, which the pane then says of the series.
+     */
+    async openSeries(controller, entry, seriesIndex) {
+      const series = entry.seriesList[seriesIndex];
+      if (!series || !series.representative || series.representative.kind !== "segmentation") return false;
+      const own = this.records(entry.studyInstanceUID).filter((r) => (series.instances || []).some((inst) => inst.sopInstanceUID === r.sop));
+      const attempt = controller._readerAttempt;
+      for (const record of own) {
+        await this.describe(record);
+        if (this.closed || controller.destroyed || controller._readerAttempt !== attempt) return true; // the reader went on to something else
+        if (record.state !== "ready") continue;
+        if (await this.goTo({ segmentation: record.id }, { controller, by: "reader" })) {
+          this.setStatus(t("{title} is shown on its images", { title: record.title }));
+          return true;
+        }
+        if (record.state === "ready") record.problem = t("The images it belongs to are not in this study");
+      }
+      this._tell();
+      return false;
+    }
+
+    /** Why a segmentation series shows nothing, for the pane; "" for another series. */
+    reasonOf(series) {
+      if (!series || !series.representative || series.representative.kind !== "segmentation") return "";
+      const own = this.all().filter((r) => (series.instances || []).some((inst) => inst.sopInstanceUID === r.sop));
+      return own.map((r) => r.problem).find(Boolean) || t("The images it belongs to are not in this study");
+    }
+  }
+
+  Object.assign(DV, { SegmentationStore, segmentationImageOf: imageOf, segmentationDate: dateOf, SEGMENTATION_STYLE: DEFAULT_STYLE });
+  if (DV.studyViews) {
+    DV.studyViews.register({
+      name: "the segmentations",
+      shows: ["#segments-list"],
+      replaced: ({ sops }) => DV.segmentations && DV.segmentations.replaced(sops),
+      reread: ({ studyUid }) => DV.segmentations && DV.segmentations.refresh(studyUid),
+    });
+  }
+  if (typeof module !== "undefined" && module.exports) module.exports = { SegmentationStore, imageOf, DEFAULT_STYLE, MAX_BYTES };
+})((globalThis.DV = globalThis.DV || {}));

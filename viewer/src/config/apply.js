@@ -146,9 +146,7 @@ function paintHidden() {
     setOff(part, panelOff(id));
   }
   // The sidebar has a place in the row only for what is left in it.
-  const left = ["series", "findings", "report"].filter((id) => !panelOff(id));
-  const reportOnly = left.length === 1 && left[0] === "report";
-  const none = left.length === 0 || (reportOnly && root.querySelector("#sidebar-tab-report").hidden);
+  const none = ["series", "findings", "segments", "report"].every((id) => panelOff(id) || root.querySelector(`#sidebar-tab-${id}`).hidden);
   setOff(".viewer-card-series", none);
   root.querySelector(".viewer-shell").classList.toggle("no-sidebar", none);
   setOff("#dv-save-group", !allowed("save")); // what was downloaded and where it belongs (#dv-save-note) stays

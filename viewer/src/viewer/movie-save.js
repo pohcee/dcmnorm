@@ -107,14 +107,18 @@
   }
 
   // Draws `source` (a canvas or bitmap) as the movie's frame and gives its pixels.
-  function reader(width, height, invert) {
+  function reader(width, height, invert, over = null) {
     const ctx = canvasOf(width, height).getContext("2d", { willReadFrequently: true });
-    return (source) => {
+    return (source, frameIndex) => {
       ctx.fillStyle = "#000";
       ctx.fillRect(0, 0, width, height);
       ctx.drawImage(source, 0, 0, width, height);
       const { data } = ctx.getImageData(0, 0, width, height);
-      return invert ? invertPixels(data) : data;
+      if (invert) invertPixels(data);
+      if (!over) return data;
+      // The segments, in their own colours whether the image is inverted or not.
+      ctx.putImageData(new ImageData(data, width, height), 0, 0);
+      return over(ctx, frameIndex) ? ctx.getImageData(0, 0, width, height).data : data;
     };
   }
 
@@ -145,6 +149,20 @@
     };
   }
 
+  // Draws the segments that are shown over a frame of the image: (ctx, frame) -> whether there are any; ready(frame): once they are read.
+  function segmentsOver(selected, metadata, size) {
+    const store = DV.segmentations;
+    const itemsOf = (frame) => (store ? store.shownFor(selected.studyInstanceUID, DV.segmentationImageOf(selected.sopInstanceUID, frame, metadata)) : []);
+    const over = (ctx, frame) => {
+      const items = itemsOf(frame);
+      return items.length > 0 && DV.drawSegments(ctx, items, { toScreen: [1, 0, 0, 1, 0, 0], image: { columns: size.width, rows: size.height }, style: store.style });
+    };
+    over.ready = async (frame) => {
+      if (store) await store.readyFor(selected.studyInstanceUID, DV.segmentationImageOf(selected.sopInstanceUID, frame, metadata));
+    };
+    return over;
+  }
+
   // A multi-frame image's frames, whole and at their own size, in the window held, inverted if the pane was. They are drawn
   // in a canvas of their own: the pane is not touched. An image with an overlay plane, or colour JPEG frames, is
   // rendered by the source, as the pane has it. -> {count, width, height, frame(i) -> Promise<pixels>, close()}
@@ -165,9 +183,10 @@
       return answered;
     };
     let read = null;
-    const drawn = (canvas) => {
-      if (!read) read = reader(size.width, size.height, invert);
-      return read(canvas);
+    const over = segmentsOver(selected, metadata, size);
+    const drawn = (canvas, frameIndex) => {
+      if (!read) read = reader(size.width, size.height, invert, over);
+      return read(canvas, frameIndex);
     };
 
     if (DV.vcHasOverlayPlane(metadata) || DV.vcColorPassthroughEligible(metadata, source) || typeof DV.GpuVolumeRenderer === "undefined" || !DV.resolveGpuRenderMode()) { // eslint-disable-line no-undef
@@ -178,7 +197,8 @@
         async frame(frameIndex) {
           const { dataBytes, mimeType } = await ask("studies.render", { frameIndex, viewportWidth: size.width, viewportHeight: size.height, ownSize: true, format: "png", ...window, ...shown });
           const bitmap = await createImageBitmap(new Blob([dataBytes], { type: mimeType }));
-          const pixels = drawn(bitmap);
+          await over.ready(frameIndex);
+          const pixels = drawn(bitmap, frameIndex);
           bitmap.close();
           return pixels;
         },
@@ -211,7 +231,8 @@
         const zoom = size.width / texture.width;
         const pan = renderer.frameMeta.isColor ? 0 : 0.5 * zoom;
         renderer.drawFrame({ zoom, panX: pan, panY: pan, ...((auto && renderer.computeAutoWindow({ kind: "frame" })) || window) });
-        return drawn(canvas);
+        await over.ready(frameIndex);
+        return drawn(canvas, frameIndex);
       },
       close() {
         source.cancel([...requests]);
@@ -501,5 +522,5 @@
     return $m;
   }
 
-  return Object.freeze({ kind, canSave, open, isOpen, close, turnPlan, turnAngle, defaultRate, checkRate, checkSeconds, invertPixels, encode });
+  return Object.freeze({ kind, canSave, open, isOpen, close, turnPlan, turnAngle, defaultRate, checkRate, checkSeconds, invertPixels, encode, framesForTest: (controller) => imageFrames(controller, holdImage(controller)) });
 });

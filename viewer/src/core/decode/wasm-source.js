@@ -9,6 +9,8 @@
 //   studies.mprVolumeTexture   {texture, dataBytes, seriesInstanceUID, volumeBuilt, volumeBuildMs}
 //   studies.histogram          {histograms: [dcmnorm FrameHistogram]}
 //   studies.videoInfo          {frames, declaredFrames, frameRate, codec, incomplete, damagedFrames}  (this source's own)
+//   studies.segmentation       what a SEG or label map says of itself (dcmnorm-wasm's SegmentationDescription), from its header
+//   studies.segmentationFrames {frames: [{index, crop}]} of the asked `frames` (segmentation-ops.js)
 //   studies.register           {mode, engine, type, matrix, ...}  (registration-match.js: one series registered to another, in a
 //                              worker of its own, registration-worker.js; offered when the source can start one)
 //   studies.cancel, ping       no-ops (cancel drops the named requests)
@@ -82,7 +84,7 @@ const VC = viewerCore;
 
 // textureFirst: the files are here, so the viewer draws each stored image from its texture first and only (no
 // lossy render before it, no lossy prefetch); a remote source never has it (study-source.js DV_LOCAL_ONLY_CAPABILITIES).
-export const LOCAL_CAPABILITIES = Object.freeze(["metadata", "render", "imageTexture", "imageStackTexture", "mprVolumeTexture", "pdf", "histogram", "textureFirst", "addObjects", "wsi", "register"]);
+export const LOCAL_CAPABILITIES = Object.freeze(["metadata", "render", "imageTexture", "imageStackTexture", "mprVolumeTexture", "pdf", "histogram", "textureFirst", "addObjects", "wsi", "register", "segmentations"]);
 
 // The actions that a reader waits for, unless the request says another priority.
 const INTERACTIVE_ACTIONS = Object.freeze(["studies.render", "studies.pdf", "studies.histogram", "studies.mprReformat"]);
@@ -98,6 +100,8 @@ const DEFAULT_PRIORITY = Object.freeze({
   "studies.mprVolumeTexture": "texture",
   "studies.wsiLayout": "interactive",
   "studies.wsiTile": "texture",
+  "studies.segmentation": "texture",
+  "studies.segmentationFrames": "texture",
 });
 
 // A frame stack of at least this many bytes is asked for in slabs, of viewer-core's default size.
@@ -924,6 +928,8 @@ export class WasmStudySource {
       "studies.videoInfo": this._videoInfo,
       "studies.wsiLayout": this._wsiLayout,
       "studies.wsiTile": this._wsiTile,
+      "studies.segmentation": this._segmentation,
+      "studies.segmentationFrames": this._segmentationFrames,
       "studies.register": this._registrar && this._register,
     }[action];
     if (!handler) throw coded("LOCAL_UNSUPPORTED_ACTION", `${action} is not available for local files`);
@@ -1469,6 +1475,18 @@ export class WasmStudySource {
     if (!this._wsiLayouts.has(studyUid)) this._wsiLayouts.set(studyUid, new Map());
     this._wsiLayouts.get(studyUid).set(seriesUid, answer);
     return answer;
+  }
+
+  // A segmentation's header, and frames of it (segmentation-ops.js): read in the worker by ranges, whatever the file's size.
+  async _segmentation(entry, payload) {
+    const { file } = this._instance(payload);
+    return this._job(entry, "segmentation", { file: wireFile(this._recordOf(file.id)) });
+  }
+
+  async _segmentationFrames(entry, payload) {
+    const { file } = this._instance(payload);
+    const frames = (Array.isArray(payload.frames) ? payload.frames : []).map(Number).filter((k) => Number.isInteger(k) && k >= 0);
+    return this._job(entry, "segmentationFrames", { file: wireFile(this._recordOf(file.id)), frames });
   }
 
   // One tile (frame `frameIndex` of the slide instance `sopInstanceUID`) as a texture, the optical path's ICC profile applied

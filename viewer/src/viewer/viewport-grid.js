@@ -1432,6 +1432,8 @@ class ViewportGrid {
       else this.studyStore.initializeStudyPrefetchQueue(entry);
       // The pane's display rule is for this series only; without one (the reader's choice) none.
       if (typeof controller.setDisplayRule === "function") controller.setDisplayRule((options && options.display) || null);
+      // A segmentation the reader chose is shown on its images.
+      if (!byProtocol && DV.segmentations && (await DV.segmentations.openSeries(controller, entry, seriesIndex))) return;
       await controller.loadStudySeries(entry, seriesIndex);
     } catch (error) {
       if (claim && claim.attempt === controller._readerAttempt && !controller.destroyed) {

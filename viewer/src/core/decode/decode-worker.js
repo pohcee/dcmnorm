@@ -49,6 +49,7 @@
 //                                                                         transfer syntax (slide-file.js slideFrameObject)
 //   slideRender   {file, slide, options}                               -> render's result, of that one tile or extra
 //   capabilities, videoIndex, videoFrames, videoRender                   -> see video-ops.js
+//   segmentation, segmentationFrames                                     -> see segmentation-ops.js
 // Every op's result may carry wholeRead: true (a file was read whole; volumePlan also says how many, wholeReads); the
 // page sums them into stats.wholeReads.
 //   dispose       {}  (no answer) frees what the handler holds in wasm memory (its FrameDecoders). Nothing sends it today:
@@ -67,6 +68,7 @@ import { BROWSER_JPEG_TS, chooseRoute, codestreamOf } from "./frame-route.js";
 import { browserJpegAvailable, decodeJpegRgba } from "./browser-jpeg.js";
 import { frameValuesAt, image2dMeta, withStoredRange } from "./frame-texture.js";
 import { readAtOf, slideFrameObject } from "../index/slide-file.js";
+import { createSegmentationOps } from "./segmentation-ops.js";
 import { createVideoOps } from "./video-ops.js";
 import { withFinishedSize } from "./volume-size.js";
 import { DCMNORM_WASM_MODULE, REGISTRATION_WORKER, glueUrl, wasmFile } from "./wasm-module.js";
@@ -335,6 +337,7 @@ export function createDecodeHandler(env) {
   }
 
   const video = createVideoOps({ wasm, syncSource: env.syncSource, exportFrame });
+  const segmentations = createSegmentationOps({ wasm, syncSource: env.syncSource });
 
   // Vendor slide files open in this worker: key -> {handle, holder}, oldest first. The handle reads through `holder.source`,
   // the job's own source of the file (a job's access handles close when it ends): set before each read.
@@ -383,6 +386,7 @@ export function createDecodeHandler(env) {
 
   const ops = {
     ...video.ops,
+    ...segmentations.ops,
     frame: frameOp,
     async header(msg, using) {
       const opts = { wholeReadMaxBytes: wholeReadLimit(msg), window: msg.window, useOffsetTables: msg.useOffsetTables !== false };
@@ -520,6 +524,7 @@ export function createDecodeHandler(env) {
       for (const open of slides.values()) freeSlide(open);
       slides.clear();
       video.dispose();
+      segmentations.dispose();
     },
     async handle(op, msg, using = (readable, ranges, fn) => fn(readable)) {
       if (op === "hello") return { result: {} }; // of a message loop that doesn't answer it

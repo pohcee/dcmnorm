@@ -275,7 +275,7 @@ export type CommandId = MeasureToolId | `window-preset-${1 | 2 | 3 | 4 | 5 | 6 |
   | "window-default" | "key-image" | "link-group" | "volume-3d" | "fusion-toggle" | "fusion-less" | "fusion-more"
   | "count-next-class"
   | "previous-slide" | "next-slide";
-export type PanelId = "series" | "findings" | "report" | "documents";
+export type PanelId = "series" | "findings" | "segments" | "report" | "documents";
 export type PatientField = "name" | "id" | "sex" | "birthDate" | "accession";
 /** The first four are the pane's own values, the others plain text. */
 export type OverlayField =
@@ -411,6 +411,12 @@ export interface ExtensionSession {
   };
   readonly annotations: { list(): AnnotationSummary[] };
   readonly keyImages: { list(): KeyImageSummary[] };
+  /** Feature "segmentations". */
+  readonly segmentations: Segmentations;
+  /**
+   * Calls `listener` with what was done to the segmentations since the last time, once for all changes of a turn. Else as below.
+   */
+  on(event: "segmentations-changed", listener: (told: { changes: SegmentationChange[] }) => void): () => void;
   /**
    * Calls `listener`, once for all changes of a turn, when annotations.list(), keyImages.list() or view.state() of the
    * active pane gives something else than before: they can be read in it. -> ends it. It also ends when the viewer closes
@@ -424,6 +430,64 @@ export interface ExtensionSession {
   on(event: "study-opened", listener: (opened: { studyUid: string }) => void): () => void;
   /** The answer `false` or a reason: the reader is asked. One that takes over 5 seconds is an error. */
   before(moment: "close" | "change-study", answer: () => boolean | string | Promise<boolean | string>): void;
+}
+
+/** The segmentations of the study and of the priors that are open: DICOM objects of the study that were read. */
+export interface Segmentations {
+  list(): SegmentationSummary[];
+  /** A segment, or without `segment` the whole segmentation. */
+  setVisible(ref: SegmentRef, visible: boolean): void;
+  /** Shows the middle of it in the active pane. -> whether it is shown: `false` when the images aren't there. */
+  goTo(ref: SegmentRef): Promise<boolean>;
+}
+
+/** `segment`: its uid, never its number. */
+export interface SegmentRef {
+  segmentation: string;
+  segment?: string;
+}
+
+export interface SegmentationSummary {
+  id: string;
+  title: string;
+  readOnly: boolean;
+  /** Read from an object of the study. */
+  saved: boolean;
+  on: { study: string; series: string; sop?: string };
+  /** The extension whose code made it; null: the reader, the page or a file. */
+  extension: string | null;
+  visible: boolean;
+  segments: {
+    uid: string;
+    label: SegmentLabel | null;
+    name: string;
+    /** "#rrggbb" */
+    color: string;
+    visible: boolean;
+    locked: boolean;
+    source: { kind: "manual" | "semiautomatic" | "automatic"; name?: string; version?: string };
+    edited: boolean;
+    /** Images that have some of it; 0 while the file is still being read. */
+    frames: number;
+    /** Over slices with an even step; null otherwise and while the file is still being read. */
+    volumeMl: number | null;
+    /** Of a segment on one image whose pixels have a size. */
+    areaMm2: number | null;
+  }[];
+}
+
+export interface SegmentLabel {
+  id: string;
+  name: string;
+  color: string;
+}
+
+export interface SegmentationChange {
+  segmentation: string;
+  segment?: string;
+  what: "added" | "removed" | "mask" | "properties" | "visible";
+  by: "reader" | "code";
+  frames?: { sop: string; frame?: number }[];
 }
 
 export interface ExtensionCommand {
@@ -838,4 +902,4 @@ export type Feature =
   | "draft-base" | "kept-fusion" | "shown-values" | "pane-state" | "annotation-links" | "work-events" | "start-screen" | "disc"
   | "save" | "document-titles" | "layout-4x4" | "persistence" | "playback" | "mpr-volumes"
   | "compact-chrome" | "status-slot" | "linked-windows" | "quiet-open" | "touch-input" | "phone-layout" | "tablet-layout"
-  | "languages" | "ranged-reads";
+  | "languages" | "ranged-reads" | "segmentations";

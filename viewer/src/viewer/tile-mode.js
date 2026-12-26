@@ -270,6 +270,11 @@
       return `${sop}:${frameIndex}${typeof DV.contentMark === "function" ? DV.contentMark("", "", sop) : ""}`;
     }
 
+    /** Whether that frame is on the screen, and not on its way. */
+    showsImage(sopInstanceUID, frameIndex) {
+      return this._shownImages.has(this._cellKey({ sopInstanceUID }, frameIndex));
+    }
+
     // Why that frame isn't here (controller._tileMissing: a study that is still arriving) -> { text, failed } or null.
     _missing(what, instance, frameIndex) {
       const c = this.controller;

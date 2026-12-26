@@ -1,0 +1,56 @@
+/* Segmentations: the canvas over a pane's image (src/viewer/segmentation-layer.js) and the sidebar's Segments tab
+   (src/viewer/segmentation-panel.js). */
+
+/* Above the picture, under the measurements (5) and the HUD (6). Its size is the pane's in device pixels. */
+.viewer-seg-canvas {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 4;
+}
+
+.nothing-shown .viewer-seg-canvas,
+.mpr-awaiting-plane .viewer-seg-canvas {
+  visibility: hidden;
+}
+
+/* With this tab there are four: two rows of two, so that each has its name whole. */
+.sidebar-tabs:has(#sidebar-tab-segments:not([hidden])) { flex-wrap: wrap; }
+.sidebar-tabs:has(#sidebar-tab-segments:not([hidden])) .btn { flex: 1 0 45%; }
+
+.segments-panel { overflow-y: auto; padding: 6px 8px 8px; font-size: 12px; }
+.seg-style { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; padding-bottom: 6px; border-bottom: 1px solid var(--border-color, #333); }
+.seg-modes { display: flex; }
+.seg-modes .btn { flex: 1 1 0; }
+.seg-range { display: flex; align-items: center; gap: 6px; margin: 0; font-weight: normal; color: var(--text-muted, #999); }
+.seg-range > span:first-child { flex: 0 0 52px; overflow: hidden; text-overflow: ellipsis; }
+.seg-range input[type="range"] { flex: 1 1 0; min-width: 0; width: auto; height: 16px; margin: 0; }
+.seg-value { flex: 0 0 34px; text-align: right; font-variant-numeric: tabular-nums; }
+.seg-group { margin-top: 8px; }
+.seg-head { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.seg-title { flex: 1 1 auto; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.seg-note { color: var(--text-muted, #999); font-size: 11px; line-height: 1.4; }
+.seg-list { list-style: none; margin: 2px 0 0; padding: 0; }
+.seg-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0 4px; border-radius: 3px; padding: 1px 0; }
+.seg-row.selected { background: rgba(255, 255, 255, 0.08); }
+.seg-row > .seg-range { flex: 1 0 100%; padding: 2px 4px 3px 24px; }
+.seg-eye { flex: 0 0 22px; height: 22px; padding: 0; background: none; border: 0; border-radius: 3px; color: inherit; line-height: 1; }
+.seg-colour { flex: 0 0 18px; width: 18px; height: 18px; padding: 0; border: 1px solid rgba(255, 255, 255, 0.35); border-radius: 3px; background: none; cursor: pointer; }
+.seg-colour::-webkit-color-swatch-wrapper { padding: 0; }
+.seg-colour::-webkit-color-swatch { border: 0; border-radius: 2px; }
+.seg-name { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; padding: 3px 4px; background: none; border: 0; border-radius: 3px; color: inherit; text-align: left; }
+.seg-text, .seg-about { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.seg-about { color: var(--text-muted, #999); font-size: 11px; }
+.seg-size { flex: 0 0 auto; padding-right: 4px; color: var(--text-muted, #999); font-variant-numeric: tabular-nums; }
+.seg-eye:hover, .seg-eye:focus-visible, .seg-name:hover, .seg-name:focus-visible { background: rgba(255, 255, 255, 0.08); outline: none; }
+.seg-colour:focus-visible, .seg-plain:focus-visible { outline: 2px solid var(--primary-color); }
+.seg-off .seg-text, .seg-off.seg-group .seg-list, .seg-off .seg-eye { opacity: 0.55; }
+.seg-plain { margin-top: 2px; padding: 2px 4px; background: none; border: 0; border-radius: 3px; color: var(--text-muted, #999); font-size: 11px; text-decoration: underline; }
+.seg-plain:hover { color: #fff; }
+
+body.dv-touch .seg-eye { flex-basis: 40px; height: 40px; }
+body.dv-touch .seg-colour { flex-basis: 30px; width: 30px; height: 30px; }
+body.dv-touch .seg-name { min-height: 40px; justify-content: center; }

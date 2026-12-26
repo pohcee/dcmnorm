@@ -1,0 +1,751 @@
+/**
+ * A segmentation as the viewer holds it: which segment each pixel of the source images' own grid is of. Pure: no DOM, no
+ * requests (segmentation-store.js loads one, segmentation-layer.js draws it).
+ *
+ * grid    {kind: "planes" | "image" | "slide", frameOfReference, planes: [{rows, columns, geometry?, sources: [{sop, frame}]}], stepMm}
+ *         geometry: {position, row, column, spacing: [mm between rows, mm between columns]}, of the first pixel's centre as in
+ *         DICOM. "image": a plane is one frame of an image, pixel for pixel. "slide": one level of a slide.
+ * segment {slot, number, uid, name, color: [r, g, b], opacity, visible, locked, category, type, anatomicRegion, laterality,
+ *         source: {kind, name?, version?}, edited, labelId}. slot: its value in the tiles, from 1, never given twice.
+ * layer   {slots: Set, fraction, planes: Map(plane -> Map(tile index -> tile))}. The segments of a layer don't overlap: a pixel has
+ *         one slot. A fractional segment has a layer of its own (fraction: true), with 0 to 255 for 0 to 1.
+ * tile    {v: one number for all of it, or TILE * TILE of them; rev}. No tile: nothing there. `rev` is new with every change,
+ *         so that who made something of a tile can tell whether it still holds.
+ *
+ * Pixel positions count from the image's outer corner: the first pixel is 0 to 1 and its centre 0.5. DICOM positions are of that
+ * centre. toGrid() below is where the two meet, and nothing else converts.
+ */
+(function (root, factory) {
+  if (typeof module === "object" && module.exports) module.exports = factory();
+  else root.DVSegmentationModel = factory();
+})(typeof self !== "undefined" ? self : this, function () {
+  "use strict";
+
+  const TILE = 256;
+  const HALF = 128; // of 255: a fractional segment is there from here up, where only yes or no can be said
+  const PLANE_TOLERANCE_MM = 0.02;
+  const PARALLEL = 0.9995; // cosine: under 2 degrees apart
+
+  let lastRev = 0;
+  const nextRev = () => (lastRev += 1);
+
+  // Far apart in hue and in lightness, so that they can also be told apart with a colour vision deficiency (after Okabe and Ito).
+  const COLORS = ["#e69f00", "#56b4e9", "#009e73", "#f0e442", "#0072b2", "#d55e00", "#cc79a7", "#b2df8a", "#cab2d6", "#fb9a99", "#a6761d", "#66c2a5"];
+
+  const hexToRgb = (hex) => {
+    const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(String(hex || "").trim());
+    return m ? [parseInt(m[1], 16), parseInt(m[2], 16), parseInt(m[3], 16)] : null;
+  };
+  const rgbToHex = (rgb) => `#${rgb.map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, "0")).join("")}`;
+
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const minus = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+
+  /** Patient millimetres of the point (x, y) of an image, counted from its corner. */
+  function patientPoint(g, x, y) {
+    const [mmRow, mmColumn] = g.spacing;
+    return [0, 1, 2].map((k) => g.position[k] + (x - 0.5) * mmColumn * g.row[k] + (y - 0.5) * mmRow * g.column[k]);
+  }
+
+  /** Where a patient position is on the plane of `g`: {x, y, away (mm along its normal)}. */
+  function imagePoint(g, p) {
+    const d = minus(p, g.position);
+    const [mmRow, mmColumn] = g.spacing;
+    return { x: dot(d, g.row) / mmColumn + 0.5, y: dot(d, g.column) / mmRow + 0.5, away: dot(d, cross(g.row, g.column)) };
+  }
+
+  /**
+   * The affine [a, b, c, d, e, f] from points of the image with geometry `image` to those of the plane with geometry `plane`
+   * (x' = a x + c y + e, y' = b x + d y + f), and how far apart they are: {matrix, away}. null when they aren't parallel.
+   */
+  function toGrid(image, plane) {
+    if (!image || !plane) return null;
+    if (Math.abs(dot(cross(image.row, image.column), cross(plane.row, plane.column))) < PARALLEL) return null;
+    const at = (x, y) => imagePoint(plane, patientPoint(image, x, y));
+    const o = at(0, 0);
+    const u = at(1, 0);
+    const v = at(0, 1);
+    return { matrix: [u.x - o.x, u.y - o.y, v.x - o.x, v.y - o.y, o.x, o.y], away: Math.abs(o.away) };
+  }
+
+  /** The inverse of an affine as toGrid gives it. */
+  function invert([a, b, c, d, e, f]) {
+    const n = a * d - b * c;
+    return [d / n, -b / n, -c / n, a / n, (c * f - d * e) / n, (b * e - a * f) / n];
+  }
+  const apply = ([a, b, c, d, e, f], [x, y]) => [a * x + c * y + e, b * x + d * y + f];
+
+  // The step between planes that are next to each other: the smallest there is, as a file leaves out planes that hold nothing, or
+  // what the file says itself (`stated`) when that is smaller still.
+  function stepOf(planes, stated) {
+    const first = planes.find((p) => p.geometry);
+    if (!first) return null;
+    const normal = cross(first.geometry.row, first.geometry.column);
+    const at = planes.filter((p) => p.geometry).map((p) => dot(p.geometry.position, normal)).sort((a, b) => a - b);
+    const steps = at.slice(1).map((v, i) => v - at[i]).filter((v) => v > PLANE_TOLERANCE_MM).sort((a, b) => a - b);
+    if (!steps.length) return stated > 0 ? stated : null;
+    const smallest = steps[0];
+    return stated > 0 && stated < smallest ? stated : smallest;
+  }
+
+  class Segmentation {
+    constructor({ id, title = "", grid, wide = false, readOnly = false, origin = null, extension = null, on = null, encoding = "binary" }) {
+      Object.assign(this, { id, title, grid, wide, readOnly, origin, extension, on, encoding });
+      this.segments = [];
+      this.layers = [];
+      this.version = nextRev(); // of anything in it
+      this.bytes = 0; // of its tiles
+      this._lastSlot = 0;
+    }
+
+    // ---- segments ----
+
+    /** Adds a segment; `slot` and what isn't given are filled in. */
+    addSegment(props = {}, { fraction = false } = {}) {
+      const slot = (this._lastSlot += 1);
+      if (slot > 255 && !this.wide) this._widen();
+      const color = props.color || hexToRgb(COLORS[(slot - 1) % COLORS.length]);
+      const segment = {
+        number: slot, uid: "", name: "", opacity: 1, visible: true, locked: false, category: null, type: null, anatomicRegion: null,
+        laterality: null, source: { kind: "manual" }, edited: false, labelId: null, ...props, color, slot, fraction,
+      };
+      this.segments.push(segment);
+      const free = fraction ? null : this.layers.find((l) => !l.fraction && !l.own);
+      const layer = free || this._addLayer(fraction);
+      layer.slots.add(slot);
+      this.version = nextRev();
+      return segment;
+    }
+
+    segment(uid) {
+      return this.segments.find((s) => s.uid === uid) || null;
+    }
+
+    bySlot(slot) {
+      return this.segments.find((s) => s.slot === slot) || null;
+    }
+
+    layerOf(slot) {
+      return this.layers.find((l) => l.slots.has(slot)) || null;
+    }
+
+    _addLayer(fraction = false) {
+      const layer = { slots: new Set(), fraction, planes: new Map() };
+      this.layers.push(layer);
+      return layer;
+    }
+
+    _widen() {
+      this.wide = true;
+      for (const layer of this.layers) {
+        if (layer.fraction) continue;
+        for (const tiles of layer.planes.values()) {
+          for (const [index, tile] of tiles) {
+            if (typeof tile.v === "number") continue;
+            tiles.set(index, { v: Uint16Array.from(tile.v), rev: nextRev() });
+            this.bytes += TILE * TILE;
+          }
+        }
+      }
+    }
+
+    // ---- tiles ----
+
+    tilesAcross(plane) {
+      return Math.ceil(this.grid.planes[plane].columns / TILE);
+    }
+
+    tiles(layer, plane) {
+      return layer.planes.get(plane) || null;
+    }
+
+    _array(layer) {
+      return this.wide && !layer.fraction ? new Uint16Array(TILE * TILE) : new Uint8Array(TILE * TILE);
+    }
+
+    static sizeOf(tile) {
+      return tile && typeof tile.v !== "number" ? tile.v.byteLength : 0;
+    }
+
+    /** Puts `tile` (or nothing) in its place; what was there is returned. */
+    putTile(layer, plane, index, tile) {
+      let tiles = layer.planes.get(plane);
+      const before = (tiles && tiles.get(index)) || null;
+      if (tile) {
+        if (!tiles) layer.planes.set(plane, (tiles = new Map()));
+        tiles.set(index, tile);
+      } else if (tiles) {
+        tiles.delete(index);
+        if (!tiles.size) layer.planes.delete(plane);
+      }
+      this.bytes += Segmentation.sizeOf(tile) - Segmentation.sizeOf(before);
+      return before;
+    }
+
+    // A tile whose values can be written, in its place. `edit` keeps what was there.
+    _writable(layer, plane, index, edit) {
+      const tiles = layer.planes.get(plane);
+      const tile = (tiles && tiles.get(index)) || null;
+      if (tile && typeof tile.v !== "number" && (!edit || edit.owns(tile))) return tile;
+      if (edit) edit.keep(layer, plane, index, tile);
+      const v = this._array(layer);
+      if (tile) {
+        if (typeof tile.v === "number") v.fill(tile.v);
+        else v.set(tile.v);
+      }
+      const mine = { v, rev: nextRev() };
+      if (edit) edit.made.add(mine);
+      this.putTile(layer, plane, index, mine);
+      return mine;
+    }
+
+    // One value all over becomes one number, nothing at all no tile.
+    pack(layer, plane, index) {
+      const tiles = layer.planes.get(plane);
+      const tile = tiles && tiles.get(index);
+      if (!tile || typeof tile.v === "number") return;
+      const { v } = tile;
+      const first = v[0];
+      if (first !== 0) {
+        // A tile at the edge isn't filled beyond the image: it stays.
+        for (let i = 1; i < v.length; i++) if (v[i] !== first) return;
+        this.putTile(layer, plane, index, { v: first, rev: tile.rev });
+        return;
+      }
+      for (let i = 1; i < v.length; i++) if (v[i] !== 0) return;
+      this.putTile(layer, plane, index, null);
+    }
+
+    /** The value of `layer` at a pixel. */
+    valueAt(layer, plane, x, y) {
+      const g = this.grid.planes[plane];
+      if (!g || x < 0 || y < 0 || x >= g.columns || y >= g.rows) return 0;
+      const tiles = layer.planes.get(plane);
+      const tile = tiles && tiles.get((y >> 8) * this.tilesAcross(plane) + (x >> 8));
+      if (!tile) return 0;
+      return typeof tile.v === "number" ? tile.v : tile.v[(y & 255) * TILE + (x & 255)];
+    }
+
+    /** The segments at a pixel, the topmost first. */
+    segmentsAt(plane, x, y) {
+      const found = [];
+      for (const layer of this.layers) {
+        const value = this.valueAt(layer, plane, x, y);
+        if (!value) continue;
+        const segment = layer.fraction ? (value >= HALF ? this.bySlot([...layer.slots][0]) : null) : this.bySlot(value);
+        if (segment) found.unshift(segment);
+      }
+      return found;
+    }
+
+    /**
+     * Whether pixels are of the segment, as rows * columns bytes (0 or 1; 0 to 255 with `fraction`), or null when the plane has
+     * none of it.
+     */
+    maskOf(slot, plane, { fraction = false } = {}) {
+      const layer = this.layerOf(slot);
+      const tiles = layer && layer.planes.get(plane);
+      if (!tiles) return null;
+      const { rows, columns } = this.grid.planes[plane];
+      const across = this.tilesAcross(plane);
+      const out = new Uint8Array(rows * columns);
+      let any = false;
+      const convert = layer.fraction ? (v) => (fraction ? v : v >= HALF ? 1 : 0) : (v) => (v === slot ? (fraction ? 255 : 1) : 0);
+      for (const [index, tile] of tiles) {
+        const x0 = (index % across) * TILE;
+        const y0 = Math.floor(index / across) * TILE;
+        const w = Math.min(TILE, columns - x0);
+        const h = Math.min(TILE, rows - y0);
+        for (let y = 0; y < h; y++) {
+          for (let x = 0; x < w; x++) {
+            const value = convert(typeof tile.v === "number" ? tile.v : tile.v[y * TILE + x]);
+            if (!value) continue;
+            out[(y0 + y) * columns + x0 + x] = value;
+            any = true;
+          }
+        }
+      }
+      return any ? out : null;
+    }
+
+    /** How many pixels of each slot a tile has: Map(slot -> n). Of a fraction, those from one half up. */
+    _countsOf(layer, plane, index, tile) {
+      if (tile.counts && tile.countsRev === tile.rev) return tile.counts;
+      const { rows, columns } = this.grid.planes[plane];
+      const across = this.tilesAcross(plane);
+      const w = Math.min(TILE, columns - (index % across) * TILE);
+      const h = Math.min(TILE, rows - Math.floor(index / across) * TILE);
+      const counts = new Map();
+      const own = layer.fraction ? [...layer.slots][0] : 0;
+      const add = (value, n) => {
+        const slot = layer.fraction ? (value >= HALF ? own : 0) : value;
+        if (slot) counts.set(slot, (counts.get(slot) || 0) + n);
+      };
+      if (typeof tile.v === "number") add(tile.v, w * h);
+      else {
+        for (let y = 0; y < h; y++) {
+          let from = y * TILE;
+          const end = from + w;
+          while (from < end) {
+            const value = tile.v[from];
+            let to = from + 1;
+            while (to < end && tile.v[to] === value) to += 1;
+            if (value) add(value, to - from);
+            from = to;
+          }
+        }
+      }
+      tile.counts = counts;
+      tile.countsRev = tile.rev;
+      return counts;
+    }
+
+    /** Pixels of the segment by plane: Map(plane -> n), planes without any left out. */
+    pixelsByPlane(slot) {
+      const layer = this.layerOf(slot);
+      const out = new Map();
+      if (!layer) return out;
+      for (const [plane, tiles] of layer.planes) {
+        let n = 0;
+        for (const [index, tile] of tiles) n += this._countsOf(layer, plane, index, tile).get(slot) || 0;
+        if (n) out.set(plane, n);
+      }
+      return out;
+    }
+
+    /**
+     * What there is of a segment: {pixels, planes, volumeMl, areaMm2, middle}. A volume only over planes with an even step, an area only on
+     * one plane whose pixels have a size; else null. middle: the plane that has the most of it.
+     */
+    measure(slot) {
+      const byPlane = this.pixelsByPlane(slot);
+      const { planes, kind, stepMm } = this.grid;
+      let pixels = 0;
+      let most = 0;
+      let middle = null;
+      let mm2 = 0;
+      let isSized = true;
+      for (const [plane, n] of byPlane) {
+        pixels += n;
+        if (n > most) [most, middle] = [n, plane];
+        const spacing = planes[plane].geometry ? planes[plane].geometry.spacing : planes[plane].spacing;
+        if (spacing) mm2 += n * spacing[0] * spacing[1];
+        else isSized = false;
+      }
+      const isVolume = kind === "planes" && stepMm > 0 && isSized;
+      return {
+        pixels, planes: byPlane.size, middle,
+        volumeMl: isVolume ? (mm2 * stepMm) / 1000 : null,
+        areaMm2: !isVolume && isSized && byPlane.size === 1 ? mm2 : null,
+      };
+    }
+
+    // ---- what a file holds ----
+
+    /**
+     * A frame of one segment as it was read: `crop` {x, y, w, h, data} is where it isn't 0. Where it would lie over another segment of its
+     * layer, it moves to a layer where it doesn't.
+     */
+    addFrame(slot, plane, crop, { scale = 1 } = {}) {
+      if (!crop || !crop.w || !crop.h) return;
+      let layer = this.layerOf(slot);
+      if (layer.fraction) {
+        this._write(layer, plane, crop, (value) => Math.min(255, Math.round(value * scale + 1e-6)));
+      } else {
+        if (this._isTaken(layer, plane, crop, slot)) {
+          const other = this.layers.find((l) => l !== layer && !l.fraction && !this._collides(layer, l, slot) && !this._isTaken(l, plane, crop, slot));
+          layer = this.moveSegment(slot, other || this._addLayer());
+        }
+        this._write(layer, plane, crop, (value) => (value ? slot : 0));
+      }
+      this.version = nextRev();
+    }
+
+    /** A frame of a label map: `slots` maps its values to slots, any other value is nothing. */
+    addLabels(plane, crop, slots) {
+      if (!crop || !crop.w || !crop.h) return;
+      const layer = this.layers.find((l) => !l.fraction);
+      if (!layer) return;
+      this._write(layer, plane, crop, (value) => slots.get(value) || 0);
+      this.version = nextRev();
+    }
+
+    // fn(tile index, x and y in the tile, width, height, x and y in the crop) for the tiles under a rectangle, cut to the plane.
+    _eachTile(plane, { x, y, w, h }, fn) {
+      const { rows, columns } = this.grid.planes[plane];
+      const across = this.tilesAcross(plane);
+      const x1 = Math.min(columns, x + w);
+      const y1 = Math.min(rows, y + h);
+      for (let ty = Math.max(0, y) >> 8; ty * TILE < y1; ty++) {
+        for (let tx = Math.max(0, x) >> 8; tx * TILE < x1; tx++) {
+          const left = Math.max(x, tx * TILE, 0);
+          const top = Math.max(y, ty * TILE, 0);
+          const width = Math.min(x1, (tx + 1) * TILE) - left;
+          const height = Math.min(y1, (ty + 1) * TILE) - top;
+          if (width > 0 && height > 0) fn(ty * across + tx, left - tx * TILE, top - ty * TILE, width, height, left - x, top - y);
+        }
+      }
+    }
+
+    _write(layer, plane, crop, convert) {
+      this._eachTile(plane, crop, (index, tx, ty, w, h, cx, cy) => {
+        let tile = null;
+        for (let y = 0; y < h; y++) {
+          for (let x = 0; x < w; x++) {
+            const value = convert(crop.data[(cy + y) * crop.w + cx + x]);
+            if (!value) continue;
+            if (!tile) tile = this._writable(layer, plane, index, null);
+            tile.v[(ty + y) * TILE + tx + x] = value;
+          }
+        }
+        if (!tile) return;
+        tile.rev = nextRev();
+        this.pack(layer, plane, index);
+      });
+    }
+
+    _isTaken(layer, plane, crop, slot) {
+      const tiles = layer.planes.get(plane);
+      if (!tiles) return false;
+      let taken = false;
+      this._eachTile(plane, crop, (index, tx, ty, w, h, cx, cy) => {
+        const tile = taken ? null : tiles.get(index);
+        if (!tile) return;
+        for (let y = 0; y < h && !taken; y++) {
+          for (let x = 0; x < w; x++) {
+            if (!crop.data[(cy + y) * crop.w + cx + x]) continue;
+            const there = typeof tile.v === "number" ? tile.v : tile.v[(ty + y) * TILE + tx + x];
+            if (there && there !== slot) {
+              taken = true;
+              break;
+            }
+          }
+        }
+      });
+      return taken;
+    }
+
+    // Whether what `from` has of the slot would lie over something in `to`.
+    _collides(from, to, slot) {
+      for (const [plane, tiles] of from.planes) {
+        const others = to.planes.get(plane);
+        if (!others) continue;
+        for (const [index, tile] of tiles) {
+          const other = others.get(index);
+          if (!other) continue;
+          if (typeof tile.v === "number" && tile.v !== slot) continue;
+          for (let i = 0; i < TILE * TILE; i++) {
+            if ((typeof tile.v === "number" ? tile.v : tile.v[i]) === slot && (typeof other.v === "number" ? other.v : other.v[i])) return true;
+          }
+        }
+      }
+      return false;
+    }
+
+    /** All of a segment in another layer, over whatever is there. `edit` as in beginEdit. -> that layer */
+    moveSegment(slot, to, edit = null) {
+      const from = this.layerOf(slot);
+      if (from === to) return to;
+      if (edit) edit.keepLayers();
+      for (const [plane, tiles] of [...from.planes]) {
+        for (const [index, tile] of [...tiles]) {
+          if (!this._countsOf(from, plane, index, tile).get(slot)) continue;
+          const there = this._writable(to, plane, index, edit);
+          const mine = this._writable(from, plane, index, edit);
+          for (let i = 0; i < TILE * TILE; i++) {
+            if (mine.v[i] !== slot) continue;
+            there.v[i] = slot;
+            mine.v[i] = 0;
+          }
+          there.rev = nextRev();
+          mine.rev = nextRev();
+          if (edit) continue;
+          this.pack(from, plane, index);
+          this.pack(to, plane, index);
+        }
+      }
+      from.slots.delete(slot);
+      to.slots.add(slot);
+      return to;
+    }
+
+    // ---- changes ----
+
+    /** A change of the pixels that can be taken back: write with it, then commit(). One at a time. */
+    beginEdit() {
+      return new Edit(this);
+    }
+  }
+
+  /**
+   * One change, a stroke or a call: what the tiles were before it. commit() -> a step for the history, or null when nothing
+   * changed. swap() takes the step back, and again brings it back.
+   */
+  class Edit {
+    constructor(model) {
+      this.model = model;
+      this.kept = new Map(); // "layer/plane/tile" -> {layer, plane, index, tile}
+      this.made = new Set();
+      this.layers = null; // [{layer, slots}] as they were, where that changed
+      this.bytes = 0;
+    }
+
+    owns(tile) {
+      return this.made.has(tile);
+    }
+
+    keep(layer, plane, index, tile) {
+      const key = `${this.model.layers.indexOf(layer)}/${plane}/${index}`;
+      if (this.kept.has(key)) return;
+      this.kept.set(key, { layer, plane, index, tile });
+      this.bytes += Segmentation.sizeOf(tile) + 64;
+    }
+
+    keepLayers() {
+      if (!this.layers) this.layers = this.model.layers.map((layer) => ({ layer, slots: new Set(layer.slots) }));
+    }
+
+    /**
+     * Pixels under `crop` ({x, y, w, h, data}: where data isn't 0) become the segment's, or cease to be with `erase`. slot null with
+     * erase: whatever is there. overlap: "replace" takes them from the other segments, "allow" leaves them those too. Locked segments keep theirs in any case.
+     * Of a fractional segment data holds the values themselves, 0 to 255: the higher of what is there and what comes counts, and erasing
+     * leaves at most what the eraser does not take.
+     */
+    paint(slot, plane, crop, { erase = false, overlap = "replace" } = {}) {
+      const { model } = this;
+      const own = slot == null ? null : model.layerOf(slot);
+      const locked = new Set(model.segments.filter((s) => s.locked).map((s) => s.slot));
+      if (slot != null && locked.has(slot)) return false;
+      if (own && own.fraction) return this._paintFraction(own, plane, crop, erase);
+      if (erase) {
+        let changed = false;
+        for (const layer of own ? [own] : model.layers) {
+          if (layer.fraction) {
+            if (!locked.has([...layer.slots][0])) changed = this._paintFraction(layer, plane, crop, true) || changed;
+          } else changed = this._change(layer, plane, crop, (v) => (v && (own ? v === slot : !locked.has(v)) ? 0 : v)) || changed;
+        }
+        return changed;
+      }
+      if (overlap === "allow") {
+        let layer = own;
+        if (own.slots.size > 1 && model._isTaken(own, plane, crop, slot)) layer = this._ownLayer(slot);
+        return this._change(layer, plane, crop, (v) => (v && v !== slot ? v : slot));
+      }
+      const free = this._withoutLocked(plane, crop, locked, own);
+      let changed = this._change(own, plane, free, (v) => (v && v !== slot && locked.has(v) ? v : slot));
+      for (const layer of model.layers) {
+        if (layer === own || layer.fraction) continue;
+        changed = this._change(layer, plane, free, () => 0) || changed;
+      }
+      return changed;
+    }
+
+    // The crop without the pixels that a locked segment of another layer has.
+    _withoutLocked(plane, crop, locked, own) {
+      const { model } = this;
+      const others = model.layers.filter((l) => l !== own && !l.fraction && [...l.slots].some((slot) => locked.has(slot)));
+      if (!others.length) return crop;
+      const data = Uint8Array.from(crop.data);
+      for (let i = 0; i < data.length; i++) {
+        if (data[i] && others.some((l) => locked.has(model.valueAt(l, plane, crop.x + (i % crop.w), crop.y + Math.floor(i / crop.w))))) data[i] = 0;
+      }
+      return { ...crop, data };
+    }
+
+    _ownLayer(slot) {
+      const { model } = this;
+      this.keepLayers();
+      const from = model.layerOf(slot);
+      const to = model.layers.find((l) => !l.fraction && !l.slots.size) || model._addLayer();
+      to.own = true;
+      return from === to ? to : model.moveSegment(slot, to, this);
+    }
+
+    _paintFraction(layer, plane, crop, erase) {
+      const { data } = crop;
+      return this._change(layer, plane, crop, (v, at) => (erase ? Math.min(v, 255 - data[at]) : Math.max(v, data[at])));
+    }
+
+    // next(value there, index in the crop) under the pixels of the crop that aren't 0.
+    _change(layer, plane, crop, next) {
+      const { model } = this;
+      let changed = false;
+      model._eachTile(plane, crop, (index, tx, ty, w, h, cx, cy) => {
+        let tile = (layer.planes.get(plane) || new Map()).get(index) || null;
+        let touched = false;
+        for (let y = 0; y < h; y++) {
+          for (let x = 0; x < w; x++) {
+            const at = (cy + y) * crop.w + cx + x;
+            if (!crop.data[at]) continue;
+            const i = (ty + y) * TILE + tx + x;
+            const before = tile ? (typeof tile.v === "number" ? tile.v : tile.v[i]) : 0;
+            const after = next(before, at);
+            if (after === before) continue;
+            if (!touched) {
+              tile = model._writable(layer, plane, index, this);
+              touched = true;
+            }
+            tile.v[i] = after;
+          }
+        }
+        if (!touched) return;
+        tile.rev = nextRev();
+        changed = true;
+      });
+      if (changed) model.version = nextRev();
+      return changed;
+    }
+
+    /** Everything of the segment on the plane goes. */
+    clear(slot, plane) {
+      const layer = this.model.layerOf(slot);
+      const tiles = layer && layer.planes.get(plane);
+      if (!tiles) return false;
+      const { rows, columns } = this.model.grid.planes[plane];
+      const across = this.model.tilesAcross(plane);
+      let changed = false;
+      for (const index of [...tiles.keys()]) {
+        const x = (index % across) * TILE;
+        const y = Math.floor(index / across) * TILE;
+        const w = Math.min(TILE, columns - x);
+        const h = Math.min(TILE, rows - y);
+        const all = { x, y, w, h, data: Edit._ones(w * h) };
+        changed = this._change(layer, plane, all, (v) => (layer.fraction || v === slot ? 0 : v)) || changed;
+      }
+      return changed;
+    }
+
+    static _ones(n) {
+      if (!Edit._full || Edit._full.length < n) Edit._full = new Uint8Array(Math.max(n, TILE * TILE)).fill(1);
+      return Edit._full;
+    }
+
+    commit() {
+      for (const { layer, plane, index } of this.kept.values()) this.model.pack(layer, plane, index);
+      this.made.clear();
+      return this.kept.size || this.layers ? this : null;
+    }
+
+    /** What was changed and isn't to be: as before the edit. */
+    abort() {
+      this.made.clear();
+      this.swap();
+    }
+
+    swap() {
+      const { model } = this;
+      let bytes = 0;
+      for (const item of this.kept.values()) {
+        const before = model.putTile(item.layer, item.plane, item.index, item.tile);
+        item.tile = before;
+        bytes += Segmentation.sizeOf(before) + 64;
+      }
+      if (this.layers) {
+        const now = model.layers.map((layer) => ({ layer, slots: new Set(layer.slots) }));
+        const known = new Set(this.layers.map(({ layer }) => layer));
+        for (const { layer, slots } of this.layers) layer.slots = new Set(slots);
+        for (const { layer } of now) if (!known.has(layer)) layer.slots = new Set();
+        this.layers = now;
+      }
+      this.bytes = bytes;
+      model.version = nextRev();
+    }
+
+    /** Planes that it changed. */
+    get planes() {
+      return [...new Set([...this.kept.values()].map((k) => k.plane))];
+    }
+  }
+
+  // ---- from a file ----
+
+  const codeOf = (c) => (c && c.codeValue ? { value: c.codeValue, scheme: c.codingSchemeDesignator || "", meaning: c.codeMeaning || "" } : null);
+  const SOURCE_KINDS = { MANUAL: "manual", SEMIAUTOMATIC: "semiautomatic", AUTOMATIC: "automatic" };
+
+  /**
+   * The empty model of a file's description (dcmnorm-wasm readSegmentation().describe()), and what its frames are:
+   * {model, frames: [{index, plane, slot | null (a label map), x, y (where it goes on a slide)}], values: Map(value -> slot) | null}.
+   */
+  function fromDescription(d, { id, title }) {
+    const refs = d.references || [];
+    const sourcesOf = new Map(); // plane -> [{sop, frame}]
+    const { frames } = d;
+    for (let i = 0; i < d.numberOfFrames; i++) {
+      const source = refs[frames.source[i]];
+      if (!source) continue;
+      const plane = frames.plane[i];
+      const list = sourcesOf.get(plane) || [];
+      const frame = Math.max(0, frames.sourceFrame[i]);
+      if (!list.some((s) => s.sop === source.sopInstanceUid && s.frame === frame)) list.push({ sop: source.sopInstanceUid, frame });
+      sourcesOf.set(plane, list);
+    }
+    const matrix = d.totalPixelMatrix;
+    const planes = (d.planes || []).map((p, i) => {
+      const size = d.layout === "slide" && matrix ? { rows: matrix.rows, columns: matrix.columns } : { rows: d.rows, columns: d.columns };
+      const plane = { ...size, sources: sourcesOf.get(i) || [], geometry: null, spacing: d.pixelSpacing || null };
+      if (d.layout === "planes" && d.pixelSpacing) {
+        plane.geometry = { position: p.position, row: p.orientation.slice(0, 3), column: p.orientation.slice(3, 6), spacing: d.pixelSpacing };
+      }
+      if (d.layout === "image" && refs[p.source]) plane.sources = [{ sop: refs[p.source].sopInstanceUid, frame: p.sourceFrame }];
+      return plane;
+    });
+    const grid = {
+      kind: d.layout, planes, frameOfReference: d.frameOfReferenceUid || null, matrix: matrix || null,
+      stepMm: d.layout === "planes" ? stepOf(planes, d.spacingBetweenSlices || 0) || d.sliceThickness || null : null,
+    };
+    const series = refs.find((r) => r.seriesInstanceUid);
+    const model = new Segmentation({
+      id, title, grid, readOnly: true, encoding: d.type,
+      wide: d.bytesPerPixel > 1 || d.segments.length > 255,
+      origin: { sop: d.sopInstanceUid, series: d.seriesInstanceUid, creator: d.contentCreator || "", date: d.contentDate || "", time: d.contentTime || "", manufacturer: d.manufacturer || "" },
+      on: series ? { study: d.studyInstanceUid, series: series.seriesInstanceUid } : null,
+    });
+    const slots = new Map(); // segment number -> slot
+    for (const s of d.segments) {
+      if (d.type === "labelmap" && s.number === d.background) continue;
+      const rgb = hexToRgb(s.color);
+      const segment = model.addSegment({
+        number: s.number, uid: s.trackingUid || `${d.sopInstanceUid}#${s.number}`, name: s.label || (s.type && s.type.codeMeaning) || "",
+        description: s.description || "", trackingId: s.trackingId || "",
+        ...(rgb ? { color: rgb } : {}),
+        category: codeOf(s.category), type: codeOf(s.type), anatomicRegion: codeOf(s.anatomicRegion),
+        source: { kind: SOURCE_KINDS[s.algorithmType] || "manual", ...(s.algorithmName ? { name: s.algorithmName } : {}), ...(s.algorithmVersion ? { version: s.algorithmVersion } : {}) },
+      }, { fraction: d.type === "fractional" });
+      // Two segments of a file with one tracking UID (a lesion's parts): each is told apart all the same.
+      if (model.segments.some((o) => o !== segment && o.uid === segment.uid)) segment.uid = `${segment.uid}#${s.number}`;
+      slots.set(s.number, segment.slot);
+    }
+    const list = [];
+    for (let i = 0; i < d.numberOfFrames; i++) {
+      const slot = d.type === "labelmap" ? null : slots.get(frames.segment[i]);
+      if (slot === undefined || frames.plane[i] < 0) continue;
+      list.push({ index: i, plane: frames.plane[i], slot, x: frames.column ? frames.column[i] : 0, y: frames.row ? frames.row[i] : 0 });
+    }
+    return { model, frames: list, values: d.type === "labelmap" ? slots : null };
+  }
+
+  /**
+   * The plane of `grid` that belongs to a frame of an image, and how points go from the image to it: {plane, matrix} or null.
+   * image: {sop, frame, rows, columns, geometry (as above, or null), frameOfReference}.
+   * By the source the file names; else, in one Frame of Reference, the nearest parallel plane within half a step.
+   */
+  function planeFor(grid, image) {
+    const named = grid.planes.findIndex((p) => p.sources.some((s) => s.sop === image.sop && s.frame === image.frame));
+    if (named >= 0) {
+      const plane = grid.planes[named];
+      const g = plane.geometry && image.geometry ? toGrid(image.geometry, plane.geometry) : null;
+      if (g && g.away <= Math.max(PLANE_TOLERANCE_MM, (grid.stepMm || 0) / 2)) return { plane: named, matrix: g.matrix };
+      if (plane.rows === image.rows && plane.columns === image.columns && !(plane.geometry && image.geometry)) return { plane: named, matrix: [1, 0, 0, 1, 0, 0] };
+    }
+    if (grid.kind !== "planes" || !image.geometry || !grid.frameOfReference || grid.frameOfReference !== image.frameOfReference) return null;
+    let best = null;
+    grid.planes.forEach((plane, i) => {
+      const g = toGrid(image.geometry, plane.geometry);
+      if (g && g.away <= (grid.stepMm || 0) / 2 + PLANE_TOLERANCE_MM && (!best || g.away < best.away)) best = { plane: i, matrix: g.matrix, away: g.away };
+    });
+    return best && { plane: best.plane, matrix: best.matrix };
+  }
+
+  return { TILE, HALF, COLORS, Segmentation, Edit, fromDescription, planeFor, toGrid, invert, apply, patientPoint, imagePoint, stepOf, hexToRgb, rgbToHex };
+});

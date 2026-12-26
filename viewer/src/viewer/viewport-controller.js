@@ -786,6 +786,8 @@ class ViewportController {
     // the StudyStore. Optional so a page without measurements.js still works.
     this.measurePanelOpen = false;
     this.measureOverlay = typeof DVMeasurements !== "undefined" ? new DVMeasurements.MeasurementOverlay(this) : null;
+    // The segments over the image (src/viewer/segmentation-layer.js).
+    this.segmentationLayer = DV.SegmentationLayer ? new DV.SegmentationLayer(this) : null;
     // The whole slide viewport (src/viewer/slide-viewport.js), made when this pane first opens a slide.
     this.slideViewport = null;
     // Its overlay (src/viewer/slide-hud.js): made with an open slide, gone with it.
@@ -1548,6 +1550,7 @@ class ViewportController {
     if (this._tileLayer) this._tileLayer.dispose(); // the layer both drew with
     this._tileLayer = null;
     if (this.measureOverlay) this.measureOverlay.destroy();
+    if (this.segmentationLayer) this.segmentationLayer.destroy();
     if (this._touchInput) this._touchInput.destroy();
     $(this.win).off(this._eventNamespace);
     if (this.orientationCube) this.orientationCube.destroy();
@@ -1618,6 +1621,7 @@ class ViewportController {
   }
 
   _renderMeasurements() {
+    if (this.segmentationLayer) this.segmentationLayer.render({ fromView: true });
     if (this.measureOverlay) this.measureOverlay.render();
   }
 
@@ -3856,6 +3860,7 @@ class ViewportController {
     }
     ctx.restore();
 
+    if (this.segmentationLayer) this.segmentationLayer.drawToCanvas(ctx);
     // Measurements and annotations - drawn in pane pixels exactly as on screen (shapes and their values;
     // never selection handles or a half-drawn shape). Still no HUD text.
     if (this.measureOverlay) {
@@ -6629,7 +6634,7 @@ class ViewportController {
     this._hidePdfDocument();
     this.$root.find(".viewer-sr").hide().empty();
     this.$root.find(".viewer-placeholder")
-      .text(t("Metadata-only DICOM instance selected. Use Metadata to inspect details."))
+      .text((DV.segmentations && DV.segmentations.reasonOf(seriesInfo)) || t("Metadata-only DICOM instance selected. Use Metadata to inspect details."))
       .show();
 
     const label = DV.getSeriesDisplayLabel(seriesInfo);
@@ -7311,6 +7316,7 @@ class ViewportController {
 
   // ... and after a draw, the window shown (the reader's, else the first cell's own) is the HUD's and a W/L drag's start.
   _onTileModeDrawn({ firstWindow, isEmpty }) {
+    if (this.segmentationLayer) this.segmentationLayer.render();
     if (this.onPainted) this.onPainted();
     if (this.$root.hasClass("nothing-shown") !== isEmpty) {
       this._nothingShown(isEmpty);

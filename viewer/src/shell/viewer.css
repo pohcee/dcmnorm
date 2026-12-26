@@ -3320,6 +3320,43 @@
 .dv-viewer:not(#_) #patient-info-bar [data-tb-slot="16"] { --tb-at: var(--tb-at-16); }
 .dv-viewer:not(#_) #patient-info-bar [data-tb-slot="17"] { --tb-at: var(--tb-at-17); }
 .dv-viewer:not(#_) #patient-info-bar [data-tb-slot="18"] { --tb-at: var(--tb-at-18); }
+/* app/css/segments.css */
+.dv-viewer:not(#_) .viewer-seg-canvas { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; z-index: 4; }
+.dv-viewer:not(#_) .nothing-shown .viewer-seg-canvas, .dv-viewer:not(#_) .mpr-awaiting-plane .viewer-seg-canvas { visibility: hidden; }
+.dv-viewer:not(#_) .sidebar-tabs:has(#sidebar-tab-segments:not([hidden])) { flex-wrap: wrap; }
+.dv-viewer:not(#_) .sidebar-tabs:has(#sidebar-tab-segments:not([hidden])) .btn { flex: 1 0 45%; }
+.dv-viewer:not(#_) .segments-panel { overflow-y: auto; padding: 6px 8px 8px; font-size: 12px; }
+.dv-viewer:not(#_) .seg-style { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; padding-bottom: 6px; border-bottom: 1px solid var(--border-color, #333); }
+.dv-viewer:not(#_) .seg-modes { display: flex; }
+.dv-viewer:not(#_) .seg-modes .btn { flex: 1 1 0; }
+.dv-viewer:not(#_) .seg-range { display: flex; align-items: center; gap: 6px; margin: 0; font-weight: normal; color: var(--text-muted, #999); }
+.dv-viewer:not(#_) .seg-range > span:first-child { flex: 0 0 52px; overflow: hidden; text-overflow: ellipsis; }
+.dv-viewer:not(#_) .seg-range input[type="range"] { flex: 1 1 0; min-width: 0; width: auto; height: 16px; margin: 0; }
+.dv-viewer:not(#_) .seg-value { flex: 0 0 34px; text-align: right; font-variant-numeric: tabular-nums; }
+.dv-viewer:not(#_) .seg-group { margin-top: 8px; }
+.dv-viewer:not(#_) .seg-head { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.dv-viewer:not(#_) .seg-title { flex: 1 1 auto; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dv-viewer:not(#_) .seg-note { color: var(--text-muted, #999); font-size: 11px; line-height: 1.4; }
+.dv-viewer:not(#_) .seg-list { list-style: none; margin: 2px 0 0; padding: 0; }
+.dv-viewer:not(#_) .seg-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0 4px; border-radius: 3px; padding: 1px 0; }
+.dv-viewer:not(#_) .seg-row.selected { background: rgba(255, 255, 255, 0.08); }
+.dv-viewer:not(#_) .seg-row > .seg-range { flex: 1 0 100%; padding: 2px 4px 3px 24px; }
+.dv-viewer:not(#_) .seg-eye { flex: 0 0 22px; height: 22px; padding: 0; background: none; border: 0; border-radius: 3px; color: inherit; line-height: 1; }
+.dv-viewer:not(#_) .seg-colour { flex: 0 0 18px; width: 18px; height: 18px; padding: 0; border: 1px solid rgba(255, 255, 255, 0.35); border-radius: 3px; background: none; cursor: pointer; }
+.dv-viewer:not(#_) .seg-colour::-webkit-color-swatch-wrapper { padding: 0; }
+.dv-viewer:not(#_) .seg-colour::-webkit-color-swatch { border: 0; border-radius: 2px; }
+.dv-viewer:not(#_) .seg-name { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; padding: 3px 4px; background: none; border: 0; border-radius: 3px; color: inherit; text-align: left; }
+.dv-viewer:not(#_) .seg-text, .dv-viewer:not(#_) .seg-about { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dv-viewer:not(#_) .seg-about { color: var(--text-muted, #999); font-size: 11px; }
+.dv-viewer:not(#_) .seg-size { flex: 0 0 auto; padding-right: 4px; color: var(--text-muted, #999); font-variant-numeric: tabular-nums; }
+.dv-viewer:not(#_) .seg-eye:hover, .dv-viewer:not(#_) .seg-eye:focus-visible, .dv-viewer:not(#_) .seg-name:hover, .dv-viewer:not(#_) .seg-name:focus-visible { background: rgba(255, 255, 255, 0.08); outline: none; }
+.dv-viewer:not(#_) .seg-colour:focus-visible, .dv-viewer:not(#_) .seg-plain:focus-visible { outline: 2px solid var(--primary-color); }
+.dv-viewer:not(#_) .seg-off .seg-text, .dv-viewer:not(#_) .seg-off.seg-group .seg-list, .dv-viewer:not(#_) .seg-off .seg-eye { opacity: 0.55; }
+.dv-viewer:not(#_) .seg-plain { margin-top: 2px; padding: 2px 4px; background: none; border: 0; border-radius: 3px; color: var(--text-muted, #999); font-size: 11px; text-decoration: underline; }
+.dv-viewer:not(#_) .seg-plain:hover { color: #fff; }
+.dv-viewer:not(#_).dv-touch .seg-eye { flex-basis: 40px; height: 40px; }
+.dv-viewer:not(#_).dv-touch .seg-colour { flex-basis: 30px; width: 30px; height: 30px; }
+.dv-viewer:not(#_).dv-touch .seg-name { min-height: 40px; justify-content: center; }
 /* app/css/phone.css */
 .dv-viewer:not(#_).dv-phone { --dv-safe-top: env(safe-area-inset-top, 0px); --dv-safe-right: env(safe-area-inset-right, 0px); --dv-safe-bottom: env(safe-area-inset-bottom, 0px); --dv-safe-left: env(safe-area-inset-left, 0px); --dv-phone-row: 44px; --dv-phone-bar: 48px; --dv-phone-bar-h: calc(var(--dv-phone-bar) + var(--dv-safe-bottom)); --dv-phone-sheet-bg: #1c2129; }
 .dv-viewer:not(#_).dv-phone.dv-phone-land { --dv-phone-row: 40px; --dv-phone-bar: 42px; }

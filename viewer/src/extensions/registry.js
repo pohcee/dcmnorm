@@ -9,7 +9,7 @@
 //
 //   createRegistry({ view, viewerKey, warn, onFail, onLate, onChange, onRemove, onHear, beforeMs,
 //                  now }) -> registry
-//     view       { state, open, capture, annotations, keyImages }: what ctx.session asks the viewer;
+//     view       { state, open, capture, annotations, keyImages, segmentations, showSegment, goToSegment }: what ctx.session asks the viewer;
 //                open(reference, signal, onMissing): the signal says that the one who asked is gone; onMissing(parts):
 //                what of a saved view couldn't be restored
 //     viewerKey  (key) -> the viewer's own command with that key, or null
@@ -46,7 +46,7 @@ export const MOMENTS = Object.freeze(["close", "change-study"]);
  * study is open. Only who listens to the last one still does in the next study.
  */
 export const OPENED = "study-opened";
-export const EVENTS = Object.freeze(["annotations-changed", "key-images-changed", "view-changed", OPENED]);
+export const EVENTS = Object.freeze(["annotations-changed", "key-images-changed", "segmentations-changed", "view-changed", OPENED]);
 
 const nothing = () => {};
 const isText = (value) => typeof value === "string" && value.trim() !== "";
@@ -330,6 +330,11 @@ export function createRegistry({
       },
       annotations: { list: () => listed("annotations") },
       keyImages: { list: () => listed("keyImages") },
+      segmentations: {
+        list: () => listed("segmentations"),
+        setVisible: (ref, visible) => void told(null, () => view.showSegment(copy(ref), !!visible)),
+        goTo: (ref) => asked(false, () => view.goToSegment(copy(ref))),
+      },
       on: (event, listener) => {
         if (!isOn(owner)) return nothing;
         needOne(event, EVENTS, "on");

@@ -429,6 +429,7 @@ export async function mount(element, options = {}) {
       listeners.add(fn);
       return () => listeners.delete(fn);
     };
+    session.segmentations = viewerExtensions.segmentations;
     session.configure = (partial) => {
       if (!closing) viewerConfig.configure(partial);
     };

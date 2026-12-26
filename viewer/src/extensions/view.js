@@ -306,5 +306,13 @@ export function createView({ DV, placeOf, live }) {
     }));
   };
 
-  return { state, open, capture, annotations, keyImages };
+  // The study's own, and those of the priors that are open.
+  const segmentations = () => (live() && DV.segmentations ? DV.segmentations.list() : []);
+  const showSegment = (ref, visible) => {
+    if (live() && DV.segmentations) DV.segmentations.setVisible(ref, visible);
+    return null;
+  };
+  const goToSegment = async (ref) => live() && !!DV.segmentations && DV.segmentations.goTo(ref);
+
+  return { state, open, capture, annotations, keyImages, segmentations, showSegment, goToSegment };
 }

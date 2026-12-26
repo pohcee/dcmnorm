@@ -111,7 +111,7 @@ export const COMMAND_TOOL = Object.freeze({
   "fusion-more": "fusion",
 });
 
-export const PANEL_IDS = frozen(["series", "findings", "report", "documents"]);
+export const PANEL_IDS = frozen(["series", "findings", "segments", "report", "documents"]);
 export const PATIENT_FIELDS = frozen(["name", "id", "sex", "birthDate", "accession"]);
 export const CORNERS = frozen(["tl", "tr", "bl", "br"]);
 /** The overlay's values: the first four are the pane's own (a click opens their menu), the others are plain text. */

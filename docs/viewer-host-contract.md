@@ -178,6 +178,7 @@ session.features             // FEATURES of the package: see Versions
   | `playback` | `session.on("playback")` (§8): a pane's cine started or stopped; a prepared colour JPEG cine's frames (§5.1) |
   | `languages` | `config.language` and `config.messages` (§9.1): the viewer's words in another language, Spanish (Latin America) in the package, and `dateFormat: "DD/MM/YYYY"`; a viewer without it names both keys on the console as unknown and is in English |
   | `ranged-reads` | byte ranges on demand (§3.5): a handle's `onDemand`, `ranges` in a demand item, parts with holes, `received`; a viewer without it reads a slide's objects whole |
+  | `segmentations` | segmentations over the images: `ctx.session.segmentations` and `session.segmentations`, the event `segmentations-changed` (§8), the panel ID `"segments"` ([docs/viewer.md](viewer.md#segmentations)) |
   | `mpr-volumes` | the preparer's `plan(..., { volumes })` and `planOpen`'s `volumes` (§5.1, §6): the volume of a series that will be opened in MPR or 3D is prepared also where it is its frames in order, and the viewer opens MPR on it. A viewer without it builds such a volume from the frames; a preparer without it ignores the option |
 - 1.0: never published. Everything not listed under 1.1 or 1.2 was already in it.
 
@@ -708,12 +709,13 @@ interface PaneState { study?: string; series?: string; sop?: string; frame?: num
 | `playback` | A pane's cine started, stopped, or began or ended buffering | `playing` (any pane), `panes` (how many), `started` (this pane plays), `study`, `series`, `sop`, `buffering` (this pane waits for decoded frames); `fps` and `clock` while it plays |
 | `annotations-changed` | Measurements or annotations changed | `study`, `annotations`: all of them, as `annotations.list()` (§9.3) |
 | `key-images-changed` | Key images changed | `study`, `keyImages`: all of them |
+| `segmentations-changed` | A segmentation was read, hidden or changed (feature `segmentations`) | `study`, `segmentations`: all of them; `changes[]`: what was done since the last time, and `by` whom, `"reader"` or `"code"` |
 | `view-changed` | Another active pane, image, plane or look | `study`, `series` and the rest of `view.state()` (§9.3) |
 | `closed` | The session ended | `reason` |
 
 - `first-image` and `layout-ready` mean drawn, after the frame was presented, not merely decoded. With a storage that is the
   stored image; where a source of the host's own gives a rendered picture first, it is that picture.
-- `annotations-changed`, `key-images-changed` and `view-changed` need no extension. A new listener is first told what there is once a
+- `annotations-changed`, `key-images-changed`, `segmentations-changed` and `view-changed` need no extension. A new listener is first told what there is once a
   study is open, and each next study is told likewise; then only what differs from what the listener was told last, once for a
   turn. Nothing comes after the session closed, or of a study once `openStudy` has left it.
 - Each load event (`study-opening` to `study-changed`) also has `series`, how many are known so far, and `bytes`, the size of the files
@@ -855,7 +857,8 @@ view.state(pane?);     // active or that pane's study, series, image, frame, win
 view.open(reference, { onMissing? });  // show a saved reference: series, image, frame, window, measurement, view
 view.capture(pane);    // what it shows, as an image
 annotations.list(); keyImages.list();     // annotations: kind, state, values and statistics with UCUM units, place
-on("annotations-changed" | "key-images-changed" | "view-changed", listener): () => void;   // -> ends it
+segmentations.list();  segmentations.setVisible(ref, visible);  segmentations.goTo(ref);   // also session.segmentations
+on("annotations-changed" | "key-images-changed" | "segmentations-changed" | "view-changed", listener): () => void;   // -> ends it
 on("study-opened", ({ studyUid }) => void): () => void;   // the first study and each next one
 before("close" | "change-study", async () => boolean | string);   // false or a reason: ask the reader
 ```

@@ -372,6 +372,9 @@ export const MARKUP = `
         <button type="button" class="btn btn-default btn-sm" role="tab" id="sidebar-tab-findings" data-sidebar-tab="findings"
           aria-selected="false" aria-controls="sidebar-pane-findings" tabindex="-1"
           title="Key images and measurements of this study">Findings <span class="sidebar-tab-count">(0)</span></button>
+        <button type="button" class="btn btn-default btn-sm" role="tab" id="sidebar-tab-segments" data-sidebar-tab="segments"
+          aria-selected="false" aria-controls="sidebar-pane-segments" tabindex="-1"
+          title="The segmentations of this study" hidden>Segments</button>
         <button type="button" class="btn btn-default btn-sm" role="tab" id="sidebar-tab-report" data-sidebar-tab="report"
           aria-selected="false" aria-controls="sidebar-pane-report" tabindex="-1"
           title="A basic report, saved to the study" hidden>Report</button>
@@ -390,6 +393,10 @@ export const MARKUP = `
         <div id="key-images-strip" class="findings-section" hidden></div>
         <!-- Every measurement of the study, by series (src/viewer/findings-panel.js). -->
         <div id="findings-measurements" class="findings-section"></div>
+      </div>
+      <!-- Segmentations and their segments (src/viewer/segmentation-panel.js): there once the study has one. -->
+      <div class="sidebar-pane segments-panel" id="sidebar-pane-segments" role="tabpanel" aria-labelledby="sidebar-tab-segments" hidden>
+        <div id="segments-list"></div>
       </div>
       <!-- Report (src/viewer/report-tab.js): shown when the session can save an SR and the host has no reporting of its own. -->
       <div class="sidebar-pane report-tab" id="sidebar-pane-report" role="tabpanel" aria-labelledby="sidebar-tab-report" hidden>
