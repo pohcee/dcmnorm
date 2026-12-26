@@ -1170,7 +1170,8 @@ config: {
   `rotate`, `crosshair`, `measure` (all of them) or one of `measure-length`, `measure-angle`, `measure-cobb`,
   `measure-ellipse`, `measure-rect`, `measure-freehand`, `measure-polygon`, `measure-arrow`, `measure-text`,
   `measure-count`; `segment` (all that draws segments) or one of `segment-brush`, `segment-eraser`, `segment-freehand`,
-  `segment-polygon`, `segment-copy` (to the next image), `segment-undo`; `navigate`, `cine`,
+  `segment-polygon`, `segment-grow`, `segment-range` (the brush within a range of values), `segment-interpolate` (fill between slices),
+  `segment-cleanup` (largest piece, holes, smooth), `segment-copy` (to the next image), `segment-undo`; `navigate`, `cine`,
   `transform`, `mpr`, `link`, `fusion`, `overlay`, `tiles`, `metadata`, `histogram`, `save-image`, `save-image-dicom`,
   `save-movie`, `layout`, `protocol`. The keys that move through the images stay.
 - **`tools.mouse`**: `left` is the tool a pane starts with and goes back to (a drag tool, `measure`, `segment`, or a tool of either);
@@ -1201,8 +1202,9 @@ config: {
   | `volume-3d` | V | `link-group` | L |
   | `previous-slide`, `next-slide` | Comma, Period (`,`, `.`) | `segment-brush` | B |
   | `segment-undo` | Ctrl+Z, Meta+Z | `segment-eraser` | R |
-  | `segment-redo` | Ctrl+Shift+Z, Meta+Shift+Z | `segment-freehand`, `segment-polygon` | none |
-  | | | `segment-copy-previous`, `segment-copy-next` | none |
+  | `segment-redo` | Ctrl+Shift+Z, Meta+Shift+Z | `segment-freehand`, `segment-polygon`, `segment-grow` | none |
+  | `segment-interpolate` | none | `segment-copy-previous`, `segment-copy-next` | none |
+  | `segment-islands`, `segment-holes`, `segment-smooth` | none | | |
 
   Enter closes a polygon being drawn; it is no command and can't be given another key.
 
@@ -2129,7 +2131,7 @@ have something. (See [Drawing segments](#drawing-segments).)
 - Saved from two places, or in two windows that didn't know of each other: both are in the Segments tab, marked "one of two versions". Two masks
   are never merged, and a save replaces only the one that it was made from.
 - How a segment came to be is written with it: manual; automatic with the algorithm's name for one that code made and nobody changed; semi-automatic
-  once you have changed it.
+  once you have changed it, or when you made it by the images' values (a range, or Grow region).
 - **In a draft** the pixels are apart from the rest: compressed in IndexedDB (`dcmnorm-viewer-drafts`), under a name that follows from what they
   are, and the draft names them. They are written half a second after a stroke, and unlike the rest of a draft they can't be written as the page
   goes: a stroke of that last half second can be lost, and the page asks before it is left. What comes back then is the segmentation before that stroke. Pixels
@@ -2652,24 +2654,42 @@ frames of an ultrasound loop. `dcmnorm-wasm` reads it in the decode workers.
 ### Drawing segments
 
 The toolbar's Segment button has the tools, and its arrow their settings. They work on every image that is shown by itself: stacks, single
-images in color or grey, the frames of a loop or video (drawing stops it), and the cells of the tile mode. The viewer code is
-`viewer/src/viewer/segmentation-edit.js` (changes, undo) and `segmentation-tools.js`.
+images in color or grey, the frames of a loop or video (drawing stops it), the cells of the tile mode, and [MPR planes](#drawing-on-mpr-planes).
+The viewer code is `viewer/src/viewer/segmentation-edit.js` (changes, undo), `segmentation-tools.js`, `segmentation-space.js` (planes through a
+stack) and `segmentation-values.js`.
 
 - **Brush** (B) and **Eraser** (R), as wide as the ring that is shown; Alt + wheel or the slider changes that. The size is a share of the image's smaller
   side, so it fits an X-ray as well as a CT. **Ball** paints through the neighboring slices too, on series whose slices have a place in the patient.
 - **Freehand fill** and **Polygon fill** fill an outline, or cut it out. A polygon ends with a double-click, Enter or a click on its first point; Backspace takes
   the last corner back.
-- Shift turns a tool around for one stroke: the brush erases, an outline is cut out. Escape drops what isn't finished.
+- **Only values in a range**: the brush paints pixels of such a value alone, in the unit of the readout (HU, SUV, or the stored value where there is
+  none). It starts with the range of the window, and "As the window" takes that again. A color image has no values.
+- **Grow region**: a click takes what hangs together with that point and has a value like it: within "Alike", a share of the window's width, of the
+  middle value of the 3 x 3 pixels around the point, or within the range that was set. On this image, or "Through the slices too". Escape stops it.
+- Shift turns a tool around for one stroke: the brush erases, an outline is cut out, a grown region is taken away. Escape drops what isn't finished.
 - **A pixel is in** when its center is inside the brush or the outline; what is drawn are pixels of the image itself, whatever the zoom, rotation or flip.
 - **The first stroke makes a segmentation** of the series with one segment in it. More segments come from "New segment", in the tool's settings and in the Segments
   tab, where a click on a name says which one is drawn. The chosen one has its name, color, opacity, a lock and Delete there. The name field offers names with a
   coded meaning (SNOMED CT); any other name is written as "Tissue".
 - **Copy to next image** and **previous**: the segment as it is on this image, and the image after it is shown.
+- **Fill between slices** draws the empty slices between those that have the segment, by the shapes on both sides. **Keep the largest piece**, **Fill holes**
+  (those closed on all sides) and **Smooth** work on the whole segment, or "Only on this image". What they add never takes a pixel from another segment.
+- **Saved as**, in the Segments tab: yes or no for each pixel (a binary segmentation), a label map (one segment for a pixel; not while two overlap), or
+  probabilities (fractional). Probabilities give the brush a **Soft edge**: less and less from half its radius on. Back to yes or no, a pixel is in from one half.
 - **Undo** (Ctrl+Z) and Redo go through the last 100 changes, or 128 MB of them, whoever made them: the reader's, those in the tab, and a call from code each count as one.
 - **What a file has can't be changed.** "Edit a copy" in the tab takes the place of it, and the original is hidden, not lost. One that you saved yourself has "Edit":
   your next save replaces it.
 - **Save** writes them, and an unsaved one is kept as a draft: [Saving](#saving).
 - Of a series whose images have different sizes a segmentation is of the one image, or of the stack, that was drawn on.
+
+#### Drawing on MPR planes
+
+The tools work on an axial, coronal, sagittal or oblique plane as on an image, once the volume is here. What is drawn are the pixels of the
+images that the plane goes through, one layer of them, so the segment is the same in every view and is saved like any other. Between two layers it is the
+one that is drawn there. **Ball** paints in all directions. In a slab the stroke is on the plane in its middle.
+- The range and Grow region go by the images' own values, not by the picture. For tilted or uneven slices those are read first; a stack too large to
+  hold (384 MB) goes by the values of the volume, which are interpolated at edges.
+- Copying to the next image is for images. Nothing can be drawn in 3D, or on a plane that a server makes.
 
 ### Segments from code
 

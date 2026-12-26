@@ -274,14 +274,15 @@ export type MeasureToolId =
   | "measure-length" | "measure-angle" | "measure-cobb" | "measure-ellipse" | "measure-rect" | "measure-freehand"
   | "measure-polygon" | "measure-arrow" | "measure-text" | "measure-count";
 /** What draws segments. */
-export type SegmentToolId = "segment-brush" | "segment-eraser" | "segment-freehand" | "segment-polygon";
+export type SegmentToolId = "segment-brush" | "segment-eraser" | "segment-freehand" | "segment-polygon" | "segment-grow";
 /** What a drag can do. */
 export type DragToolId = "scroll" | "window" | "zoom" | "pan" | "rotate" | "crosshair";
 export type ToolId = DragToolId | MeasureToolId | SegmentToolId
-  | "segment" | "segment-copy" | "segment-undo"
+  | "segment" | "segment-range" | "segment-interpolate" | "segment-cleanup" | "segment-copy" | "segment-undo"
   | "measure" | "navigate" | "cine" | "transform" | "mpr" | "link" | "fusion" | "overlay" | "tiles" | "metadata"
   | "histogram" | "save-image" | "save-image-dicom" | "save-movie" | "layout" | "protocol";
 export type CommandId = MeasureToolId | SegmentToolId
+  | "segment-interpolate" | "segment-islands" | "segment-holes" | "segment-smooth"
   | "segment-copy-previous" | "segment-copy-next" | "segment-undo" | "segment-redo" | `window-preset-${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9}`
   | "previous-series" | "next-series" | "previous-page" | "next-page" | "previous-image" | "next-image"
   | "previous-instance" | "next-instance" | "first-image" | "last-image" | "tool-scroll" | "tool-window"

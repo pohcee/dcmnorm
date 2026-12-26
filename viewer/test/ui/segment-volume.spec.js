@@ -1,70 +1,12 @@
 // Segmentations in MPR, fused panes and 3D (src/viewer/gpu-segments.js, segmentation-volume.js): a ball in a stack that is tilted and
 // whose slices are unevenly far apart (test/segmentation-fixtures.mjs). It is 1000 in the images and -200 around it, so where the segment has
 // to be is read from the picture alone, in every plane.
-const fs = require("node:fs");
-const path = require("node:path");
 const { test, expect } = require("./fixtures");
-const { openFiles } = require("./write-helpers");
-const { pane, load, settle } = require("./segment-helpers");
+const { PET, addBall, c, openBall, settle, view } = require("./segment-helpers");
+
+test.beforeEach(() => test.slow());
 
 const RED = [255, 0, 0];
-const PET = "1.2.826.0.1.3680043.10.1561.90.7";
-
-async function openBall(page, testInfo, { pet = null } = {}) {
-  const S = await load();
-  const wasm = await (await import(path.join(__dirname, "../fixtures.mjs"))).loadWasm();
-  const given = [...S.ballImages(wasm, { isEven: !!pet }), ...(pet ? S.ballImages(wasm, { series: PET, name: "pet", every: 2, modality: "PT", isEven: true, ...pet }) : [])];
-  const files = given.map(({ name, bytes }) => {
-    const file = testInfo.outputPath(name);
-    fs.writeFileSync(file, bytes);
-    return file;
-  });
-  await page.goto(`${process.env.DV_UITEST_WEB}/${process.env.DV_UITEST_PAGE}`);
-  await openFiles(page, files);
-  await expect(pane(page)).toHaveAttribute("data-picture", /./, { timeout: 30000 });
-  return S;
-}
-
-// The ball as a segment on the images of `series`, by code. `parts`: also the half of it with x < its middle, as another one.
-async function addBall(page, S, { series = S.BALL.series, every = 1, parts = false, isEven = false } = {}) {
-  const { rows, columns, z, centre } = S.BALL;
-  const planes = z.map((_, k) => k).filter((k) => k % every === 0).map((k) => {
-    const [all, half] = [[], []];
-    for (let y = 0; y < rows; y++) for (let x = 0; x < columns; x++) {
-      const p = S.ballPoint(k, x, y, isEven);
-      if (!S.inBall(p)) continue;
-      (parts && p[0] < centre[0] ? half : all).push(y * columns + x);
-    }
-    return { sop: `${series}.${k + 1}`, all, half };
-  }).filter((p) => p.all.length || p.half.length);
-  return page.evaluate(async ({ planes, series, rows, columns, parts }) => {
-    const api = DV.viewerExtensions.segmentations;
-    const id = await api.create({ on: { series }, title: "Ball" });
-    const add = (name, color, key) => api.add(id, { label: { id: name, name, color, category: { value: "49755003", scheme: "SCT", meaning: "Morphologically Abnormal Structure" }, type: { value: "4147007", scheme: "SCT", meaning: "Mass" } }, source: { kind: "manual" } }, {
-      size: [rows, columns],
-      planes: planes.filter((p) => p[key].length).map((p) => {
-        const data = new Uint8Array(rows * columns);
-        for (const i of p[key]) data[i] = 1;
-        return { on: { sop: p.sop, frame: 0 }, encoding: "bytes", data };
-      }),
-    });
-    const a = await add("Ball", "#ff0000", "all");
-    if (parts) await add("Half", "#0000ff", "half");
-    return { id, segment: a.segment || a };
-  }, { planes, series, rows, columns, parts });
-}
-
-const c = (page, fn, arg) => page.evaluate(([source, a]) => new Function("c", "a", `return (${source})(c, a)`)(DV.viewportGrid.activeController, a), [String(fn), arg]);
-const drawn = (page) => page.waitForFunction(() => {
-  const m = DV.viewportGrid.activeController.mprController;
-  return m.active && m.gpuMode && !m.buildingVolume && !m._fillsSelectedVolume();
-}, null, { timeout: 60000 });
-
-async function view(page, name) {
-  await c(page, (c, v) => c.setMprView(v), name);
-  await drawn(page);
-  await settle(page);
-}
 const window2 = (page) => c(page, (c) => c.mprController.setWindowLevel(400, 1200));
 const style = (page, change) => page.evaluate((s) => DV.segmentations.setStyle(s), change);
 const visible = (page, on) => page.evaluate((v) => DV.segmentations.all().forEach((r) => DV.segmentations.setVisible({ segmentation: r.id }, v)), on);

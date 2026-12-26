@@ -5,7 +5,8 @@
  *
  *   change(by, fn) -> what fn gives     everything that fn does with the step it is given is one step of the history
  *     step.addRecord, removeRecord, addSegment, removeSegment, set (properties), draw(record) -> an edit of its pixels (segmentation-model.js)
- *   beginStroke(at, {erase, extension, label}) -> Stroke | null    what the reader draws on an image; null: refused, and said why
+ *     convert (what it is saved as)
+ *   beginStroke(at, {erase, extension, label, range}) -> Stroke | null    what the reader draws on an image; null: refused, and said why
  *   undo(), redo(), canUndo, canRedo
  *   active, setActive(ref, by)          the segment that is drawn; {segmentation, segment} or null
  *   gridFor(entry, {series, image, sop})  the grid of a new segmentation on images of a series
@@ -19,6 +20,7 @@
   const { t } = typeof DVI18n !== "undefined" ? DVI18n : require("./i18n.js");
   const M = typeof DVSegmentationModel !== "undefined" ? DVSegmentationModel : require("./segmentation-model.js");
   const Masks = typeof DVSegmentationMask !== "undefined" ? DVSegmentationMask : require("./segmentation-mask.js");
+  const Space = typeof DVSegmentationSpace !== "undefined" ? DVSegmentationSpace : require("./segmentation-space.js");
   const { segError } = Masks;
 
   const MAX_STEPS = 100;
@@ -26,6 +28,10 @@
   const TOOL_KEY = "dv-viewer-segment-tool";
   const SAME_MM = 0.02;
   const TISSUE = Object.freeze({ value: "85756007", scheme: "SCT", meaning: "Tissue" });
+
+  // The names of the reader's own tools that go by the images' values: what the file says a segment was made with. Not words of the page.
+  const BY_VALUE = Object.freeze({ range: "Value range", grow: "Region growing" });
+  const isByReader = ({ kind, name }) => kind === "manual" || (kind === "semiautomatic" && Object.values(BY_VALUE).includes(name));
 
   const near = (a, b, by) => Math.abs(a - b) <= by;
   const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -64,6 +70,9 @@
     return { kind: "image", isOfImages: true, frameOfReference: null, matrix: null, stepMm: null, planes: images.map((image) => plane(image, null)) };
   }
 
+  // Pixels that are wholly there, in a segment of fractions.
+  const full = (crop) => ({ ...crop, data: crop.data.map((v) => (v ? 255 : 0)) });
+
   /** One step of the history while it is made, and after. */
   class Step {
     constructor(editor, by) {
@@ -73,7 +82,7 @@
     _note(change) {
       const same = this.changes.find((c) => c.segmentation === change.segmentation && c.segment === change.segment && c.what === change.what);
       if (!same) this.changes.push(change);
-      else if (change.frames) same.frames = [...same.frames, ...change.frames.filter((f) => !same.frames.some((g) => g.sop === f.sop && g.frame === f.frame))];
+      else if (change.frames) same.frames = [...(same.frames || []), ...change.frames.filter((f) => !(same.frames || []).some((g) => g.sop === f.sop && g.frame === f.frame))];
     }
 
     _do(part) {
@@ -123,6 +132,18 @@
       this._note({ segmentation: record.id, ...(segment ? { segment: segment.uid } : {}), what });
     }
 
+    /** What the record is saved as: "binary", "labelmap" or "fractional". */
+    convert(record, encoding) {
+      const { model } = record;
+      let other = model.converted(encoding);
+      const swap = () => {
+        other = model.as(other);
+        record.kind = model.encoding;
+      };
+      this._do({ redo: swap, undo: swap });
+      this._note({ segmentation: record.id, what: "properties" });
+    }
+
     /** An edit of the record's pixels; done() ends it. */
     draw(record) {
       const edit = record.model.beginEdit();
@@ -142,7 +163,7 @@
           if (!segment) continue;
           const frames = [...planes].sort((a, b) => a - b).flatMap((p) => model.grid.planes[p].sources.slice(0, 1).map((s) => ({ sop: s.sop, frame: s.frame })));
           this._note({ segmentation: record.id, segment: segment.uid, what: "mask", frames });
-          if (this.by === "reader" && segment.source.kind !== "manual" && !segment.edited) this.set(record, segment, { edited: true }, "mask");
+          if (this.by === "reader" && !isByReader(segment.source) && !segment.edited) this.set(record, segment, { edited: true }, "mask");
         }
       }
       this.edits = [];
@@ -158,14 +179,23 @@
     }
   }
 
-  /** What the reader draws, from the press to the release. */
+  /**
+   * What the reader draws, from the press to the release. On an image, points are the image's; on a plane through the stack (`view`, as in
+   * segmentation-space.js) they are patient positions, and a brush's radius is in mm. byValue: {values, range}: only pixels whose value is in it.
+   */
   class Stroke {
-    constructor(editor, step, { record, segment, place, image, erase }) {
-      Object.assign(this, { editor, step, record, segment, place, image, erase, any: false });
+    constructor(editor, step, { record, segment, place, image, erase, view = null, byValue = null }) {
+      Object.assign(this, { editor, step, record, segment, place, image, erase, view, byValue, any: false });
       this.edit = step.draw(record);
       const plane = record.model.grid.planes[place.plane];
       this.planes = [{ plane: place.plane, away: 0, rows: plane.rows, columns: plane.columns, matrix: place.matrix, inverse: M.invert(place.matrix) }];
       this.ratio = image.geometry ? image.geometry.spacing[0] / image.geometry.spacing[1] : image.spacing ? image.spacing[0] / image.spacing[1] : 1;
+    }
+
+    /** The planes that a ball of `radius` columns reaches. */
+    reachedBy(radius) {
+      const mm = this.image.geometry && this.record.model.grid.kind === "planes" ? radius * this.image.geometry.spacing[1] : 0;
+      return mm > 0 ? this._reached(mm).map((p) => p.plane) : [this.place.plane];
     }
 
     // The planes that a ball of `mm` reaches, each with where the image is on it.
@@ -180,35 +210,56 @@
       return planes;
     }
 
-    /** From one point of the image to the next with a round brush; `radius` in columns of the image. ball: through the planes too. */
-    line(from, to, { radius, ball = false }) {
+    /** From one point to the next with a round brush; `radius` in columns of the image. ball: through the planes too; soft: less towards the edge. */
+    line(from, to, { radius, ball = false, soft = false }) {
+      const isSoft = soft && !!this.segment.fraction;
+      if (this.view) {
+        const { grid } = this.record.model;
+        const parts = ball ? Space.ball(grid, from, to, radius, isSoft) : Space.disc(grid, this.view, from, to, radius, isSoft);
+        for (const { plane, crop } of parts) this._paint(plane, crop, isSoft);
+        this.editor.store.redraw();
+        return;
+      }
       const mmColumn = this.image.geometry && this.image.geometry.spacing[1];
       const mm = radius * mmColumn;
       const isBall = ball && this.record.model.grid.kind === "planes" && mm > 0;
       for (const plane of isBall ? this._reached(mm) : this.planes) {
         const r = isBall ? Math.sqrt(mm * mm - plane.away * plane.away) / mmColumn : radius;
-        this._paint(plane.plane, Masks.strokeCrop(from, to, { radius: r, ratio: this.ratio }, plane));
+        this._paint(plane.plane, Masks.strokeCrop(from, to, { radius: r, ratio: this.ratio, soft: isSoft ? { radius, lift: isBall ? plane.away / mmColumn : 0 } : null }, plane), isSoft);
       }
       this.editor.store.redraw();
     }
 
-    /** The inside of an outline on the image. */
+    /** The inside of an outline. */
     fill(points) {
+      if (this.view) {
+        for (const { plane, crop } of Space.outline(this.record.model.grid, this.view, points)) this._paint(plane, crop);
+        this.editor.store.redraw();
+        return;
+      }
       const [{ plane, rows, columns, matrix: [a, b, c, d, e, f] }] = this.planes;
       this._paint(plane, Masks.fillPolygons([points.map(([x, y]) => [a * x + c * y + e, b * x + d * y + f])], rows, columns));
       this.editor.store.redraw();
     }
 
-    _paint(plane, crop) {
-      if (!crop) return;
-      const { segment, erase, editor } = this;
-      const slot = segment ? segment.slot : null;
-      this.any = this.edit.paint(slot, plane, segment && segment.fraction ? { ...crop, data: crop.data.map((v) => (v ? 255 : 0)) } : crop, { erase, overlap: editor.overlap }) || this.any;
+    /** Pixels of planes: Map(plane -> crop). */
+    region(crops) {
+      for (const [plane, crop] of crops) this._paint(plane, crop);
+      this.editor.store.redraw();
     }
 
-    end() {
+    _paint(plane, given, hasParts = false) {
+      const { segment, erase, editor, byValue } = this;
+      const crop = given && byValue ? DV.segmentValuesWithin(given, byValue.values.read(plane, given), byValue.range) : given;
+      if (!crop) return;
+      this.any = this.edit.paint(segment.slot, plane, segment.fraction && !hasParts ? full(crop) : crop, { erase, overlap: editor.overlap }) || this.any;
+    }
+
+    // tool: of BY_VALUE, if it went by the values.
+    end({ tool = this.byValue ? "range" : null } = {}) {
       if (this.isOver) return;
       this.isOver = true;
+      if (this.any && tool && this.segment.source.kind === "manual") this.step.set(this.record, this.segment, { source: { kind: "semiautomatic", name: BY_VALUE[tool] } }, "mask");
       if (!this.any && !this.step.changes.length) this.abortParts();
       else this.editor._close(this.step);
     }
@@ -230,14 +281,19 @@
   }
 
   class SegmentationEditor {
-    constructor({ store, studyStore, grid = null, storage = null, setStatus = () => {} }) {
+    // values: DV.SegmentValues; ask(action, payload): of the study source, for "studies.shape"
+    constructor({ store, studyStore, grid = null, storage = null, setStatus = () => {}, values = null, ask = null }) {
       Object.assign(this, { store, studyStore, grid, storage, setStatus });
       this.active = null;
       this.done = [];
       this.undone = [];
       this.ownOverlap = null; // the reader's own choice; null: the config's
       this.labelId = null; // of the config's list, for the next new segment
-      this.tool = { size: 0.04, ball: false, cut: false, ...this._readTool() };
+      // range: only pixels whose value is in it, {from, to} by unit; spread: how far a grown region's values are from the point's, in parts of the window's width
+      this.tool = { size: 0.04, ball: false, cut: false, soft: false, isByRange: false, ranges: {}, spread: 0.1, through: false, isHere: false, ...this._readTool() };
+      this.values = values;
+      this.ask = ask;
+      this.growing = null; // {isOver} of the region that is being grown
       this._listeners = new Set();
       this._busy = null;
       this.heldFor = "";
@@ -245,6 +301,7 @@
     }
 
     close() {
+      this.stopGrowing();
       this._offStore();
       this._listeners.clear();
       this.done = this.undone = [];
@@ -301,9 +358,10 @@
     setTool(change) {
       const next = { ...this.tool, ...change };
       next.size = Math.max(0.0005, Math.min(1, Number(next.size) || 0.04));
+      next.spread = Math.max(0, Math.min(1, Number(next.spread) || 0));
       this.tool = next;
       try {
-        if (this.storage) this.storage().setItem(TOOL_KEY, JSON.stringify({ size: next.size, ball: next.ball }));
+        if (this.storage) this.storage().setItem(TOOL_KEY, JSON.stringify({ size: next.size, ball: next.ball, spread: next.spread, through: next.through }));
       } catch {
         // a private window: it isn't remembered
       }
@@ -314,7 +372,7 @@
       try {
         const kept = this.storage && JSON.parse(this.storage().getItem(TOOL_KEY) || "null");
         if (!kept || typeof kept !== "object") return {};
-        return { ...(kept.size > 0 && kept.size <= 1 ? { size: kept.size } : {}), ball: kept.ball === true };
+        return { ...(kept.size > 0 && kept.size <= 1 ? { size: kept.size } : {}), ...(kept.spread >= 0 && kept.spread <= 1 ? { spread: kept.spread } : {}), ball: kept.ball === true, through: kept.through === true };
       } catch {
         return {};
       }
@@ -523,6 +581,10 @@
     /** What the reader sees and draws on: {entry, series, image} of a pane. */
     _onScreen() {
       const c = this.grid && this.grid.activeController;
+      if (c && c.mprController && c.mprController.active) {
+        const image = DV.imageOfVolume(c);
+        return image && { entry: c.studyEntry, series: c.selectedSeries, image, isVolume: true };
+      }
       const inst = c && c.studyEntry && c.selectedSeries && c.isImageSelectionActive() ? c.getSelectedImageInstance() : null;
       if (!inst) return null;
       return { entry: c.studyEntry, series: c.selectedSeries, image: { sop: inst.sopInstanceUID, frame: c.selectedFrameIndex || 0 } };
@@ -570,10 +632,10 @@
     }
 
     // What a stroke on `at` changes: {record, segment}, either of them null when it is still to be made.
-    _target({ entry, image }, { erase = false, label = null, extension = null } = {}) {
+    _target({ entry, image, view = null }, { erase = false, label = null, extension = null } = {}) {
       const { store } = this;
       if (store.bytes() > DV.SEGMENTATION_MAX_BYTES) throw segError("DV_SEG_LIMIT", t("There is no room for more segments: save or remove some"));
-      const isHere = (record) => store.isOnImage(record, entry.studyInstanceUID, image);
+      const isHere = (record) => store.isOnImage(record, entry.studyInstanceUID, image) && (!view || record.model.grid.kind === "planes");
       const isMine = (r) => r.isOwn && r.state === "ready" && !r.model.readOnly && (!label || (r.model.extension || null) === extension);
       const has = (s) => !label || (!!s.label && s.label.id === label.id);
       const found = this.activeFound;
@@ -598,7 +660,8 @@
 
     /**
      * Begins what the reader draws. at: {entry, series, image} with image as segmentation-store.js imageOf has it. label, extension: of a tool that code gave
-     * the reader. null when it can't be drawn; the status line says why.
+     * the reader. view: a plane through the stack that `image` is of, for an MPR pane, with its `volume` {renderer, meta}. range: [from, to] in the unit of
+     * the images: only pixels of such a value. null when it can't be drawn; the status line says why.
      */
     beginStroke(at, options = {}) {
       const { erase = false, label = null, extension = null } = options;
@@ -612,7 +675,9 @@
         if (!segment.visible) step.set(record, segment, { visible: true }, "visible");
         const place = this.store.isOnImage(record, at.entry.studyInstanceUID, at.image) ? this.store.placeOn(record, at.image) : null;
         if (!place) throw segError("DV_SEG_GRID", t("Segments can't be drawn on this image"));
-        const stroke = new Stroke(this, step, { record, segment, place, image: at.image, erase });
+        const byValue = options.range ? { values: this._valuesFor(record.model.grid, at), range: options.range } : null;
+        const stroke = new Stroke(this, step, { record, segment, place, image: at.image, erase, view: at.view || null, byValue });
+        if (byValue) this._needValues(byValue.values, at.view ? null : options.ball ? stroke.reachedBy(options.radius) : [place.plane]);
         this._busy = stroke;
         this._setActive({ segmentation: record.id, segment: segment.uid }, "reader");
         return stroke;
@@ -625,7 +690,234 @@
       }
     }
 
+    // ---- by the images' values ----
+
+    // The values of the images of a grid (segmentation-values.js), or a refusal.
+    _valuesFor(grid, at) {
+      const values = this.values.valuesOf(grid, at);
+      if (values.why) throw segError("DV_SEG_GRID", values.why);
+      return values;
+    }
+
+    // Refused until they are here: a stroke can't wait for them.
+    _needValues(values, planes) {
+      if (values.isReady(planes)) return;
+      values.load(planes).catch(() => {});
+      throw segError("DV_SEG_GRID", t("The values of the images are being read: try again in a moment"));
+    }
+
+    /** The unit of the images' values at a place, or why there are none: {unit, digits} or {why}. They are asked for, so that they are there when they are needed. */
+    valuesAt(at) {
+      try {
+        const { record } = this._target(at);
+        const { grid } = record ? record.model : this.gridFor(at.entry, at);
+        const values = this.values.valuesOf(grid, at);
+        const place = values.why || at.view ? null : M.planeFor(grid, at.image);
+        if (place || (at.view && !values.why && this.tool.isByRange)) values.load(place ? [place.plane] : null).catch(() => {});
+        return values;
+      } catch (error) {
+        if (!error.code) throw error;
+        return { why: error.message };
+      }
+    }
+
+    stopGrowing() {
+      if (!this.growing) return false;
+      this.growing.isOver = true;
+      this.growing = null;
+      this.setStatus("");
+      return true;
+    }
+
+    /**
+     * What hangs together with a point and is like it becomes the segment's, or ceases to be. point: of the image, or a patient position with at.view.
+     * range: [from, to]; without it, `spread` (in the images' unit) around the point's own value. through: through the slices too.
+     * Resolves with the record, or null: nothing came of it.
+     */
+    async growAt(at, point, { range = null, spread = 0, through = false, ...options }) {
+      this.stopGrowing();
+      const work = (this.growing = { isOver: false });
+      try {
+        const { record } = this._target(at, options);
+        const { grid } = record ? record.model : this.gridFor(at.entry, at);
+        const seed = this._seedAt(grid, at, point);
+        if (!seed) return null;
+        const values = this._valuesFor(grid, at);
+        this.setStatus(t("Growing the region..."));
+        await values.load([seed.plane]);
+        if (work.isOver) return null;
+        const { rows, columns } = grid.planes[seed.plane];
+        const around = DV.segmentValueAround(values, seed.plane, seed.x, seed.y, { rows, columns });
+        const [from, to] = range || [around - spread, around + spread];
+        const only = at.view && !through ? new Map(Space.cut(grid, at.view, [-1e5, -1e5, 1e5, 1e5], () => 1).map(({ plane, crop }) => [plane, crop])) : null;
+        const crops = await Space.grow({
+          grid, seed, through: grid.kind === "planes" && (through || !!at.view),
+          wanted: async (plane) => {
+            const whole = only ? only.get(plane) : { x: 0, y: 0, w: columns, h: rows, data: new Uint8Array(rows * columns).fill(1) };
+            if (!whole) return null;
+            await values.load([plane]);
+            const crop = DV.segmentValuesWithin(whole, values.read(plane, whole), [from, to]);
+            const out = new Uint8Array(rows * columns);
+            if (crop) for (let y = 0; y < crop.h; y++) out.set(crop.data.subarray(y * crop.w, (y + 1) * crop.w), (crop.y + y) * columns + crop.x);
+            // The point itself can be a noisy one.
+            if (!range && plane === seed.plane) out[seed.y * columns + seed.x] = 1;
+            return out;
+          },
+          turn: () => new Promise((resolve) => setTimeout(() => resolve(!work.isOver), 0)),
+        });
+        if (!crops || work.isOver) return null;
+        this.growing = null;
+        const text = (v) => v.toFixed(values.digits);
+        if (!crops.size) {
+          this.setStatus(t("The point is outside the value range"));
+          return null;
+        }
+        const stroke = this.beginStroke(at, options);
+        if (!stroke) return null;
+        if (stroke.record.model.grid.planes.length !== grid.planes.length) return stroke.abort() || null;
+        stroke.region(crops);
+        stroke.end({ tool: "grow" });
+        this.setStatus(t("Grown by values from {from} to {to} {unit}", { from: text(from), to: text(to), unit: values.unit }).trim());
+        return stroke.record;
+      } catch (error) {
+        if (work.isOver) return null;
+        this.growing = null;
+        if (!error.code) console.warn("[viewer] a region could not be grown", error);
+        this.setStatus(error.message || String(error));
+        return null;
+      }
+    }
+
+    _seedAt(grid, at, point) {
+      if (at.view) return Space.voxelAt(grid, point);
+      const place = M.planeFor(grid, at.image);
+      if (!place) return null;
+      const [x, y] = M.apply(place.matrix, point).map(Math.floor);
+      const { rows, columns } = grid.planes[place.plane];
+      return x >= 0 && y >= 0 && x < columns && y < rows ? { plane: place.plane, x, y } : null;
+    }
+
+    // ---- work on a whole segment ----
+
+    /** What the active segment can be worked on: {record, segment, model}, or why not, as an error. */
+    _whole() {
+      const found = this.activeFound;
+      if (!found) throw segError("DV_SEG_GRID", t("Choose a segment first"));
+      const { record, segment } = this._own(this.active);
+      if (segment.locked) throw segError("DV_SEG_LOCKED", t("{name} is locked", { name: segment.name }));
+      return { record, segment, model: record.model };
+    }
+
+    // The segment on `planes` as one block of bytes, with room around it: {mask, size, x, y}.
+    _block(model, slot, planes, room = 3) {
+      const crops = planes.map((plane) => {
+        const mask = model.maskOf(slot, plane);
+        return mask && Masks.cropOf(mask, model.grid.planes[plane].rows, model.grid.planes[plane].columns);
+      });
+      const there = crops.filter(Boolean);
+      if (!there.length) return null;
+      const { rows, columns } = model.grid.planes[planes[0]];
+      const x = Math.max(0, Math.min(...there.map((c) => c.x)) - room);
+      const y = Math.max(0, Math.min(...there.map((c) => c.y)) - room);
+      const w = Math.min(columns, Math.max(...there.map((c) => c.x + c.w)) + room) - x;
+      const h = Math.min(rows, Math.max(...there.map((c) => c.y + c.h)) + room) - y;
+      const mask = new Uint8Array(w * h * planes.length);
+      crops.forEach((c, z) => {
+        if (c) for (let j = 0; j < c.h; j++) mask.set(c.data.subarray(j * c.w, (j + 1) * c.w), (z * h + c.y - y + j) * w + c.x - x);
+      });
+      return { mask, size: [w, h, planes.length], x, y };
+    }
+
+    // The shape function's answer in place of the block. What comes to the segment is only what is nobody's.
+    async _replaceBlock({ record, segment, model }, planes, block, name, ...args) {
+      const { version } = model;
+      this.setStatus(t("Working on {name}...", { name: segment.name }));
+      const result = await this.ask("studies.shape", { name, args: [block.mask, block.size, ...args] });
+      if (this.store.record(record.id) !== record || model.version !== version) throw segError("DV_SEG_LOCKED", t("{name} was changed in the meantime: try again", { name: segment.name }));
+      const [w, h] = block.size;
+      const pick = (test) => planes.map((plane, z) => {
+        const data = new Uint8Array(w * h);
+        let any = false;
+        for (let i = 0; i < data.length; i++) {
+          const at = z * w * h + i;
+          if (!test(block.mask[at], result[at])) continue;
+          data[i] = segment.fraction ? 255 : 1;
+          any = true;
+        }
+        return any ? { plane, crop: { x: block.x, y: block.y, w, h, data } } : null;
+      }).filter(Boolean);
+      const [more, less] = [pick((was, is) => !was && is), pick((was, is) => was && !is)];
+      let any = false;
+      this.change("reader", (step) => {
+        const edit = step.draw(record);
+        for (const { plane, crop } of more) any = edit.paint(segment.slot, plane, crop, { overlap: "leave" }) || any;
+        for (const { plane, crop } of less) any = edit.paint(segment.slot, plane, crop, { erase: true }) || any;
+      });
+      this.setStatus(any ? "" : t("Nothing to change in {name}", { name: segment.name }));
+      return any;
+    }
+
+    /** Fills the empty planes between those that the active segment is on, by the shapes on both sides. */
+    async fillBetween() {
+      const of = this._whole();
+      const { segment, model } = of;
+      const { grid } = model;
+      if (grid.kind !== "planes") throw segError("DV_SEG_GRID", t("These images are not slices of one volume"));
+      const used = [...model.pixelsByPlane(segment.slot).keys()].sort((a, b) => a - b);
+      const [first, last] = [used[0], used[used.length - 1]];
+      if (used.length < 2 || last - first + 1 === used.length) return this.setStatus(t("{name} has no empty slices between drawn ones", { name: segment.name })) || false;
+      const planes = Array.from({ length: last - first + 1 }, (_, i) => first + i);
+      const { spacing, row, column, position } = grid.planes[first].geometry;
+      const normal = cross(row, column);
+      const heights = planes.map((p) => dot(grid.planes[p].geometry.position.map((v, k) => v - position[k]), normal));
+      return this._replaceBlock(of, planes, this._block(model, segment.slot, planes), "interpolateSlices", spacing, heights);
+    }
+
+    /**
+     * how: "islands" (only the largest piece stays), "holes" (closed ones are filled) or "smooth". Through the slices of a volume; of images
+     * that are none, each by itself. isHere: only on the image that the pane shows.
+     */
+    async clean(how, { isHere = false } = {}) {
+      const of = this._whole();
+      const { record, segment, model } = of;
+      const { grid } = model;
+      let planes = [...model.pixelsByPlane(segment.slot).keys()].sort((a, b) => a - b);
+      const at = isHere ? this._onScreen() : null;
+      if (at && !at.isVolume) {
+        const image = this._imageAt(at);
+        const place = this.store.isOnImage(record, at.entry.studyInstanceUID, image) ? this.store.placeOn(record, image) : null;
+        planes = planes.filter((p) => place && p === place.plane);
+      }
+      if (!planes.length) return this.setStatus(at ? t("{name} is not on this image", { name: segment.name }) : t("Nothing to change in {name}", { name: segment.name })) || false;
+      const flat = grid.kind !== "planes" || !!(at && !at.isVolume);
+      if (!flat) {
+        const [first, last] = [Math.max(0, planes[0] - 2), Math.min(grid.planes.length - 1, planes[planes.length - 1] + 2)];
+        planes = Array.from({ length: last - first + 1 }, (_, i) => first + i);
+      }
+      const { spacing } = grid.planes[planes[0]].geometry || grid.planes[planes[0]];
+      const [mmRow, mmColumn] = spacing || [1, 1];
+      const args = {
+        islands: ["removeIslands", { flat, keep: "largest" }],
+        holes: ["fillHoles", { flat }],
+        smooth: ["smoothMask", [1, mmColumn / mmRow, flat || !(grid.stepMm > 0) ? 0 : mmColumn / grid.stepMm]],
+      }[how];
+      return this._replaceBlock(of, planes, this._block(model, segment.slot, planes), ...args);
+    }
+
     // ---- what the Segments tab does ----
+
+    /** Why a segmentation can't be saved as `encoding`; "" when it can. */
+    whyNotAs(record, encoding) {
+      return encoding === "labelmap" && record.model.hasOverlap ? t("In a label map a pixel can be of one segment only, and here some are of two") : "";
+    }
+
+    setEncoding(id, encoding) {
+      const { record } = this._own({ segmentation: id });
+      if (record.model.encoding === encoding) return;
+      const why = this.whyNotAs(record, encoding);
+      if (why) throw segError("DV_SEG_ENCODING", why);
+      this.change("reader", (step) => step.convert(record, encoding));
+    }
 
     /** A segment's properties, by the reader; undone like a stroke. */
     setProperties(ref, change, by = "reader") {
@@ -654,6 +946,7 @@
     async copyToNext(direction) {
       const c = this.grid && this.grid.activeController;
       const at = this._onScreen();
+      if (at && at.isVolume) return undefined;
       const found = this.activeFound;
       if (!at || !found) return this.setStatus(t("Choose a segment to copy first"));
       this._own(this.active);
@@ -696,6 +989,7 @@
       const copy = this.newRecord(record.studyUid, { grid: own.grid, on, title: record.title, extension, ...(mine && !store.record(mine) ? { id: mine } : {}) });
       copy.model.encoding = copy.kind = mine || record.kind === "fractional" ? record.kind : this.config.encoding || "binary";
       copy.model.copyFrom(from, own.planeOf);
+      if (copy.model.encoding === "labelmap" && copy.model.hasOverlap) copy.model.encoding = copy.kind = "binary";
       if (mine) Object.assign(copy, { from: record.sop, savedVersion: copy.model.version });
       else copy.copyOf = { sop: record.sop, sopClass: record.sopClass, seriesUid: record.seriesUid };
       this.change(by, (step) => {

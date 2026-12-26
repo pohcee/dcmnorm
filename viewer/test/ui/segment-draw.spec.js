@@ -315,12 +315,12 @@ test("the host's labels: the reader picks one and can't rename it", async ({ pag
   await row(page, "Lesion").locator(".seg-name").click();
   await expect(page.getByRole("combobox", { name: "Name of the segment" })).toHaveCount(0);
   await expect(row(page, "Lesion").locator("input[type=color]")).toBeDisabled();
-  await page.locator("#segments-list select").selectOption("bone");
+  await page.locator("#segments-list select[data-seg-label]").selectOption("bone");
   await expect(row(page, "Bone")).toBeVisible();
   expect(await page.evaluate(() => DV.viewerExtensions.segmentations.list()[0].segments.map((s) => [s.label.id, s.name, s.color]))).toEqual([["bone", "Bone", "#00ff00"]]);
   await page.evaluate(() => DV.viewerConfig.configure({ segmentation: { labels: [{ id: "x", name: "X", color: "#0000ff" }] } }));
   await page.evaluate(() => DV.segmentationPanel.render());
-  await expect(page.locator("#segments-list select")).toContainText("Bone (no longer in the list)");
+  await expect(page.locator("#segments-list select[data-seg-label]")).toContainText("Bone (no longer in the list)");
 });
 
 test("code makes the same masks as a hand, tells who changed what, and a refusal changes nothing", async ({ page }, testInfo) => {

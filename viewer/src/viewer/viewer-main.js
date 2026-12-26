@@ -506,10 +506,14 @@ function startViewer(source, studyUid, { station = null, events = null, askedAt 
       source: studySource, studyStore, grid: viewportGrid, setStatus: (text) => mine.say(text),
       storage: () => (DV.viewerConfig ? DV.viewerConfig.storage() : window.localStorage),
     });
+    const source = studySource;
+    const ask = (action, payload) => source.wsRequest(action, payload);
     DV.segmentationEditor = new DV.SegmentationEditor({
       store: DV.segmentations, studyStore, grid: viewportGrid, setStatus: (text) => mine.say(text),
       storage: () => (DV.viewerConfig ? DV.viewerConfig.storage() : window.localStorage),
+      ask, values: new DV.SegmentValues({ ask }),
     });
+    DV.segmentTools.follow(DV.segmentationEditor, viewportGrid);
   }
   if (events) loadEvents = new DV.LoadEvents({ events, source: studySource, grid: viewportGrid, studyUid: getStudyUid(), askedAt, isFilling: () => !!surfaceManager && surfaceManager.isFilling });
   revealGate = new DV.RevealGate({ grid: viewportGrid, isFilling: () => !!surfaceManager && (surfaceManager.isFilling || surfaceManager.isHanging) });

@@ -102,6 +102,7 @@ const DEFAULT_PRIORITY = Object.freeze({
   "studies.wsiTile": "texture",
   "studies.segmentation": "texture",
   "studies.segmentationFrames": "texture",
+  "studies.shape": "interactive",
 });
 
 // A frame stack of at least this many bytes is asked for in slabs, of viewer-core's default size.
@@ -930,6 +931,7 @@ export class WasmStudySource {
       "studies.wsiTile": this._wsiTile,
       "studies.segmentation": this._segmentation,
       "studies.segmentationFrames": this._segmentationFrames,
+      "studies.shape": this._shape,
       "studies.register": this._registrar && this._register,
     }[action];
     if (!handler) throw coded("LOCAL_UNSUPPORTED_ACTION", `${action} is not available for local files`);
@@ -1490,6 +1492,11 @@ export class WasmStudySource {
   async _segmentationFrames(entry, payload) {
     const frames = (Array.isArray(payload.frames) ? payload.frames : []).map(Number).filter((k) => Number.isInteger(k) && k >= 0);
     return this._job(entry, "segmentationFrames", { file: this._segmentationFile(payload), frames });
+  }
+
+  // Work on masks and outlines (shape-ops.js), off the page's thread.
+  async _shape(entry, { name, args }) {
+    return this._job(entry, "shape", { name, args });
   }
 
   // One tile (frame `frameIndex` of the slide instance `sopInstanceUID`) as a texture, the optical path's ICC profile applied

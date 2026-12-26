@@ -520,6 +520,80 @@
       this.version = nextRev();
     }
 
+    // ---- what it is saved as ----
+
+    /** Whether a pixel is of two segments. */
+    get hasOverlap() {
+      if (!this._overlap || this._overlap.version !== this.version) {
+        const used = this.layers.filter((l) => l.planes.size);
+        this._overlap = { version: this.version, any: used.some((a, i) => used.slice(i + 1).some((b) => Segmentation._meet(a, b))) };
+      }
+      return this._overlap.any;
+    }
+
+    static _meet(a, b) {
+      const isIn = (layer, tile) => {
+        const { v } = tile;
+        const least = layer.fraction ? HALF : 1;
+        return typeof v === "number" ? () => v >= least : (i) => v[i] >= least;
+      };
+      for (const [plane, tiles] of a.planes) {
+        const others = b.planes.get(plane);
+        if (!others) continue;
+        for (const [index, tile] of tiles) {
+          if (!others.has(index)) continue;
+          const [here, there] = [isIn(a, tile), isIn(b, others.get(index))];
+          for (let i = 0; i < TILE * TILE; i++) if (here(i) && there(i)) return true;
+        }
+      }
+      return false;
+    }
+
+    /**
+     * The same pixels as another encoding holds them: {encoding, layers, bytes, fraction}, for as(). To fractions a pixel is 0 or 1, from them it is the segment's
+     * from one half up.
+     */
+    converted(encoding) {
+      const fraction = encoding === "fractional";
+      if (fraction === (this.encoding === "fractional")) return { encoding, layers: this.layers, bytes: this.bytes, fraction };
+      const other = new Segmentation({ id: this.id, grid: this.grid, wide: this.wide, encoding });
+      for (const { slot } of this.segments) {
+        if (!other.layers.length || fraction) other._addLayer(fraction);
+        other.layers[fraction ? other.layers.length - 1 : 0].slots.add(slot);
+        const from = this.layerOf(slot);
+        const isIn = from.fraction ? (v) => v >= HALF : (v) => v === slot;
+        for (const [plane, tiles] of from.planes) {
+          const { rows, columns } = this.grid.planes[plane];
+          const across = this.tilesAcross(plane);
+          for (const [index, { v }] of tiles) {
+            const [x, y] = [(index % across) * TILE, Math.floor(index / across) * TILE];
+            const [w, h] = [Math.min(TILE, columns - x), Math.min(TILE, rows - y)];
+            const data = new Uint8Array(w * h);
+            let any = false;
+            for (let j = 0; j < h; j++) {
+              for (let i = 0; i < w; i++) {
+                if (!isIn(typeof v === "number" ? v : v[j * TILE + i])) continue;
+                data[j * w + i] = fraction ? 255 : 1;
+                any = true;
+              }
+            }
+            if (any) other.addFrame(slot, plane, { x, y, w, h, data });
+          }
+        }
+      }
+      if (!other.layers.length && !fraction) other._addLayer();
+      return { encoding, layers: other.layers, bytes: other.bytes, fraction };
+    }
+
+    /** Becomes what converted() gave. -> what it was, to be given back the same way */
+    as({ encoding, layers, bytes, fraction }) {
+      const before = { encoding: this.encoding, layers: this.layers, bytes: this.bytes, fraction: this.encoding === "fractional" };
+      Object.assign(this, { encoding, layers, bytes });
+      for (const segment of this.segments) segment.fraction = fraction;
+      this.version = nextRev();
+      return before;
+    }
+
     // ---- changes ----
 
     /** A change of the pixels that can be taken back: write with it, then commit(). One at a time. */
@@ -558,7 +632,8 @@
 
     /**
      * Pixels under `crop` ({x, y, w, h, data}: where data isn't 0) become the segment's, or cease to be with `erase`. slot null with
-     * erase: whatever is there. overlap: "replace" takes them from the other segments, "allow" leaves them those too. Locked segments keep theirs in any case.
+     * erase: whatever is there. overlap: "replace" takes them from the other segments, "allow" leaves them those too, "leave" takes only what is nobody's.
+     * Locked segments keep theirs in any case. In a label map nothing overlaps.
      * Of a fractional segment data holds the values themselves, 0 to 255: the higher of what is there and what comes counts, and erasing
      * leaves at most what the eraser does not take.
      */
@@ -577,7 +652,12 @@
         }
         return changed;
       }
-      if (overlap === "allow") {
+      if (overlap === "leave") {
+        const isFree = (x, y) => model.layers.every((l) => l.fraction || [0, slot].includes(model.valueAt(l, plane, x, y)));
+        const data = crop.data.map((v, i) => (v && isFree(crop.x + (i % crop.w), crop.y + Math.floor(i / crop.w)) ? v : 0));
+        return this._change(own, plane, { ...crop, data }, () => slot);
+      }
+      if (overlap === "allow" && model.encoding !== "labelmap") {
         let layer = own;
         if (own.slots.size > 1 && model._isTaken(own, plane, crop, slot)) layer = this._ownLayer(slot);
         return this._change(layer, plane, crop, (v) => (v && v !== slot ? v : slot));

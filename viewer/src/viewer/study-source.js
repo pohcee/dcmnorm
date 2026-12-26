@@ -93,12 +93,14 @@
  *          Rejects with code REGISTRATION_NO_OVERLAP, REGISTRATION_TOO_FEW_SLICES, REGISTRATION_SIDE_UNKNOWN, SINGLE_IMAGE or another.
  *          The controller cancels one that it no longer wants (cancel([promise.requestId])), and calls the optional
  *          releaseRegistration() when the last pair it asked about has left the screen (the local source's worker ends).
- * `segmentations`: SEG and label map objects drawn on their images (segmentation-store.js, the only caller):
+ * `segmentations`: SEG and label map objects drawn on their images (segmentation-store.js):
  *   studies.segmentation { studyInstanceUID, seriesInstanceUID, sopInstanceUID }
  *       -> what dcmnorm says of the object (readSegmentation in any of its bindings, `dcmnorm --seg-info`), from its header
  *   studies.segmentationFrames { ..., frames: [index from 0...] }
  *       -> { frames: [{ index, crop: { x, y, w, h, data } | null }] }: the part of each frame that isn't 0 (null: none is), a value a
  *          pixel, Uint8Array, or Uint16Array of a label map of 16 bits
+ *   studies.shape { name, args } -> what dcmnorm-wasm's removeIslands, fillHoles, smoothMask and interpolateSlices give for `args`:
+ *          masks as one byte a pixel, row by row, slice by slice, with their size [columns, rows, slices] (segmentation-work.js)
  * `wsi`: the slide viewport's two actions (the slide viewport and tile layer read them only when can("wsi")):
  *   studies.wsiLayout { studyInstanceUID, seriesInstanceUID }
  *       -> { layout, sopByInputIndex }: layout is dcmnorm-wasm's describeWsiLayout (levels with their tile layouts, LABEL/OVERVIEW

@@ -112,7 +112,7 @@
       "btn-link-select", "btn-zoom-fit", "btn-zoom-native-100", "key-image", SLIDE_NAV, ...measure(SLIDE_MEASURE_TOOLS),
     ]),
     mpr: new Set([
-      ...GLOBAL, "btn-tool-mpr-rotate", "btn-tool-window-group", "btn-tool-zoom-group", "btn-tool-pan", "btn-tool-measure-group",
+      ...GLOBAL, "btn-tool-mpr-rotate", "btn-tool-window-group", "btn-tool-zoom-group", "btn-tool-pan", "btn-tool-measure-group", "btn-tool-segment-group",
       "btn-mpr-select", "btn-tool-crosshair-group", "btn-link-select", "btn-overlay-select", "btn-save-image", "btn-save-image-dicom",
       "btn-zoom-fit", "btn-zoom-native-100", IMAGE_NAV, ...measure(IMAGE_MEASURE_TOOLS),
     ]),

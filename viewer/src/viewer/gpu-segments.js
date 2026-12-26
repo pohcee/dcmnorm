@@ -214,7 +214,7 @@ uvec2 labelAt(vec3 world) {
   for (int i = 0; i < 8; i++) {
     float sum = 0.0;
     for (int j = 0; j < 8; j++) if (v[j] == v[i]) sum += w[j];
-    if (sum > most + 1e-5) { most = sum; best = v[i]; }
+    if (sum > most + 1e-3) { most = sum; best = v[i]; }
   }
   return best == 0u ? uvec2(0u) : uvec2(best, 255u);
 }

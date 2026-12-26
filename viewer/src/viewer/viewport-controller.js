@@ -7601,7 +7601,7 @@ class ViewportController {
           }
           return;
         }
-        if (wheel ? wheel === "scroll" : this.viewerToolMode === "mpr-rotate" || this.isMeasureToolMode()) {
+        if (wheel ? wheel === "scroll" : this.viewerToolMode === "mpr-rotate" || this.isMeasureToolMode() || String(this.viewerToolMode).startsWith("segment-")) {
           event.preventDefault();
           this.mprController.handleWheel(deltaY);
           this._notifyLinkInteraction("mpr-scroll");

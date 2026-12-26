@@ -15,7 +15,7 @@ const frozen = (list) => Object.freeze(list);
 export const MEASURE_TOOLS = frozen(["length", "angle", "cobb", "ellipse", "rect", "freehand", "polygon", "arrow", "text", "count"]);
 
 /** The tools that draw segments (src/viewer/segmentation-tools.js). Hiding "segment" hides them all; what is there is still shown. */
-export const SEGMENT_TOOLS = frozen(["brush", "eraser", "freehand", "polygon"]);
+export const SEGMENT_TOOLS = frozen(["brush", "eraser", "freehand", "polygon", "grow"]);
 
 /** What tools.hide takes: the toolbar's tools, as they are there, in the pane's menu and on the keyboard. */
 export const TOOL_IDS = frozen([
@@ -29,6 +29,9 @@ export const TOOL_IDS = frozen([
   ...MEASURE_TOOLS.map((name) => `measure-${name}`),
   "segment",
   ...SEGMENT_TOOLS.map((name) => `segment-${name}`),
+  "segment-range",
+  "segment-interpolate",
+  "segment-cleanup",
   "segment-copy",
   "segment-undo",
   "navigate",
@@ -91,6 +94,11 @@ export const COMMANDS = Object.freeze({
   "segment-eraser": ["R"],
   "segment-freehand": [],
   "segment-polygon": [],
+  "segment-grow": [],
+  "segment-interpolate": [],
+  "segment-islands": [],
+  "segment-holes": [],
+  "segment-smooth": [],
   "segment-copy-previous": [],
   "segment-copy-next": [],
   "segment-undo": ["Ctrl+Z", "Meta+Z"],
@@ -116,6 +124,8 @@ export const COMMAND_TOOL = Object.freeze({
   ...Object.fromEntries(MEASURE_TOOLS.map((name) => [`measure-${name}`, `measure-${name}`])),
   "delete-measurement": "measure",
   ...Object.fromEntries(SEGMENT_TOOLS.map((name) => [`segment-${name}`, `segment-${name}`])),
+  "segment-interpolate": "segment-interpolate",
+  ...Object.fromEntries(["islands", "holes", "smooth"].map((name) => [`segment-${name}`, "segment-cleanup"])),
   "segment-copy-previous": "segment-copy",
   "segment-copy-next": "segment-copy",
   "segment-undo": "segment-undo",

@@ -4,6 +4,7 @@
  *   DV.segmentsForVolume(controller, fusion)   -> `segments` of GpuVolumeRenderer.drawPlane / drawVolume, or null when there are none.
  *                                                 What isn't read yet is asked for, from the plane on the screen outwards
  *   DV.redrawSegmentsInVolume(controller)      the segmentations changed: draws the pane again with the next frame
+ *   DV.imageOfVolume(controller)   -> {sop, frame} of an image that the MPR pane's volume is made of, or null
  *   DV.showSegmentInVolume(controller, record, plane)   moves the MPR plane there -> whether the pane shows the segmentation's place
  *
  * A segmentation belongs into every volume of its Frame of Reference: one that was made on a PET is also over the CT of the same
@@ -94,6 +95,24 @@
     });
   }
 
+  function imageOfVolume(controller) {
+    const { studyEntry: entry, selectedSeries: series, mprController: mpr } = controller;
+    const meta = mpr && mpr.gpuRenderer && mpr.gpuRenderer.volumeMeta;
+    if (!entry || !series) return null;
+    const selected = controller.getSelectedImageInstance && controller.getSelectedImageInstance();
+    const isOf = (inst, frame) => {
+      const { geometry, columns, rows } = DV.segmentationImageOf(inst.sopInstanceUID, frame, DV.findInstanceMetadataInStudy(entry.metadata, inst.seriesInstanceUID, inst.sopInstanceUID));
+      if (!geometry || !meta) return !!geometry;
+      // The series may have others besides, of another direction: a localizer.
+      const { x, y } = DV.pxpVoxelFromPatientPoint(meta, geometry.position);
+      const along = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+      return along(geometry.row, meta.rowDir) > 0.999 && Math.abs(x) < 1 && Math.abs(columns * geometry.spacing[1] - meta.width * meta.colSpacingMm) < geometry.spacing[1] * 2 && rows > 0 && Number.isFinite(y);
+    };
+    if (selected && isOf(selected, controller.selectedFrameIndex || 0)) return { sop: selected.sopInstanceUID, frame: controller.selectedFrameIndex || 0 };
+    const other = DV.getSeriesImageInstances(series).find((inst) => isOf(inst, 0));
+    return other ? { sop: other.sopInstanceUID, frame: 0 } : null;
+  }
+
   function showSegmentInVolume(controller, record, plane, slot = null) {
     const mpr = controller.mprController;
     if (!mpr || !mpr.active || !isIn(record, placeOf(controller.studyEntry, controller.selectedSeries))) return false;
@@ -103,6 +122,6 @@
     return !!point;
   }
 
-  Object.assign(DV, { segmentsForVolume, redrawSegmentsInVolume, showSegmentInVolume });
+  Object.assign(DV, { segmentsForVolume, imageOfVolume, redrawSegmentsInVolume, showSegmentInVolume });
   if (typeof module !== "undefined" && module.exports) module.exports = { segmentsForVolume, nearestPlane };
 })((globalThis.DV = globalThis.DV || {}));

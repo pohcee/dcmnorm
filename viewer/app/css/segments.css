@@ -86,3 +86,11 @@ body.dv-touch .seg-name { min-height: 40px; justify-content: center; }
 /* Another user's unsaved segments, held on the page. */
 .seg-held { margin-top: 6px; padding: 4px 6px; border: 1px solid #ffb547; border-radius: 3px; color: #ffd28a; line-height: 1.4; }
 .seg-held .btn { margin-left: 6px; }
+
+/* The range of values of the drawing panel, and what a segmentation is saved as. */
+.seg-between { display: flex; align-items: center; gap: 6px; }
+.seg-between .form-control { width: 76px; height: 24px; padding: 2px 6px; font-size: 12px; }
+#segment-tool-panel .seg-range { flex-basis: 280px; }
+#segment-tool-panel .seg-value { flex-basis: 76px; }
+.seg-saved-as { display: flex; align-items: center; gap: 6px; margin: 0; padding: 2px 4px; font-weight: normal; color: var(--text-muted, #999); }
+.seg-saved-as .form-control { flex: 1 1 0; min-width: 0; height: 24px; padding: 2px 6px; font-size: 12px; }

@@ -93,12 +93,23 @@
       <div class="seg-actions">${button("go", key, t("Go to"))}${button("lock", key, segment.locked ? t("Unlock") : t("Lock"), ` aria-pressed="${segment.locked}"`)}${button("remove", key, t("Delete"))}</div>`;
   }
 
+  // What it is saved as; one that it can't be is there, and says why.
+  function encodingHtml(record) {
+    const names = { binary: t("Yes or no for each pixel"), labelmap: t("Label map"), fractional: t("Probabilities") };
+    const options = Object.entries(names).map(([id, name]) => {
+      const why = editor().whyNotAs(record, id);
+      return `<option value="${id}"${id === record.model.encoding ? " selected" : ""}${why ? ` disabled title="${esc(why)}"` : ""}>${esc(name)}</option>`;
+    });
+    const why = editor().whyNotAs(record, "labelmap");
+    return `<label class="seg-saved-as"><span>${esc(t("Saved as"))}</span><select class="form-control" data-seg-encoding data-seg-key="${esc(record.id)}/encoding"${why ? ` title="${esc(why)}"` : ""}>${options.join("")}</select></label>`;
+  }
+
   function groupActions(record) {
     const e = editor();
     if (!e || !e.canDraw || !record.model) return "";
     if (canChange(record)) {
       const canDownload = saving() && !saving().can("seg") && ctx.store.needsSave(record);
-      return `<div class="seg-actions">${button("new", record.id, t("New segment"))}${button("remove", record.id, t("Delete all"))}${canDownload ? button("download", record.id, t("Download")) : ""}</div>`;
+      return `${encodingHtml(record)}<div class="seg-actions">${button("new", record.id, t("New segment"))}${button("remove", record.id, t("Delete all"))}${canDownload ? button("download", record.id, t("Download")) : ""}</div>`;
     }
     if (record.isPartial) return "";
     return `<div class="seg-actions">${button("copy", record.id, ctx.store.mine.has(record.sop) ? t("Edit") : t("Edit a copy"))}</div>`;
@@ -299,6 +310,11 @@
     const style = el.getAttribute("data-seg-style");
     if (el.hasAttribute("data-seg-name")) {
       if (isDone) rename(refOf(el), el.value);
+      return;
+    }
+    if (el.hasAttribute("data-seg-encoding")) {
+      if (isDone) change(() => editor().setEncoding(refOf(el).segmentation, el.value));
+      schedule();
       return;
     }
     if (el.hasAttribute("data-seg-label")) {

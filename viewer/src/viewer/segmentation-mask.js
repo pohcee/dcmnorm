@@ -95,8 +95,9 @@
    * from, to: [x, y] in points of the image that is on the screen. brush: {radius, ratio}: the radius in columns of that image, and how many
    * columns a row is high (1 for square pixels). plane: {rows, columns, matrix, inverse}: the plane that is painted, the affine from the
    * image's points to its own and back. The pixels under `from` and `to` are always there, however small the brush.
+   * soft: {radius, lift}: 255 in the inner half and less towards the edge, by the whole brush's radius and how far (in columns) the plane is from its middle.
    */
-  function strokeCrop(from, to, { radius, ratio = 1 }, { rows, columns, matrix, inverse }) {
+  function strokeCrop(from, to, { radius, ratio = 1, soft = null }, { rows, columns, matrix, inverse }) {
     const [a, b, c, d, e, f] = matrix;
     const toPlane = ([x, y]) => [a * x + c * y + e, b * x + d * y + f];
     const ry = radius / ratio;
@@ -126,8 +127,9 @@
         const t = length2 ? Math.max(0, Math.min(1, (u * dx + v * dy) / length2)) : 0;
         const mx = u - t * dx;
         const my = v - t * dy;
-        if (mx * mx + my * my > r2) continue;
-        data[y * w + x] = 1;
+        const away2 = mx * mx + my * my;
+        if (away2 > r2) continue;
+        data[y * w + x] = soft ? Math.max(1, Math.round(255 * Math.min(1, 2 * (1 - Math.sqrt(away2 + soft.lift * soft.lift) / soft.radius)))) : 1;
         any = true;
       }
     }
@@ -135,7 +137,7 @@
       const cx = Math.floor(x) - x0;
       const cy = Math.floor(y) - y0;
       if (cx < 0 || cy < 0 || cx >= w || cy >= h || x < 0 || y < 0) continue;
-      data[cy * w + cx] = 1;
+      data[cy * w + cx] = soft ? Math.max(data[cy * w + cx], Math.round(255 * Math.max(0, Math.min(1, 2 * (1 - soft.lift / soft.radius))))) : 1;
       any = true;
     }
     return any ? { x: x0, y: y0, w, h, data } : null;

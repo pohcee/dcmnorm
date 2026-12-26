@@ -50,6 +50,7 @@
 //   slideRender   {file, slide, options}                               -> render's result, of that one tile or extra
 //   capabilities, videoIndex, videoFrames, videoRender                   -> see video-ops.js
 //   segmentation, segmentationFrames                                     -> see segmentation-ops.js
+//   shape                                                                -> see shape-ops.js
 // Every op's result may carry wholeRead: true (a file was read whole; volumePlan also says how many, wholeReads); the
 // page sums them into stats.wholeReads.
 //   dispose       {}  (no answer) frees what the handler holds in wasm memory (its FrameDecoders). Nothing sends it today:
@@ -69,6 +70,7 @@ import { browserJpegAvailable, decodeJpegRgba } from "./browser-jpeg.js";
 import { frameValuesAt, image2dMeta, withStoredRange } from "./frame-texture.js";
 import { readAtOf, slideFrameObject } from "../index/slide-file.js";
 import { createSegmentationOps } from "./segmentation-ops.js";
+import { createShapeOps } from "./shape-ops.js";
 import { createVideoOps } from "./video-ops.js";
 import { withFinishedSize } from "./volume-size.js";
 import { DCMNORM_WASM_MODULE, REGISTRATION_WORKER, glueUrl, wasmFile } from "./wasm-module.js";
@@ -387,6 +389,7 @@ export function createDecodeHandler(env) {
   const ops = {
     ...video.ops,
     ...segmentations.ops,
+    ...createShapeOps({ wasm }),
     frame: frameOp,
     async header(msg, using) {
       const opts = { wholeReadMaxBytes: wholeReadLimit(msg), window: msg.window, useOffsetTables: msg.useOffsetTables !== false };
