@@ -3,13 +3,18 @@
 //
 //   createPictures({ DV, live, allowed }) -> { images, render }
 //     images()   [{ study, series, sop, frames, columns, rows, modality, ... }], in the order of the series list
-//     render(reference, { maxSize, format, window }, signal) -> Promise<{ blob, width, height, columns, rows } | null>
+//     render(reference, { maxSize, format, window }, signal) -> Promise<{ blob, width, height, columns, rows, burnedIn } | null>
 //                the frame windowed to 8 bits by the source's own renderer, decoded in a worker after everything that a pane
 //                waits for, never larger than the image. Pixels only: no text, graphics or measurement. null: it isn't here (yet),
 //                can't be shown as one picture (a slide), pictures aren't allowed, or its content was replaced meanwhile
 const first = (value) => (Array.isArray(value) ? value[0] : value);
 const text = (value) => String(first(value) ?? "").trim();
 const MIN_SIDE = 64; // the renderer makes none smaller (src/core/decode/frame-jobs.js)
+
+function burnedInOf(header) {
+  const said = text(header.BurnedInAnnotation).toUpperCase();
+  return said === "YES" ? true : said === "NO" ? false : null;
+}
 
 export function createPictures({ DV, live, allowed }) {
   const entryOf = () => (live() && DV.studyStore ? DV.studyStore.getEntry(DV.getStudyUid()) : null);
@@ -24,7 +29,6 @@ export function createPictures({ DV, live, allowed }) {
 
   function describe(entry, series, i, slide) {
     const header = headerOf(entry, i);
-    const burned = text(header.BurnedInAnnotation).toUpperCase();
     const version = versionOf(i);
     return {
       study: entry.studyInstanceUID,
@@ -37,7 +41,7 @@ export function createPictures({ DV, live, allowed }) {
       description: text(series.seriesDescription),
       number: Number(first(i.InstanceNumber)) || null,
       // What the file says about text in the pixels; null: nothing, which is no promise.
-      burnedIn: burned === "YES" ? true : burned === "NO" ? false : null,
+      burnedIn: burnedInOf(header),
       here: slide || isHere(i),
       ...(slide ? { slide: true } : {}),
       ...(version ? { version } : {}),
@@ -71,16 +75,31 @@ export function createPictures({ DV, live, allowed }) {
     const [columns, rows] = [Number(first(header.Columns)), Number(first(header.Rows))];
     if (!(columns > 0 && rows > 0)) return null;
     const scale = Math.min(1, maxSize / Math.max(columns, rows));
-    const side = (whole) => Math.max(MIN_SIDE, Math.round(whole * scale));
     const version = versionOf(instance);
+    const burnedIn = burnedInOf(header);
+    // As for a pane's picture: the host may replace, withdraw or correct the image while it is drawn.
+    const watched = DV.watchInstances([{ entry, instance }]);
+    try {
+      const blob = await drawn(instance, { sop, frameIndex, columns, rows, scale, format, window }, signal);
+      if (!blob || (await watched.outdated())) return null;
+      if (signal.aborted || !live() || !allowed("exportImage") || versionOf(instance) !== version || !isHere(instance, frameIndex)) return null;
+      return { ...blob, columns, rows, burnedIn, ...(version ? { version } : {}) };
+    } finally {
+      watched.end();
+    }
+  }
+
+  // -> { blob, width, height } or null
+  async function drawn(instance, { sop, frameIndex, columns, rows, scale, format, window }, signal) {
+    const side = (whole) => Math.max(1, Math.round(whole * scale));
     const source = DV.studySource;
     const request = source.wsRequest("studies.render", {
       studyInstanceUID: instance.studyInstanceUID,
       seriesInstanceUID: instance.seriesInstanceUID,
       sopInstanceUID: sop,
       frameIndex,
-      viewportWidth: side(columns),
-      viewportHeight: side(rows),
+      viewportWidth: Math.max(MIN_SIDE, side(columns)),
+      viewportHeight: Math.max(MIN_SIDE, side(rows)),
       format,
       priority: "background",
       ...(window ? { windowCenter: window.center, windowWidth: window.width } : {}),
@@ -96,14 +115,21 @@ export function createPictures({ DV, live, allowed }) {
     } finally {
       signal.removeEventListener("abort", cancel);
     }
-    // The host may have replaced or withdrawn the image while it was drawn.
-    if (signal.aborted || !live() || !allowed("exportImage") || versionOf(instance) !== version || !isHere(instance, frameIndex)) return null;
-    const blob = new Blob([answer.dataBytes], { type: answer.mimeType || `image/${format}` });
+    const type = answer.mimeType || `image/${format}`;
+    const blob = new Blob([answer.dataBytes], { type });
     // Its own size, whatever was asked for: positions on it are counted by that.
     const bitmap = await createImageBitmap(blob);
-    const { width, height } = bitmap;
-    bitmap.close();
-    return { blob, width, height, columns, rows, ...(version ? { version } : {}) };
+    try {
+      const { width, height } = bitmap;
+      // A long, narrow image comes stretched to the renderer's smallest side.
+      const isStretched = Math.min(width, height) <= MIN_SIDE && Math.abs((width * rows) / (height * columns) - 1) > 0.05;
+      if (!isStretched) return { blob, width, height };
+      const canvas = new OffscreenCanvas(side(columns), side(rows));
+      canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      return { blob: await canvas.convertToBlob({ type, quality: 0.9 }), width: canvas.width, height: canvas.height };
+    } finally {
+      bitmap.close();
+    }
   }
 
   return { images, render };

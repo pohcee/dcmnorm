@@ -86,6 +86,11 @@ export interface RunOptions<T = unknown> extends Omit<RenderOptions, "signal"> {
   pause?: number;
   /** Also send images whose header says that text is burned into them. */
   allowBurnedIn?: boolean;
+  /**
+   * The answer says for each picture what is of it. When one image of a request is replaced meanwhile, the answer still counts for the
+   * others. Default false: it is of all of them together and isn't used, and all of them are `skipped`.
+   */
+  partial?: boolean;
   signal?: AbortSignal;
 }
 

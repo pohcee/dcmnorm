@@ -241,8 +241,8 @@ export function createPanel(el, task, actions) {
     });
     input.dataset.id = `q ${id}`;
     // Not while it is typed in: "1." is on its way to "1.5".
-    read = (value) => {
-      if (el.getRootNode().activeElement !== input) input.value = value ?? "";
+    read = (value, isNew) => {
+      if (isNew || el.getRootNode().activeElement !== input) input.value = value ?? "";
     };
     return { el: h("fieldset", {}, h("legend", {}, text, !required && h("small", {}, ` ${t("(optional)")}`)), h("div", { className: "row" }, input, unit && h("span", {}, unit)), from), read, from };
   }
@@ -251,6 +251,7 @@ export function createPanel(el, task, actions) {
     if (!task.questions.length) return;
     const off = state !== "ready" || !current || submitting;
     const asked = current ? work.asked(current) : [];
+    const before = fields;
     draw("questions", [off, current && current.key, asked.map(({ id }) => id)], () => {
       fields = new Map(asked.map((question) => [question.id, field(question)]));
       const set = h("div", {}, ...[...fields.values()].map((one) => one.el));
@@ -259,7 +260,7 @@ export function createPanel(el, task, actions) {
     });
     for (const [id, { read, from }] of fields) {
       const said = current && current.answers[id];
-      read(said ? said.value : undefined);
+      read(said ? said.value : undefined, fields !== before);
       const isSuggested = !!said && said.state === "suggested";
       if (from.hidden === !isSuggested) continue;
       from.hidden = !isSuggested;
@@ -298,8 +299,8 @@ export function createPanel(el, task, actions) {
   // ---- the way on ----
 
   function savedText({ saving, saveProblem, submitted, changes }) {
-    if (submitted) return t("Submitted");
     if (saveProblem) return t("Not saved: {problem}", { problem: saveProblem });
+    if (submitted) return t("Submitted");
     if (!actions.isSaved || !changes) return "";
     return saving || !actions.isKept() ? t("Saving...") : t("Saved");
   }

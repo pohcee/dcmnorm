@@ -12,6 +12,7 @@ export { FEATURES } from "../features.js";
 export { httpModel } from "./http.js";
 
 const nothing = () => {};
+const OUTDATED = Symbol("an image was replaced before it was sent");
 const isCount = (value) => Number.isInteger(value) && value >= 1;
 
 function need(right, what) {
@@ -82,13 +83,15 @@ async function sendOnce(send, request, timeout, signal) {
  *   read(answer, request) -> value        what is made of an answer; its error is a failure of the request
  *   onResult({ request, images, value })  each as it comes. `images`: those of the request that may be used
  *   onProgress({ total, done, failed, skipped })   counts of images
+ *   partial false  an answer says for each picture what is of it: it counts for the others when one image was replaced meanwhile.
+ *                  Else it is of all of them together, and isn't used
  *   batch 1, parallel 2, retries 2, timeout 120000, maxSize 1024, format "jpeg", window null, allowBurnedIn false, signal
  */
 export async function runModel(options) {
   const {
     session, images = framesOf(session ? session.images.list() : []), render = session && session.images.render, send, kind = "labels",
     instructions = "", input = null, schema = null, read = readJson, onResult = nothing, onProgress = nothing, batch = 1, parallel = 2,
-    retries = 2, timeout = 120000, maxSize = 1024, format = "jpeg", window = null, allowBurnedIn = false, signal: given,
+    retries = 2, timeout = 120000, maxSize = 1024, format = "jpeg", window = null, allowBurnedIn = false, partial = false, signal: given,
     pause = 1000,
   } = options || {};
   need(typeof send === "function", "send must be a function");
@@ -120,8 +123,10 @@ export async function runModel(options) {
       else {
         const picture = await render({ sop: image.sop, frame: image.frame || 1 }, { maxSize, format, window, signal });
         if (signal.aborted) return [];
-        if (picture) drawn.push({ image, picture });
-        else skip(image, "not-here");
+        if (!picture) skip(image, "not-here");
+        // What the content that was drawn says: another one than was listed may be here by now.
+        else if (picture.burnedIn === true && !allowBurnedIn) skip(image, "burned-in");
+        else drawn.push({ image, picture });
       }
     }
     return drawn;
@@ -146,8 +151,12 @@ export async function runModel(options) {
     })),
   });
 
-  async function answerOf(request) {
+  // Asked right before each sending: a picture may have waited for others, or for another try.
+  const mayGo = (one) => stillSame(one) && (allowBurnedIn || !session || nowOf(one.image)?.burnedIn !== true);
+
+  async function answerOf(request, drawn) {
     for (let n = 0; ; n += 1) {
+      if (!drawn.every(mayGo)) return OUTDATED;
       try {
         return await sendOnce(send, request, timeout, signal);
       } catch (error) {
@@ -157,10 +166,11 @@ export async function runModel(options) {
     }
   }
 
+  const nowOf = (image) => session.images.list().find((other) => other.sop === image.sop);
   // The content may have been replaced while the model looked at it: the answer is of the old one.
   function stillSame({ image, picture }) {
     if (!session || !picture.version) return true;
-    const now = session.images.list().find((other) => other.sop === image.sop);
+    const now = nowOf(image);
     return !!now && now.version === picture.version;
   }
 
@@ -170,7 +180,14 @@ export async function runModel(options) {
       drawn = await draw(group);
       if (!drawn.length || signal.aborted) return;
       const request = requestOf(drawn);
-      const value = await read(await answerOf(request), request);
+      const answer = await answerOf(request, drawn);
+      if (signal.aborted) return;
+      const isWhole = answer !== OUTDATED && drawn.every(stillSame);
+      if (answer === OUTDATED || (!isWhole && !partial)) {
+        for (const { image } of drawn) skip(image, "replaced");
+        return;
+      }
+      const value = await read(answer, request);
       if (signal.aborted) return;
       const sent = drawn.map(({ image, picture }, i) => {
         const { width, height, columns, rows } = picture;

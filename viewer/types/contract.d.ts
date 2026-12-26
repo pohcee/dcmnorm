@@ -548,6 +548,8 @@ export interface ImagePicture {
   /** Of the image itself: `columns / width` turns a place on the picture into one on the image. */
   columns: number;
   rows: number;
+  /** As the image's (StudyImage), of the content that was drawn. */
+  burnedIn: boolean | null;
   version?: string;
 }
 

@@ -208,3 +208,48 @@ test("the preset is a config that the viewer takes whole; the host's own goes ov
   said.push(...(read.problems || read.warnings || []));
   assert.deepEqual(said, []);
 });
+
+test("ids that every object has, and bounds that nothing fits, are refused", async () => {
+  const { readTask } = await load();
+  assert.throws(() => readTask({ id: "t", questions: [{ id: "constructor", text: "?", type: "text" }] }), /can't be an id/);
+  assert.throws(() => readTask({ id: "t", labels: [{ id: "__proto__" }] }), /can't be an id/);
+  assert.throws(() => readTask({ id: "t", questions: [{ id: "n", text: "?", type: "number", min: 10, max: 1 }] }), /question "n": max is below min/);
+});
+
+test("the answer to a question that isn't asked any more asks for nothing", async () => {
+  const { readTask, createWork } = await load();
+  const when = (question) => ({ options: ["yes", "no"], when: { question, is: "yes" } });
+  const work = createWork(readTask({ id: "t", questions: [{ id: "a", text: "A", options: ["yes", "no"] }, { id: "b", text: "B", ...when("a") }, { id: "c", text: "C", ...when("b") }] }), "S");
+  work.setImages([image(1)]);
+  const [item] = work.items;
+  work.answer(item, "a", "yes");
+  work.answer(item, "b", "yes");
+  assert.deepEqual(work.missing(item).map((m) => m.question.id), ["c"]);
+  work.answer(item, "a", "no");
+  assert.deepEqual(work.missing(item), []);
+  assert.equal(work.setStatus(item, "done"), true);
+});
+
+test("what was kept is read as the task has it now, and an item whose first image went is shown by another", async () => {
+  const { readTask, createWork } = await load();
+  const of = (options) => createWork(readTask({ id: "t", unit: "series", questions: [{ id: "q", text: "?", options }] }), "S");
+  const before = of(["1", "2"]);
+  before.setImages([image(1), image(2)]);
+  before.answer(before.items[0], "q", "1");
+  const work = of([1, 2]);
+  work.setImages([image(1), image(2)]);
+  work.restore(before.toJson());
+  assert.equal(work.items[0].answers.q.value, 1);
+  work.setImages([image(2)]);
+  assert.equal(work.items[0].first.sop, "S.1.2");
+  assert.equal(work.items[0].answers.q.value, 1);
+});
+
+test("a place of which nothing is on the picture is refused; one over its edge is cut", async () => {
+  const { readTask, readLabels } = await load();
+  const task = readTask(TASK);
+  const sent = { id: "image-1", image: image(1), width: 100, height: 100, columns: 100, rows: 100 };
+  const [{ labels, refused }] = readLabels({ images: [{ id: "image-1", labels: [{ label: "a", box: [-2, -2, -1, -1] }, { label: "a", box: [-2, 10, -1, 30] }, { label: "a", box: [-2, 10, 20, 30] }] }] }, [sent], task);
+  assert.equal(refused, 2);
+  assert.deepEqual(labels.map((l) => l.points), [[[0, 10], [20, 30]]]);
+});

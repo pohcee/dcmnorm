@@ -1437,7 +1437,7 @@ and open `examples/extension/`.
 | `annotations.add({ type, sop, frame?, points, label?, id? })` | Puts a shape of [the extension's own](#own-annotations) on an image, and gives its id; `null` when the image isn't in the study. `update(id, { points?, label? })` and `remove(id)` change and take away its own ones. |
 | `tools.use(tool, { label? })` | Gives the left button a drawing tool: what the reader draws with it is the extension's, until the reader takes another tool. `use(null)` gives it back. `tools.current()` is the active pane's tool. |
 | `images.list()` | The images of the opened study: `{ study, series, sop, frames, columns, rows, modality, description, number, burnedIn, here, slide?, version? }`. `burnedIn` is what the header says about text in the pixels, `null` when it says nothing. |
-| `images.render({ sop, frame? }, { maxSize?, format?, window?, signal? })` | A frame as a small picture, `{ blob, width, height, columns, rows }`, whether a pane shows it or not, after everything that a pane waits for. Its longer side is `maxSize` (64 to 4096, default 1024) or the image's own. `null` when the image isn't here, for a slide, and while `allow.exportImage` is false. |
+| `images.render({ sop, frame? }, { maxSize?, format?, window?, signal? })` | A frame as a small picture, `{ blob, width, height, columns, rows, burnedIn }`, whether a pane shows it or not, after everything that a pane waits for. Its longer side is `maxSize` (64 to 4096, default 1024) or the image's own. `null` when the image isn't here, for a slide, and while `allow.exportImage` is false. |
 | `on(event, listener)` | Calls `listener()` after `"annotations-changed"`, `"key-images-changed"`, `"tool-changed"` or `"view-changed"` (another active pane, image or plane, or another look of it), and `listener({ studyUid })` after `"study-opened"`. Gives the function that ends it. |
 | `before("close" \| "change-study", answer)` | Asked before the viewer closes, and before `session.openStudy` or "Open..." leaves the study. `answer()` gives true, or `false` or a reason (or a promise of it): then the reader is asked, and can stay. |
 
@@ -1704,6 +1704,8 @@ the first one, the image's size, whether the reader or a model made it (`source`
 - Labels aren't measurements: they are in no draft, no save as DICOM and no report. The host keeps the JSON, and gives it back in
   `load`. It is taken only for the same task `id`, `unit` and study.
 - When `load` fails nothing can be labeled and nothing is saved, so that what is there isn't written over. The reader can try again.
+- Saves of a study come one after the other, also when it is left and opened again in the same `labeling()`. Across pages and tabs your server has to refuse the older one.
+- `submit` doesn't stand in for `save`: work that couldn't be saved is still asked about when the reader leaves, because `load` would give what was there before.
 - When `save` fails the reader is told, and it is tried again with the next change. Leaving the study, or closing, saves first, and asks the reader
   when that fails. A page that is closed suddenly loses at most what was done in the last moment.
 
@@ -1778,7 +1780,7 @@ A request is `{ version: 1, id, kind, instructions, input, output, images: [{ id
 - **What is sent.** No UID, name, date or other text of the header but the modality. The picture is the whole image: not cropped, padded or turned. Text that is burned into
   it is sent with it. Images whose header says so (Burned In Annotation: YES) are skipped, but many files with such text don't say it: check yours before you send them anywhere.
 - `skipped` says which images weren't used and why: `"burned-in"`, `"slide"`, `"not-here"` (still arriving), `"replaced"` (the host replaced the image while the model was asked, so
-  the answer is of the old one). `failed` has the images of a request that failed, with the error. `runModel` doesn't reject for either.
+  the answer is of the old one, and it isn't used for the others of that request either, unless `partial: true` says that the answer tells what is of which picture). `failed` has the images of a request that failed, with the error. `runModel` doesn't reject for either.
 - What a model says is a suggestion. The viewer is not for diagnostic use, and that goes for answers shown in it.
 
 ## Hanging protocols and saved states

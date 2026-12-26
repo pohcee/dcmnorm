@@ -68,13 +68,15 @@ $("download").addEventListener("click", () => {
 });
 $("model").addEventListener("change", () => {
   $("url").hidden = $("model").value === "demo";
+  work.stop(); // each suggestion is kept with the name of the model it is of
 });
+let session = null;
 $("reset").addEventListener("click", async () => {
   if (!confirm("Delete all labels of this demo?")) return;
-  await session.close({ ask: false });
+  await session?.close({ ask: false });
   localStorage.removeItem(KEPT);
   location.reload();
 });
 
 const provider = new FileListProvider(await makeImages());
-const session = await mount($("viewer"), work.options({ provider, studyUid: STUDY }));
+session = await mount($("viewer"), work.options({ provider, studyUid: STUDY }));

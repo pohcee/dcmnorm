@@ -63,8 +63,10 @@
   const isCorrected = (before, now) =>
     before.patient !== now.patient || !(before.version === now.version ? stillSays(before.header, now.header) : isSame(before.header, now.header));
 
-  function watchPicture(controller) {
-    const shown = shownInstances(controller);
+  const watchPicture = (controller) => watchInstances(shownInstances(controller));
+
+  // shown: [{ entry, instance }]
+  function watchInstances(shown) {
     const before = headersOf(shown);
     const one = { sops: new Set(shown.map(({ instance }) => instance.sopInstanceUID)), isReplaced: false };
     const studies = new Set(shown.map(({ entry }) => entry && entry.studyInstanceUID));
@@ -97,5 +99,5 @@
   if (typeof module !== "undefined" && module.exports) module.exports = { watchPicture, picturesReplaced, shownInstances };
 
   // What other files use.
-  Object.assign(DV, { watchPicture, picturesReplaced, shownInstances });
+  Object.assign(DV, { watchPicture, watchInstances, picturesReplaced, shownInstances });
 })((globalThis.DV = globalThis.DV || {}));

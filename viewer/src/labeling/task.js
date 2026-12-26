@@ -27,6 +27,7 @@ const listOr = (value, what) => {
 function unique(list, what) {
   const seen = new Set();
   for (const { id } of list) {
+    need(!(id in {}), `"${id}" can't be an id`); // of every object: "constructor"
     need(!seen.has(id), `there are two ${what} "${id}"`);
     seen.add(id);
   }
@@ -62,6 +63,7 @@ function readQuestion(given) {
   const isChoice = type === "choice" || type === "choices";
   need(!isChoice || options.length > 1, `${what}: it needs two options or more`);
   need([min, max].every((n) => n === null || Number.isFinite(n)), `${what}: min and max must be numbers`);
+  need(min === null || max === null || min <= max, `${what}: max is below min`);
   need(when === null || (isText(when.question) && when.is !== undefined), `${what}: when must be { question, is }`);
   return { id, text, type, options: Object.freeze(isChoice ? options : []), required: !!required, min, max, unit: textOr(given.unit, "", `${what}: unit`), when: when && Object.freeze({ question: when.question, is: when.is }) };
 }

@@ -13,6 +13,7 @@ import { SHAPES } from "../extensions/own-annotations.js";
 const MOST = 200; // labels of one image
 const OUTSIDE = 2; // px of the picture that a point may be over its edge
 const AREAS = ["rect", "ellipse"];
+const isAreaShape = (shape) => [...AREAS, "polygon", "freehand"].includes(shape);
 
 const shapeText = (shape) => {
   if (AREAS.includes(shape)) return '"box": [left, top, right, bottom]';
@@ -108,11 +109,15 @@ function pointsOf({ box, points }, shape) {
   return given.length >= least && given.length <= most ? given : null;
 }
 
-function onImage(points, { width, height, columns, rows }) {
+function onImage(points, isArea, { width, height, columns, rows }) {
   const inside = points.every(([x, y]) => x >= -OUTSIDE && y >= -OUTSIDE && x <= width + OUTSIDE && y <= height + OUTSIDE);
   if (!inside) return null;
   const to = (value, size, whole) => Math.round(Math.min(Math.max(value / size, 0), 1) * whole * 100) / 100;
   const at = points.map(([x, y]) => [to(x, width, columns), to(y, height, rows)]);
+  // Beside the picture, or on its very edge: nothing is left of it.
+  const isFlat = (i) => at.every((p) => p[i] === at[0][i]);
+  if (isFlat(0) && isFlat(1)) return null;
+  if (isArea && (isFlat(0) || isFlat(1))) return null;
   // Less than a pixel of the picture: nothing that was seen on it (or places from 0 to 1, which weren't asked for).
   const span = (i, size) => Math.max(...points.map((p) => p[i])) - Math.min(...points.map((p) => p[i])) >= (size > 1 ? 1 : 0);
   return span(0, width) || span(1, height) ? at : null;
@@ -145,7 +150,7 @@ export function readLabels(answer, images, task) {
     for (const one of entries.flatMap((entry) => (Array.isArray(entry.labels) ? entry.labels : []))) {
       const kind = one && task.labels.find(({ id }) => id === one.label);
       const found = kind && labels.length < MOST ? pointsOf(one, kind.shape) : null;
-      const points = found && onImage(found, sent);
+      const points = found && onImage(found, isAreaShape(kind.shape), sent);
       if (!points) refused += 1;
       else labels.push({ label: kind.id, type: kind.shape, points, ...confidenceOf(one.confidence), ...(typeof one.note === "string" && one.note ? { note: one.note.slice(0, 500) } : {}) });
     }

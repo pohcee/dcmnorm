@@ -60,6 +60,7 @@ export function createWork(task, study, { now = () => new Date().toISOString() }
         const key = keyOf(task.unit, study, at);
         if (!byKey.has(key)) {
           const item = before.get(key) || newItem(key, at);
+          item.first = newItem(key, at).first; // the image it was made of may have gone
           item.images = 0;
           byKey.set(key, item);
         }
@@ -115,8 +116,13 @@ export function createWork(task, study, { now = () => new Date().toISOString() }
   }
 
   const questionOf = (id) => task.questions.find((question) => question.id === id);
-  const valueOf = (item) => (id) => item.answers[id] && item.answers[id].value;
-  const asked = (item) => task.questions.filter((question) => isAsked(question, valueOf(item)));
+  // In their order: the answer to a question that isn't asked any more asks for nothing.
+  function asked(item) {
+    const is = [];
+    const valueOf = (id) => (is.some((one) => one.id === id) && item.answers[id] ? item.answers[id].value : undefined);
+    for (const question of task.questions) if (isAsked(question, valueOf)) is.push(question);
+    return is;
+  }
 
   function answer(item, id, given, { source = "reader", state = "accepted", confidence, by } = {}) {
     const question = questionOf(id);
@@ -188,7 +194,10 @@ export function createWork(task, study, { now = () => new Date().toISOString() }
     item.status = STATUSES.includes(one.status) ? one.status : "todo";
     item.labels = (one.labels || []).filter(known).map((label) => ({ ...label }));
     item.answers = Object.fromEntries(
-      Object.entries(one.answers || {}).filter(([id, said]) => questionOf(id) && said && readAnswer(questionOf(id), said.value) !== undefined),
+      Object.entries(one.answers || {}).flatMap(([id, said]) => {
+        const value = questionOf(id) && said ? readAnswer(questionOf(id), said.value) : undefined;
+        return value === undefined ? [] : [[id, { ...said, value }]];
+      }),
     );
     item.note = typeof one.note === "string" ? one.note : "";
     item.asked = !!one.asked;

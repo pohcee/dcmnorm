@@ -128,3 +128,27 @@ test("what the caller gets wrong is thrown at once", async () => {
   await assert.rejects(run({ images: [], render: undefined, send() {} }), /session/);
   await assert.rejects(run({ images: [], send() {}, batch: 0 }), /batch/);
 });
+
+test("what is sent is what was checked: burned-in text in the content that was drawn, or known by the time it is sent", async () => {
+  const send = () => assert.fail("sent");
+  const drawn = await run({ images: [image(1)], render: async () => ({ ...picture, burnedIn: true }), send });
+  assert.deepEqual(drawn.skipped.map((s) => s.reason), ["burned-in"]);
+  // The first picture waits for the second; meanwhile its image is replaced, or its header corrected.
+  for (const change of [{ version: "2" }, { burnedIn: true }]) {
+    let now = [image(1, { version: "1" }), image(2, { version: "1" })];
+    const session = { images: { list: () => now, render: async ({ sop }) => { if (sop === "1.1.2") now = [{ ...now[0], ...change }, now[1]]; return { ...picture, version: "1", burnedIn: null }; } } };
+    const got = await (await model()).runModel({ session, batch: 2, pause: 1, send });
+    assert.deepEqual([got.results, got.failed, got.skipped.map((s) => s.reason)], [[], [], ["replaced", "replaced"]]);
+  }
+});
+
+test("an answer of several images isn't used when one of them was replaced meanwhile, unless it says what is of which", async () => {
+  for (const partial of [false, true]) {
+    let now = [image(1, { version: "1" }), image(2, { version: "1" })];
+    const session = { images: { list: () => now, render: async () => ({ ...picture, version: "1" }) } };
+    const send = async () => { now = [{ ...now[0], version: "2" }, now[1]]; return {}; };
+    const { results, skipped } = await (await model()).runModel({ session, batch: 2, partial, send });
+    assert.deepEqual(results.map((r) => r.images.map((i) => i.image.sop)), partial ? [["1.1.2"]] : []);
+    assert.deepEqual(skipped.map((s) => s.image.sop), partial ? ["1.1.1"] : ["1.1.1", "1.1.2"]);
+  }
+});

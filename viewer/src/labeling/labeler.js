@@ -20,6 +20,7 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const textOf = (error) => (error && error.message ? error.message : String(error));
 
 export function createLabeler({ task, load, save, submit, model }) {
+  const leaving = new Map(); // study -> what its last opening is still saving
   const listeners = { changed: new Set(), submitted: new Set() };
   let api = null; // { session, signal } while the extension runs
   let open = null; // the open study's, below
@@ -51,6 +52,7 @@ export function createLabeler({ task, load, save, submit, model }) {
       message: null, // { text, isProblem }
       changes: 0, kept: 0, saving: null, saveProblem: "", timer: null,
       submitted: false, submitting: false,
+      moving: null, // on the way to another item
       asking: null, // { progress, stop }
     };
     open = mine;
@@ -71,6 +73,9 @@ export function createLabeler({ task, load, save, submit, model }) {
     mine.message = null;
     show();
     try {
+      // An older save that comes in after a newer one would take its place.
+      await leaving.get(mine.study);
+      if (open !== mine) return;
       const kept = load ? await load({ studyUid: mine.study }) : null;
       if (open !== mine) return;
       if (kept) mine.work.restore(kept);
@@ -231,17 +236,23 @@ export function createLabeler({ task, load, save, submit, model }) {
     const item = open.work.items.find((one) => one.key === key);
     if (!item) return false;
     const mine = open;
-    open.current = item;
-    open.message = null;
-    show();
+    const move = (mine.moving = {});
+    mine.message = null;
     const { series, sop, frame } = item.first;
-    const shown = await api.session.view.open({ study: mine.study, series, sop, frame });
-    if (open !== mine) return false;
+    let shown = false;
+    try {
+      shown = await api.session.view.open({ study: mine.study, series, sop, frame });
+    } finally {
+      if (mine.moving === move) mine.moving = null;
+    }
+    if (open !== mine || mine.moving) return false; // the reader was sent on, somewhere else
+    follow();
     if (!shown) say(t("The image could not be shown."), true);
     return shown;
   }
 
-  const isReady = () => !!open && open.state === "ready" && !open.submitting;
+  // On the way to another image nothing is taken: what is shown and what it would be kept with may be two.
+  const isReady = () => !!open && open.state === "ready" && !open.submitting && !open.moving;
   function nextToDo() {
     const { items } = open.work;
     const at = items.indexOf(open.current);
@@ -380,6 +391,7 @@ export function createLabeler({ task, load, save, submit, model }) {
       session: api.session,
       images,
       batch,
+      partial: !isWhole,
       send,
       signal: AbortSignal.any([stop.signal, mine.end.signal, api.signal]),
       read: (said, request) => ({ said, request }),
@@ -477,7 +489,7 @@ export function createLabeler({ task, load, save, submit, model }) {
     clearTimeout(mine.timer);
     if (mine.saving) return mine.saving;
     if (!save || mine.state !== "ready" || mine.kept === mine.changes) return Promise.resolve(mine.kept === mine.changes);
-    mine.saving = (async () => {
+    mine.saving = Promise.resolve().then(async () => {
       try {
         while (mine.kept !== mine.changes) {
           const { changes } = mine;
@@ -493,12 +505,16 @@ export function createLabeler({ task, load, save, submit, model }) {
         mine.saving = null;
         if (open === mine) show();
       }
-    })();
+    });
+    const { saving } = mine;
+    leaving.set(mine.study, saving);
+    saving.then(() => leaving.get(mine.study) === saving && leaving.delete(mine.study));
     show();
     return mine.saving;
   }
 
-  const isKept = () => open.submitted || open.changes === 0 || (!!save && open.kept === open.changes);
+  // What is submitted may go elsewhere than what load() gives.
+  const isKept = () => open.changes === 0 || (save ? open.kept === open.changes : open.submitted);
   async function leave() {
     if (!open || open.state !== "ready" || isKept()) return true;
     if (!save) return submit ? t("The labels of this study have not been submitted.") : true;

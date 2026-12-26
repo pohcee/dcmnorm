@@ -240,7 +240,7 @@ test.describe("a host's own task", () => {
 
   test("labels that can't be saved are said, tried again, and asked about before the viewer closes", async ({ page }) => {
     await start(page, TASK, () => ({
-      save: async () => {
+      save: () => { // it throws at once, before there is a promise
         window.__calls.push("save");
         if (!window.__up) throw new Error("no room");
       },
@@ -285,5 +285,49 @@ test.describe("a host's own task", () => {
     expect(applied).toEqual({ labels: 1, answers: 0, refused: 1 });
     const [item] = (await page.evaluate(() => window.__work.result())).items;
     expect(item.labels.map((l) => [l.by, l.points])).toEqual([["batch", [[1, 1], [9, 9]]]]);
+  });
+
+  test("an answer is never kept with an image that isn't shown, and a question that comes up takes nothing of what is typed", async ({ page }) => {
+    const task = { ...TASK, images: { modalities: ["CT"] }, questions: [{ id: "w", text: "Which?", type: "text" }, { id: "more", text: "More?", type: "text", when: { question: "w", is: "yes" } }] };
+    await start(page, task, () => ({}));
+    await page.getByLabel("Which?").pressSequentially("yes");
+    await expect(page.getByLabel("More?")).toBeVisible();
+    await page.keyboard.type("!");
+    await expect(page.getByLabel("Which?")).toHaveValue("yes!");
+    const got = await page.evaluate(async () => {
+      const { items } = window.__work.result();
+      // Two at once: the last one counts, and what is shown and what is worked on are one.
+      const [first, second] = await Promise.all([window.__work.goTo(items[1].key), window.__work.goTo(items[2].key)]);
+      return { first, second, key: items[2].key };
+    });
+    expect([got.first, got.second]).toEqual([false, true]);
+    await page.getByLabel("Which?").fill("third");
+    const { items } = await page.evaluate(() => window.__work.result());
+    const said = items.filter((item) => item.answers.w).map((item) => [item.answers.w.value, item.key === got.key]);
+    expect(said.sort()).toEqual([["third", true], ["yes!", false]]);
+  });
+
+  test("an older save that is late doesn't come after the study is open again", async ({ page }) => {
+    await start(page, TASK, () => ({
+      load: async () => { window.__calls.push("load"); return window.__kept ?? null; },
+      save: async (result) => {
+        window.__calls.push("save");
+        await new Promise((resolve) => (window.__let = resolve));
+        window.__kept = result;
+        window.__calls.push("saved");
+      },
+    }));
+    await page.getByLabel("yes").check();
+    await expect.poll(() => page.evaluate(() => window.__calls.at(-1))).toBe("save");
+    await page.evaluate(async (studyUid) => {
+      await window.__host.session.close({ ask: false });
+      window.__opening = window.__host.open(window.__work.options({ studyUid }));
+    }, STUDY);
+    await expect(page.getByText("Loading the labels...")).toBeVisible({ timeout: 30000 });
+    await page.waitForTimeout(300);
+    expect(await page.evaluate(() => window.__calls)).toEqual(["load", "save"]);
+    await page.evaluate(() => window.__let());
+    await expect(page.getByLabel("yes")).toBeChecked();
+    expect(await page.evaluate(() => window.__calls)).toEqual(["load", "save", "saved", "load"]);
   });
 });
