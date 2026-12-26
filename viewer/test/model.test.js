@@ -152,3 +152,15 @@ test("an answer of several images isn't used when one of them was replaced meanw
     assert.deepEqual(skipped.map((s) => s.image.sop), partial ? ["1.1.1"] : ["1.1.1", "1.1.2"]);
   }
 });
+
+test("of a slide the part that is asked for is sent, with the size of its pixels and not where it is", async () => {
+  const asked = [];
+  const sent = [];
+  const slide = image(1, { slide: true, columns: 90000, rows: 60000, region: [1000, 2000, 400, 200], focalPlane: 1, opticalPath: 0 });
+  const drawn = { ...picture, columns: 90000, rows: 60000, region: [1000, 2000, 400, 200], micronsPerPixel: 0.5 };
+  const { results } = await run({ images: [slide], render: async (reference) => (asked.push(reference), drawn), send: async (request) => (sent.push(request), {}) });
+  assert.deepEqual(asked, [{ sop: "1.1.1", region: [1000, 2000, 400, 200], focalPlane: 1, opticalPath: 0 }]);
+  assert.equal(sent[0].images[0].micronsPerPixel, 0.5);
+  assert.doesNotMatch(JSON.stringify(sent), /region|1000|90000/);
+  assert.deepEqual(results[0].images[0].region, [1000, 2000, 400, 200]);
+});

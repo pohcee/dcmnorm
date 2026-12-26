@@ -369,6 +369,82 @@ test.describe("a host's own task", () => {
     await expect.poll(() => page.evaluate(() => window.__calls.at(-1)?.items[0].labels.length)).toBe(2);
   });
 
+  test("a part of a slide goes to the model, from the level that has the detail, and its labels come back to their place", async ({ page }) => {
+    const F = await import("../fixtures.mjs");
+    const slide = F.syntheticSlide(await F.loadWasm(), { columns: 2048, rows: 1536, tile: 256, levels: [1, 4] });
+    const files = { S: slide.map((f) => ({ path: f.name, base64: Buffer.from(f.bytes).toString("base64") })) };
+    // The model's stand-in reads the picture it gets, and marks a quarter of it.
+    await start(page, TASK, () => ({
+      model: {
+        name: "M", maxSize: 256, format: "png", pause: 1,
+        async send({ images: [{ blob, width, height, micronsPerPixel }], input }) {
+          const bitmap = await createImageBitmap(blob);
+          const context = new OffscreenCanvas(width, height).getContext("2d");
+          context.drawImage(bitmap, 0, 0);
+          const { data } = context.getImageData(0, 0, width, height);
+          const colours = new Set();
+          for (let i = 0; i < data.length; i += 4) colours.add(data.slice(i, i + 3).join());
+          window.__calls.push({ size: [bitmap.width, bitmap.height, width, height], micronsPerPixel, colours: [...colours], questions: input.questions.length });
+          return { images: [{ id: "image-1", labels: [{ label: "a", box: [0, 0, width / 2, height / 2] }], answers: { q: "yes" } }] };
+        },
+      },
+    }), { files, patient: "S", studyUid: F.SLIDE_STUDY });
+    const colour = (...at) => F.slideTileColour(...at).join();
+    const ask = (which) => page.evaluate(async (w) => {
+      const { labels, refused, failed, skipped } = await window.__work.suggest(w);
+      return { labels, refused, failed: failed.map(({ error }) => error.message), skipped: skipped.length, sent: window.__calls.at(-1), marks: window.__work.result().items[0].labels.map(({ points }) => points) };
+    }, which);
+    const good = { labels: 1, refused: 1, failed: [], skipped: 0 };
+
+    // One tile of the base level.
+    const one = await ask({ region: [768, 512, 256, 256] });
+    expect(one).toMatchObject({ ...good, sent: { size: [256, 256, 256, 256], micronsPerPixel: 0.5, colours: [colour(0, 3, 2)], questions: 0 }, marks: [[[768, 512], [896, 640]]] });
+    // Over several, at half their size: nothing between them.
+    const some = await ask({ region: [700, 400, 512, 300] });
+    expect(some.sent.size).toEqual([256, 150, 256, 150]);
+    expect(some.sent.colours.sort()).toEqual([2, 3, 4].flatMap((column) => [1, 2].map((row) => colour(0, column, row))).sort());
+    // What was suggested there before has made room, and only there.
+    expect(some.marks).toEqual([[[700, 400], [956, 550]]]);
+    const far = await ask({ region: [1500, 1300, 5000, 5000] });
+    expect(far.marks).toEqual([[[700, 400], [956, 550]], [[1500, 1300], [1774, 1418]]]);
+    // All of it comes from the small level.
+    const whole = await ask({ region: [0, 0, 2048, 1536] });
+    expect(whole.sent).toMatchObject({ size: [256, 192, 256, 192], micronsPerPixel: 4 });
+    expect(whole.sent.colours.sort()).toEqual([[0, 0], [1, 0], [0, 1], [1, 1]].map(([column, row]) => colour(1, column, row)).sort());
+
+    // The reader's way: what the pane shows.
+    await expect(page.getByRole("button", { name: /Suggest for .* left/ })).toBeDisabled();
+    await page.evaluate(() => DV.viewportGrid.activeController.slideViewport.applySlideView({ centerX: 1024, centerY: 768, scale: 2 }));
+    const seen = await page.evaluate(() => DV.viewportGrid.activeController.slideViewport.seenRect());
+    await page.getByRole("button", { name: "Suggest for this view" }).click();
+    await expect.poll(() => page.evaluate(() => window.__calls.length)).toBe(5);
+    await expect(page.getByText("1 label suggested.")).toBeVisible();
+    const last = await page.evaluate(() => window.__work.result().items[0].labels.at(-1).points);
+    expect(last[0]).toEqual([Math.floor(seen[0]), Math.floor(seen[1])]);
+  });
+
+  test("a part of a slide in grey is windowed as the pane does, with a hole in white", async ({ page }) => {
+    const F = await import("../fixtures.mjs");
+    const slide = F.syntheticSlide(await F.loadWasm(), { columns: 1024, rows: 1024, tile: 256, levels: [1, 4], monochrome: true, sparseHoles: [[1, 0]] });
+    const files = { S: slide.map((f) => ({ path: f.name, base64: Buffer.from(f.bytes).toString("base64") })) };
+    await start(page, TASK, () => ({
+      model: {
+        name: "M", maxSize: 512, format: "png", pause: 1, window: { center: 128, width: 256 },
+        async send({ images: [{ blob, width, height }] }) {
+          const context = new OffscreenCanvas(width, height).getContext("2d");
+          context.drawImage(await createImageBitmap(blob), 0, 0);
+          window.__calls = [100, 400].map((x) => [...context.getImageData(x, 100, 1, 1).data.slice(0, 3)]);
+          return { images: [] };
+        },
+      },
+    }), { files, patient: "S", studyUid: F.SLIDE_STUDY });
+    await page.evaluate(() => window.__work.suggest({ region: [0, 0, 512, 256] }));
+    const grey = F.slideTileGray(0, 0, 0);
+    const [there, hole] = await page.evaluate(() => window.__calls);
+    expect(hole).toEqual([255, 255, 255]);
+    for (const value of there) expect(Math.abs(value - grey)).toBeLessThanOrEqual(1);
+  });
+
   test("several labelers' results: each in a colour, what differs is said and gone to, and no mark can be moved", async ({ page }) => {
     await hostPage(page);
     await page.evaluate(async ([task, studyUid]) => {

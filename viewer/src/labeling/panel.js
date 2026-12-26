@@ -6,6 +6,7 @@
 // `el` is in a shadow root: the styles are the panel's own, with the colours of the viewer's theme. The parts that take input are
 // built once for an item and brought up to date in place, so that what is typed and where the focus is stay.
 import "../viewer/i18n.js";
+import { isSlide } from "./work.js";
 
 const { t, tn } = globalThis.DVI18n;
 
@@ -275,11 +276,12 @@ export function createPanel(el, task, actions) {
     if (!actions.model) return;
     const open = current ? work.openOf(current) : { labels: [], questions: [] };
     const count = open.labels.length + open.questions.length;
-    const left = work.items.filter((item) => item.status === "todo" && !item.asked).length;
+    const left = work.items.filter((item) => item.status === "todo" && !item.asked && !isSlide(item)).length;
+    const ofSlide = !!current && isSlide(current);
     const off = state !== "ready" || submitting;
     const progress = asking && asking.progress;
     const { name = "" } = actions.model;
-    draw("model", [name, off, count, left, !!asking, progress, current && current.status], () => {
+    draw("model", [name, off, count, left, ofSlide, !!asking, progress, current && current.status], () => {
       const ended = progress ? progress.done + progress.failed + progress.skipped : 0;
       return [
         h("h3", {}, t("AI suggestions")),
@@ -289,7 +291,8 @@ export function createPanel(el, task, actions) {
           asking ? button("stop", t("Stop"), actions.stop)
           : [
             button("ask all", tn("Suggest for {n} left", "Suggest for all {n} left", left), () => actions.suggest("all"), { disabled: off || !left }),
-            button("ask", t("Only this one"), () => actions.suggest("current"), { disabled: off || !current || current.status !== "todo" }),
+            ofSlide ? button("ask view", t("Suggest for this view"), () => actions.suggest("view"), { disabled: off || !task.labels.length || current.status !== "todo", title: t("What the pane shows of the slide is sent") })
+            : button("ask", t("Only this one"), () => actions.suggest("current"), { disabled: off || !current || current.status !== "todo" }),
           ],
         ),
         count > 0 && h("div", { className: "row" }, button("accept all", tn("Accept {n} here", "Accept all {n} here", count), actions.acceptAll, { disabled: off, title: t("Accept all here") }), h("kbd", {}, "Y")),

@@ -469,10 +469,10 @@ export interface ExtensionSession {
     list(): StudyImage[];
     /**
      * A frame as a small picture, drawn after everything a pane waits for, whether a pane shows it or not. Nothing but the pixels is
-     * in it, but text that is burned into them is. null: it isn't here (yet), it is a slide, the image was replaced meanwhile, or
-     * allow.exportImage is false.
+     * in it, but text that is burned into them is. null: it isn't here (yet), it is a slide and no `region` is given, the image was
+     * replaced meanwhile, or allow.exportImage is false.
      */
-    render(image: { sop: string; frame?: number }, options?: RenderOptions): Promise<ImagePicture | null>;
+    render(image: { sop: string; frame?: number } | SlideRegion, options?: RenderOptions): Promise<ImagePicture | null>;
   };
   readonly keyImages: { list(): KeyImageSummary[] };
   /**
@@ -535,6 +535,16 @@ export interface StudyImage {
   /** Another one when the host replaced the image. */
   version?: string;
 }
+/** A part of a whole slide image (`slide` in StudyImage). */
+export interface SlideRegion {
+  /** The slide's in images.list(): its largest level. */
+  sop: string;
+  /** [x, y, width, height] in pixels of the largest level. What is beside the slide is cut off. */
+  region: [number, number, number, number];
+  /** From 0, as in a SavedView; default 0. */
+  focalPlane?: number;
+  opticalPath?: number;
+}
 export interface RenderOptions {
   /** The longer side, 64 to 4096; default 1024. It is never made larger than the image. */
   maxSize?: number;
@@ -547,9 +557,13 @@ export interface ImagePicture {
   blob: Blob;
   width: number;
   height: number;
-  /** Of the image itself: `columns / width` turns a place on the picture into one on the image. */
+  /** Of the image itself: `columns / width` turns a place on the picture into one on the image. With `region` of the whole slide. */
   columns: number;
   rows: number;
+  /** Of a slide: the part that is drawn, in whole pixels. `region[0] + x * region[2] / width` is the column of a place on the picture. */
+  region?: [number, number, number, number];
+  /** Of a slide whose pixel spacing is known: the width of a pixel of the picture. */
+  micronsPerPixel?: number;
   /** As the image's (StudyImage), of the content that was drawn. */
   burnedIn: boolean | null;
   version?: string;
@@ -607,6 +621,8 @@ export interface ViewPlace extends Omit<PanePlace, "study" | "series"> {
   series: string | null;
   window: { center: number; width: number } | null;
   layout: string;
+  /** Of a slide: the part of it that is in the pane, [x, y, width, height] in pixels of its largest level (`sop`). */
+  region?: [number, number, number, number];
   /** How the pane shows it, to be kept and given to view.open(). null for an empty pane. */
   view: SavedView | null;
 }
@@ -1026,4 +1042,4 @@ export type Feature =
   | "save" | "document-titles" | "layout-4x4" | "persistence" | "playback" | "mpr-volumes"
   | "compact-chrome" | "status-slot" | "linked-windows" | "quiet-open" | "touch-input" | "phone-layout" | "tablet-layout"
   | "languages" | "ranged-reads" | "paired-protocols" | "saved-states" | "protocol-files" | "protocol-changes"
-  | "own-annotations" | "image-renders" | "labeling" | "model-runs" | "label-reviews";
+  | "own-annotations" | "image-renders" | "labeling" | "model-runs" | "label-reviews" | "slide-regions";

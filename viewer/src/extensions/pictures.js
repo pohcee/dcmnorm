@@ -6,7 +6,10 @@
 //     render(reference, { maxSize, format, window }, signal) -> Promise<{ blob, width, height, columns, rows, burnedIn } | null>
 //                the frame windowed to 8 bits by the source's own renderer, decoded in a worker after everything that a pane
 //                waits for, never larger than the image. Pixels only: no text, graphics or measurement. null: it isn't here (yet),
-//                can't be shown as one picture (a slide), pictures aren't allowed, or its content was replaced meanwhile
+//                can't be shown as one picture (a slide), pictures aren't allowed, or its content was replaced meanwhile.
+//                A part of a slide is one: reference { sop, region, focalPlane, opticalPath }, drawn by slide-region.js
+import { drawSlideRegion } from "./slide-region.js";
+
 const first = (value) => (Array.isArray(value) ? value[0] : value);
 const text = (value) => String(first(value) ?? "").trim();
 const MIN_SIDE = 64; // the renderer makes none smaller (src/core/decode/frame-jobs.js)
@@ -65,9 +68,30 @@ export function createPictures({ DV, live, allowed }) {
     return null;
   }
 
+  // A part of a slide, with the same promises.
+  async function renderRegion(entry, reference, options, signal) {
+    const { sop } = reference;
+    const series = ((entry && entry.seriesList) || []).find(({ slide }) => slide && slide.levels && slide.levels[0] && slide.levels[0].sopInstanceUID === sop);
+    if (!series) return null;
+    const { levels } = series.slide;
+    const [version, burnedIn] = [versionOf(levels[0]), burnedInOf(headerOf(entry, levels[0]))];
+    const isSame = () => versionOf(levels[0]) === version;
+    const watched = DV.watchInstances(levels.map((instance) => ({ entry, instance })));
+    try {
+      const place = { studyInstanceUID: levels[0].studyInstanceUID, seriesInstanceUID: levels[0].seriesInstanceUID };
+      const picture = await drawSlideRegion({ DV, series: place, sop }, reference, options, signal);
+      if (!picture || (await watched.outdated())) return null;
+      if (signal.aborted || !live() || !allowed("exportImage") || !isSame()) return null;
+      return { ...picture, burnedIn, ...(version ? { version } : {}) };
+    } finally {
+      watched.end();
+    }
+  }
+
   async function render(reference, { maxSize, format, window }, signal) {
-    const { sop, frame } = reference || {};
+    const { sop, frame, region } = reference || {};
     const entry = entryOf();
+    if (region) return allowed("exportImage") && !signal.aborted ? renderRegion(entry, reference, { maxSize, format, window }, signal) : null;
     const instance = allowed("exportImage") && !signal.aborted ? find(entry, sop) : null;
     const frameIndex = (frame || 1) - 1;
     if (!instance || !(frameIndex >= 0 && frameIndex < DV.getFrameCountForInstance(instance)) || !isHere(instance, frameIndex)) return null;

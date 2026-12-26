@@ -84,6 +84,13 @@ function readRender(options) {
   need(isWindow, "images.render: window must be { center, width }");
   return { maxSize, format, window: window && { center: window.center, width: window.width } };
 }
+function readPicture(reference) {
+  const { region, focalPlane = 0, opticalPath = 0 } = reference || {};
+  if (region === undefined || region === null) return reference;
+  need(Array.isArray(region) && region.length === 4 && region.every(Number.isFinite) && region[2] > 0 && region[3] > 0, "images.render: region must be [x, y, width, height]");
+  need([focalPlane, opticalPath].every((n) => Number.isInteger(n) && n >= 0), "images.render: focalPlane and opticalPath count from 0");
+  return { ...reference, focalPlane, opticalPath };
+}
 const withSignal = (signal, options) => (options && options.signal ? AbortSignal.any([signal, options.signal]) : signal);
 
 const orderOf = (value) => (Number.isFinite(value) ? value : 0);
@@ -360,7 +367,7 @@ export function createRegistry({
       },
       images: {
         list: () => listed("images"),
-        render: (reference, options) => asked(null, (signal) => view.render(copy(reference), readRender(options), withSignal(signal, options))),
+        render: (reference, options) => asked(null, (signal) => view.render(readPicture(copy(reference)), readRender(options), withSignal(signal, options))),
       },
       keyImages: { list: () => listed("keyImages") },
       on: (event, listener) => {

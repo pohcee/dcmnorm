@@ -290,3 +290,16 @@ test("several results: marks in one place are one finding, and what only some re
   assert.throws(() => compareResults(task, [readers[0], { reader: "X", result: { ...readers[1].result, study: "T" } }]), /another study/);
   assert.throws(() => compareResults(readTask({ ...TASK, id: "u" }), readers), /another task/);
 });
+
+test("places on a picture of a part of a slide become places on the slide", async () => {
+  const { readTask, readLabels } = await load();
+  const slide = { id: "image-1", image: image(1, { slide: true }), width: 200, height: 100, columns: 90000, rows: 60000, region: [1000, 2000, 400, 200] };
+  const [read] = readLabels({ images: [{ id: "image-1", labels: [{ label: "a", box: [10, 20, 60, 100] }, { label: "a", box: [10, 20, 600, 100] }] }] }, [slide], readTask(TASK));
+  assert.deepEqual(read.labels.map((l) => l.points), [[[1020, 2040], [1120, 2200]]]);
+  assert.equal(read.refused, 1);
+  const { cutToSlide } = await import("../src/extensions/slide-region.js");
+  const size = { columns: 1000, rows: 500 };
+  assert.deepEqual(cutToSlide([-20.5, 10.2, 100, 5], size), [0, 10, 80, 6]);
+  assert.deepEqual(cutToSlide([900, 400, 1e6, 1e6], size), [900, 400, 100, 100]);
+  assert.equal(cutToSlide([1000, 0, 10, 10], size), null);
+});

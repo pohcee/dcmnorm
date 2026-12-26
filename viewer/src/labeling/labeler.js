@@ -6,7 +6,7 @@
 import { framesOf, runModel } from "../model/index.js";
 import { createPanel } from "./panel.js";
 import { askFor, readLabels, sample } from "./suggest.js";
-import { createWork } from "./work.js";
+import { createWork, isSlide } from "./work.js";
 import "../viewer/i18n.js";
 
 const { t, tn } = globalThis.DVI18n;
@@ -322,7 +322,7 @@ export function createLabeler({ task, load, save, submit, model }) {
 
   // ---- the model ----
 
-  const isToAsk = (item) => item.status === "todo" && !item.asked;
+  const isToAsk = (item) => item.status === "todo" && !item.asked && !isSlide(item); // of a slide a part is asked about
   let made = 0;
   const newId = () => `label-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}-${(made += 1)}`;
 
@@ -348,19 +348,43 @@ export function createLabeler({ task, load, save, submit, model }) {
   }
 
   // What was suggested before and not looked at goes: there is a new answer.
-  function clearOpen(item) {
-    const { labels, questions } = open.work.openOf(item);
+  // Of a part of a slide only the labels whose middle is in it.
+  function clearOpen(item, part = null) {
+    const isIn = ({ sop, points }) =>
+      sop === part.sop && [0, 1].every((i) => {
+        const all = points.map((p) => p[i]);
+        const middle = (Math.min(...all) + Math.max(...all)) / 2;
+        return middle >= part.region[i] && middle <= part.region[i] + part.region[i + 2];
+      });
+    const found = open.work.openOf(item);
+    const labels = part ? found.labels.filter(isIn) : found.labels;
+    const questions = part ? [] : found.questions;
     for (const { id } of labels) erase(id);
     item.labels = item.labels.filter((label) => !labels.includes(label));
     for (const { id } of questions) open.work.clearAnswer(item, id);
+  }
+
+  // "view", or { sop?, region, focalPlane?, opticalPath? }: the part of a slide as an image to be sent, or null
+  function partOf(which) {
+    const state = api.session.view.state();
+    const seen = state && state.region ? { sop: state.sop, region: state.region, focalPlane: state.view.slide.focalPlane, opticalPath: state.view.slide.opticalPath } : null;
+    const given = which === "view" ? seen : { ...(seen ? { sop: seen.sop } : {}), ...which };
+    const image = given && open.work.imageOf(given.sop);
+    return image && image.slide ? { ...image, frame: 1, ...given } : null;
   }
 
   async function suggest(which = "all") {
     if (!model || !isReady() || open.asking) return null;
     const mine = open;
     const { work } = mine;
+    const isPart = which === "view" || (!!which && typeof which === "object" && !Array.isArray(which));
+    if (isPart && which !== "view" && !(Array.isArray(which.region) && which.region.length === 4 && which.region.every(Number.isFinite) && which.region[2] > 0 && which.region[3] > 0)) {
+      throw new TypeError("labeling.suggest: region must be [x, y, width, height]");
+    }
+    const part = isPart && task.labels.length ? partOf(which) : null;
     const wanted =
-      which === "current" ? [mine.current].filter((item) => item && item.status === "todo")
+      isPart ? [part && work.itemOf(part)].filter((item) => item && item.status === "todo")
+      : which === "current" ? [mine.current].filter((item) => item && item.status === "todo")
       : which === "all" ? work.items.filter(isToAsk)
       : work.items.filter((item) => which.includes(item.key) && item.status === "todo");
     if (!wanted.length) {
@@ -372,7 +396,7 @@ export function createLabeler({ task, load, save, submit, model }) {
     mine.message = null;
     const { batch = 1, perItem = PER_ITEM, send, name = "", version = "", instructions, apply = "suggest", ...options } = model;
     const by = [name, version].filter(Boolean).join(" ") || null;
-    const all = framesOf(api.session.images.list());
+    const all = part ? [part] : framesOf(api.session.images.list());
     const ofItem = new Map(wanted.map((item) => [item, []]));
     for (const image of all) {
       const item = work.itemOf(image);
@@ -382,12 +406,14 @@ export function createLabeler({ task, load, save, submit, model }) {
     const lists = [...ofItem.values()].filter((images) => images.length);
     const isWhole = lists.some((images) => images.length > 1);
     const images = isWhole ? lists.map((list) => sample(list, perItem)) : lists.flat();
+    // The questions are about the whole of it.
+    const asked = part ? { ...task, questions: [] } : task;
     const sum = { labels: 0, answers: 0, refused: 0 };
     const started = new Set();
     show();
     const { failed, skipped, cancelled } = await runModel({
       ...options,
-      ...askFor(task, { instructions }),
+      ...askFor(asked, { instructions }),
       session: api.session,
       images,
       batch,
@@ -402,11 +428,11 @@ export function createLabeler({ task, load, save, submit, model }) {
       },
       onResult({ images: sent, value }) {
         if (open !== mine) return;
-        for (const read of readLabels(value.said, sent, task)) {
+        for (const read of readLabels(value.said, sent, asked)) {
           const { series } = sent.find(({ image }) => image.sop === read.sop).image;
           const item = work.itemOf({ series, sop: read.sop, frame: read.frame });
           if (!item || item.status !== "todo") continue; // the reader was faster
-          if (!started.has(item)) clearOpen(item);
+          if (!started.has(item)) clearOpen(item, part && { ...part, region: sent[0].region });
           started.add(item);
           item.asked = true;
           const took = put(item, read, by, apply === "accept" ? "accepted" : "suggested");

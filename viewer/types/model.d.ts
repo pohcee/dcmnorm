@@ -1,12 +1,12 @@
 // dcmnorm-viewer/model: many images of the open study to a model of the host's, and its answers back (docs/viewer.md "Asking a
 // model"). It knows no model: `send` is the host's.
-import type { ExtensionSession, Feature, ImagePicture, RenderOptions, StudyImage } from "./contract.js";
+import type { ExtensionSession, Feature, ImagePicture, RenderOptions, SlideRegion, StudyImage } from "./contract.js";
 
 export type { StudyImage } from "./contract.js";
 export const FEATURES: readonly Feature[];
 
-/** An image, or one frame of it. */
-export type ModelImage = StudyImage & { /** From 1. */ frame?: number };
+/** An image, one frame of it, or of a slide the part to send: without a `region` a slide is skipped. */
+export type ModelImage = StudyImage & { /** From 1. */ frame?: number } & Partial<Omit<SlideRegion, "sop">>;
 
 /** What `send` gets. No UID, name or date of the study is in it. */
 export interface ModelRequest {
@@ -29,6 +29,8 @@ export interface ModelRequestImage {
   width: number;
   height: number;
   modality?: string;
+  /** Of a part of a slide, when the pixel spacing is known: the width of a pixel of the picture. */
+  micronsPerPixel?: number;
   /** Of an image with several frames. */
   frame?: number;
   frames?: number;
@@ -42,6 +44,8 @@ export interface SentImage {
   height: number;
   columns: number;
   rows: number;
+  /** Of a slide: the part that was sent, as ImagePicture's. */
+  region?: [number, number, number, number];
 }
 
 /** An error with `retry: false` isn't tried again. */
@@ -63,7 +67,7 @@ export interface RunOptions<T = unknown> extends Omit<RenderOptions, "signal"> {
   session?: Pick<ExtensionSession, "images">;
   /** Which images; or lists of them, each list one request. Left out: every frame of the study. */
   images?: ModelImage[] | ModelImage[][];
-  render?(image: { sop: string; frame?: number }, options?: RenderOptions): Promise<ImagePicture | null>;
+  render?(image: { sop: string; frame?: number } | SlideRegion, options?: RenderOptions): Promise<ImagePicture | null>;
   send: Send;
   kind?: string;
   instructions?: string;

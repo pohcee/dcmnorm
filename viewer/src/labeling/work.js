@@ -19,6 +19,9 @@ import { isAsked, readAnswer } from "./task.js";
 export const RESULT_VERSION = 1;
 const STATUSES = ["todo", "done", "skipped"];
 
+/** Nothing but whole slides is in it. */
+export const isSlide = ({ images, slides }) => images > 0 && slides === images;
+
 const keyOf = (unit, study, { series, sop, frame }) =>
   unit === "study" ? study : unit === "series" ? series : unit === "image" ? sop : `${sop}#${frame || 1}`;
 
@@ -42,6 +45,7 @@ export function createWork(task, study, { now = () => new Date().toISOString() }
     first: { series, sop, frame: frames > 1 ? frame : null },
     title: { description, number, modality },
     images: 0,
+    slides: 0, // of the images
     status: "todo",
     asked: false, // a model was asked about it
     labels: [],
@@ -61,10 +65,11 @@ export function createWork(task, study, { now = () => new Date().toISOString() }
         if (!byKey.has(key)) {
           const item = before.get(key) || newItem(key, at);
           item.first = newItem(key, at).first; // the image it was made of may have gone
-          item.images = 0;
+          item.images = item.slides = 0;
           byKey.set(key, item);
         }
         byKey.get(key).images += 1;
+        if (image.slide) byKey.get(key).slides += 1;
       }
     }
     // One with work in it isn't dropped because its image went.
