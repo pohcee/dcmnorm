@@ -651,7 +651,7 @@ public final class Dcmnorm {
     /**
      * Writes the DICOM files of one slide (its levels, label, overview, thumbnail) to {@code
      * outputDir}, under the same names, with the changes of {@code options}. A region is painted on
-     * every magnification level that shows it, and only the tiles it touches are encoded again; with
+     * every magnification level that shows it, and only the tiles it touches are encoded again (see {@link EditedWsiFile#isAllTilesEncoded}); with
      * regions, give all the levels. The inputs are never changed, and on an error nothing is
      * written. Mirrors {@code dcmnorm wsi edit FILES... -o DIR}. The result is in the order of
      * {@code filePaths}.

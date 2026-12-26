@@ -659,6 +659,17 @@ fn what_can_not_be_done_safely_is_refused() {
         ..Default::default()
     };
     invalid(&inputs, &remove, "describes the stored pixels");
+    for key in [
+        "PerFrameFunctionalGroupsSequence",
+        "PerFrameFunctionalGroupsSequence[0].PlanePositionSlideSequence[0].ColumnPositionInTotalImagePixelMatrix",
+    ] {
+        invalid(&inputs, &set(key, ""), "where the tiles");
+        let remove = WsiEditOptions {
+            remove: vec![key.to_owned()],
+            ..Default::default()
+        };
+        invalid(&inputs, &remove, "where the tiles");
+    }
 
     let options = redact(&[region(0, 0, 10, 10)]);
     let changed = |change: &dyn Fn(&mut DefaultDicomObject)| {
@@ -676,6 +687,49 @@ fn what_can_not_be_done_safely_is_refused() {
         object.remove_element(tags::SHARED_FUNCTIONAL_GROUPS_SEQUENCE);
     });
     invalid(&stretched, &options, "proportions");
+    // Half the size of the base level, but the same spacing: a part of the slide, or a wrong header.
+    let shared = open(LEVELS[0]);
+    let shared = shared.get(tags::SHARED_FUNCTIONAL_GROUPS_SEQUENCE).unwrap();
+    let contradictory = changed(&|object| {
+        object.put(shared.clone());
+    });
+    invalid(&contradictory, &options, "disagree about its scale");
+    // Orientation and origin count without any spacing too.
+    for (tag, value, part) in [
+        (
+            tags::IMAGE_ORIENTATION_SLIDE,
+            "0\\1\\0\\1\\0\\0",
+            "another way",
+        ),
+        (
+            tags::X_OFFSET_IN_SLIDE_COORDINATE_SYSTEM,
+            "25",
+            "it starts 5.000 mm",
+        ),
+    ] {
+        let elsewhere = changed(&|object| {
+            object.remove_element(tags::SHARED_FUNCTIONAL_GROUPS_SEQUENCE);
+            if tag == tags::IMAGE_ORIENTATION_SLIDE {
+                put(object, tag, VR::DS, value);
+            } else {
+                move_origin(object, value);
+            }
+        });
+        invalid(&elsewhere, &options, part);
+    }
+    for (tag, vr, value) in [
+        (tags::NUMBER_OF_FRAMES, VR::IS, "2147483640"),
+        (tags::TOTAL_PIXEL_MATRIX_COLUMNS, VR::UL, "3000000000"),
+    ] {
+        let huge = changed(&|object| {
+            let value = match vr {
+                VR::UL => PrimitiveValue::from(value.parse::<u32>().unwrap()),
+                _ => PrimitiveValue::from(value),
+            };
+            object.put(DataElement::new(tag, vr, value));
+        });
+        invalid(&huge, &options, "more than a slide has");
+    }
     let other = changed(&|object| put(object, tags::SERIES_INSTANCE_UID, VR::UI, "2.25.4"));
     assert!(error(&other, &options).1.contains("different series"));
     let not_a_slide = changed(&|object| {
@@ -690,6 +744,47 @@ fn what_can_not_be_done_safely_is_refused() {
     let mut lone = open(LEVELS[2]);
     retype(&mut lone, "LABEL", "2.25.1");
     invalid(&[bytes_of(&lone)], &options, "none of the inputs");
+}
+
+fn move_origin(object: &mut DefaultDicomObject, x: &str) {
+    let mut item = InMemDicomObject::new_empty();
+    put(
+        &mut item,
+        tags::X_OFFSET_IN_SLIDE_COORDINATE_SYSTEM,
+        VR::DS,
+        x,
+    );
+    put(
+        &mut item,
+        tags::Y_OFFSET_IN_SLIDE_COORDINATE_SYSTEM,
+        VR::DS,
+        "40",
+    );
+    object.put(DataElement::new(
+        tags::TOTAL_PIXEL_MATRIX_ORIGIN_SEQUENCE,
+        VR::SQ,
+        DataSetSequence::new(vec![item], Length::UNDEFINED),
+    ));
+}
+
+/// A level may start up to two pixels from where the base level does: the regions grow by that.
+#[test]
+fn a_shifted_level_is_covered_by_its_origin_too() {
+    let base = open(LEVELS[0]);
+    let mut level = open(LEVELS[1]);
+    let options = redact(&[region(400, 400, 20, 20)]);
+    let columns = |level: &DefaultDicomObject| {
+        let bbox = plan_wsi_edit(&[&base, level], &options).unwrap()[1].boxes[0].clone();
+        let BoxLength::Pixels(width) = bbox.width else {
+            panic!()
+        };
+        (bbox.x, bbox.x + width as i32)
+    };
+    assert_eq!(columns(&level), (199, 211));
+    // Two pixels of 0.001 mm.
+    move_origin(&mut level, "20.002");
+    let (start, end) = columns(&level);
+    assert!(start <= 197 && end >= 213, "{start} {end}");
 }
 
 /// A level that is filled up to whole tiles is larger than the slide: the spacing tells.
@@ -775,6 +870,15 @@ fn files_appear_all_or_none_and_the_inputs_stay() {
         edit_wsi_files(paths, out, &options).unwrap_err().message
     };
     assert!(error(&paths, &input).contains("output folder"));
+    // Nothing is replaced, and an image that is left out now can't stay from before.
+    assert!(error(&paths, &out).contains("exists already"));
+    #[cfg(unix)]
+    {
+        let links = folder.join("links");
+        std::fs::create_dir_all(&links).unwrap();
+        std::os::unix::fs::symlink(&paths[0], links.join("a.dcm")).unwrap();
+        assert!(error(&[links.join("a.dcm")], &input).contains("output folder"));
+    }
     assert!(error(&[paths[0].clone(), synth(LEVELS[0])], &out).contains("two input files"));
     // The last file is cut short: none is written.
     let bytes = std::fs::read(&paths[1]).unwrap();

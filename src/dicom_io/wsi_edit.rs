@@ -93,6 +93,20 @@ const TILE_HEADER: [Tag; 13] = [
 /// Tiles read before they are painted, side by side.
 const BATCH: usize = 64;
 
+/// More tiles than this in one file is taken for a wrong header, before room is made for them.
+const MAX_TILES: usize = 10_000_000;
+
+/// Where the tiles lie on the slide. Readers can't put the image together without these.
+const PLACE_THE_TILES: [Tag; 7] = [
+    tags::DIMENSION_ORGANIZATION_TYPE,
+    tags::CONCATENATION_FRAME_OFFSET_NUMBER,
+    tags::SHARED_FUNCTIONAL_GROUPS_SEQUENCE,
+    tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE,
+    tags::PLANE_POSITION_SLIDE_SEQUENCE,
+    tags::COLUMN_POSITION_IN_TOTAL_IMAGE_PIXEL_MATRIX,
+    tags::ROW_POSITION_IN_TOTAL_IMAGE_PIXEL_MATRIX,
+];
+
 /// What to do to the instances of a slide.
 #[derive(Clone, Debug, Default)]
 pub struct WsiEditOptions {
@@ -281,9 +295,17 @@ impl WsiEditOptions {
         let removed = self.remove.iter().map(|key| (key, "remove"));
         for (key, what) in set.chain(removed) {
             let path = parse_tag_path(key).map_err(|error| invalid(error.to_string()))?;
-            let [DicomPathSegment::Leaf(tag)] = path[..] else {
+            let Some(&DicomPathSegment::Leaf(tag)) = path.last() else {
                 continue;
             };
+            if PLACE_THE_TILES.contains(&tag) {
+                return Err(invalid(format!(
+                    "can't {what} {key}: it says where the tiles of the slide are"
+                )));
+            }
+            if path.len() > 1 {
+                continue;
+            }
             if DESCRIBE_THE_PIXELS.contains(&tag) {
                 return Err(invalid(format!(
                     "can't {what} {key}: it describes the stored pixels, which stay in the file"
@@ -421,6 +443,14 @@ pub fn plan_wsi_edit(
         if plan.kind.has_regions() {
             let level = layout_level_info(object, plan.input_index)
                 .map_err(|reason| invalid(format!("can't place the regions: {reason}")))?;
+            let size = level.total_columns.max(level.total_rows);
+            if level.number_of_frames > MAX_TILES || i32::try_from(size).is_err() {
+                return Err(invalid(format!(
+                    "can't place the regions on input {}: {} by {} pixels in {} tiles is more than \
+                     a slide has",
+                    plan.input_index, level.total_columns, level.total_rows, level.number_of_frames
+                )));
+            }
             levels.push((plan.input_index, level));
         } else if plan.kind == WsiImageKind::Other && !plan.dropped {
             return Err(invalid(format!(
@@ -500,6 +530,9 @@ fn regions_on_base(boxes: &[BoundingBox], base: &WsiLevelInfo) -> Result<Vec<Reg
 struct Scale {
     across: (f64, f64),
     down: (f64, f64),
+    /// How far the level may start from where the base level does, in pixels of the level. A region
+    /// grows by as much on every side.
+    shift: u32,
 }
 
 fn level_scale(
@@ -518,9 +551,11 @@ fn level_scale(
             .map(|[down, across]| [across, down])
     };
     let spacings = spacing(base).zip(spacing(level));
-    if let Some((_, level_spacing)) = spacings {
-        check_same_place(base_object, object, level_spacing)?;
-    }
+    let level_spacing = spacing(level).or_else(|| {
+        let base = spacing(base)?;
+        Some([0, 1].map(|axis| base[axis] / by_size[axis]))
+    });
+    let shift = shift_on_slide(base_object, object, level_spacing)?;
     let by_spacing = spacings.map(|(base, level)| [0, 1].map(|axis| base[axis] / level[axis]));
 
     // How far the size is from what the scale makes of the base level.
@@ -545,35 +580,43 @@ fn level_scale(
             return Ok(Scale {
                 across: range(0, None),
                 down: range(1, None),
+                shift,
             });
         }
         if (0..2).all(|axis| off[axis] <= tile[axis] + 2.0) {
             return Ok(Scale {
                 across: range(0, Some(scale)),
                 down: range(1, Some(scale)),
+                shift,
             });
         }
+        return Err(
+            "its size and its pixel spacing disagree about its scale, so a region could end up in \
+             the wrong place (correct its PixelSpacing first if that is what is wrong)"
+                .to_owned(),
+        );
     }
     if same_proportions {
         return Ok(Scale {
             across: range(0, None),
             down: range(1, None),
+            shift,
         });
     }
     Err(format!(
-        "its proportions are not those of the base level ({} by {}), and its pixel spacing does \
-         not explain it",
+        "its proportions are not those of the base level ({} by {}), and no pixel spacing explains \
+         it",
         base.total_columns, base.total_rows
     ))
 }
 
-/// Refuses a level whose matrix starts at another place of the slide than the base level's, or lies
-/// another way, where both say so.
-fn check_same_place(
+/// How far apart the matrices of the level and the base level start, in pixels of the level, rounded
+/// up. Refuses a level that starts elsewhere on the slide or lies another way, where both say so.
+fn shift_on_slide(
     base: &DefaultDicomObject,
     level: &DefaultDicomObject,
-    spacing: [f64; 2],
-) -> Result<(), String> {
+    spacing: Option<[f64; 2]>,
+) -> Result<u32, String> {
     let numbers = |object: &DefaultDicomObject| {
         let values = text(object, tags::IMAGE_ORIENTATION_SLIDE)?;
         let values = values
@@ -595,18 +638,23 @@ fn check_same_place(
     };
     if let (Some(base), Some(level)) = (origin(base), origin(level)) {
         let apart = (base[0] - level[0]).hypot(base[1] - level[1]);
-        let allowed = 2.0 * spacing[0].max(spacing[1]);
-        if apart > allowed {
+        let pixel = spacing.map_or(0.0, |[across, down]| across.max(down));
+        // Offsets are decimal text: a difference below a nanometre is none.
+        if apart > (2.0 * pixel).max(1e-6) {
             return Err(format!(
                 "it starts {apart:.3} mm from where the base level starts on the slide"
             ));
         }
+        if let Some([across, down]) = spacing.filter(|_| apart > 1e-6) {
+            // At most two of the larger pixels; a pixel that is very narrow has no bearing on it.
+            return Ok((apart / across.min(down)).ceil().min(f64::from(u32::MAX)) as u32);
+        }
     }
-    Ok(())
+    Ok(0)
 }
 
 /// A pixel of a smaller level mixes those of the base level that it covers, and some around them:
-/// the region grows to whole pixels and by one more. At the end of the base level it goes on to the
+/// the region grows to whole pixels and by one more, and by the shift of the level. At the end of the base level it goes on to the
 /// end of the level.
 fn region_on_level(
     region: &Region,
@@ -616,14 +664,15 @@ fn region_on_level(
 ) -> BoundingBox {
     let same = (base.total_columns, base.total_rows) == (level.total_columns, level.total_rows);
     let axis = |(start, end): (u32, u32), (least, most): (f64, f64), base: u32, level: u32| {
-        if same {
+        let shift = f64::from(scale.shift);
+        if same && scale.shift == 0 {
             return (start as i32, end - start);
         }
-        let first = ((f64::from(start) * least).floor() - 1.0).max(0.0) as u32;
+        let first = ((f64::from(start) * least).floor() - 1.0 - shift).max(0.0) as u32;
         let last = if end == base {
             level
         } else {
-            ((f64::from(end) * most).ceil() + 1.0).min(f64::from(level)) as u32
+            ((f64::from(end) * most).ceil() + 1.0 + shift).min(f64::from(level)) as u32
         };
         let first = first.min(level.saturating_sub(1));
         (first as i32, last.saturating_sub(first).max(1))
@@ -1287,7 +1336,8 @@ pub fn edit_wsi_bytes<B: AsRef<[u8]>>(
 /// [`plan_wsi_edit`] and [`edit_wsi_instance`] for the files of a slide. The outputs go to
 /// `output_dir`, which is made if it isn't there, under the names of the inputs. They all appear
 /// at the end, or on an error none does. An input is never changed or deleted; the folder of an
-/// input is refused as the output, as is a name that two inputs share.
+/// input is refused as the output, as is a name that two inputs share. Nothing is replaced: a file
+/// that is there already is an error, for a dropped image too, whose earlier copy would stay.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn edit_wsi_files<P: AsRef<Path>>(
     inputs: &[P],
@@ -1321,18 +1371,28 @@ pub fn edit_wsi_files<P: AsRef<Path>>(
     }
     std::fs::create_dir_all(output_dir)
         .map_err(|error| ApiError::io(format!("creating {}: {error}", output_dir.display())))?;
-    let folder = |path: &Path| {
-        let parent = path
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty());
-        parent.unwrap_or(Path::new(".")).canonicalize()
-    };
     let output_folder = output_dir.canonicalize()?;
     for input in inputs {
-        if folder(input.as_ref())? == output_folder {
+        let input_path = input.as_ref();
+        let parent = input_path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        // Both where the name is and where the file is that a link of this name leads to.
+        if parent.canonicalize()? == output_folder
+            || input_path.canonicalize()?.parent() == Some(output_folder.as_path())
+        {
             return Err(invalid(format!(
                 "the output folder is the one of the input {}: give another",
                 input.as_ref().display()
+            )));
+        }
+    }
+    for target in &targets {
+        if target.symlink_metadata().is_ok() {
+            return Err(invalid(format!(
+                "{} exists already: give an output folder without it",
+                target.display()
             )));
         }
     }
@@ -1360,9 +1420,17 @@ pub fn edit_wsi_files<P: AsRef<Path>>(
         done.push((report, written));
     }
     let mut reports = Vec::with_capacity(done.len());
+    let mut in_place: Vec<&PathBuf> = Vec::new();
     for (report, written) in done {
         if let Some((temp, target)) = written {
-            temp.persist(target)?;
+            if let Err(error) = temp.persist(target) {
+                // None of these was there before.
+                for target in in_place {
+                    let _ = std::fs::remove_file(target);
+                }
+                return Err(error.into());
+            }
+            in_place.push(target);
         }
         reports.push(report);
     }

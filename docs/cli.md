@@ -891,12 +891,13 @@ may be percentages (`25%`), and `--redact-color` sets the color (default black).
 - A label or overview is taken by another camera, so a place on the slide says nothing about it.
   Regions are not painted there: leave these images out with `--drop`, or paint one on its own with
   [`--redact-box`](#redaction).
-- An input on which the regions can't be placed (another slide, a level that starts elsewhere, a file
-  that is no slide image) is an error, and so is a region that covers no pixel. Nothing is written
+- An input on which the regions can't be placed (another slide, a level that starts elsewhere or whose
+  pixel spacing contradicts its size, a file that is no slide image) is an error, and so is a region that covers no pixel. Nothing is written
   then.
 
 Only the tiles that a region touches are decoded and encoded again. The others are copied byte for
-byte, and memory use doesn't grow with the slide. JPEG tiles are encoded with their own quantization
+byte. The new tiles are held in memory until the file is written, and nothing else of the slide is, so
+memory use follows the size of the regions. JPEG tiles are encoded with their own quantization
 tables and chroma subsampling, so what the region doesn't cover in them changes very little; an ICC
 profile or other metadata inside such a tile isn't kept (the profile in the header is). Where a tile
 can't be encoded to fit the file's header, or the file is deflated or big endian, all tiles of that
@@ -914,7 +915,8 @@ their Image Type. A label or overview that stays is copied with its pixels as th
 **Attributes.** `--set KEY=VALUE`, `--remove KEY` and `--remove-private-tags` work as for
 [single files](#edit-dicom-elements-with---set), on every file written. `--set KEY=` empties an
 attribute, a sequence too, which suits those that must be present but may be empty. Attributes that
-describe the pixels (`Rows`, `NumberOfFrames`, `TotalPixelMatrixColumns`, ...) can't be changed, and
+describe the pixels or place the tiles (`Rows`, `NumberOfFrames`, `TotalPixelMatrixColumns`,
+`PerFrameFunctionalGroupsSequence`, ...) can't be changed, and
 `SOPInstanceUID` can be set for one file at a time only. Besides the patient and study attributes,
 these often identify a slide:
 
@@ -926,7 +928,8 @@ these often identify a slide:
   `SpecimenPreparationSequence`
 
 The inputs are never changed. The files appear in `DIR` when all are complete, or, on an error, none
-does. `DIR` can't be the directory of an input. **File names are kept**, so check those too. The
+does. `DIR` can't be the directory of an input, and a file of the same name that is there already is an
+error: nothing is replaced. **File names are kept**, so check those too. The
 command prints what it did:
 
 ```json

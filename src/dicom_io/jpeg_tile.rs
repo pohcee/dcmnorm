@@ -161,7 +161,7 @@ impl Headers<'_> {
     }
 
     /// The quantization tables for the encoder, which has one for the first component and one for
-    /// the others.
+    /// the others: where those differ, the finer value of the two, so that nothing gets coarser.
     fn encoder_tables(&self) -> Option<[QuantizationTableType; 2]> {
         let table = |component: &Component| {
             let table = self.tables.get(component.table)?.clone()?;
@@ -196,6 +196,9 @@ impl Headers<'_> {
             || chroma.1 == 0
             || !first.horizontal.is_multiple_of(chroma.0)
             || !first.vertical.is_multiple_of(chroma.1)
+            // The encoder writes these as a scan for each component. Full resolution loses nothing.
+            || first.horizontal / chroma.0 > 2
+            || first.vertical / chroma.1 > 2
         {
             return same;
         }
