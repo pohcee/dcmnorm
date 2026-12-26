@@ -203,6 +203,7 @@ class MprController {
     this.vrPreset = null;
     this._vrLookupTable = null;
     this.vrShading = true;
+    this.vrSegments = "over"; // the segmentations in 3D: "over" the tissue, the "only" thing, or "off"
     this._windowBeforeVolume = null;
     // 3D pane mode (volume-view.js): the crop box (texel-axis fractions, drawVolume's cropMin/cropMax) and the
     // MPR clip plane (follow: clip at the plane of the MPR pane of this series moved last; flip: keep the near half).
@@ -382,6 +383,7 @@ class MprController {
     this._vrLookupTable = null;
     this.vrCrop = mprFullCrop();
     this.vrClip = { follow: false, flip: false };
+    this.vrSegments = "over";
     this._vrTiming = null;
     this._clearSettleTimer();
     const previous = this._windowBeforeVolume;
@@ -590,13 +592,14 @@ class MprController {
       shading: !!this.vrShading,
       crop: DV.vrIsFullCrop(this.vrCrop) ? null : { min: this.vrCrop.min.slice(), max: this.vrCrop.max.slice() },
       clip: this.vrClip.follow ? { flip: !!this.vrClip.flip } : null,
+      segments: this.vrSegments,
       spacingMm: this.spacingMm,
     };
   }
 
   // Applies a saved 3D state (a report reference's view.mpr.vr, a hanging protocol pane's preset / camera) to this 3D
   // pane: preset first (its window, then the saved window over it by the caller), then shading, crop, clip, camera.
-  applyVolumeState({ preset, shading, crop, clip, camera, rowDir, colDir, origin, spacingMm } = {}) {
+  applyVolumeState({ preset, shading, crop, clip, segments, camera, rowDir, colDir, origin, spacingMm } = {}) {
     if (!this.isVolumeRendering()) return false;
     if (preset) {
       const match = this.getVolumePresets().find((p) => p.id === preset);
@@ -604,6 +607,7 @@ class MprController {
     }
     if (typeof shading === "boolean" && this.vrPreset && this.vrPreset.mode === "composite") this.vrShading = shading;
     if (crop) this.vrCrop = DV.vrClampCrop(crop);
+    if (segments) this.vrSegments = segments;
     if (clip !== undefined) this.vrClip = { follow: !!clip, flip: !!(clip && clip.flip) };
     if (camera) {
       const basis = DV.vrStandardViewBasis(camera);
@@ -652,6 +656,13 @@ class MprController {
     if (!this.isVolumeRendering() || this.buildingVolume) return;
     this.vrShading = !!enabled;
     this.controller._updateMprDepthHud();
+    this._redrawOrRequest({ interpolation: "trilinear", settled: true });
+  }
+
+  /** The segmentations in 3D: "over" the tissue, "only" them, or "off". */
+  setVolumeSegments(segments) {
+    if (!this.isVolumeRendering() || this.buildingVolume || !["over", "only", "off"].includes(segments)) return;
+    this.vrSegments = segments;
     this._redrawOrRequest({ interpolation: "trilinear", settled: true });
   }
 
@@ -742,6 +753,7 @@ class MprController {
       cropMin: this.vrCrop.min,
       cropMax: this.vrCrop.max,
       clipPlane: this._volumeClipPlane(),
+      segments: DV.segmentsForVolume ? DV.segmentsForVolume(this.controller) : null,
     };
   }
 
@@ -1230,6 +1242,7 @@ class MprController {
     this._windowBeforeVolume = null;
     this.vrCrop = mprFullCrop();
     this.vrClip = { follow: false, flip: false };
+    this.vrSegments = "over";
     this._vrTiming = null;
     this._planeMovedAt = 0;
     this._planeKey = null;
@@ -1279,6 +1292,7 @@ class MprController {
     this._windowBeforeVolume = null;
     this.vrCrop = mprFullCrop();
     this.vrClip = { follow: false, flip: false };
+    this.vrSegments = "over";
     this._vrTiming = null;
     // A downsampled first frame is never drawn outside 3D (isResidentVolumeFor is false for it): the next activation
     // loads the full volume (from OPFS by then, usually).
@@ -1994,6 +2008,7 @@ class MprController {
       return;
     }
     const view = this.controller.getViewportSize();
+    const fusion = this._fusionParams();
     this.gpuRenderer.drawPlane({
       origin: this.origin,
       rowDir: this.rowDir,
@@ -2005,7 +2020,8 @@ class MprController {
       windowWidth: this.windowWidth,
       slabThicknessMm: this.slabThicknessMm,
       slabProjection: this.slabProjection,
-      fusion: this._fusionParams(),
+      fusion,
+      segments: DV.segmentsForVolume ? DV.segmentsForVolume(this.controller, fusion) : null,
     });
     // What the pane shows now: _applyGpuVolumeTexture doesn't draw it again when it is this volume's, whole.
     const canvas = this.gpuRenderer.canvas;

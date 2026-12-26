@@ -1615,4 +1615,8 @@ globalThis.DVI18n.add("pt-BR", {
   "one of two versions": "uma de duas versões",
   "These segments are {name}'s unsaved work, held on this page: they can't be changed": "Estes segmentos são trabalho não salvo de {name}, retido nesta página: não podem ser alterados",
   "Discard {name}'s unsaved segments? They are not kept anywhere else and can't be brought back.": "Descartar os segmentos não salvos de {name}? Eles não são mantidos em nenhum outro lugar e não podem ser recuperados.",
+  // Segmentations
+  "Over the tissue": "Sobre o tecido",
+  "Without the tissue": "Sem o tecido",
+  "Not shown": "Não mostrados",
 });

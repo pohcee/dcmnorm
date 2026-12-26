@@ -37,6 +37,10 @@ function wireVolumePanel(dispatch) {
     event.preventDefault();
     inVolume((c) => c.resetVolumeCrop());
   });
+  $("#vr-segments-select").on("change", (event) => {
+    const { value } = event.currentTarget;
+    inVolume((c) => c.setVolumeSegments(value));
+  });
   $("#vr-clip-toggle").on("change", (event) => {
     const follow = event.currentTarget.checked;
     inVolume((c) => c.setVolumeClip({ follow }));
@@ -78,6 +82,8 @@ function paintVolumePanel(mpr) {
     if (Number(input.value) !== value) input.value = String(value);
   });
   $("#vr-crop-reset").prop("disabled", DV.vrIsFullCrop(mpr.vrCrop));
+  $panel.find("[data-vr-segments]").prop("hidden", mpr.vrSegments === "over" && !(DV.segmentsForVolume && DV.segmentsForVolume(mpr.controller)));
+  $("#vr-segments-select").val(mpr.vrSegments);
   const follow = !!mpr.vrClip.follow;
   $("#vr-clip-toggle").prop("checked", follow);
   $("#vr-clip-flip").prop("checked", follow && !!mpr.vrClip.flip).prop("disabled", !follow);

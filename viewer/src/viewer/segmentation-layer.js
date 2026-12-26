@@ -281,7 +281,10 @@
     _listen() {
       const { store } = this;
       if (this._off || !store) return;
-      this._off = store.on(() => this.render());
+      this._off = store.on(() => {
+        this.render();
+        DV.redrawSegmentsInVolume(this.c);
+      });
     }
 
     _area() {
@@ -294,7 +297,9 @@
       const overlay = c.measureOverlay;
       if (!store || !overlay || !c.studyEntry || !c.selectedSeries || c.destroyed) return [];
       const mpr = c.mprController && c.mprController.active;
-      if (mpr || (c.slideViewport && c.slideViewport.active)) return [];
+      // In MPR and 3D they are in the picture itself (segmentation-volume.js), except while the image stands in for the plane.
+      if (mpr && (c.mprController.gpuMode || !c.mprController._stackShowsPlane())) return [];
+      if (c.slideViewport && c.slideViewport.active) return [];
       if (!c.isImageSelectionActive()) return [];
       const tiles = c.tileMode && c.tileMode.active ? c.tileMode : null;
       const contexts = tiles ? overlay._cellContexts(tiles).filter((ctx) => tiles.showsImage(ctx.sopUid, ctx.frameIndex)) : [this._context2d(overlay)];

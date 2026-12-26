@@ -61,3 +61,45 @@ export function sourceImages(wasm, kind) {
 }
 
 export const segFile = (name) => repoFile(`seg/${name}.dcm`);
+
+// ---- a ball in a stack that is neither upright nor even ----
+
+const BALL_ROOT = `${ROOT}.90`;
+export const BALL = Object.freeze({
+  study: `${BALL_ROOT}.1`, series: `${BALL_ROOT}.2`, rows: 72, columns: 80, spacing: [1.5, 1.25], radius: 22, centre: [4, -6, 31],
+  // The slices are 15 degrees off, and go along z all the same, as those of a tilted gantry; their steps aren't one.
+  row: [1, 0, 0], column: [0, Math.cos(Math.PI / 12), Math.sin(Math.PI / 12)],
+  z: [0, 2, 4, 6.5, 9, 11, 13, 16, 19, 21, 23, 25, 27.5, 30, 32, 34, 37, 40, 42, 44, 46, 48.5, 51, 53, 55, 58, 61, 63, 65, 67],
+});
+
+/** The patient position of a pixel's centre. */
+export const ballPoint = (k, x, y, isEven = false) => {
+  const { row, column, spacing, z } = BALL;
+  const origin = [-48, -62, (isEven ? k * 2.3 : z[k]) - 14]; // even: what can be fused
+  return origin.map((o, i) => o + x * spacing[1] * row[i] + y * spacing[0] * column[i]);
+};
+export const inBall = (p) => Math.hypot(...p.map((v, i) => v - BALL.centre[i])) <= BALL.radius;
+
+/** The slices: 1000 in the ball, -200 around it. `every`: only every so many of them; `shift`: mm that they lie elsewhere, as in a `frame` of their own. -> [{name, bytes, sop}] */
+export function ballImages(wasm, { series = BALL.series, frame = `${BALL_ROOT}.3`, name = "ball", every = 1, modality = "CT", shift = [0, 0, 0], isEven = false } = {}) {
+  const { rows, columns, spacing, z, row, column } = BALL;
+  const text = (v) => v.map((n) => String(Number(n.toFixed(6))));
+  return z.map((_, k) => k).filter((k) => k % every === 0).map((k) => {
+    const px = new Int16Array(rows * columns);
+    for (let y = 0; y < rows; y++) for (let x = 0; x < columns; x++) px[y * columns + x] = inBall(ballPoint(k, x, y, isEven)) ? 1000 : -200;
+    const sop = `${series}.${k + 1}`;
+    const bytes = wasm.datasetWrite({
+      transferSyntaxUid: "1.2.840.10008.1.2.1", pixelDataElementOffset: null, fileMeta: [],
+      dataset: [
+        el(0x00080016, "UI", modality === "PT" ? "1.2.840.10008.5.1.4.1.1.128" : "1.2.840.10008.5.1.4.1.1.2"), el(0x00080018, "UI", sop), el(0x00080020, "DA", "20261202"), el(0x00080030, "TM", "101500"),
+        el(0x00080060, "CS", modality), el(0x00081030, "LO", "BALL"), el(0x0008103e, "LO", name), el(0x00100010, "PN", "SYNTHETIC^BALL"), el(0x00100020, "LO", "SYN-BALL"),
+        el(0x00100040, "CS", "O"), el(0x00180050, "DS", "2"), el(0x0020000d, "UI", BALL.study), el(0x0020000e, "UI", series), el(0x00200011, "IS", modality === "PT" ? "2" : "1"),
+        el(0x00200013, "IS", String(k + 1)), el(0x00200032, "DS", text(ballPoint(k, 0, 0, isEven).map((v, i) => v + shift[i]))), el(0x00200037, "DS", text([...row, ...column])), el(0x00200052, "UI", frame),
+        el(0x00280002, "US", 1), el(0x00280004, "CS", "MONOCHROME2"), el(0x00280010, "US", rows), el(0x00280011, "US", columns), el(0x00280030, "DS", text(spacing)),
+        el(0x00280100, "US", 16), el(0x00280101, "US", 16), el(0x00280102, "US", 15), el(0x00280103, "US", 1), el(0x00281050, "DS", "400"), el(0x00281051, "DS", "1200"),
+        el(0x00281052, "DS", "0"), el(0x00281053, "DS", "1"), el(0x7fe00010, "OW", new Uint8Array(px.buffer)),
+      ].sort((a, b) => a.tag - b.tag),
+    }, {});
+    return { name: `${name}${String(k).padStart(2, "0")}.dcm`, sop, bytes };
+  });
+}

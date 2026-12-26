@@ -618,6 +618,28 @@
       });
     }
 
+    /** Where the images are that its planes are of, as [x, y, z] of each: also those that it has nothing on. */
+    placesOfSource(record) {
+      const { grid } = record.model;
+      const named = new Set(grid.planes.flatMap((p) => p.sources.map((s) => s.sop)));
+      const entry = this.studyStore.getEntry(record.studyUid);
+      const series = ((entry && entry.seriesList) || []).find((s) => DV.getSeriesImageInstances(s).some((i) => named.has(i.sopInstanceUID)));
+      if (!series) return [];
+      const instances = DV.getSeriesImageInstances(series);
+      const kept = record.sourcePlaces;
+      if (kept && kept.series === series && kept.count === instances.length && kept.metadata === entry.metadata) return kept.places;
+      const places = [];
+      for (const inst of instances) {
+        const metadata = DV.findInstanceMetadataInStudy(entry.metadata, inst.seriesInstanceUID, inst.sopInstanceUID);
+        for (let frame = 0; frame < DV.getFrameCountForInstance(inst); frame++) {
+          const { geometry } = imageOf(inst.sopInstanceUID, frame, metadata);
+          if (geometry) places.push(geometry.position);
+        }
+      }
+      record.sourcePlaces = { series, count: instances.length, metadata: entry.metadata, places };
+      return places;
+    }
+
     /** The same of its grid, before any of its pixels are read. */
     *imagesOfGrid(record) {
       const n = record.model.grid.planes.length;
@@ -648,11 +670,13 @@
       const plane = await this._middleOf(record, found.segment);
       if (plane == null || this.closed || record.state !== "ready") return false;
       const image = this.imageOfPlane(record, plane);
-      if (!image) return false;
-      if (!record.visible) this.setVisible({ segmentation: record.id }, true, by);
-      if (found.segment && !found.segment.visible) this.setVisible(ref, true, by);
       const pane = controller && !controller.destroyed ? controller : this.grid.activeController;
       if (!pane) return false;
+      const isInVolume = !!DV.showSegmentInVolume && DV.showSegmentInVolume(pane, record, plane, found.segment ? found.segment.slot : null);
+      if (!image && !isInVolume) return false;
+      if (!record.visible) this.setVisible({ segmentation: record.id }, true, by);
+      if (found.segment && !found.segment.visible) this.setVisible(ref, true, by);
+      if (isInVolume) return true;
       return this._showImage(pane, image);
     }
 

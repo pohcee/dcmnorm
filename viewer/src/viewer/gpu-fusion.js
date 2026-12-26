@@ -308,6 +308,7 @@ DV.GpuVolumeRenderer.prototype._drawFusedPlane = function (params) {
   gl.disable(gl.DEPTH_TEST);
   gl.disable(gl.BLEND);
   gl.drawArrays(gl.TRIANGLES, 0, 3);
+  if (params.segments) this._drawSegmentsOnPlane(params); // gpu-segments.js
   this._present();
 };
 

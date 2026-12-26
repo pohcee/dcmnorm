@@ -2696,6 +2696,13 @@ class ViewportController {
     this._afterMprSetting();
   }
 
+  // "over" the tissue, "only", "off": the segmentations in 3D.
+  setVolumeSegments(segments) {
+    if (!this._isVolumeRendering()) return;
+    this.mprController.setVolumeSegments(segments);
+    this._afterMprSetting();
+  }
+
   setVolumeCameraSide(side) {
     if (!this._isVolumeRendering()) return;
     this.mprController.setVolumeCameraSide(side);

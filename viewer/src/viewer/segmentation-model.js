@@ -351,6 +351,25 @@
       };
     }
 
+    /** The patient position of the middle of a segment on a plane (of all of them with slot null), or null: nothing there, or no geometry. */
+    middleOf(plane, slot = null) {
+      const g = this.grid.planes[plane] && this.grid.planes[plane].geometry;
+      if (!g) return null;
+      const { columns } = this.grid.planes[plane];
+      let [n, x, y] = [0, 0, 0];
+      for (const s of this.segments) {
+        const mask = slot === null || s.slot === slot ? this.maskOf(s.slot, plane) : null;
+        if (!mask) continue;
+        for (let i = 0; i < mask.length; i++) {
+          if (!mask[i]) continue;
+          n += 1;
+          x += i % columns;
+          y += Math.floor(i / columns);
+        }
+      }
+      return n ? patientPoint(g, x / n + 0.5, y / n + 0.5) : null;
+    }
+
     // ---- what a file holds ----
 
     /**

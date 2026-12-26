@@ -763,6 +763,8 @@ export interface SavedPlane {
     readonly crop?: readonly [number, number, number, number, number, number];
     /** It is cut at the plane of the same series in another pane; `flip`: the other side is shown. Absent: it isn't. */
     readonly clip?: { readonly flip: boolean };
+    /** Its segments are shown without the tissue, or not at all. Absent: over the tissue. */
+    readonly segments?: "only" | "off";
   };
 }
 export type Vector = readonly [number, number, number];

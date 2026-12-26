@@ -1499,7 +1499,7 @@ goes or gets another meaning it is 2; members may be added to version 1. Give it
 | `rotation`, `flipH`, `flipV` | 0, 90, 180 or 270 degrees clockwise, after the flips. |
 | `invert` | `true` or `false`. |
 | `presentationState` | The SOP Instance UID of the one that was shown, or `null`. |
-| `mpr` | `null` for an image, else a plane or a 3D view: `plane` (`"axial"`, `"coronal"`, `"sagittal"`, `"oblique"`, `"3d"`); `basis`, three unit vectors (right, down, and right x down); `origin`, the point in the middle of the picture; `slabMm`, 0 for none; `projection` (`"mip"`, `"minip"`, `"average"`); `seriesUid`, which may be absent; of `"3d"` only `vr`: `{ preset, shading, spacingMm?, crop?, clip? }`, where `spacingMm` is the zoom (mm for a pixel of the pane), `crop` is `[x0, y0, z0, x1, y1, z1]` from 0 to 1 along the volume's columns, rows and slices, and `clip` is `{ flip }` when it is cut at another pane's plane. |
+| `mpr` | `null` for an image, else a plane or a 3D view: `plane` (`"axial"`, `"coronal"`, `"sagittal"`, `"oblique"`, `"3d"`); `basis`, three unit vectors (right, down, and right x down); `origin`, the point in the middle of the picture; `slabMm`, 0 for none; `projection` (`"mip"`, `"minip"`, `"average"`); `seriesUid`, which may be absent; of `"3d"` only `vr`: `{ preset, shading, spacingMm?, crop?, clip?, segments? }`, where `spacingMm` is the zoom (mm for a pixel of the pane), `crop` is `[x0, y0, z0, x1, y1, z1]` from 0 to 1 along the volume's columns, rows and slices, `clip` is `{ flip }` when it is cut at another pane's plane, and `segments` is `"only"` when the segmentations are shown without the tissue and `"off"` when they aren't shown. |
 
 Vectors and points are in mm in DICOM's patient coordinates: x to the patient's left, y to the back, z to the head.
 
@@ -2632,6 +2632,12 @@ frames of an ultrasound loop. `dcmnorm-wasm` reads it in the decode workers.
 - **How.** A fill and an outline, or one of them. The outline runs along the edges of the mask's own pixels and keeps its width at every
   zoom; the fill is never smoothed when it is enlarged. Of a fractional segment the fill's opacity is the value, and the outline is at
   one half. In a loop the mask of a frame is drawn with that frame, and never over another.
+- **In MPR** a segment is drawn at its place in the patient, in every plane and in a slab, where it shows wherever any of it is in the slab. It is read from its own pixels, not
+  from the volume of the pane, so it is as exact over a tilted or unevenly spaced stack. A label at the edge is chosen among the eight pixels around a point, so an
+  edge between slices is smooth. "Go to" moves the plane. A segmentation of the PET is over the CT of the same examination too. Over a fused series of
+  another frame of reference it follows the registration, and like the series itself it isn't shown while nobody has confirmed that.
+- **In 3D** segments are solid, over the tissue, without it or not at all ("Segments" in the 3D panel). A ray stops at the first one, so an opaque segment hides what is behind it; its
+  opacity makes it clearer. The crop box and the clip plane cut segments as well. MPR and 3D need WebGL2: a plane that a server makes has no segments.
 - **The Segments tab** (beside Findings, there when the study has a segmentation) lists every segment with its color, name, code and volume, or
   its area when it is on one image. The eye hides one, or all of a segmentation; a click on a name goes to the image that has the most of it. How segments
   are drawn is remembered in the browser. A volume is given only over slices with an even step.
