@@ -154,6 +154,7 @@ be inside each other; more are a `DcmnormException` too.
   fit, or a nested path (`"Seq[0].Attribute"`) to an item that does not exist, is an error and nothing is
   written. A path without an index (`"Seq.Attribute"`) sets every item; when there is none, nothing is
   set for it and nothing reports that (the CLI warns).
+  `remove` takes the same paths. An empty value empties the attribute, a sequence too.
 - `Dcmnorm.transcode(filePath, outputPath, transferSyntaxUid)`.
   Converting a video corrects NumberOfFrames to the frames that are there, without a warning;
   ask `videoFrameCountNote` about the file first if you need to know about missing frames.
@@ -256,6 +257,13 @@ options, not results" below for why only the options side of this binding leans 
   `RenderedWsi` adds `getLevel()`, `getRegion()` (clamped, base level pixels), `getLevelRegion()`
   and `getTilesDecoded()` to the usual `getMimeType()`/`getWidth()`/`getHeight()`/`getData()`.
   Mirrors `dcmnorm --wsi level*.dcm --region X,Y,W,H --scale-max-size N out.png`.
+- `Dcmnorm.editWsi(List<String> filePaths, String outputDir, EditWsiOptions) -> List<EditedWsiFile>` -
+  writes the DICOM files of one slide to `outputDir` under the same names, with the changes you ask
+  for, as `dcmnorm wsi edit` does ([docs/cli.md](../../docs/cli.md#edit-a-slide-with-wsi-edit)).
+  `EditWsiOptions`: `redact(x, y, width, height)` and `redactPercent(...)` (repeatable, in BASE level
+  pixels, painted on every magnification level; only the tiles touched are encoded again),
+  `redactColor`, `drop` (`LABEL`, `OVERVIEW`, `THUMBNAIL`), `set`, `remove`, `removePrivateTags`. Pass
+  all the levels when you redact. Inputs are never changed.
 
 ### MPR (Multiplanar Reformation)
 
