@@ -190,6 +190,10 @@ session.features             // FEATURES of the package: see Versions
   | `playback` | `session.on("playback")` (§8): a pane's cine started or stopped; a prepared colour JPEG cine's frames (§5.1) |
   | `languages` | `config.language` and `config.messages` (§9.1): the viewer's words in another language, Spanish (Latin America) in the package, and `dateFormat: "DD/MM/YYYY"`; a viewer without it names both keys on the console as unknown and is in English |
   | `ranged-reads` | byte ranges on demand (§3.5): a handle's `onDemand`, `ranges` in a demand item, parts with holes, `received`; a viewer without it reads a slide's objects whole |
+  | `own-annotations` | an extension's `annotations.add`, `update` and `remove`, `tools.use` and `tools.current`, and `tool-changed` (§8, §9.3) |
+  | `image-renders` | an extension's `images.list()` and `images.render()` (§9.3) |
+  | `labeling` | `labeling.js` ([docs/viewer.md](viewer.md#labeling)) |
+  | `model-runs` | `model.js` ([docs/viewer.md](viewer.md#asking-a-model)) |
   | `paired-protocols` | a protocol's `studies`, for up to four studies of a patient, what 1.3 added to its panes, and the layouts 2x3, 3x2 and 3x4 (§9.2); a viewer without it reads `match` and leaves out what it doesn't know, and its `validate` calls the protocol wrong |
   | `saved-states` | `stores.states` (§9.2): the screens of one patient, to come back to; a viewer without it names the store on the console as unknown |
   | `protocol-files` | `session.hanging.exportDicom` and `importDicom`: a protocol as a DICOM Hanging Protocol object |
@@ -725,6 +729,7 @@ interface PaneState { study?: string; series?: string; sop?: string; frame?: num
 | `protocols-changed` | 1.3: the reader's or the organisation's protocols are others now, wherever that was done | `source`: `"viewer"` or `"store"`, `protocols`: all of them, `added`, `updated`, `removed`: ids, `reordered` |
 | `annotations-changed` | Measurements or annotations changed | `study`, `annotations`: all of them, as `annotations.list()` (§9.3) |
 | `key-images-changed` | Key images changed | `study`, `keyImages`: all of them |
+| `tool-changed` | The left button has another tool in the active pane | `study`, `tool`: as `tools.current()` (§9.3) |
 | `view-changed` | Another active pane, image, plane or look | `study`, `series` and the rest of `view.state()` (§9.3) |
 | `closed` | The session ended | `reason` |
 
@@ -892,7 +897,10 @@ view.state(pane?);     // active or that pane's study, series, image, frame, win
 view.open(reference, { onMissing? });  // show a saved reference: series, image, frame, window, measurement, view
 view.capture(pane);    // what it shows, as an image
 annotations.list(); keyImages.list();     // annotations: kind, state, values and statistics with UCUM units, place
-on("annotations-changed" | "key-images-changed" | "view-changed", listener): () => void;   // -> ends it
+annotations.add(shape) -> id | null; annotations.update(id, change); annotations.remove(id);   // the extension's own: in no draft or save
+tools.use(shapeName | null, { label? }); tools.current();   // what the reader draws with it is the extension's
+images.list(); images.render({ sop, frame? }, { maxSize?, format?, window?, signal? });   // a small picture of any image, or null
+on("annotations-changed" | "key-images-changed" | "view-changed" | "tool-changed", listener): () => void;   // -> ends it
 on("study-opened", ({ studyUid }) => void): () => void;   // the first study and each next one
 before("close" | "change-study", async () => boolean | string);   // false or a reason: ask the reader
 ```

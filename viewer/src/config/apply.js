@@ -108,6 +108,10 @@ let dateFormat = null; // the format there was before the session
 let formatSet = false; // the config has set another since
 let opening = false; // configure() is open()'s: the config the viewer is mounted with
 let listeners = new Set();
+// The tool an extension has given the left button (session.tools.use): { extension, mode, label }. What is drawn with it is that
+// extension's, with its label, and it can be used where the config hides the viewer's own measuring tools.
+let pen = null;
+let drawnFor = false; // an extension has annotations of its own in this session: the reader can delete them
 let titles = new Map(); // element -> { title: the viewer's own, wrote: the one with the config's key }
 
 const warn = (text) => console.warn(`[viewer] ${text}`);
@@ -130,7 +134,7 @@ function toolOff(id) {
 }
 
 const commandOff = (id) =>
-  id === "key-image" ? !allowed("keyImages") : !!COMMAND_TOOL[id] && toolOff(COMMAND_TOOL[id]);
+  id === "delete-measurement" && drawnFor && allowed("measure") ? false : id === "key-image" ? !allowed("keyImages") : !!COMMAND_TOOL[id] && toolOff(COMMAND_TOOL[id]);
 
 // ---- the markup ----
 
@@ -399,7 +403,8 @@ const api = {
   close() {
     if (stores) stores.close();
     if (dateFormat && globalThis.DVDateFormat) globalThis.DVDateFormat.set(dateFormat);
-    root = stores = dateFormat = null;
+    root = stores = dateFormat = pen = null;
+    drawnFor = false;
     formatSet = false;
     config = {};
     binding = bindKeys();
@@ -453,7 +458,18 @@ const api = {
   /** The left button's tool by the config, or null. */
   defaultTool: () => (config.tools && config.tools.mouse && config.tools.mouse.left) || null,
 
-  modeOff: (mode) => toolOff(toolOfMode(mode)),
+  modeOff: (mode) => !(pen && pen.mode === mode && allowed("measure")) && toolOff(toolOfMode(mode)),
+
+  /** The extension's tool (above) or null, and setting it. */
+  pen: () => pen,
+  setPen(given) {
+    pen = given;
+    if (given) drawnFor = true;
+  },
+  /** Whose a new drawing of type `type` is, and its label; null: the reader's own. */
+  penFor: (type) => (pen && pen.mode === `measure-${type}` ? pen : null),
+  /** An extension has annotations of its own: the key that deletes one works, whatever tools the config hides. */
+  drawsForExtension: () => void (drawnFor = true),
 
   /**
    * The mode a pane starts with and goes back to: the left button's tool, else `own`, the viewer's own choice, else the
@@ -461,7 +477,7 @@ const api = {
    */
   defaultMode(own, can, last) {
     const left = config.tools && config.tools.mouse && config.tools.mouse.left;
-    const wanted = left === "measure" ? `measure-${last || "length"}` : left && modeOf(left);
+    const wanted = pen ? pen.mode : left === "measure" ? `measure-${last || "length"}` : left && modeOf(left);
     const there = [wanted, own, "pan", "zoom", "window"].find((mode) => mode && !api.modeOff(mode) && can(mode));
     return there || "browse";
   },

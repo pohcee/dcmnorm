@@ -20,6 +20,8 @@ It shows:
 - whole slide images, DICOM or in the scanners' own file formats, in a deep-zoom viewport;
 - the patient's prior studies from the same files.
 
+In a page of your own it can also be a [labeler's tool](#labeling), and [ask a model](#asking-a-model) about the images.
+
 It is **not for diagnostic use**.
 
 The code is in [`viewer/`](../viewer). Each release publishes it to the project's GitHub Pages site under `/viewer/`, as
@@ -41,6 +43,7 @@ not `viewer/app/`.
 
 `node scripts/build-site.mjs --out dist/site` builds the static site as it is published: the page, the manifest, a
 service worker and a content-hashed copy of every file the page loads. Serve `dist/site/` and open `index.html`.
+`--page examples/labeling/index.html` builds the [labeling](#labeling) demo that way, into `dist/labeling/`.
 
 Tests:
 - `npm test`: the node tests.
@@ -593,8 +596,8 @@ screens have neither the button nor this.
 
 `dcmnorm-viewer` on npm, or `npm run build:package` in `viewer/` (into `viewer/dist/package/`), is the viewer ready to
 serve: copy the folder to your own origin, under any path. It has no dependencies, and nothing in it asks for a file
-outside it. Keep it out of a bundle: a bundler moves the modules away from the files they ask for, so import `index.js`
-and `prepare.js` from where the folder is served, by an import map or as `external` (`hanging.js` can be bundled). It has
+outside it. Keep it out of a bundle: a bundler moves the modules away from the files they ask for, so import `index.js`,
+`prepare.js` and `labeling.js` from where the folder is served, by an import map or as `external` (`hanging.js` can be bundled). It has
 the version of dcmnorm and dcmnorm-wasm; pin one exact version, since anything that its types don't
 name may change in any release.
 
@@ -604,6 +607,8 @@ name may change in any release.
 | `dcmnorm-viewer/prepare` | `prepare.js` | [Preparing without a viewer](#preparing-without-a-viewer); `FEATURES` too |
 | `dcmnorm-viewer/hanging` | `hanging.js` | [What to fetch first, without a viewer](#what-to-fetch-first-without-a-viewer); `dcmnorm-viewer/hanging/vectors.json` are its test vectors; `FEATURES` too |
 | `dcmnorm-viewer/testing` | `testing.js` | [Testing a host's storage](#testing-a-hosts-storage) |
+| `dcmnorm-viewer/labeling` | `labeling.js` | [Labeling](#labeling); `FEATURES` too |
+| `dcmnorm-viewer/model` | `model.js` | [Asking a model](#asking-a-model); `FEATURES` too |
 | `dcmnorm-viewer/surface` | `surface.js` | the page for a second screen ([More than one screen](#more-than-one-screen)), as a module; `dcmnorm-viewer/surface/index.html` is the page |
 | none | `classic/dcmnorm-viewer.js` | the viewer for a page opened from disk, below |
 
@@ -863,6 +868,7 @@ without, and have all of it, so nothing has to be asked for:
 | --- | --- |
 | `annotations-changed` | `{ study, annotations }`: the list of [measurements](#measurements-as-values) |
 | `key-images-changed` | `{ study, keyImages }` |
+| `tool-changed` | What the left button does in the active pane: `{ study, tool }`, as an extension's `tools.current()` |
 | `view-changed` | What the active pane shows: `{ pane, study, series, sop, frame, window, layout, view }`, as `view.state()` |
 
 ```js
@@ -1428,7 +1434,11 @@ and open `examples/extension/`.
 | `view.open(reference, { onMissing? })` | Shows it again in the active pane: any of `study`, `series`, `sop`, `frame`, `window`, a `view` that was kept, or a `measurement` by its id. Resolves with whether it is shown. |
 | `view.capture(pane?)` | What a pane shows, as a PNG `Blob`, without the text in its corners: the active one, the one with that number, or a place as `view.state()` or `text` gave it. `null` without an image, when the pane doesn't show that image any more, and when the image or the patient's details were replaced, corrected or withdrawn before the picture was made, or may have been (the host told of a change and didn't say within 5 s what it is). |
 | `annotations.list()`, `keyImages.list()` | The measurements, with their [values](#measurements-as-values), and the key images of the opened study. |
-| `on(event, listener)` | Calls `listener()` after `"annotations-changed"`, `"key-images-changed"` or `"view-changed"` (another active pane, image or plane, or another look of it), and `listener({ studyUid })` after `"study-opened"`. Gives the function that ends it. |
+| `annotations.add({ type, sop, frame?, points, label?, id? })` | Puts a shape of [the extension's own](#own-annotations) on an image, and gives its id; `null` when the image isn't in the study. `update(id, { points?, label? })` and `remove(id)` change and take away its own ones. |
+| `tools.use(tool, { label? })` | Gives the left button a drawing tool: what the reader draws with it is the extension's, until the reader takes another tool. `use(null)` gives it back. `tools.current()` is the active pane's tool. |
+| `images.list()` | The images of the opened study: `{ study, series, sop, frames, columns, rows, modality, description, number, burnedIn, here, slide?, version? }`. `burnedIn` is what the header says about text in the pixels, `null` when it says nothing. |
+| `images.render({ sop, frame? }, { maxSize?, format?, window?, signal? })` | A frame as a small picture, `{ blob, width, height, columns, rows, burnedIn }`, whether a pane shows it or not, after everything that a pane waits for. Its longer side is `maxSize` (64 to 4096, default 1024) or the image's own. `null` when the image isn't here, for a slide, and while `allow.exportImage` is false. |
+| `on(event, listener)` | Calls `listener()` after `"annotations-changed"`, `"key-images-changed"`, `"tool-changed"` or `"view-changed"` (another active pane, image or plane, or another look of it), and `listener({ studyUid })` after `"study-opened"`. Gives the function that ends it. |
 | `before("close" \| "change-study", answer)` | Asked before the viewer closes, and before `session.openStudy` or "Open..." leaves the study. `answer()` gives true, or `false` or a reason (or a promise of it): then the reader is asked, and can stay. |
 
 A pane is `{ pane, study, series, sop, frame }`: its number, and what is in it. `frame` counts from 1 and is null for an
@@ -1522,6 +1532,18 @@ image has another pixel spacing, the reader's own measurement is of that one fro
 another reader's, which can't be changed, stays `"replaced"`. The statistics come when the viewer has drawn the region, so of one that
 was loaded and not shown yet they are `"waiting"`. They have the number and unit of the viewer's label, its lists and what
 it saves, worked out from the header of now: a corrected patient weight changes all of them.
+
+<a id="own-annotations"></a>**An extension's own annotations.** `annotations.add` and what is drawn with `tools.use` make shapes that belong to the extension. `type` is
+`"rect"` or `"ellipse"` (two opposite corners), `"polygon"`, `"freehand"`, `"arrow"` (the tip first), `"length"`, `"angle"` or `"cobb"`; `points` are `[column, row]` in pixels of the image, from the
+outer corner of its first one, on a slide of its largest level. `label` is `{ id?, name, color?, dashed?, values? }`: `name` is shown at the shape, `values: false` leaves out lengths and statistics.
+
+```js
+session.tools.use("ellipse", { label: { id: "nodule", name: "Nodule", color: "#4fc3f7", values: false } });
+session.on("annotations-changed", () => keep(session.annotations.list().filter((a) => a.extension === "host.labels")));
+```
+
+The reader moves and deletes them as their own, but the extension keeps them: they are in no draft and nothing the viewer saves, and leaving the study doesn't ask about them.
+In `annotations.list()` they have `extension`, `label` and `made`, the points as `add` takes them. They need `allow.measure`, and work where the config hides the measuring tools.
 
 **When something changes.** The listeners of `on` are called without arguments (but for `"study-opened"`), in a turn of their own after the change: what
 they read then is what is there. Several changes in a turn are one call, and there is none when what is to be read is the same
@@ -1622,6 +1644,144 @@ panel, as the example does. What an extension's own timers or listeners throw is
 An extension runs in the page, with the page's rights. This keeps its errors away from the images; it doesn't confine
 code the host doesn't trust. The element of a panel, for one, is in the viewer's own document, and from it an extension
 can get anywhere in it. What isn't in `ctx.session` is no promise, and can be another thing in the next version.
+
+## Labeling
+
+`dcmnorm-viewer/labeling` makes the viewer a labeler's tool: it says what to do and in which order, has a button for each
+label, asks questions about each image, shows what a model suggests, and gives the host the result as JSON. What labeling
+doesn't use is hidden.
+
+```js
+import { mount } from "dcmnorm-viewer";
+import { labeling } from "dcmnorm-viewer/labeling";
+import { httpModel } from "dcmnorm-viewer/model";
+
+const work = labeling({
+  task: {
+    id: "nodules-1",
+    title: "Mark the nodules",
+    instructions: "Mark each nodule of 4 mm or more.",
+    steps: [
+      { title: "Judge the image", text: "Can it be used?", questions: ["quality"] },
+      { title: "Mark", text: "Draw around each nodule.", labels: ["nodule"] },
+    ],
+    labels: [{ id: "nodule", name: "Nodule", shape: "ellipse", color: "#4fc3f7" }],
+    questions: [{ id: "quality", text: "How is the image?", options: ["good", "limited", "unusable"] }],
+  },
+  load: ({ studyUid }) => server.get(studyUid),        // what was kept, or null
+  save: (result) => server.put(result),                // a moment after each change
+  submit: (result) => server.finish(result),           // the reader is done with the study
+  model: { name: "our model", send: httpModel({ url: "/label" }), maxSize: 768, batch: 4 },
+});
+const session = await mount(element, work.options({ storage, studyUid }));
+```
+
+**The demo** is at [pohcee.com/dcmnorm/labeling](https://pohcee.com/dcmnorm/labeling/). Its source is `viewer/examples/labeling/`: serve `viewer/` (after `npm run sync-wasm`) and open `examples/labeling/`. Its images are made up in the
+page, and a few lines of image processing stand in for a model. It can also ask a server of your own.
+
+**The task.**
+
+| | |
+| --- | --- |
+| `id`, `version?`, `title?`, `instructions?` | `id` and `version` go into the result. |
+| `unit` | What is finished one after the other: each `"image"` (default), `"frame"`, `"series"`, or the `"study"` as a whole. |
+| `steps` | The method, in order: `{ title?, text?, labels?, questions? }`, or a text. A step is ticked off when what it names is done. |
+| `labels` | `{ id, name?, description?, shape?, color?, shortcut?, min?, max? }`. `shape` is `"rect"` (default), `"ellipse"`, `"polygon"`, `"freehand"`, `"arrow"`, `"length"`, `"angle"` or `"cobb"`. The first nine have the keys 1 to 9. `min` and `max` are per item. |
+| `questions` | `{ id, text, type?, options?, required?, min?, max?, unit?, when? }`. `type` is `"choice"` (default), `"choices"`, `"text"` or `"number"`. `when: { question, is }` asks it only after that answer to an earlier one. |
+| `images` | `{ modalities?, filter?(image) }`: which images of the study are part of it. |
+
+A mistake in it is thrown by `labeling()` as a `TypeError` that names it.
+
+**What the reader does.** The item is the one of the image that is shown, so scrolling moves on too. "Done, next" (N) goes to
+the next one that is left, and says what is missing when something is. J skips, B goes back, Y accepts all suggestions of the
+item. A label's tool stays until it is chosen again; while it is there, marks can be moved.
+
+**The result**, `LabelingResult` in the types, is what `save`, `submit`, `work.result()` and `work.on("changed", listener)` give. Each item has its
+`status` (`"todo"`, `"done"`, `"skipped"`), `answers` and `labels`. A label has its `points`, `[column, row]` in pixels of the image from the outer corner of
+the first one, the image's size, whether the reader or a model made it (`source`), and its `state`. What a model said and the reader refused stays, as
+`"rejected"`; what the reader moved is `edited`. So the result also says how good the model is.
+
+- Labels aren't measurements: they are in no draft, no save as DICOM and no report. The host keeps the JSON, and gives it back in
+  `load`. It is taken only for the same task `id`, `unit` and study.
+- When `load` fails nothing can be labeled and nothing is saved, so that what is there isn't written over. The reader can try again.
+- Saves of a study come one after the other, also when it is left and opened again in the same `labeling()`. Across pages and tabs your server has to refuse the older one.
+- `submit` doesn't stand in for `save`: work that couldn't be saved is still asked about when the reader leaves, because `load` would give what was there before.
+- When `save` fails the reader is told, and it is tried again with the next change. Leaving the study, or closing, saves first, and asks the reader
+  when that fails. A page that is closed suddenly loses at most what was done in the last moment.
+
+**`work`** also has `extension` (for a viewer you configure yourself; `work.options(more)` is only a preset, and `more`, with its `config`, goes over it), `progress()`,
+`goTo(key)`, `suggest("all" | "current" | keys)`, `stop()` and `apply(labels, { by, accept })`, which puts in labels that were made elsewhere, as a batch job's:
+
+```js
+work.apply([{ sop, labels: [{ label: "nodule", box: [120, 80, 160, 118], confidence: 0.8 }] }], { by: "nightly run 12" });
+```
+
+**With a model.** `model` has `send` and what is sent, as in [Asking a model](#asking-a-model), and: `name` and `version`, kept with each label;
+`instructions` beside the task's; `perItem`, how many pictures of a series, a study or an image with several frames (12, evenly spaced);
+`apply: "accept"`, so that the reader needn't accept each; `auto: true`, so that it is asked when the study opens. The model is told the
+task in words (`instructions`), as data (`input`), and with a JSON Schema of the answer (`output`):
+
+```json
+{ "images": [{ "id": "image-1",
+  "labels": [{ "label": "nodule", "box": [30, 41, 44, 56], "confidence": 0.8 }],
+  "answers": { "quality": { "value": "good", "confidence": 0.9 } } }] }
+```
+
+A `box` is `[left, top, right, bottom]`, other shapes are `points`, in pixels of the picture as it was sent. The viewer turns them into pixels of the image.
+What doesn't fit (an unknown label, a place outside the picture, too few points) is left out, and the reader is told how many. Suggestions are dashed
+until the reader decides, and an item isn't done before that.
+
+**Limits.** A whole slide image can be labeled by hand, but isn't sent to a model. Areas are outlines: there are no pixel masks. The patient bar always has the
+patient's name, so give labelers de-identified studies. The build for a page opened from disk doesn't have it.
+
+## Asking a model
+
+`dcmnorm-viewer/model` sends small copies of many images to a model of yours, with instructions, and gives back each answer with the
+images it is of. Labeling uses it; it is as good for a finding, a description or a draft of a report. The viewer knows no model and no address: `send` is yours.
+
+```js
+import { runModel, httpModel } from "dcmnorm-viewer/model";
+
+const drafts = {
+  id: "host.drafts",
+  activate({ session, signal }) {
+    session.commands.register({ id: "draft", title: "Draft a report", run: async () => {
+      const images = session.images.list().filter((image) => image.modality === "DX");
+      const { results, failed, skipped } = await runModel({
+        session, signal, images: [images], maxSize: 1024, // all of them in one request
+        kind: "report", instructions: "Describe what you see.", schema: { type: "object", properties: { text: { type: "string" } } },
+        send: httpModel({ url: "/ask" }),
+      });
+      showDraft(results.map(({ value }) => value.text)); // your own: a draft for the reader to check
+    } });
+    session.toolbar.add({ command: "draft", group: "ai" });
+  },
+};
+```
+
+| Option | |
+| --- | --- |
+| `session` | An extension's `ctx.session`. |
+| `images` | Of `session.images.list()`, with a `frame` for one of several (`framesOf(images)` gives all). Lists of images are one request each. Left out: the whole study. |
+| `send(request, { signal })` | Asks the model; gives its answer, or a promise of it. An error is tried again, unless it has `retry: false`. |
+| `kind`, `instructions`, `input`, `schema` | Go to the model as they are. |
+| `read(answer, request)` | Makes of an answer what you want. Default: JSON, from text too. |
+| `onResult({ request, images, value })`, `onProgress({ total, done, failed, skipped })` | As the answers come. |
+| `batch` 1, `parallel` 2 | Images in a request, requests at a time. |
+| `retries` 2, `timeout` 120000 | |
+| `maxSize` 1024, `format` `"jpeg"`, `window` | Of the pictures, as for `images.render`. |
+| `allowBurnedIn` `false` | Also send images whose header says that text is in the pixels. |
+| `signal` | Stops it. |
+
+A request is `{ version: 1, id, kind, instructions, input, output, images: [{ id: "image-1", mime, blob, width, height, modality?, frame?, frames? }] }`.
+`httpModel({ url, headers?, credentials? })` posts it as JSON, each image with `data` (base64) in place of `blob`, and reads JSON.
+
+- **Keep the model's key on your server.** Anything in the page can be read by whoever opens it. Let `httpModel` ask your server, and that the model.
+- **What is sent.** No UID, name, date or other text of the header but the modality. The picture is the whole image: not cropped, padded or turned. Text that is burned into
+  it is sent with it. Images whose header says so (Burned In Annotation: YES) are skipped, but many files with such text don't say it: check yours before you send them anywhere.
+- `skipped` says which images weren't used and why: `"burned-in"`, `"slide"`, `"not-here"` (still arriving), `"replaced"` (the host replaced the image while the model was asked, so
+  the answer is of the old one, and it isn't used for the others of that request either, unless `partial: true` says that the answer tells what is of which picture). `failed` has the images of a request that failed, with the error. `runModel` doesn't reject for either.
+- What a model says is a suggestion. The viewer is not for diagnostic use, and that goes for answers shown in it.
 
 ## Hanging protocols and saved states
 

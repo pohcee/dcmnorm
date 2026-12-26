@@ -63,6 +63,23 @@ test("no absolute URLs", async () => {
   }
 });
 
+// The labeling demo, published beside the viewer (docs/releasing.md).
+test("an example is built as a site of its own, without a service worker", async () => {
+  const { buildExample } = await import("../scripts/build-site.mjs");
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), "dv-site-"));
+  try {
+    const { hash, files } = buildExample({ page: "examples/labeling/index.html", out });
+    const html = fs.readFileSync(path.join(out, "index.html"), "utf8");
+    assert.ok(html.includes(`src="app-${hash}/examples/labeling/host.js"`));
+    assert.ok(html.includes(`href="app-${hash}/examples/labeling/host.css"`));
+    assert.deepEqual(fs.readdirSync(out).sort(), [`app-${hash}`, "index.html"]);
+    for (const f of ["src/labeling/index.js", "src/model/index.js", "src/index.js", "app/vendor/dcmnorm-wasm/dcmnorm_wasm_bg.wasm"]) assert.ok(files.includes(`app-${hash}/${f}`), f);
+    for (const f of files) assert.ok(fs.statSync(path.join(out, f)).isFile(), f);
+  } finally {
+    fs.rmSync(out, { recursive: true, force: true });
+  }
+});
+
 // The page, the manifest and the sw.js template are not in the closure, but a change to any of them is a new build:
 // otherwise the old service worker keeps serving the old page (cache-first) and never updates.
 test("a change to only index.html, the manifest or the sw.js template changes the build", async () => {

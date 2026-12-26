@@ -1,7 +1,8 @@
 # dcmnorm Viewer
 
 A browser-side DICOM viewer built on [dcmnorm-wasm](../bindings/wasm): an app of its own, and the npm package
-`dcmnorm-viewer` for a page of your own ([docs/viewer.md](../docs/viewer.md)).
+`dcmnorm-viewer` for a page of your own ([docs/viewer.md](../docs/viewer.md)). Live: [the viewer](https://pohcee.com/dcmnorm/viewer/)
+and [the labeling demo](https://pohcee.com/dcmnorm/labeling/).
 
 ## Develop
 
@@ -35,6 +36,8 @@ version in `../Cargo.toml`. The package version must also match the workspace ve
   `src/messages/<tag>.js`, and translates the markup.
 - `src/config/`: the host's config and stores. `src/extensions/`: its extensions; `registry.js` is what they added and what
   happens when one fails, `page.js` draws it. `examples/extension/` is one, and the fixture of their UI tests.
+- `src/labeling/`: the viewer as a labeler's tool, an extension with a preset of the config; `examples/labeling/` is its demo and
+  the fixture of its UI tests. `src/model/`: many small pictures to a model of the host's, and its answers.
 - `src/prepare/`, `src/hanging/`: the package's entry points without a viewer. `src/errors.js`: every error code of the
   host contract.
 - `src/classic/`: what the build for a page opened from disk has instead of ES modules and `fetch`.

@@ -444,14 +444,43 @@ export interface ExtensionSession {
      */
     capture(pane?: number | PanePlace | ViewPlace): Promise<Blob | null>;
   };
-  readonly annotations: { list(): AnnotationSummary[] };
+  readonly annotations: {
+    list(): AnnotationSummary[];
+    /**
+     * Puts a shape of the extension's own on an image. The reader can move and delete it, but it isn't part of what the reader
+     * saves: the extension keeps it. -> its id, or null: the image isn't in the open study.
+     */
+    add(annotation: OwnAnnotation): string | null;
+    /** Of the extension's own ones. -> whether there is one with that id. */
+    update(id: string, change: { points?: [number, number][]; label?: AnnotationLabel | null }): boolean;
+    remove(id: string): boolean;
+  };
+  readonly tools: {
+    /**
+     * Gives the left button a drawing tool: what the reader draws with it is the extension's, with `label`. It stays until the
+     * reader takes another tool; `null` gives it back. -> whether the active pane has it now.
+     */
+    use(tool: OwnShape | null, options?: { label?: AnnotationLabel | null }): boolean;
+    /** The active pane's tool, and whose it is; null without an image. */
+    current(): { tool: string; extension?: string; label?: AnnotationLabel } | null;
+  };
+  readonly images: {
+    /** The images of the opened study, in the order of its series. */
+    list(): StudyImage[];
+    /**
+     * A frame as a small picture, drawn after everything a pane waits for, whether a pane shows it or not. Nothing but the pixels is
+     * in it, but text that is burned into them is. null: it isn't here (yet), it is a slide, the image was replaced meanwhile, or
+     * allow.exportImage is false.
+     */
+    render(image: { sop: string; frame?: number }, options?: RenderOptions): Promise<ImagePicture | null>;
+  };
   readonly keyImages: { list(): KeyImageSummary[] };
   /**
-   * Calls `listener`, once for all changes of a turn, when annotations.list(), keyImages.list() or view.state() of the
+   * Calls `listener`, once for all changes of a turn, when annotations.list(), keyImages.list(), tools.current() or view.state() of the
    * active pane gives something else than before: they can be read in it. -> ends it. It also ends when the viewer closes
    * and when another study is opened: for the next one, listen again, in the listener of "study-opened".
    */
-  on(event: "annotations-changed" | "key-images-changed" | "view-changed", listener: () => void): () => void;
+  on(event: "annotations-changed" | "key-images-changed" | "view-changed" | "tool-changed", listener: () => void): () => void;
   /**
    * A study is open, the first one or the next, and what is read is of it. The only subscription that goes on with the next
    * study: subscribe to the others in its listener. Not told to who subscribes after it.
@@ -459,6 +488,69 @@ export interface ExtensionSession {
   on(event: "study-opened", listener: (opened: { studyUid: string }) => void): () => void;
   /** The answer `false` or a reason: the reader is asked. One that takes over 5 seconds is an error. */
   before(moment: "close" | "change-study", answer: () => boolean | string | Promise<boolean | string>): void;
+}
+
+/** A shape of an extension's own. "rect" and "ellipse" are two opposite corners, of an "arrow" the tip comes first. */
+export type OwnShape = "length" | "angle" | "cobb" | "ellipse" | "rect" | "freehand" | "polygon" | "arrow";
+export interface AnnotationLabel {
+  /** The extension's name for it. */
+  id?: string;
+  /** What is shown at the shape. */
+  name: string;
+  /** "#rrggbb". */
+  color?: string;
+  dashed?: boolean;
+  /** `false`: only the name is shown, without lengths, areas and statistics. */
+  values?: boolean;
+}
+export interface OwnAnnotation {
+  /** Left out: the viewer makes one. */
+  id?: string;
+  type: OwnShape;
+  /** SOP Instance UID; of a slide its largest level. */
+  sop: string;
+  /** From 1. */
+  frame?: number;
+  /** [column, row] in pixels of the image, from the outer corner of its first one. */
+  points: [number, number][];
+  label?: AnnotationLabel | null;
+}
+export interface StudyImage {
+  study: string;
+  series: string;
+  sop: string;
+  frames: number;
+  columns: number;
+  rows: number;
+  modality: string;
+  description: string;
+  number: number | null;
+  /** What the header says about text in the pixels (Burned In Annotation); null: nothing, which doesn't mean there is none. */
+  burnedIn: boolean | null;
+  /** Its pixels have come. */
+  here: boolean;
+  slide?: true;
+  /** Another one when the host replaced the image. */
+  version?: string;
+}
+export interface RenderOptions {
+  /** The longer side, 64 to 4096; default 1024. It is never made larger than the image. */
+  maxSize?: number;
+  format?: "jpeg" | "png";
+  /** In the image's values. Left out: the image's own. */
+  window?: { center: number; width: number } | null;
+  signal?: AbortSignal;
+}
+export interface ImagePicture {
+  blob: Blob;
+  width: number;
+  height: number;
+  /** Of the image itself: `columns / width` turns a place on the picture into one on the image. */
+  columns: number;
+  rows: number;
+  /** As the image's (StudyImage), of the content that was drawn. */
+  burnedIn: boolean | null;
+  version?: string;
 }
 
 export interface ExtensionCommand {
@@ -683,6 +775,11 @@ export interface AnnotationSummary {
    * and `frame`, and where `state` isn't "ready". `view.sop` is null, and `view.fusion` absent.
    */
   view?: SavedView;
+  /** The extension it belongs to; absent for the reader's own. */
+  extension?: string;
+  label?: AnnotationLabel;
+  /** Of an extension's, on an image: the points as they were given to annotations.add. */
+  made?: [number, number][];
   /**
    * The SOP Instance UID of the presentation state it is saved in, as it is now (on a slide: of the slide measurement SR).
    * Absent while it is unsaved: before the first save, after a change until the next one, and always in a plane. A sink that answered "queued" has it already;
@@ -926,4 +1023,5 @@ export type Feature =
   | "draft-base" | "kept-fusion" | "shown-values" | "pane-state" | "annotation-links" | "work-events" | "start-screen" | "disc"
   | "save" | "document-titles" | "layout-4x4" | "persistence" | "playback" | "mpr-volumes"
   | "compact-chrome" | "status-slot" | "linked-windows" | "quiet-open" | "touch-input" | "phone-layout" | "tablet-layout"
-  | "languages" | "ranged-reads" | "paired-protocols" | "saved-states" | "protocol-files" | "protocol-changes";
+  | "languages" | "ranged-reads" | "paired-protocols" | "saved-states" | "protocol-files" | "protocol-changes"
+  | "own-annotations" | "image-renders" | "labeling" | "model-runs";

@@ -23,6 +23,7 @@ const MADE_BY_SCRIPTS = {
   "key-images.js": [1, "the key images"],
   "movie-save.js": [3, "Save Movie"],
   "pdf-document.js": [1, "the panes"], // and the documents window, which draws itself again
+  "pictures.js": [1, null], // small ones for an extension, on no screen; of a replaced image it gives none
   "series-panel.js": [1, "the series panel"],
   "slide-hud.js": [2, "the panes"],
   "slide-tray.js": [1, "the panes"], // the tray's thumbnails

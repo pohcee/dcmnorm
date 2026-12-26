@@ -153,6 +153,7 @@ jobs:
         working-directory: viewer
         run: |
           node scripts/build-site.mjs --out dist/site
+          node scripts/build-site.mjs --page examples/labeling/index.html --out dist/site/labeling
           DV_UITEST_SITE=dist/site npm run test:ui -- --shard=${{ matrix.site }}
       - name: Bench smoke
         if: ${{ !matrix.ui && !matrix.site }}
