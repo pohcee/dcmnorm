@@ -2729,6 +2729,17 @@
 .dv-viewer:not(#_) .hp-manage-row.hp-manage-current { border-left: 3px solid var(--primary-color); }
 .dv-viewer:not(#_) .hp-manage-row .hp-manage-actions { margin-top: 4px; }
 .dv-viewer:not(#_) .hp-manage-row .hp-manage-auto { margin: 0 8px 0 0; font-weight: normal; }
+.dv-viewer:not(#_) .hp-save-studies h5, .dv-viewer:not(#_) .hp-save-panes-title { margin: 14px 0 6px; font-weight: 700; }
+.dv-viewer:not(#_) .hp-save-study legend { margin-bottom: 6px; border: 0; color: var(--text-muted); font-size: 13px; }
+.dv-viewer:not(#_) .hp-save-prior { margin-bottom: 12px; }
+.dv-viewer:not(#_) .hp-save-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 0 12px; align-items: end; }
+.dv-viewer:not(#_) .hp-save-fields label { font-size: 12px; font-weight: normal; }
+.dv-viewer:not(#_) .hp-save-fields .form-group { margin-bottom: 8px; }
+.dv-viewer:not(#_) .hp-save-pane { padding: 6px 0; border-top: 1px solid var(--border-color); }
+.dv-viewer:not(#_) .hp-save-pane label { margin: 0; font-weight: normal; }
+.dv-viewer:not(#_) .hp-save-pane .hp-save-more:not([hidden]) { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; margin: 4px 0 0 18px; }
+.dv-viewer:not(#_) .hp-save-pane .hp-save-rule { width: auto; max-width: 100%; }
+.dv-viewer:not(#_) .hp-save-pane .hp-save-note, .dv-viewer:not(#_) .hp-save-pane .hp-save-problem { margin-left: 18px; }
 .dv-viewer:not(#_) .patient-info-bar .meta-item { display: flex; align-items: baseline; gap: 5px; min-width: 0; max-width: 100%; }
 .dv-viewer:not(#_) .patient-info-bar .meta-label { color: var(--text-muted); white-space: nowrap; flex-shrink: 0; }
 .dv-viewer:not(#_) .patient-info-bar .meta-value { color: var(--text-light); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
@@ -2798,6 +2809,9 @@
 .dv-viewer:not(#_) .viewport-grid-2x2 { grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; }
 .dv-viewer:not(#_) .viewport-grid-2x4 { grid-template-columns: repeat(4, 1fr); grid-template-rows: 1fr 1fr; }
 .dv-viewer:not(#_) .viewport-grid-3x3 { grid-template-columns: repeat(3, 1fr); grid-template-rows: repeat(3, 1fr); }
+.dv-viewer:not(#_) .viewport-grid-2x3 { grid-template-columns: repeat(3, 1fr); grid-template-rows: 1fr 1fr; }
+.dv-viewer:not(#_) .viewport-grid-3x2 { grid-template-columns: 1fr 1fr; grid-template-rows: repeat(3, 1fr); }
+.dv-viewer:not(#_) .viewport-grid-3x4 { grid-template-columns: repeat(4, 1fr); grid-template-rows: repeat(3, 1fr); }
 .dv-viewer:not(#_) .viewport-grid-4x4 { grid-template-columns: repeat(4, 1fr); grid-template-rows: repeat(4, 1fr); }
 .dv-viewer:not(#_) .viewport-grid > .viewport-pane.pane-join-right { margin-right: -1px; }
 .dv-viewer:not(#_) .viewport-grid > .viewport-pane.pane-join-left { margin-left: -1px; }
@@ -3378,6 +3392,7 @@
 .dv-viewer:not(#_).dv-phone:not(.dv-phone-land) .viewport-grid-1x2:not(.viewport-grid-maximized) { grid-template-columns: minmax(0, 1fr); grid-template-rows: repeat(2, minmax(0, 1fr)); }
 .dv-viewer:not(#_).dv-phone:not(.dv-phone-land) .viewport-grid-1x3:not(.viewport-grid-maximized) { grid-template-columns: minmax(0, 1fr); grid-template-rows: repeat(3, minmax(0, 1fr)); }
 .dv-viewer:not(#_).dv-phone:not(.dv-phone-land) .viewport-grid-1x4:not(.viewport-grid-maximized) { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); }
+.dv-viewer:not(#_).dv-phone:not(.dv-phone-land) .viewport-grid-2x3:not(.viewport-grid-maximized) { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(3, minmax(0, 1fr)); }
 .dv-viewer:not(#_).dv-phone:not(.dv-phone-land) .viewport-grid-2x4:not(.viewport-grid-maximized) { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(4, minmax(0, 1fr)); }
 .dv-viewer:not(#_).dv-phone.local-opened .diagnostics-panel:not([hidden]) { max-height: 40cqh; }
 .dv-viewer:not(#_).dv-phone.local-opened .viewer-card-series { position: fixed; top: var(--dv-top-h); bottom: 0; left: 0; z-index: 1040; width: min(340px, 88%); height: auto; padding: 0 0 var(--dv-safe-bottom) var(--dv-safe-left); border-right: 1px solid var(--border-color); box-shadow: 8px 0 28px rgba(0, 0, 0, 0.5); transform: translateX(-104%); visibility: hidden; transition: transform 180ms ease, visibility 0s linear 180ms; }

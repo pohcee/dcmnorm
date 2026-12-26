@@ -25,7 +25,7 @@ test("a large slide draws its first view from a small part of its bytes", async 
     await s.session.opened;
     return { contract: s.session.contract };
   }, { studyUid, objects: objects.map((o) => ({ ...o, bytes: Buffer.from(o.bytes).toString("base64") })), root: process.env.DV_UITEST_BASE });
-  expect(got.contract).toBe("1.2");
+  expect(got.contract).toBe("1.3");
   await expect.poll(() => page.evaluate(() => window.DV.viewportGrid.controllers[0].slideViewport?.isDrawn === true), { timeout: 60000 }).toBe(true);
   const fetched = await page.evaluate(() => {
     const s = window.__s;

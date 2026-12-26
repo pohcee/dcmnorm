@@ -8,6 +8,7 @@ const assert = require("node:assert/strict");
 (globalThis.DV = globalThis.DV || {}).$ = () => ({ length: 0, trigger() {} });
 const { StudyStore } = require("../src/viewer/study-store.js");
 const HP = require("../src/viewer/hanging-protocol.js");
+const HS = require("../src/viewer/hanging-save.js");
 const { HangingController } = require("../src/viewer/hanging-controller.js");
 const { ViewportGrid } = require("../src/viewer/viewport-grid.js");
 const { SurfaceManager } = require("../src/viewer/surface-manager.js");
@@ -349,6 +350,7 @@ const isRaw = (rows) => (uid) =>
 
 for (const builtin of HP.BUILTIN_PROTOCOLS) {
   const key = builtin.id.replace("builtin:", "");
+  if (key === "mg-baseline") continue; // needs two others: below
   // A built-in of the Protocol menu is never chosen on its own: the reader's copy of it, applied automatically.
   const protocol = builtin.auto ? builtin : { ...builtin, id: "personal:copy", scope: "personal", auto: true };
   for (const withPrior of [true, false]) {
@@ -396,6 +398,33 @@ for (const builtin of HP.BUILTIN_PROTOCOLS) {
     });
   }
 }
+
+test("a mammogram with its prior and the baseline: both are to be downloaded, chosen from all the patient's studies", () => {
+  const protocol = { ...HP.BUILTIN_PROTOCOLS.find((p) => p.id === "builtin:mg-baseline"), id: "personal:copy", scope: "personal", auto: true };
+  const dates = { [CUR]: "20260601", [PRI]: "20250601", "1.2.3.7": "20230601", "1.2.3.8": "20190601" };
+  const studies = Object.fromEntries(Object.entries(dates).map(([uid, date]) => [uid, mgStudy(uid, date)]));
+  const given = { candidates: Object.keys(dates).filter((uid) => uid !== CUR).map((uid) => summaryOf(studies[uid])), protocols: [protocol] };
+  const first = H.planOpen({ ...given, current: { summary: summaryOf(studies[CUR]) } });
+  assert.deepEqual(first.priors, [PRI, "1.2.3.8"], "by the summaries alone");
+  const priorHeaders = { [PRI]: studies[PRI].map(dicomJson) };
+  const headers = studies[CUR].map(dicomJson);
+  const second = H.planOpen({ ...given, current: { summary: summaryOf(studies[CUR]), headers }, priorHeaders });
+  assert.deepEqual(second.priors, [PRI, "1.2.3.8"]);
+  assert.ok(second.priorOrder[PRI].length > 0);
+  assert.deepEqual(second.priorOrder["1.2.3.8"], [], "its headers aren't there yet");
+  // Only the one that selectPrior names: the protocol doesn't fit, and the usual one is hung.
+  const one = H.planOpen({ ...given, candidates: [summaryOf(studies[PRI])], current: { summary: summaryOf(studies[CUR]) } });
+  assert.deepEqual(one.priors, [PRI]);
+});
+
+test("an overlay of the prior on the open study's CT: the prior is loaded for it, that series first", () => {
+  const current = flatRows(CUR, "20260601", "CT CHEST", [ct(1, 2)]);
+  const prior = flatRows(PRI, "20250601", "PET/CT CHEST", [ct(1, 2), { ...ct(2, 3), modality: "PT" }]);
+  const protocol = { id: "personal:o", name: "o", scope: "personal", enabled: true, auto: true, match: {}, layout: "1x1", link: false, panes: [{ study: "current", modality: "CT", fuse: { modality: "PT", study: "prior" } }] };
+  const plan = H.planOpen({ current: { summary: summaryOf(current), headers: current.map(dicomJson) }, candidates: [summaryOf(prior)], priorHeaders: { [PRI]: prior.map(dicomJson) }, protocols: [protocol], complete: [CUR, PRI] });
+  assert.deepEqual(plan.priors, [PRI]);
+  assert.equal(seriesOf(plan.priorOrder[PRI], prior)[0], prior.find((r) => r.Modality === "PT").SeriesInstanceUID);
+});
 
 test("the study's headers choose the protocol and the prior, as in the viewer, not its summary", async () => {
   // No BodyPartExamined and no region in the description; the host's summary knows more.
@@ -768,18 +797,24 @@ test("validate accepts every built-in and a layout saved from the screen, and na
   for (const protocol of HP.BUILTIN_PROTOCOLS)
     assert.deepEqual(H.validate(protocol), { valid: true, errors: [] }, protocol.id);
   const series = { modality: "MG", seriesDescription: "VIEW", laterality: "R", viewPosition: "CC" };
-  const saved = HP.buildProtocolFromPanes({
-    name: "Mine",
-    study: { modalities: ["MG"], bodyParts: ["BREAST"] },
-    layout: "1x2",
-    screens: [{ layout: "1x2" }, { layout: "1x1" }],
+  const image = { modality: "MG", seriesDescription: "VIEW", laterality: "R", viewPosition: "CC", imageCount: 1 };
+  const stack = { modality: "CT", seriesDescription: "THIN", parallelStack: true, imageCount: 90 };
+  const study = (uid, studyDate, seriesList) => ({ uid, seriesList, summary: { studyInstanceUID: uid, studyDate, modalities: ["CT", "MG"], bodyParts: ["BREAST"] } });
+  const studies = [study("1.1", "20260102", [image, stack, { ...stack, seriesDescription: "THIN BONE" }]), study("1.2", "20250102", [image])];
+  const look = { window: { center: 40, width: 400, unit: "HU" }, slab: { mm: 10, projection: "mip" }, invert: true, colormap: "hot-iron" };
+  const saved = HS.protocolOf(HS.draftOf({
+    open: "1.1", studies, related: studies.map((s) => s.summary), link: true, layout: "1x2", screens: [{ layout: "2x2" }, { layout: "1x1" }],
     panes: [
-      { study: "current", series, display: { orient: ["P", "L"], size: "group" } },
-      { study: "current", series, view: "3d", camera: "left", preset: "bone" },
-      { study: "prior", series, sameAsPaneIndex: 0, screen: 1 },
+      { screen: 0, studyUid: "1.1", seriesIndex: 0, display: { orient: ["P", "L"], size: "group" }, linked: { group: null, window: false } },
+      { screen: 0, studyUid: "1.1", seriesIndex: 1, view: "3d", camera: "left", preset: "bone", linked: { group: "B", zoomPan: false } },
+      { screen: 0, studyUid: "1.1", seriesIndex: 1, view: "coronal", look, fuse: { studyUid: "1.1", seriesIndex: 2, look: { colormap: "hot-iron", opacity: 0.5, window: look.window } } },
+      { screen: 0, blank: true },
+      { screen: 1, studyUid: "1.2", seriesIndex: 0 },
     ],
-  });
+  }), { name: "Mine" });
   assert.deepEqual(H.validate(saved), { valid: true, errors: [] });
+  const members = new Set(saved.panes.flatMap((pane) => Object.keys(pane)));
+  for (const member of ["blank", "sameSeriesAs", "sameAsPane", "look", "linked", "fuse", "display", "preset"]) assert.ok(members.has(member), member);
   const good = {
     name: "P",
     scope: "org",
@@ -806,7 +841,23 @@ test("validate accepts every built-in and a layout saved from the screen, and na
     [{ ...good, panes: [{ study: "current", screen: 1 }] }, /pane 1.*screen/],
     [{ ...good, screens: [{ layout: "1x1" }, { layout: "9x9" }] }, /screen 2.*layout/],
     [{ ...good, panes: [{ study: "current", fuse: {} }] }, /pane 1.*fuse/],
+    [{ ...good, panes: [{ study: "current", fuse: { modality: "PT", uid: "1.2" } }] }, /pane 1: fuse.*uid/],
+    [{ ...good, panes: [{ study: "current", fuse: { modality: "PT", look: { opacity: 40 } } }] }, /pane 1: fuse.*opacity/],
+    [{ ...good, panes: [{ study: "current", look: { window: { center: 1, width: 2 } } }] }, /pane 1: look.*window/],
+    [{ ...good, panes: [{ study: "current", linked: { group: "Z" } }] }, /pane 1: linked.*group/],
+    [{ ...good, panes: [{ study: "current" }, { study: "current", sameSeriesAs: 1 }] }, /pane 2.*sameSeriesAs/],
+    [{ ...good, studies: [] }, /studies/],
+    [{ ...good, studies: [{ modalities: ["CT"] }, { modalities: [] }] }, /study 2/],
+    [{ ...good, studies: [{ modality: ["CT"] }] }, /study 1.*modality/],
+    [{ ...good, studies: ["CT", "PT", "SM", "MR", "US"].map((m) => ({ modalities: [m] })) }, /studies.*1 to 4/],
+    [{ ...good, studies: [{ prior: 1 }] }, /study 1.*prior/],
+    [{ ...good, studies: [{ modalities: ["CT"] }, { prior: 0 }] }, /study 2.*prior/],
+    [{ ...good, studies: [{ modalities: ["CT"] }, { prior: 1, modalities: ["CT"] }] }, /study 2.*modalities/],
+    [{ ...good, panes: [{ study: "third" }] }, /pane 1.*no rule for "third"/],
+    [{ ...good, panes: [{ study: "current", fuse: { modality: "PT", study: "third" } }] }, /pane 1: fuse.*no rule/],
+    [{ ...good, panes: [{ study: "current", fuse: { modality: "PT", study: "older" } }] }, /pane 1: fuse: study/],
   ];
+  assert.deepEqual(H.validate({ ...good, studies: [{}, { prior: 1 }, { prior: "oldest" }], panes: [{ study: "current", fuse: { modality: "PT", study: "prior" } }, { study: "third", sameAsPane: 0 }] }).errors, []);
   for (const [protocol, message] of wrong) {
     const { valid, errors } = H.validate(protocol);
     assert.equal(valid, false, JSON.stringify(protocol));
@@ -824,11 +875,11 @@ test("4x4: a layout of the grid and of a protocol, which keeps sixteen panes sav
   // Every layout of the grid is one that a protocol may name, and the other way round.
   assert.deepEqual(Object.keys(ViewportGrid.PANE_COUNT_BY_LAYOUT).sort(), Object.keys(HP.HP_LAYOUT_SHAPES).sort());
   for (const [name, [rows, cols]] of Object.entries(HP.HP_LAYOUT_SHAPES)) assert.equal(ViewportGrid.PANE_COUNT_BY_LAYOUT[name], rows * cols, name);
-  const series = { modality: "CT", seriesDescription: "AXIAL" };
-  const panes = Array.from({ length: 17 }, () => ({ study: "current", series }));
-  const saved = HP.buildProtocolFromPanes({ name: "Sixteen", study: { modalities: ["CT"] }, panes });
-  assert.equal(saved.layout, "4x4");
-  assert.equal(saved.panes.length, 16, "the 17th is past the largest layout");
+  const seriesList = [{ modality: "CT", seriesDescription: "AXIAL" }];
+  const studies = [{ uid: "1.1", seriesList, summary: { studyInstanceUID: "1.1", modalities: ["CT"] } }];
+  const panes = Array.from({ length: 16 }, () => ({ studyUid: "1.1", seriesIndex: 0 }));
+  const saved = HS.protocolOf(HS.draftOf({ open: "1.1", studies, related: [], layout: "4x4", panes }), { name: "Sixteen" });
+  assert.equal(saved.panes.length, 16);
   assert.deepEqual(H.validate(saved), { valid: true, errors: [] });
   const good = { name: "P", scope: "org", layout: "4x4", match: {}, panes: [{ study: "current" }] };
   assert.deepEqual(H.validate(good).errors, []);
@@ -841,6 +892,8 @@ test("describe says what a protocol is for and what it hangs", () => {
   assert.equal(of("ct"), "CT, PT: 1x2; the main series, the prior's series like pane 1");
   assert.equal(of("mr"), "MR: 2x2; the main series, series 2, series 3, the prior's series like pane 1");
   assert.equal(of("mg-cc"), "MG: 2x2; prior R CC, prior L CC, R CC, L CC");
+  assert.equal(of("mg-baseline").slice(0, 60), "MG and the prior and the oldest prior: 2x2 + 2x2 + 2x2; R CC");
+  assert.match(of("mg-baseline"), /the oldest prior's series like pane 4$/);
   assert.equal(of("mpr-3d"), "Any study: 2x2; axial MPR, coronal MPR, sagittal MPR, 3D");
   assert.equal(of("petct-fusion"), "PT: 1x2, linked; CT fused with PT, PT");
   assert.match(of("mg"), /^MG: 2x2 \+ 2x2; R CC, L CC, R MLO, L MLO, the prior's series like pane 1,/);
@@ -851,6 +904,14 @@ test("describe says what a protocol is for and what it hangs", () => {
       panes: [{ study: "current", plane: "axial", descriptions: ["lung", "thin"] }],
     }),
     'CT, CHEST, "low dose": 1x1; axial "lung" or "thin"',
+  );
+  assert.equal(
+    H.describe({
+      layout: "2x2",
+      studies: [{ modalities: ["CT", "PT"] }, { modalities: ["SM"] }],
+      panes: [{ study: "current", modality: "PT", words: ["corrected"] }, { study: "current", blank: true }, { study: "prior", modality: "SM", rank: 1 }],
+    }),
+    'CT/PT and SM: 2x2; PT "corrected", empty, prior SM series 2',
   );
 });
 

@@ -10,6 +10,7 @@ import "../core/sinks/index.js";
 import "../core/movie/movie-encoder.js";
 import "../config/apply.js"; // DV.viewerConfig, which the scripts ask
 import "../extensions/page.js"; // DV.viewerExtensions, the same
+import "../extensions/saved-state.js"; // DV.createSavedStates
 import { $ } from "./jquery-private.js";
 import { watchSilence } from "../core/waiting.js";
 import { loadFailed, nameOf, preload } from "./loading.js";
@@ -82,7 +83,12 @@ const SCRIPTS = [
   "../viewer/study-save.js",
   "../viewer/report-tab.js",
   "../viewer/hanging-protocol.js",
+  "../viewer/hanging-save.js",
+  "../viewer/hanging-look.js",
   "../viewer/hanging-protocol-client.js",
+  "../viewer/protocol-changes.js",
+  "../viewer/saved-states-client.js",
+  "../viewer/hanging-files.js",
   "../viewer/hanging-dialogs.js",
   "../viewer/toolbar-overflow.js",
   "../viewer/toolbar-mirror.js",

@@ -199,7 +199,7 @@ function getViewportSize() {
 // reserved for a prior.
 // windowsReady: the other windows are there and show nothing of an earlier study (SurfaceManager.prepare). Until then
 // nothing of this one is drawn, in any window.
-async function loadCurrentStudyAndRelated({ live, say, laidOut }, windowsReady) {
+async function loadCurrentStudyAndRelated({ live, say, laidOut, savedStates }, windowsReady) {
   const studyUid = getStudyUid();
   if (!studyUid) {
     say(t("Ready"));
@@ -227,10 +227,16 @@ async function loadCurrentStudyAndRelated({ live, say, laidOut }, windowsReady) 
   if (studyArrival) studyArrival.onReloaded = () => { if (live()) layoutState.seriesCame(); };
   // The hanging protocol's layout and panes, fitted to the screens there are.
   console.log("[viewer] hanging the study");
-  const { initial: initialMainPromise } = await hangingController.open({ entry, protocols: protocolsPromise });
+  const { initial: initialMainPromise } = await hangingController.open({
+    entry,
+    protocols: protocolsPromise,
+    // A source that needn't look for them: a protocol for two of the patient's studies is hung at once.
+    related: typeof studySource.related === "function" ? null : sourceRelatedStudies(studySource),
+  });
   if (!live()) return;
   surfaceManager.start(hangingController.surfaceInput);
   layoutState.open();
+  savedStates.load();
   if (studyArrival) studyArrival.refresh();
   laidOut.resolve();
   if (loadEvents) loadEvents.laidOut(entry.metadata.series.reduce((n, series) => n + series.instances.length, 0));
@@ -494,9 +500,26 @@ function startViewer(source, studyUid, { station = null, events = null, askedAt 
   // Built-in protocols + the user's own: the host's protocolStore plugin, else localStorage (with persistence "none" only
   // read: what the reader saves is kept for the page).
   const plugins = DV.DcmnormViewer ? DV.DcmnormViewer.plugins() : {};
-  const hangingStore = plugins.protocolStore || DVHangingProtocols.createStore(persistence === "none" ? { keep: "page" } : {});
+  const ownStore = plugins.protocolStore ? null : DVHangingProtocols.createStore(persistence === "none" ? { keep: "page" } : {});
+  // A change of them, made here or elsewhere, is told to the host.
+  const protocolChanges = DVProtocolChanges.watch(plugins.protocolStore || ownStore, (change) => {
+    if (events && mine.live()) events.emit("protocols-changed", change);
+  });
+  const hangingStore = protocolChanges.store;
   const canOrg = () => (hangingStore.hasOrg || DV.hasPerm("viewer.protocols_org", clientConfig))
     && (!DV.viewerConfig || DV.viewerConfig.allowed("editOrgProtocols"));
+  // One patient's screens as they were (src/extensions/saved-state.js): made below, with the layout.
+  let savedStates = null;
+  const openState = async (id) => {
+    const state = savedStates.list().find((one) => one.id === id);
+    if (!state) return;
+    const shown = await savedStates.open(state);
+    if (!shown || !mine.live()) return;
+    const parts = [t("Opened {name}.", { name: state.name })];
+    if (shown.panes.length) parts.push(t("Not exactly as it was: pane {panes}.", { panes: shown.panes.join(", ") }));
+    if (shown.screens) parts.push(tn("{n} of its screens isn't open.", "{n} of its screens aren't open.", shown.screens));
+    mine.say(parts.join(" "));
+  };
   hangingController = new DV.HangingController({
     grid: viewportGrid,
     studyStore,
@@ -524,7 +547,14 @@ function startViewer(source, studyUid, { station = null, events = null, askedAt 
       canOrg,
       setStatus: mine.say,
     }),
-    onManage: (id) => DVHangingDialogs.openManage({ store: hangingStore, canOrg, id }),
+    onManage: (id) => DVHangingDialogs.openManage({ store: hangingStore, canOrg, id, states: savedStates }),
+    states: {
+      list: () => (savedStates ? savedStates.list() : []),
+      open: (id) => {
+        openState(id).catch((error) => console.warn("[viewer] the saved state could not be opened:", error && error.message ? error.message : error));
+      },
+      onSave: () => DVHangingDialogs.openSaveState({ states: savedStates, setStatus: mine.say }),
+    },
   });
   surfaceManager = new DV.SurfaceManager({
     grid: viewportGrid,
@@ -552,6 +582,15 @@ function startViewer(source, studyUid, { station = null, events = null, askedAt 
     studyStore,
     onChange: (state) => { if (events) events.emit("layout-changed", state); },
   });
+  savedStates = DV.createSavedStates({
+    grid: viewportGrid,
+    layoutState,
+    hanging: hangingController,
+    store: plugins.stateStore || DVSavedStates.createStore(persistence === "none" ? { keep: "page" } : {}),
+    live: mine.live,
+    onChange: () => { if (mine.live()) hangingController.renderMenu(); },
+  });
+  mine.savedStates = savedStates;
   viewportGrid.onLayoutChosen = () => {
     if (!mine.live()) return;
     hangingController.layoutChosen();
@@ -640,6 +679,8 @@ function startViewer(source, studyUid, { station = null, events = null, askedAt 
       () => loadEvents && loadEvents.close(),
       () => revealGate && revealGate.close(),
       () => hangingController && hangingController.close(),
+      () => protocolChanges.close(),
+      () => ownStore && ownStore.close(),
       () => DV.toolbarOverflow && DV.toolbarOverflow.destroy(),
       () => DV.diagnostics.close(),
       () => source && typeof source.close === "function" && source.close(),
@@ -750,19 +791,45 @@ function editProtocol(id) {
 async function saveProtocol(given) {
   if (!hangingController) throw new Error("no study is open");
   const controller = hangingController;
+  checkScope(given);
+  const saved = await DVHangingDialogs.saveAs({ store: controller.store, controller, given });
+  if (!controller.closed) controller.markSaved(saved);
+  return saved;
+}
+
+function checkScope(given) {
   if (given.scope === "org" && !(DV.DcmnormViewer && DV.DcmnormViewer.plugins().protocolStore)) {
     throw new Error("Only the host's protocol store keeps the organisation's protocols, and there is none.");
   }
   if (given.scope === "org" && DV.viewerConfig && !DV.viewerConfig.allowed("editOrgProtocols")) {
     throw new Error("The organisation's protocols can't be made or changed here.");
   }
-  const saved = await DVHangingDialogs.saveAs({ store: controller.store, controller, given });
-  if (!controller.closed) controller.markSaved(saved);
-  return saved;
+}
+
+// A protocol as a DICOM Hanging Protocol file's bytes, and one of such a file kept: { protocol, notes }.
+async function exportProtocol(id) {
+  if (!hangingController) throw new Error("no study is open");
+  const protocol = [...hangingController.store.list(), ...DV.BUILTIN_PROTOCOLS].find((held) => held && held.id === id);
+  if (!protocol) throw new Error(`there is no protocol ${id}`);
+  return (await DVHangingFiles.toFile(protocol)).bytes;
+}
+// The reader's and the organisation's protocols as they are known now, and read again where they are kept.
+const listProtocols = () => (hangingController ? structuredClone(hangingController.store.list()) : []);
+async function refreshProtocols() {
+  if (!hangingController) throw new Error("no study is open");
+  await hangingController.store.refresh();
+  return listProtocols();
+}
+async function importProtocol(bytes, given) {
+  if (!hangingController) throw new Error("no study is open");
+  if (given.scope !== undefined && given.scope !== "personal" && given.scope !== "org") throw new Error(`importDicom: scope ${JSON.stringify(given.scope)} is neither "personal" nor "org"`);
+  checkScope(given);
+  const { store } = hangingController;
+  return DVHangingFiles.keep(store, await DVHangingFiles.fromFile(new Uint8Array(bytes)), given.scope);
 }
 
 // What other files use.
-Object.assign(DV, { setStatusText, clearStatusTextOf, getStudyUid, getViewportSize, wirePage, startViewer, editProtocol, saveProtocol });
+Object.assign(DV, { setStatusText, clearStatusTextOf, getStudyUid, getViewportSize, wirePage, startViewer, editProtocol, saveProtocol, exportProtocol, importProtocol, listProtocols, refreshProtocols });
 for (const [name, get] of Object.entries({
   studySource: () => studySource,
   studyStore: () => studyStore,
