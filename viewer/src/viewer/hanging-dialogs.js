@@ -336,7 +336,7 @@
     const fail = (error) => $error.text(DVHangingFiles.errorText(error) || DVHangingProtocols.errorMessage(error)).prop("hidden", false); // eslint-disable-line no-undef
 
     // Protocols from files, each kept as one of the reader's own; what a file asks for and isn't used is said.
-    const $file = $("<input type='file' class='hp-manage-file' accept='.dcm,application/dicom' multiple hidden>");
+    const $file = $("<input type='file' class='hp-manage-file' accept='.dcm,application/dicom' multiple>").css("display", "none");
     const $import = $("<button type='button' class='btn btn-default pull-left hp-manage-import'></button>").text(t("Import from a DICOM file..."));
     $m.find(".modal-footer").prepend($import, $file);
     $import.on("click", () => $file[0].click());

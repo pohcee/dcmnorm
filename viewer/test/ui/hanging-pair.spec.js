@@ -287,7 +287,7 @@ test("a protocol goes to a DICOM file and comes back on another computer; a file
   await expect(manage.locator(".hp-manage-notes")).toContainText("Imported: PET/CT with pathology (2)");
   await expect(manage.locator(".hp-manage-notes li")).toHaveText(["Pane 1: shown without POST_FOSSA."]);
   await expect(manage.locator(".hp-manage-name")).toHaveText(["Another maker's", "PET/CT with pathology (2)", "PET/CT with pathology"]);
-  await page.screenshot({ path: info.outputPath("manage.png") });
+  await expect(manage.locator(".hp-manage-file")).toBeHidden();
 
   await page.evaluate(() => {
     const kept = JSON.parse(localStorage.getItem("dv-hanging-protocols:local"));
