@@ -434,6 +434,26 @@ mod tests {
         }
     }
 
+    /// Part 1 allows 65535 quality layers, and archives hold X-ray images with 38 to 50.
+    #[test]
+    fn decodes_more_than_32_quality_layers() {
+        // Synthetic 64x48 12-bit pattern, 50 layers, lossless; written by OpenJPEG.
+        let codestream = include_bytes!("testdata/lrcp-50-layers.j2k");
+        let decoded = decode(codestream).unwrap();
+        let expected: Vec<i32> = (0..48)
+            .flat_map(|y| (0..64).map(move |x| (x * 61 + y * 37 + x * y * 5) % 4096))
+            .collect();
+        assert_eq!(decoded.components[0].data, expected);
+
+        let mut out = vec![0u8; 64 * 48 * 2];
+        decode_into(codestream, &mut out, 2, 1, 64, 48).unwrap();
+        let expected: Vec<u8> = expected
+            .iter()
+            .flat_map(|&v| (v as u16).to_le_bytes())
+            .collect();
+        assert_eq!(out, expected);
+    }
+
     #[test]
     fn decode_into_matches_plane_decode_and_rejects_mismatches() {
         for &(bits, signed, components) in &[
