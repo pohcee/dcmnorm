@@ -28,6 +28,7 @@ use dcmnorm_dictionary::{tags, uids};
 use dcmnorm_object::{DefaultDicomObject, OpenFileOptions, ReadPreamble};
 use serde_json::{json, Value as Json};
 
+use super::derived_object::hex_color;
 use super::frame_decoder::{decode_one_bit_frame, FrameDecodeError, FrameDecoder};
 use super::frame_index::{index_frames, IndexFramesOptions, PixelFacts};
 use super::io::{read_dicom_bytes, transcode_dcmnorm_object_owned, write_dicom_bytes};
@@ -42,6 +43,7 @@ mod annotations;
 mod mask;
 mod rtstruct;
 pub mod shapes;
+mod surface;
 mod write;
 
 pub use annotations::{
@@ -52,6 +54,12 @@ pub use mask::{build_segmentation_from_mask, read_mask_volume, MaskSamples, Mask
 pub use rtstruct::{
     build_structure_set, read_structure_set, segmentation_from_structure_set,
     structure_set_from_segmentation, StructureSet, STRUCTURE_SET_SOP_CLASS_UID,
+};
+#[cfg(not(target_arch = "wasm32"))]
+pub use surface::surface_segmentation_from_segmentation;
+pub use surface::{
+    build_surface_segmentation, read_surface_segmentation, SurfaceSegmentation,
+    SURFACE_SEGMENTATION_SOP_CLASS_UID,
 };
 #[cfg(test)]
 pub(super) use write::srgb_to_cielab;
@@ -175,6 +183,27 @@ pub struct SegmentInfo {
     pub color: Option<[u8; 3]>,
     pub tracking_id: Option<String>,
     pub tracking_uid: Option<String>,
+}
+
+impl SegmentInfo {
+    fn to_json(&self) -> Json {
+        json!({
+            "number": self.number,
+            "label": self.label,
+            "description": self.description,
+            "category": self.category,
+            "type": self.property_type,
+            "anatomicRegion": self.anatomic_region,
+            "algorithmType": self.algorithm_type,
+            "algorithmName": self.algorithm_name,
+            "algorithmVersion": self.algorithm_version,
+            "algorithmFamily": self.algorithm_family,
+            "laterality": self.laterality,
+            "color": self.color.map(hex_color),
+            "trackingId": self.tracking_id,
+            "trackingUid": self.tracking_uid,
+        })
+    }
 }
 
 /// An image that the segmentation names.
@@ -1151,23 +1180,9 @@ impl Segmentation {
                 let of = Some(segment.number);
                 self.frames.iter().filter(|f| f.segment == of).count()
             });
-            json!({
-                "number": segment.number,
-                "label": segment.label,
-                "description": segment.description,
-                "category": segment.category,
-                "type": segment.property_type,
-                "anatomicRegion": segment.anatomic_region,
-                "algorithmType": segment.algorithm_type,
-                "algorithmName": segment.algorithm_name,
-                "algorithmVersion": segment.algorithm_version,
-                "algorithmFamily": segment.algorithm_family,
-                "laterality": segment.laterality,
-                "color": segment.color.map(|[r, g, b]| format!("#{r:02x}{g:02x}{b:02x}")),
-                "trackingId": segment.tracking_id,
-                "trackingUid": segment.tracking_uid,
-                "frames": frames,
-            })
+            let mut words = segment.to_json();
+            words["frames"] = json!(frames);
+            words
         };
         let planes = self.planes.iter().map(|plane| match plane {
             SegmentationPlane::Patient {

@@ -91,6 +91,21 @@ const sha256 = (bytes) => crypto.createHash("sha256").update(bytes).digest("hex"
     await assert.rejects(d.writeAnnotations(found.json, [slide], found.points, found.offsets.subarray(1)), /offsets/);
     await assert.rejects(d.readAnnotations(path.join(files, "ct.dcm")), /not slide annotations/);
   }
+  // The surface of a body with four sides.
+  {
+    const spec = { segments: [{ number: 1, label: "Body" }], surfaces: [{ segment: 1, points: 4, triangles: 4 }] };
+    const points = Float32Array.of(0, 0, 0, 10, 0, 0, 0, 10, 0, 0, 0, 10);
+    const triangles = Uint32Array.of(0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3);
+    const out = path.join(os.tmpdir(), `dcmnorm-surface-${process.pid}.dcm`);
+    const image = path.join(files, "mr_small.dcm");
+    await d.writeSurfaceSegmentation(JSON.stringify(spec), [image], points, triangles, out);
+    const found = await d.readSurfaceSegmentation(out);
+    fs.unlinkSync(out);
+    assert.deepStrictEqual([found.points, found.triangles], [points, triangles]);
+    assert.strictEqual(JSON.parse(found.json).surfaces[0].finiteVolume, "YES");
+    await assert.rejects(d.writeSurfaceSegmentation(JSON.stringify(spec), [image], points, triangles.subarray(3)), /triangles/);
+    await assert.rejects(d.readSurfaceSegmentation(image), /not a surface segmentation/);
+  }
   const binary = path.join(files, "seg", "binary.dcm");
   await assert.rejects(d.readSegmentationFrames(binary, [99]), /there is no frame 99/);
   await assert.rejects(d.readSegmentation(path.join(files, "ct.dcm")), /not a segmentation/);

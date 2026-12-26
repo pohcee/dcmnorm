@@ -1018,6 +1018,14 @@ export declare function readSpatialRegistration(filePath: string): Promise<unkno
  */
 export declare function readStructureSet(filePath: string): Promise<PointObject>
 
+/**
+ * Reads a surface segmentation (1.2.840.10008.5.1.4.1.1.66.5): `json` is what
+ * `dcmnorm --seg-info` prints of it (docs/cli.md, "Surface segmentations"), `points` the x, y and z of all points
+ * in patient coordinates (millimetres), `triangles` three points each, counted from 0. Rejects any
+ * other object.
+ */
+export declare function readSurfaceSegmentation(filePath: string): Promise<SurfaceObject>
+
 export declare function readTags(filePath: string, tags: Array<string>): Promise<unknown>
 
 export interface ReformatPlaneOptions {
@@ -1510,6 +1518,16 @@ export interface StoreScuResult {
  */
 export declare function supportsNormalizedServices(): boolean
 
+/** Surfaces of triangles: their description, and all points and triangles in one list each. */
+export interface SurfaceObject {
+  /** The description, a JSON string. */
+  json: string
+  /** x, y and z of every point. */
+  points: Float32Array
+  /** Three points for each triangle, counted from 0. */
+  triangles: Uint32Array
+}
+
 /** The tag of a standard keyword or tag expression, or null. */
 export declare function tagForKeyword(keyword: string): number | null
 
@@ -1822,6 +1840,15 @@ export declare function writeSpatialRegistration(specJson: string, outputPath?: 
  * from the images `sourcePaths`. UIDs that the description doesn't have are made up.
  */
 export declare function writeStructureSet(specJson: string, sourcePaths: Array<string>, points: Float64Array, offsets: Uint32Array, outputPath?: string | undefined | null): Promise<WrittenObject>
+
+/**
+ * Writes a surface segmentation to `outputPath`, or resolves with its bytes as `data` without one.
+ * `specJson` says what it is in the words of `readSurfaceSegmentation` (docs/cli.md, "Surface
+ * segmentations"), `points` and `triangles` are the surfaces as it gives them; the patient, the study and
+ * the Frame of Reference come from the images `sourcePaths`. UIDs that the description doesn't have are
+ * made up.
+ */
+export declare function writeSurfaceSegmentation(specJson: string, sourcePaths: Array<string>, points: Float32Array, triangles: Uint32Array, outputPath?: string | undefined | null): Promise<WrittenObject>
 
 export interface WrittenObject {
   sopInstanceUid: string

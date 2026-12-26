@@ -965,6 +965,35 @@ public final class Dcmnorm {
     }
 
     /**
+     * Reads a surface segmentation (1.2.840.10008.5.1.4.1.1.66.5): {@link SurfaceObject#getJson()} is what
+     * {@code dcmnorm --seg-info} prints of it (docs/cli.md, "Surface segmentations"), {@link
+     * SurfaceObject#getPoints()} the x, y and z of all points in patient coordinates (millimetres), {@link
+     * SurfaceObject#getTriangles()} three points each, counted from 0. Throws for any other object.
+     */
+    public static SurfaceObject readSurfaceSegmentation(String filePath) throws DcmnormException {
+        return nativeReadSurfaceSegmentation(Objects.requireNonNull(filePath, "filePath"));
+    }
+
+    /** {@link #readSurfaceSegmentation(String)} for a {@link Path}. */
+    public static SurfaceObject readSurfaceSegmentation(Path file) throws DcmnormException {
+        return readSurfaceSegmentation(Objects.requireNonNull(file, "file").toString());
+    }
+
+    /**
+     * Writes a surface segmentation to {@code outputPath}, or returns its bytes when {@code outputPath} is
+     * {@code null}. {@code specJson} says what it is in the words of {@link
+     * #readSurfaceSegmentation(String)} (docs/cli.md, "Surface segmentations"), {@code points} and {@code
+     * triangles} are the surfaces as it gives them; the patient, the study and the Frame of Reference come
+     * from the images {@code sourcePaths}. UIDs that the description doesn't have are made up.
+     */
+    public static WrittenObject writeSurfaceSegmentation(String specJson, List<String> sourcePaths, float[] points,
+        int[] triangles, String outputPath) throws DcmnormException {
+        return nativeWriteSurfaceSegmentation(Objects.requireNonNull(specJson, "specJson"),
+            sourcePaths.toArray(new String[0]), Objects.requireNonNull(points, "points"),
+            Objects.requireNonNull(triangles, "triangles"), outputPath);
+    }
+
+    /**
      * Reads slide annotations (Microscopy Bulk Simple Annotations, 1.2.840.10008.5.1.4.1.1.91.1): {@link
      * PointObject#getJson()} is what {@code dcmnorm --seg-info} prints of them (docs/cli.md, "Slide
      * annotations"), {@link PointObject#getPoints()} the columns and rows of all points of all shapes, or
@@ -1170,6 +1199,11 @@ public final class Dcmnorm {
 
     private static native WrittenObject nativeWriteSegmentation(String specJson, String[] sourcePaths, byte[] data,
         String outputPath) throws DcmnormException;
+
+    private static native SurfaceObject nativeReadSurfaceSegmentation(String filePath) throws DcmnormException;
+
+    private static native WrittenObject nativeWriteSurfaceSegmentation(String specJson, String[] sourcePaths,
+        float[] points, int[] triangles, String outputPath) throws DcmnormException;
 
     private static native PointObject nativeReadAnnotations(String filePath) throws DcmnormException;
 

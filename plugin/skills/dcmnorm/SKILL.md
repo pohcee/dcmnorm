@@ -306,6 +306,8 @@ dcmnorm --seg-convert organs.dcm structures.dcm --seg-type rtstruct
 dcmnorm --seg-create structures.dcm ct-series/ organs.dcm
 ```
 
+`--seg-type surface` makes closed surfaces of triangles (a Surface Segmentation) of a mask or a segmentation, and `--seg-info` describes them.
+
 `--seg-info` also describes slide annotations (Microscopy Bulk Simple Annotations): the groups of points, polygons and other shapes on a slide, how many each has, and their measurements.
 
 ## DICOM media (DICOMDIR)

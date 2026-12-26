@@ -412,6 +412,11 @@ bytes, so a header claiming e.g. 65535 x 65535 RGB is refused before anything is
 - `write_structure_set(spec, source_paths, points, offsets, output_path=None) -> WrittenObject` - writes a
   structure set of what `read_structure_set` gives, or of a new description, and of the images that it is
   about. The numbers may be arrays, numpy arrays (`float64` and `uint32` are the fastest) or lists.
+- `read_surface_segmentation(path) -> SurfaceObject` - a surface segmentation: `json` is [its description](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#surface-segmentations)
+  (the segments and their surfaces), `points` an `array.array` of x, y and z of all points (floats, mm in the
+  patient), `triangles` one of three points for each triangle, counted from 0.
+- `write_surface_segmentation(spec, source_paths, points, triangles, output_path=None) -> WrittenObject` - writes
+  what `read_surface_segmentation` gives, or a new description and its surfaces.
 - `read_annotations(path) -> PointObject` - slide annotations (Microscopy Bulk Simple Annotations): `json` is
   [their description](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#slide-annotations) (the groups,
   with how many shapes of which type each has), `points` the column and row of all points (x, y and z in mm

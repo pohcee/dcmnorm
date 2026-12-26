@@ -5,8 +5,9 @@ use std::path::PathBuf;
 
 use ::dcmnorm::dicom_io::{
     build_annotations, build_segmentation_of_bytes, build_structure_set,
-    read_annotations as dcm_read_annotations, read_dicom_file, read_source_header,
-    read_structure_set as dcm_read_structure_set, write_new_object, ObjectBuildEnv,
+    build_surface_segmentation, read_annotations as dcm_read_annotations, read_dicom_file,
+    read_source_header, read_structure_set as dcm_read_structure_set,
+    read_surface_segmentation as dcm_read_surface_segmentation, write_new_object, ObjectBuildEnv,
     PointObjectError,
 };
 use dcmnorm_object::{DefaultDicomObject, InMemDicomObject};
@@ -94,7 +95,7 @@ pub struct PointObject {
     offsets: PyObject,
 }
 
-/// The numbers of an `array.array`, a numpy array or a list as the bytes of `typecode`'s (`d` or `I`).
+/// The numbers of an `array.array`, a numpy array or a list as the bytes of `typecode`'s (`d`, `f` or `I`).
 fn numbers_of(values: &Bound<'_, PyAny>, typecode: &str) -> PyResult<PyBackedBytes> {
     let py = values.py();
     let view = py.import("builtins")?.call_method1("memoryview", (values,));
@@ -112,6 +113,12 @@ fn doubles_of(values: &Bound<'_, PyAny>) -> PyResult<Vec<f64>> {
     let bytes = numbers_of(values, "d")?;
     let (values, _) = bytes.as_chunks();
     Ok(values.iter().map(|&v| f64::from_ne_bytes(v)).collect())
+}
+
+fn floats_of(values: &Bound<'_, PyAny>) -> PyResult<Vec<f32>> {
+    let bytes = numbers_of(values, "f")?;
+    let (values, _) = bytes.as_chunks();
+    Ok(values.iter().map(|&v| f32::from_ne_bytes(v)).collect())
 }
 
 fn wholes_of(values: &Bound<'_, PyAny>) -> PyResult<Vec<u32>> {
@@ -219,9 +226,74 @@ fn write_annotations(
     })
 }
 
+/// Surfaces of triangles: their description, and all points and triangles in one list each.
+#[pyclass(get_all, module = "dcmnorm")]
+pub struct SurfaceObject {
+    /// The description, a JSON string.
+    json: String,
+    /// x, y and z of every point: an `array.array` of floats.
+    points: PyObject,
+    /// Three points for each triangle, counted from 0: an `array.array`.
+    triangles: PyObject,
+}
+
+/// Reads a surface segmentation (1.2.840.10008.5.1.4.1.1.66.5): `json` is what
+/// `dcmnorm --seg-info` prints of it (docs/cli.md, "Surface segmentations"), `points` the x, y and z of all points
+/// in patient coordinates (millimetres), `triangles` three points each, counted from 0. Raises
+/// `DcmnormError` for any other object.
+#[pyfunction]
+fn read_surface_segmentation(py: Python<'_>, path: PathBuf) -> PyResult<SurfaceObject> {
+    let (json, points, triangles) = py.allow_threads(|| {
+        guarded(|| {
+            let object = read_dicom_file(&path).map_err(to_py_err)?;
+            let read = dcm_read_surface_segmentation(&object).map_err(to_py_err)?;
+            let json = serde_json::to_string(&read.description).map_err(to_py_err)?;
+            let points = read.points.iter().flat_map(|v| v.to_ne_bytes());
+            let triangles = read.triangles.iter().flat_map(|v| v.to_ne_bytes());
+            Ok::<(String, Vec<u8>, Vec<u8>), PyErr>((json, points.collect(), triangles.collect()))
+        })
+    })?;
+    Ok(SurfaceObject {
+        json,
+        points: array_of(py, "f", points)?,
+        triangles: array_of(py, "I", triangles)?,
+    })
+}
+
+/// Writes a surface segmentation to `output_path`, or returns its bytes as `data` without one. `spec` (a
+/// JSON string or a dict) says what it is in the words of `read_surface_segmentation` (docs/cli.md, "Surface
+/// segmentations"), `points` and `triangles` are the surfaces as it gives them (arrays, flat numpy arrays or
+/// lists); the patient, the study and the Frame of Reference come from the images `source_paths`. UIDs that
+/// the description doesn't have are made up.
+#[pyfunction]
+#[pyo3(signature = (spec, source_paths, points, triangles, output_path=None))]
+fn write_surface_segmentation(
+    py: Python<'_>,
+    spec: &Bound<'_, PyAny>,
+    source_paths: Vec<PathBuf>,
+    points: &Bound<'_, PyAny>,
+    triangles: &Bound<'_, PyAny>,
+    output_path: Option<PathBuf>,
+) -> PyResult<WrittenObject> {
+    let (points, triangles) = (floats_of(points)?, wholes_of(triangles)?);
+    write_object(py, spec, source_paths, output_path, |spec, sources| {
+        build_surface_segmentation(
+            spec,
+            sources,
+            &ObjectBuildEnv::system(),
+            &points,
+            &triangles,
+        )
+        .map_err(to_py_err)
+    })
+}
+
 pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<WrittenObject>()?;
     module.add_class::<PointObject>()?;
+    module.add_class::<SurfaceObject>()?;
+    module.add_function(wrap_pyfunction!(read_surface_segmentation, module)?)?;
+    module.add_function(wrap_pyfunction!(write_surface_segmentation, module)?)?;
     module.add_function(wrap_pyfunction!(write_segmentation, module)?)?;
     module.add_function(wrap_pyfunction!(read_annotations, module)?)?;
     module.add_function(wrap_pyfunction!(write_annotations, module)?)?;

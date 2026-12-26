@@ -11,6 +11,7 @@ mod segmentation;
 mod shapes;
 mod slide;
 mod structure_set;
+mod surface;
 mod texture;
 mod video;
 

@@ -286,6 +286,11 @@ All functions operate synchronously on in-memory `Uint8Array` buffers after `awa
   points, one more than there are contours). `writeStructureSet(spec, sources, points, offsets)` writes one
   of the same and returns the file. The errors' codes are `DV_RTSTRUCT_CLASS`, `DV_RTSTRUCT_IO` and
   `DV_RTSTRUCT_INVALID`.
+- Surface segmentations: `readSurfaceSegmentation(source)` gives `{ description, points, triangles }`: the segments and
+  their surfaces ([the description](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#surface-segmentations)),
+  x, y and z of all points (`Float32Array`) and three points for each triangle (`Uint32Array`).
+  `writeSurfaceSegmentation(spec, sources, points, triangles)` writes one, such as of what `maskToMesh` gives. The
+  errors' codes are `DV_SURFACE_CLASS`, `DV_SURFACE_IO` and `DV_SURFACE_INVALID`.
 - Slide annotations: `readAnnotations(source)` gives Microscopy Bulk Simple Annotations as `{ description,
   points, offsets }`: their groups ([the description](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#slide-annotations)),
   the columns and rows of all points as one `Float32Array` (`Float64Array` when the file has 64 bits or

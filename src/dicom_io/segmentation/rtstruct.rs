@@ -896,6 +896,24 @@ const OF_ONE_OBJECT: [&str; 6] = [
     "seriesDescription",
 ];
 
+/// Makes the description of one object into that of another, with `changes`.
+pub(super) fn begin_new_object(spec: &mut Json, changes: &Json) {
+    for key in OF_ONE_OBJECT {
+        spec[key] = Json::Null;
+    }
+    put_changes(spec, changes);
+}
+
+/// The patient, the study and the position reference of an object that another is made from.
+pub(super) fn patient_of(header: &Item) -> Item {
+    let mut own = Item::new_empty();
+    copy_patient_and_study(&mut own, header);
+    if let Some(element) = header.get(tags::POSITION_REFERENCE_INDICATOR) {
+        own.put(element.clone());
+    }
+    own
+}
+
 fn put_changes(spec: &mut Json, changes: &Json) {
     for (key, value) in changes.as_object().into_iter().flatten() {
         spec[key.as_str()] = value.clone();
@@ -993,10 +1011,7 @@ pub fn structure_set_from_segmentation<R: Read + Seek + ?Sized>(
     }
 
     let mut spec = segmentation.to_json();
-    for key in OF_ONE_OBJECT {
-        spec[key] = Json::Null;
-    }
-    put_changes(&mut spec, changes);
+    begin_new_object(&mut spec, changes);
     // `changes` name the segments as they are here.
     let segments = spec["segments"].take();
     if spec["rois"].is_null() {
@@ -1010,12 +1025,7 @@ pub fn structure_set_from_segmentation<R: Read + Seek + ?Sized>(
             .collect();
     }
     spec["contours"] = json!({ "roi": of_roi, "source": of_source, "sourceFrame": of_frame });
-    let mut own = Item::new_empty();
-    copy_patient_and_study(&mut own, header);
-    if let Some(element) = header.get(tags::POSITION_REFERENCE_INDICATOR) {
-        own.put(element.clone());
-    }
-    build_structure_set(&spec, &[own], env, &points, &offsets)
+    build_structure_set(&spec, &[patient_of(header)], env, &points, &offsets)
         .map_err(|error| invalid(error.to_string()))
 }
 

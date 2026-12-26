@@ -69,6 +69,8 @@ mod spatial_registration_tests;
 mod standard_json;
 #[cfg(not(target_arch = "wasm32"))]
 mod streaming_transcode;
+#[cfg(test)]
+mod surface_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod test_support;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -206,17 +208,19 @@ pub use scp::{
 pub use secondary_capture::{write_reformatted_dicom_slice, SecondaryCaptureError, SliceGeometry};
 pub use segmentation::{
     build_annotations, build_segmentation, build_segmentation_of_bytes, build_structure_set,
-    convert_segmentation, frame_length as segmentation_frame_length, is_segmentation_sop_class,
-    read_annotations, read_segmentation, read_structure_set, segmentation_from_structure_set,
-    shapes, structure_set_from_segmentation, SegmentInfo, Segmentation, SegmentationError,
+    build_surface_segmentation, convert_segmentation, frame_length as segmentation_frame_length,
+    is_segmentation_sop_class, read_annotations, read_segmentation, read_structure_set,
+    read_surface_segmentation, segmentation_from_structure_set, shapes,
+    structure_set_from_segmentation, SegmentInfo, Segmentation, SegmentationError,
     SegmentationFrame, SegmentationKind, SegmentationLayout, SegmentationPlane,
-    SegmentationReference, SlideAnnotations, StructureSet, ANNOTATIONS_SOP_CLASS_UID,
-    LABEL_MAP_SEGMENTATION_SOP_CLASS_UID, SEGMENTATION_SOP_CLASS_UID, STRUCTURE_SET_SOP_CLASS_UID,
+    SegmentationReference, SlideAnnotations, StructureSet, SurfaceSegmentation,
+    ANNOTATIONS_SOP_CLASS_UID, LABEL_MAP_SEGMENTATION_SOP_CLASS_UID, SEGMENTATION_SOP_CLASS_UID,
+    STRUCTURE_SET_SOP_CLASS_UID, SURFACE_SEGMENTATION_SOP_CLASS_UID,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use segmentation::{
-    build_segmentation_from_mask, read_mask_volume, MaskSamples, MaskVolume, SegmentationSamples,
-    SegmentationVolume,
+    build_segmentation_from_mask, read_mask_volume, surface_segmentation_from_segmentation,
+    MaskSamples, MaskVolume, SegmentationSamples, SegmentationVolume,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use spatial_registration::build_spatial_registration;

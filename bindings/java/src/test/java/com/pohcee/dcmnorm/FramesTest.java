@@ -79,6 +79,7 @@ public final class FramesTest {
         testSegmentations();
         testStructureSets();
         testSlideAnnotations();
+        testSurfaceSegmentations();
         testDescribeWsiLayout();
         System.out.println("frame, registration, segmentation and WSI layout tests passed");
     }
@@ -214,6 +215,27 @@ public final class FramesTest {
             throw new AssertionError("expected DcmnormException");
         } catch (DcmnormException error) {
             check(error.getMessage().contains("not slide annotations"), error.getMessage());
+        }
+    }
+
+    private static void testSurfaceSegmentations() throws Exception {
+        String spec = "{\"segments\":[{\"number\":1,\"label\":\"Body\"}],"
+            + "\"surfaces\":[{\"segment\":1,\"points\":4,\"triangles\":4}]}";
+        float[] points = {0, 0, 0, 10, 0, 0, 0, 10, 0, 0, 0, 10};
+        int[] triangles = {0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3};
+        List<String> image = List.of(fixture("mr_small.dcm").toString());
+        Path file = Files.createTempFile("dcmnorm-surface", ".dcm");
+        Dcmnorm.writeSurfaceSegmentation(spec, image, points, triangles, file.toString());
+        SurfaceObject found = Dcmnorm.readSurfaceSegmentation(file);
+        Files.delete(file);
+        check(java.util.Arrays.equals(points, found.getPoints()), "points of the surface");
+        check(java.util.Arrays.equals(triangles, found.getTriangles()), "triangles of the surface");
+        check(found.getJson().contains("\"finiteVolume\":\"YES\""), found.getJson());
+        try {
+            Dcmnorm.writeSurfaceSegmentation(spec, image, points, new int[] {0, 1, 2}, null);
+            throw new AssertionError("expected DcmnormException");
+        } catch (DcmnormException error) {
+            check(error.getMessage().contains("triangles"), error.getMessage());
         }
     }
 

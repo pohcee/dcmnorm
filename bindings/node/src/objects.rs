@@ -5,9 +5,10 @@ use std::path::PathBuf;
 
 use dcmnorm::dicom_io::{
     build_annotations, build_segmentation_of_bytes, build_structure_set,
-    read_annotations as dcm_read_annotations, read_dicom_file, read_source_header,
-    read_structure_set as dcm_read_structure_set, write_new_object, ObjectBuildEnv,
-    PointObjectError, WrittenObject as DcmWrittenObject,
+    build_surface_segmentation, read_annotations as dcm_read_annotations, read_dicom_file,
+    read_source_header, read_structure_set as dcm_read_structure_set,
+    read_surface_segmentation as dcm_read_surface_segmentation, write_new_object, ObjectBuildEnv,
+    PointObjectError, SurfaceSegmentation, WrittenObject as DcmWrittenObject,
 };
 use dcmnorm_object::{DefaultDicomObject, InMemDicomObject};
 use napi::bindgen_prelude::*;
@@ -209,6 +210,77 @@ pub fn write_annotations(
         output_path,
         move |spec, sources| {
             build_annotations(spec, sources, &ObjectBuildEnv::system(), &points, &offsets)
+                .map_err(to_napi_err)
+        },
+    )
+}
+
+/// Surfaces of triangles: their description, and all points and triangles in one list each.
+#[napi(object)]
+pub struct SurfaceObject {
+    /// The description, a JSON string.
+    pub json: String,
+    /// x, y and z of every point.
+    pub points: Float32Array,
+    /// Three points for each triangle, counted from 0.
+    pub triangles: Uint32Array,
+}
+
+pub struct ReadSurfaceTask {
+    file_path: PathBuf,
+}
+
+impl Task for ReadSurfaceTask {
+    type Output = SurfaceSegmentation;
+    type JsValue = SurfaceObject;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        guarded(|| {
+            let object = read_dicom_file(&self.file_path).map_err(to_napi_err)?;
+            dcm_read_surface_segmentation(&object).map_err(to_napi_err)
+        })
+    }
+
+    fn resolve(&mut self, _env: Env, read: Self::Output) -> Result<SurfaceObject> {
+        Ok(SurfaceObject {
+            json: serde_json::to_string(&read.description).map_err(to_napi_err)?,
+            points: read.points.into(),
+            triangles: read.triangles.into(),
+        })
+    }
+}
+
+/// Reads a surface segmentation (1.2.840.10008.5.1.4.1.1.66.5): `json` is what
+/// `dcmnorm --seg-info` prints of it (docs/cli.md, "Surface segmentations"), `points` the x, y and z of all points
+/// in patient coordinates (millimetres), `triangles` three points each, counted from 0. Rejects any
+/// other object.
+#[napi(ts_return_type = "Promise<SurfaceObject>")]
+pub fn read_surface_segmentation(file_path: String) -> AsyncTask<ReadSurfaceTask> {
+    AsyncTask::new(ReadSurfaceTask {
+        file_path: PathBuf::from(file_path),
+    })
+}
+
+/// Writes a surface segmentation to `outputPath`, or resolves with its bytes as `data` without one.
+/// `specJson` says what it is in the words of `readSurfaceSegmentation` (docs/cli.md, "Surface
+/// segmentations"), `points` and `triangles` are the surfaces as it gives them; the patient, the study and
+/// the Frame of Reference come from the images `sourcePaths`. UIDs that the description doesn't have are
+/// made up.
+#[napi(ts_return_type = "Promise<WrittenObject>")]
+pub fn write_surface_segmentation(
+    spec_json: String,
+    source_paths: Vec<String>,
+    points: Float32Array,
+    triangles: Uint32Array,
+    output_path: Option<String>,
+) -> AsyncTask<WriteObjectTask> {
+    WriteObjectTask::new(
+        spec_json,
+        source_paths,
+        output_path,
+        move |spec, sources| {
+            let env = ObjectBuildEnv::system();
+            build_surface_segmentation(spec, sources, &env, &points, &triangles)
                 .map_err(to_napi_err)
         },
     )

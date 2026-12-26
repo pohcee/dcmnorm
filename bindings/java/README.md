@@ -424,6 +424,12 @@ re-indexing can't help).
 - `writeStructureSet(String specJson, List<String> sourcePaths, double[] points, int[] offsets, String outputPath) -> WrittenObject` -
   writes a structure set of what `readStructureSet` gives, or of a new description, and of the images that it
   is about. `outputPath` may be `null`.
+- `readSurfaceSegmentation(String filePath | Path) -> SurfaceObject` - a surface segmentation: `getJson()` is
+  [its description](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#surface-segmentations) (the
+  segments and their surfaces), `getPoints()` x, y and z of all points (`float[]`, mm in the patient),
+  `getTriangles()` three points for each triangle, counted from 0.
+- `writeSurfaceSegmentation(String specJson, List<String> sourcePaths, float[] points, int[] triangles, String outputPath) -> WrittenObject` -
+  writes what `readSurfaceSegmentation` gives, or a new description and its surfaces.
 - `readAnnotations(String filePath | Path) -> PointObject` - slide annotations (Microscopy Bulk Simple
   Annotations): `getJson()` is [their description](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#slide-annotations)
   (the groups, with how many shapes of which type each has), `getPoints()` the column and row of all points (x,

@@ -31,9 +31,11 @@ use dcmnorm::dicom_io::{
 // Volume rendering (--vr), kept in its own import list.
 use dcmnorm::dicom_io::{
     build_segmentation_from_mask, convert_segmentation, read_annotations, read_mask_volume,
-    read_source_header, read_structure_set, segmentation_from_structure_set,
-    structure_set_from_segmentation, write_dicom_bytes, ObjectBuildEnv, Segmentation,
+    read_source_header, read_structure_set, read_surface_segmentation,
+    segmentation_from_structure_set, structure_set_from_segmentation,
+    surface_segmentation_from_segmentation, write_dicom_bytes, ObjectBuildEnv, Segmentation,
     SegmentationError, SegmentationKind, ANNOTATIONS_SOP_CLASS_UID, STRUCTURE_SET_SOP_CLASS_UID,
+    SURFACE_SEGMENTATION_SOP_CLASS_UID,
 };
 use dcmnorm::dicom_io::{
     orbit_basis_about, parse_on_off, render_volume, render_volume_views,
@@ -60,6 +62,8 @@ enum SegType {
     Labelmap,
     /// An RT Structure Set
     Rtstruct,
+    /// A surface segmentation
+    Surface,
 }
 
 impl SegType {
@@ -69,7 +73,7 @@ impl SegType {
             Self::Binary => Some(SegmentationKind::Binary),
             Self::Fractional => Some(SegmentationKind::Fractional),
             Self::Labelmap => Some(SegmentationKind::LabelMap),
-            Self::Rtstruct => None,
+            Self::Rtstruct | Self::Surface => None,
         }
     }
 }
@@ -822,7 +826,7 @@ struct Cli {
     #[arg(
         long,
         action = ArgAction::SetTrue,
-        help = "Describe a segmentation (SEG or label map), an RT Structure Set or slide annotations as JSON to OUTPUT or stdout, instead of the default DICOM/JSON conversion: its segments (number, label, codes, colour, algorithm), the images it was made from, and where every frame lies: slices of a volume, frames of an X-ray or cine, or tiles of a slide; of a structure set its regions, and the type and the image of every contour; of slide annotations their groups. Reads only a segmentation's header",
+        help = "Describe a segmentation (SEG, label map or surfaces), an RT Structure Set or slide annotations as JSON to OUTPUT or stdout, instead of the default DICOM/JSON conversion: its segments (number, label, codes, colour, algorithm), the images it was made from, and where every frame lies: slices of a volume, frames of an X-ray or cine, or tiles of a slide; of a structure set its regions, and the type and the image of every contour; of slide annotations their groups. Reads only a segmentation's header",
         help_heading = "Segmentations",
         display_order = 78
     )]
@@ -859,7 +863,7 @@ struct Cli {
     #[arg(
         long,
         action = ArgAction::SetTrue,
-        help = "Write the segmentation INPUT as one of the kind --seg-type to OUTPUT, a new object with UIDs of its own. A label map can't hold segments that overlap; a fractional segment keeps what is in it by half or more; a structure set has the outlines of the pixels, a hole joined to the line around it. An RT Structure Set as INPUT needs its images: see --seg-create",
+        help = "Write the segmentation INPUT as one of the kind --seg-type to OUTPUT, a new object with UIDs of its own. A label map can't hold segments that overlap; a fractional segment keeps what is in it by half or more; a structure set has the outlines of the pixels, a hole joined to the line around it; surfaces are closed and smoothed, one for each segment. An RT Structure Set as INPUT needs its images: see --seg-create",
         help_heading = "Segmentations",
         display_order = 80
     )]
@@ -869,7 +873,7 @@ struct Cli {
         long,
         value_enum,
         value_name = "KIND",
-        help = "With --seg-create (default binary) and --seg-convert (required): the kind of segmentation to write, or rtstruct for an RT Structure Set",
+        help = "With --seg-create (default binary) and --seg-convert (required): the kind of segmentation to write, rtstruct for an RT Structure Set, or surface for a surface segmentation",
         help_heading = "Segmentations",
         display_order = 80
     )]
@@ -5433,7 +5437,7 @@ fn validate_segmentation_flags(cli: &Cli) -> Result<(), Box<dyn std::error::Erro
     }
     if cli.seg_convert && (cli.stdin_paths || cli.paths.len() != 2 || cli.seg_type.is_none()) {
         return invalid(
-            "--seg-convert takes INPUT OUTPUT, and --seg-type binary, fractional, labelmap or rtstruct",
+            "--seg-convert takes INPUT OUTPUT, and --seg-type binary, fractional, labelmap, rtstruct or surface",
         );
     }
     Ok(())
@@ -5445,7 +5449,11 @@ fn describe_segmentation(input: &Path) -> Result<JsonValue, Box<dyn std::error::
         Ok(segmentation) => return Ok(segmentation.to_json()),
         Err(error) => error,
     };
-    let of_points = [STRUCTURE_SET_SOP_CLASS_UID, ANNOTATIONS_SOP_CLASS_UID];
+    let of_points = [
+        STRUCTURE_SET_SOP_CLASS_UID,
+        ANNOTATIONS_SOP_CLASS_UID,
+        SURFACE_SEGMENTATION_SOP_CLASS_UID,
+    ];
     let may_be = match &error {
         SegmentationError::NotASegmentation(class) => of_points.contains(&class.as_str()),
         // A segmentation has to begin as a DICOM file does.
@@ -5459,6 +5467,9 @@ fn describe_segmentation(input: &Path) -> Result<JsonValue, Box<dyn std::error::
     match class.as_deref().map(|class| class.trim_end_matches('\0')) {
         Some(STRUCTURE_SET_SOP_CLASS_UID) => Ok(read_structure_set(&object)?.description),
         Some(ANNOTATIONS_SOP_CLASS_UID) => Ok(read_annotations(&object)?.description),
+        Some(SURFACE_SEGMENTATION_SOP_CLASS_UID) => {
+            Ok(read_surface_segmentation(&object)?.description)
+        }
         _ => Err(error.into()),
     }
 }
@@ -5602,10 +5613,31 @@ fn converted<R: io::Read + io::Seek>(
     header: &dcmnorm_object::InMemDicomObject,
 ) -> Result<dcmnorm_object::DefaultDicomObject, Box<dyn std::error::Error>> {
     let env = ObjectBuildEnv::system();
-    Ok(match wanted.kind() {
-        Some(kind) => convert_segmentation(segmentation, file, kind, changes, header, &env)?,
-        None => structure_set_from_segmentation(segmentation, file, changes, header, &env)?,
-    })
+    if let Some(kind) = wanted.kind() {
+        return Ok(convert_segmentation(
+            segmentation,
+            file,
+            kind,
+            changes,
+            header,
+            &env,
+        )?);
+    }
+    if wanted == SegType::Rtstruct {
+        return Ok(structure_set_from_segmentation(
+            segmentation,
+            file,
+            changes,
+            header,
+            &env,
+        )?);
+    }
+    let (object, left_out) =
+        surface_segmentation_from_segmentation(segmentation, file, changes, header, &env)?;
+    for why in left_out {
+        eprintln!("Warning: {why}");
+    }
+    Ok(object)
 }
 
 fn run_seg_convert(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
@@ -8954,6 +8986,19 @@ mod tests {
             assert_eq!(info["rois"][0]["label"], "Lesion");
             assert_eq!(info["contours"]["type"][0], "CLOSED_PLANAR");
             assert_eq!(info["contours"]["source"][0], 0);
+        }
+        // To a surface.
+        let as_surface = ["--seg-type", "surface"];
+        run(&[&create[..3], &["@skin.dcm"], &as_surface].concat()).unwrap();
+        run(&[
+            &["--seg-convert", "@out.dcm", "@skin2.dcm"],
+            &as_surface[..],
+        ]
+        .concat())
+        .unwrap();
+        for name in ["skin.dcm", "skin2.dcm"] {
+            let info = super::describe_segmentation(&dir.join(name)).unwrap();
+            assert_eq!(info["surfaces"][0]["finiteVolume"], "YES");
         }
         run(&["--seg-create", "@set.dcm", "@series", "@back.dcm"]).unwrap();
         let pixels = |name: &str| {

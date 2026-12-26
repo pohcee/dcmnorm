@@ -518,6 +518,13 @@ in [the CLI docs](../../docs/cli.md#register-two-volumes).
 - `writeStructureSet(specJson: string, sourcePaths: string[], points: Float64Array, offsets: Uint32Array, outputPath?): Promise<{ sopInstanceUid, seriesInstanceUid, data? }>`
   - What it does: writes a structure set of what `readStructureSet` gives, or of a new description, and of
     the images that it is about.
+- `readSurfaceSegmentation(filePath): Promise<{ json, points, triangles }>`
+  - What it does: reads a surface segmentation. `json` is [its description](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#surface-segmentations):
+    the segments and their surfaces. `points` is a `Float32Array` with x, y and z of all points (mm in the
+    patient), `triangles` a `Uint32Array` with three points for each triangle, counted from 0.
+  - Rejects any other SOP Class.
+- `writeSurfaceSegmentation(specJson: string, sourcePaths: string[], points: Float32Array, triangles: Uint32Array, outputPath?): Promise<{ sopInstanceUid, seriesInstanceUid, data? }>`
+  - What it does: writes what `readSurfaceSegmentation` gives, or a new description and its surfaces.
 - `readAnnotations(filePath): Promise<{ json, points, offsets }>`
   - What it does: reads slide annotations (Microscopy Bulk Simple Annotations). `json` is [their description](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#slide-annotations):
     the groups, with how many shapes of which type each has. `points` has the column and row of all points (x, y

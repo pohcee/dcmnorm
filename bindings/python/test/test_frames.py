@@ -480,6 +480,32 @@ def test_slide_annotations():
                 raise AssertionError("expected DcmnormError")
 
 
+def test_surface_segmentations():
+    spec = {"segments": [{"number": 1, "label": "Body"}], "surfaces": [{"segment": 1, "points": 4, "triangles": 4}]}
+    points = [0, 0, 0, 10, 0, 0, 0, 10, 0, 0, 0, 10]
+    triangles = [0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3]
+    image = fixture("mr_small.dcm")
+    with tempfile.TemporaryDirectory() as folder:
+        out = os.path.join(folder, "surface.dcm")
+        dcmnorm.write_surface_segmentation(spec, [image], points, triangles, out)
+        found = dcmnorm.read_surface_segmentation(out)
+    assert list(found.points) == points and list(found.triangles) == triangles
+    assert found.points.typecode == "f"
+    assert json.loads(found.json)["surfaces"][0]["finiteVolume"] == "YES"
+    again = dcmnorm.write_surface_segmentation(found.json, [], found.points, found.triangles)
+    assert again.data[128:132] == b"DICM"
+    for call, words in (
+        (lambda: dcmnorm.read_surface_segmentation(image), "not a surface segmentation"),
+        (lambda: dcmnorm.write_surface_segmentation(spec, [image], points, triangles[3:]), "triangles"),
+    ):
+        try:
+            call()
+        except dcmnorm.DcmnormError as error:
+            assert words in str(error), str(error)
+        else:
+            raise AssertionError("expected DcmnormError")
+
+
 def test_structure_sets():
     found = dcmnorm.read_structure_set(fixture("rtstruct.dcm"))
     description = json.loads(found.json)

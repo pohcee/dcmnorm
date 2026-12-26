@@ -168,15 +168,15 @@ Frames (see [Index the frames of a file](#index-the-frames-of-a-file-with---inde
 
 Segmentations (see [Describe a segmentation](#describe-a-segmentation-with---seg-info),
 [Export a segmentation as a volume](#export-a-segmentation-as-a-volume-with---seg-export),
-[Write a segmentation](#write-a-segmentation-with---seg-create), [Structure sets](#structure-sets) and
-[Slide annotations](#slide-annotations)):
+[Write a segmentation](#write-a-segmentation-with---seg-create), [Structure sets](#structure-sets),
+[Surface segmentations](#surface-segmentations) and [Slide annotations](#slide-annotations)):
 
 - `--seg-info`
 - `--seg-export`
 - `--segment <N[,N...]>`
 - `--seg-create`
 - `--seg-convert`
-- `--seg-type <binary|fractional|labelmap|rtstruct>`
+- `--seg-type <binary|fractional|labelmap|rtstruct|surface>`
 - `--seg-description <JSON_FILE>`
 
 Vendor slide files (see [Vendor slide files](#vendor-slide-files-svs-tiff-ome-tiff-scn-bif-ndpi)):
@@ -757,6 +757,41 @@ The bindings read the points too: `readStructureSet` (Node, Java, WebAssembly) a
 
 Contours are `CLOSED_PLANAR` unless `contours.type` says otherwise, and each is given the image that it lies on
 unless `contours.source` (and `sourceFrame`) names one of `references`, which are the images by default.
+
+### Surface segmentations
+
+A Surface Segmentation (`1.2.840.10008.5.1.4.1.1.66.5`) holds segments as surfaces of triangles in the patient.
+`--seg-info` describes one, and `--seg-type surface` makes one of a mask or of a segmentation:
+
+```bash
+dcmnorm --seg-info organs-surface.dcm
+dcmnorm --seg-convert organs.dcm organs-surface.dcm --seg-type surface
+dcmnorm --seg-create organs.nii.gz ct-series/ organs-surface.dcm --seg-type surface
+```
+
+- A segment gets one closed surface halfway between the pixels inside and outside, smoothed without shrinking it. The
+  slices must be parallel and evenly spaced. A segment without pixels is left out, with a warning.
+- `segments[]` is that of a segmentation, with `surfaces`, the numbers of its surfaces. `surfaces[]` has for each its
+  `segment`, how many `points` and `triangles` it has and which of all is its first (`firstPoint`, `firstTriangle`),
+  `finiteVolume` and `manifold` as the file says them, the `volume` (cm³) when its triangles are closed, `color`,
+  `opacity` (0 to 1), `presentation` (`SURFACE`, `WIREFRAME` or `POINTS`), `comments`, `processing` (what was done to it
+  afterwards), `algorithmName`, `algorithmVersion`, `algorithmFamily`, and `sources`, the images it was made of as
+  indices of `references`.
+- Triangle strips, fans and facets are read as triangles. Lines are left out, with a warning.
+
+The bindings read and write the surfaces: `readSurfaceSegmentation` and `writeSurfaceSegmentation` (Python:
+`read_surface_segmentation`, `write_surface_segmentation`) give and take that description, `points` (x, y and z in
+millimetres, 32 bits) and `triangles` (three points each, counted from 0 through all surfaces, anticlockwise as seen
+from outside). The least description of a new one:
+
+```json
+{
+  "segments": [{ "number": 1, "label": "Liver", "color": "#ff8000" }],
+  "surfaces": [{ "segment": 1, "points": 5202, "triangles": 10400 }]
+}
+```
+
+Whether a surface is closed is found out from its triangles, and one that is closed but inside out is turned.
 
 ### Slide annotations
 

@@ -836,6 +836,7 @@ jobs:
           node bindings/wasm/test/shapes.mjs
           node bindings/wasm/test/structure-set.mjs
           node bindings/wasm/test/annotations.mjs
+          node bindings/wasm/test/surface.mjs
 
       - name: Install the independent DICOMDIR readers (pydicom, dcmtk)
         run: |

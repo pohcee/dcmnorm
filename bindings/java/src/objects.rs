@@ -4,13 +4,15 @@
 use std::path::PathBuf;
 
 use dcmnorm::dicom_io::{
-    build_annotations, build_segmentation_of_bytes, build_structure_set, read_annotations,
-    read_dicom_file, read_source_header, read_structure_set, write_new_object, ObjectBuildEnv,
+    build_annotations, build_segmentation_of_bytes, build_structure_set,
+    build_surface_segmentation, read_annotations, read_dicom_file, read_source_header,
+    read_structure_set, read_surface_segmentation, write_new_object, ObjectBuildEnv,
     PointObjectError, WrittenObject,
 };
 use dcmnorm_object::{DefaultDicomObject, InMemDicomObject};
 use jni::objects::{
-    JByteArray, JClass, JDoubleArray, JIntArray, JObject, JObjectArray, JString, JValue,
+    JByteArray, JClass, JDoubleArray, JFloatArray, JIntArray, JObject, JObjectArray, JString,
+    JValue,
 };
 use jni::sys::jobject;
 use jni::JNIEnv;
@@ -258,4 +260,68 @@ pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeWriteAnnotations<'l
         (&points, &offsets),
         build_annotations,
     )
+}
+
+/// `SurfaceObject(json, points, triangles)` of the file, or the exception.
+#[no_mangle]
+pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeReadSurfaceSegmentation<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    file_path: JString<'local>,
+) -> jobject {
+    let env = &mut env;
+    let result = get_string(env, &file_path).and_then(|path| {
+        guarded(|| {
+            let object = read_dicom_file(PathBuf::from(path)).map_err(|e| e.to_string())?;
+            read_surface_segmentation(&object).map_err(|e| e.to_string())
+        })
+    });
+    let result = result.and_then(|read| {
+        let triangles: Vec<i32> = read.triangles.iter().map(|&v| v as i32).collect();
+        let mut make = || -> jni::errors::Result<jobject> {
+            let json: JObject = env.new_string(read.description.to_string())?.into();
+            let to_points = env.new_float_array(read.points.len() as i32)?;
+            env.set_float_array_region(&to_points, 0, &read.points)?;
+            let to_triangles = env.new_int_array(triangles.len() as i32)?;
+            env.set_int_array_region(&to_triangles, 0, &triangles)?;
+            let object = env.new_object(
+                "com/pohcee/dcmnorm/SurfaceObject",
+                "(Ljava/lang/String;[F[I)V",
+                &[
+                    JValue::Object(&json),
+                    JValue::Object(&to_points),
+                    JValue::Object(&to_triangles),
+                ],
+            )?;
+            Ok(object.into_raw())
+        };
+        make().map_err(|e| e.to_string())
+    });
+    result.unwrap_or_else(|message| throw(env, message))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeWriteSurfaceSegmentation<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    spec_json: JString<'local>,
+    source_paths: JObjectArray<'local>,
+    points: JFloatArray<'local>,
+    triangles: JIntArray<'local>,
+    output_path: JString<'local>,
+) -> jobject {
+    let env = &mut env;
+    let result = Request::read(env, &spec_json, &source_paths, &output_path).and_then(|request| {
+        let length = env.get_array_length(&points).map_err(|e| e.to_string())?;
+        let mut own = vec![0.0; length as usize];
+        env.get_float_array_region(&points, 0, &mut own)
+            .map_err(|e| e.to_string())?;
+        let triangles = wholes_of(env, &triangles)?;
+        request.write(|spec, sources| {
+            let env = ObjectBuildEnv::system();
+            build_surface_segmentation(spec, sources, &env, &own, &triangles)
+                .map_err(|e| e.to_string())
+        })
+    });
+    hand_over(env, result)
 }
