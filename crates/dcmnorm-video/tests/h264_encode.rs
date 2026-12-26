@@ -427,7 +427,9 @@ fn what_cannot_be_encoded_is_refused() {
         let at = |i: usize| blocks[i / 176 / 4 * 44 + i % 176 / 4];
         from_grey8(&(0..176 * 144).map(at).collect::<Vec<u8>>(), 176, 144).unwrap()
     };
-    let error = (0..200).find_map(|n| encoder.add(&blocks(n)).err());
+    // The encoder holds back up to a second of video per thread before it encodes any.
+    let frames = 15 * (rayon::current_num_threads() as u32 + 2);
+    let error = (0..frames).find_map(|n| encoder.add(&blocks(n)).err());
     let error = error.unwrap();
     assert!(
         error
