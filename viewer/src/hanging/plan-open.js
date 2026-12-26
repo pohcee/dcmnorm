@@ -156,8 +156,10 @@ export function planOpen({ current, candidates, priorHeaders, protocols, station
   const nothing = { priors: [], order: [], priorOrder: {}, volumes: {} };
   if (entry && entry.seriesList.length === 0) return nothing;
 
-  const protocol = hanging.selectProtocol(summary, listOf(protocols));
-  const row = hanging.selectPrior(summary, listOf(candidates));
+  const related = listOf(candidates);
+  // Of a protocol for a pair of studies the "prior" is the other one, older or newer.
+  const { protocol, companion } = hanging.bindProtocol(hanging.selectProtocol(summary, listOf(protocols), related), summary, related);
+  const row = hanging.isPaired(protocol) ? companion : hanging.selectPrior(summary, related);
   const priorUid = row ? row.studyInstanceUID : null;
   let prior = priorUid ? loadStudy(priorUid, (priorHeaders || {})[priorUid], isComplete) : null;
   const priorKnown = !!prior;

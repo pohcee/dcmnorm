@@ -228,7 +228,6 @@ const HP_MONTH_WORDS = new Set([
 ]);
 // Rules match any word by substring, so these would match nearly anything ("with" also matches "without").
 const HP_FILLER_WORDS = new Set(["with", "and", "the", "for", "without"]);
-const HP_SAVED_DESCRIPTION_WORDS = 4;
 // Per screen (the largest layout, 4x4); a protocol holds at most HP_MAX_TOTAL_PANES in all (four full 3x3 screens).
 // The old 14 came from WebGL alone (one context per pane, ~16 per browser process: 9 + 9 lost the 2 oldest). Since
 // a window's panes share one context, so a station shows up to 36; with one context per pane again (?gpuShared=0, or a
@@ -241,7 +240,6 @@ const HP_MAX_PANES_PER_PANE_CONTEXTS = 14;
 function hpStationPaneLimit(sharedContexts = true) {
   return sharedContexts ? HP_MAX_TOTAL_PANES : HP_MAX_PANES_PER_PANE_CONTEXTS;
 }
-const HP_LAYOUT_BY_PANE_COUNT = { 1: "1x1", 2: "1x2", 3: "1x3", 4: "2x2", 8: "2x4" };
 // ViewportGrid's layouts as [rows, columns], in the order "the smallest layout holding n panes" tries them (2x2 before 1x4).
 const HP_LAYOUT_SHAPES = { "1x1": [1, 1], "1x2": [1, 2], "1x3": [1, 3], "2x2": [2, 2], "1x4": [1, 4], "2x4": [2, 4], "3x3": [3, 3], "4x4": [4, 4] };
 
@@ -1499,20 +1497,9 @@ function detailLines({ differs, unsaid }) {
   ];
 }
 
-// ---- buildProtocolFromPanes ----
+// ---- What may be stored of a study (hanging-save.js) ----
 
-// Description words safe to store: lowercase, no digits, dates or punctuation, 3+ letters, at most 4, and none of the
-// patient's own name or identifiers should a description carry them.
-function hpSavedDescriptionWords(description, forbidden) {
-  const words = [];
-  for (const token of hpText(description).toLowerCase().split(/[^a-z0-9]+/)) {
-    if (!/^[a-z]{3,}$/.test(token) || HP_MONTH_WORDS.has(token) || HP_FILLER_WORDS.has(token) || forbidden.has(token) || words.includes(token)) continue;
-    words.push(token);
-    if (words.length === HP_SAVED_DESCRIPTION_WORDS) break;
-  }
-  return words;
-}
-
+// The words of the patient's names and numbers: none of them is stored, should a description carry them.
 function hpForbiddenWords(study) {
   const values = [study.patientName, study.PatientName, study.patientId, study.PatientID, study.accessionNumber, study.AccessionNumber];
   return new Set(values.flatMap((value) => hpText(value).toLowerCase().split(/[^a-z0-9]+/)).filter(Boolean));
@@ -1548,84 +1535,11 @@ function hpSavedDisplay(display) {
   return Object.keys(out).length ? out : null;
 }
 
-// "Save current layout". panes: [{ study:
-// "current"|"prior", series, sameAsPaneIndex?, view? (axial|coronal|sagittal|3d), preset?, camera?, screen?, display? }] as on screen, every window's in one list.
-// screens: [{ layout }] per window; with more than one the result has `screens`, `layout` is the first's and every pane
-// keeps its `screen`. -> a protocol ready for the dialog and for a host's protocol store. Rules only: no UID, date,
-// patient name or accession reaches the result; the study's description is not stored either. Optional
-// layout/link/scope override the defaults (layout from the pane count, no link, personal). At most HP_MAX_PANES panes
-// per screen and HP_MAX_TOTAL_PANES in all; a pane following one left out builds its own selector.
-function buildProtocolFromPanes({ name, study, panes, layout, link, scope, screens }) {
-  const source = study || {};
-  const forbidden = hpForbiddenWords(source);
-  const match = {};
-  const modalities = [...new Set(hpModalities(source.modalities).map(hpCodeValue).filter((m) => m && !HP_NON_DIAGNOSTIC_MODALITIES.has(m)))];
-  if (modalities.length) match.modalities = modalities;
-  const bodyParts = [...new Set(hpValues(source.bodyParts).map(hpCodeValue).filter(Boolean))];
-  if (bodyParts.length) match.bodyParts = bodyParts;
-
-  const savedScreens = (Array.isArray(screens) ? screens : []).filter((screen) => screen && screen.layout).map((screen) => ({ layout: String(screen.layout) }));
-  const multiScreen = savedScreens.length > 1;
-  const screenOf = (entry) => (multiScreen && Number.isInteger(entry.screen) && entry.screen >= 0 && entry.screen < savedScreens.length ? entry.screen : 0);
-  const perScreen = new Map();
-  const kept = new Map();
-  const selectors = [];
-  (panes || []).forEach((entry, entryIndex) => {
-    const screen = screenOf(entry || {});
-    if (!entry || selectors.length >= HP_MAX_TOTAL_PANES || (perScreen.get(screen) || 0) >= HP_MAX_PANES) return;
-    perScreen.set(screen, (perScreen.get(screen) || 0) + 1);
-    kept.set(entryIndex, selectors.length);
-    const paneStudy = entry.study === "prior" ? "prior" : "current";
-    let selector;
-    if (paneStudy === "prior" && kept.has(entry.sameAsPaneIndex) && entry.sameAsPaneIndex !== entryIndex) {
-      selector = { study: "prior", sameAsPane: kept.get(entry.sameAsPaneIndex) };
-    } else {
-      selector = { study: paneStudy };
-      const series = entry.series || {};
-      const modality = hpCodeValue(series.modality);
-      if (modality) selector.modality = modality;
-      const plane = classifySeries(series).plane;
-      if (plane) selector.plane = plane;
-      const laterality = hpText(series.laterality).toUpperCase();
-      if (laterality === "L" || laterality === "R") selector.laterality = laterality;
-      const viewPosition = hpCodeValue(series.viewPosition);
-      if (viewPosition) selector.viewPosition = viewPosition;
-      const words = hpSavedDescriptionWords(series.seriesDescription, forbidden);
-      if (words.length) selector.descriptions = words;
-      if (entry.view === "axial" || entry.view === "coronal" || entry.view === "sagittal") selector.view = entry.view;
-      // A 3D pane: its preset, and the side it is seen from when that is a standard side other than anterior.
-      if (entry.view === "3d") {
-        selector.view = "3d";
-        if (typeof entry.preset === "string" && /^[a-z0-9][a-z0-9-]{0,31}$/.test(entry.preset)) selector.preset = entry.preset;
-        if (["posterior", "left", "right", "superior", "inferior"].includes(entry.camera)) selector.camera = entry.camera;
-      }
-    }
-    if (multiScreen) selector.screen = screen;
-    const display = hpSavedDisplay(entry.display);
-    if (display) selector.display = display;
-    selectors.push(selector);
-  });
-
-  const protocol = {
-    scope: scope === "org" ? "org" : "personal",
-    name: hpText(name),
-    enabled: true,
-    auto: true,
-    match,
-    layout: multiScreen ? savedScreens[0].layout
-      : layout || (savedScreens[0] && savedScreens[0].layout) || HP_LAYOUT_BY_PANE_COUNT[selectors.length] || (selectors.length > hpLayoutCells("3x3") ? HP_LARGEST_LAYOUT : "3x3"),
-    link: !!link,
-    panes: selectors,
-  };
-  if (multiScreen) protocol.screens = savedScreens;
-  return protocol;
-}
-
 // The rules as one object: module.exports in node; DVHangingRules for the headless module (src/hanging/rules.js), which
 // loads this file as an ES module. A viewer on the same page keeps its own on DV then.
 const rules = {
   classifySeries, isForProcessing: hpIsForProcessing, hpPlaneFromOrientation, rankDiagnosticSeries, selectProtocol,
-  protocolCandidates, bindProtocol, companionOf, isPaired, studySummary, spineLevels, selectPrior, planHanging, buildProtocolFromPanes,
+  protocolCandidates, bindProtocol, companionOf, isPaired, studySummary, spineLevels, selectPrior, planHanging,
   protocolScreens, paneScreen, paneDisplay, fitToStation, sectionAssignments, planSections, protocolHangsPrior,
   fillEmptySections, isSamePatient, patientProblem, refusedText, studyRefusal, otherDetails, detailLines,
   BUILTIN_PROTOCOLS, protocolLabel, hpStationPaneLimit, hpDirections, hpLayoutCells, HP_LAYOUT_SHAPES,
@@ -1637,7 +1551,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = rules;
 if (isModule) globalThis.DVHangingRules = rules;
 // What other files use.
 else Object.assign(DV, { BUILTIN_PROTOCOLS, hpStationPaneLimit, classifySeries, hpIsForProcessing, selectProtocol,
-  protocolCandidates, bindProtocol, companionOf, isPaired, hangingRules: rules, studySummary, planSections, fillEmptySections, protocolHangsPrior, selectPrior, buildProtocolFromPanes, hpHangable,
+  protocolCandidates, bindProtocol, companionOf, isPaired, hangingRules: rules, studySummary, planSections, fillEmptySections, protocolHangsPrior, selectPrior, hpHangable,
   isSamePatient, patientProblem, refusedText, studyRefusal, otherDetails, detailLines, hpPlaneFromOrientation, protocolLabel });
 // At a file's top level `this` is undefined only in an ES module (a bundler keeps to that too). That one leaves no DV.
 })(this === undefined ? {} : (globalThis.DV = globalThis.DV || {}), this === undefined);

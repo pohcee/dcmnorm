@@ -3,7 +3,8 @@
 // it holds inputs and expected answers, for a host that picks priors with code of its own.
 import { hanging } from "./rules.js";
 
-// selectProtocol(study, protocols) -> the protocol; study: { modalities, bodyParts, description }.
+// selectProtocol(study, protocols, related) -> the protocol; study: { modalities, bodyParts, description }, and for a
+// protocol for a pair of studies its studyInstanceUID and studyDate, with the patient's other studies as `related`.
 // selectPrior(current, related) -> the prior's row, or null; a study: { studyInstanceUID, studyDate, studyTime,
 // studyDescription, modalities, bodyParts? }.
 export const { selectProtocol, selectPrior } = hanging;

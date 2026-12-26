@@ -8,8 +8,13 @@ const PLANES = ["axial", "coronal", "sagittal"];
 const VIEWS = [...PLANES, "3d"];
 const CAMERAS = ["anterior", "posterior", "left", "right", "superior", "inferior"];
 const MAX_SCREENS = 4;
+const MAX_STUDIES = hanging.HP_MAX_STUDIES;
+const WINDOW_UNITS = ["HU", "SUVbw"];
+const PROJECTIONS = ["mip", "minip", "average"];
+const LINK_GROUPS = ["A", "B", "C"];
 const LAYOUTS = Object.keys(hanging.HP_LAYOUT_SHAPES);
 
+const listOf = (value) => (Array.isArray(value) ? value : []);
 const isText = (value) => typeof value === "string" && value.trim() !== "";
 const isTextList = (value) => Array.isArray(value) && value.every(isText);
 const isIndex = (value) => Number.isInteger(value) && value >= 0;
@@ -35,22 +40,54 @@ const DISPLAY = {
   ],
   size: oneOf([...hanging.HP_DISPLAY_SIZES]),
 };
-const PANE = {
-  study: oneOf(STUDIES),
-  rank: [isIndex, "0 or more"],
-  sameAsPane: [isIndex, "a pane's index"],
-  screen: [isIndex, "a screen's index"],
+const SELECTOR = {
   modality: [isText, "a word"],
   bodyPart: [isText, "a word"],
   laterality: [isText, "a word"],
   viewPosition: [isText, "a word"],
   descriptions: [isTextList, "a list of words"],
+  words: [isTextList, "a list of words"],
+  imageTypes: [isTextList, "a list of words"],
   plane: oneOf(PLANES),
+  rank: [isIndex, "0 or more"],
+};
+const isNumber = (value) => typeof value === "number" && Number.isFinite(value);
+const LOOK = {
+  window: [
+    (value) => isObject(value) && isNumber(value.center) && isNumber(value.width) && value.width > 0 && WINDOW_UNITS.includes(value.unit),
+    `{ center, width, unit }, the unit one of ${WINDOW_UNITS.join(", ")}`,
+  ],
+  colormap: [isText, "a colour map's name"],
+  invert: [isBoolean, "true or false"],
+  slab: [
+    (value) => isObject(value) && isNumber(value.mm) && value.mm >= 0 && PROJECTIONS.includes(value.projection),
+    `{ mm, projection }, the projection one of ${PROJECTIONS.join(", ")}`,
+  ],
+};
+const FUSE_LOOK = {
+  window: LOOK.window,
+  colormap: LOOK.colormap,
+  opacity: [(value) => isNumber(value) && value >= 0 && value <= 1, "a number from 0 to 1"],
+};
+const LINKED = {
+  group: [(value) => value === null || LINK_GROUPS.includes(value), `one of ${LINK_GROUPS.join(", ")}, or null`],
+  window: [isBoolean, "true or false"],
+  zoomPan: [isBoolean, "true or false"],
+};
+const PANE = {
+  ...SELECTOR,
+  study: oneOf(STUDIES),
+  blank: [isBoolean, "true or false"],
+  sameAsPane: [isIndex, "a pane's index"],
+  sameSeriesAs: [isIndex, "a pane's index"],
+  screen: [isIndex, "a screen's index"],
   view: oneOf(VIEWS),
   preset: [isText, "a preset's name"],
   camera: oneOf(CAMERAS),
   active: [isBoolean, "true or false"],
-  fuse: [(value) => isObject(value) && isText(value.modality) && Object.keys(value).length === 1, "{ modality }"],
+  fuse: [(value) => isObject(value) && isText(value.modality), "an object with a modality"],
+  look: [isObject, "an object"],
+  linked: [isObject, "an object"],
   display: [isObject, "an object"],
 };
 
@@ -61,11 +98,25 @@ function checkMembers(value, members, where, errors) {
   }
 }
 
+// One rule for each study that the protocol needs; of two, each has to say something, or any study would do.
+function checkStudies(studies, errors) {
+  if (!Array.isArray(studies) || studies.length < 1 || studies.length > MAX_STUDIES) {
+    errors.push(`studies must be a list of 1 to ${MAX_STUDIES}`);
+    return;
+  }
+  studies.forEach((rule, i) => {
+    const where = `study ${i + 1}`;
+    if (!isObject(rule)) return void errors.push(`${where}: must be an object`);
+    checkMembers(rule, MATCH, where, errors);
+    if (studies.length > 1 && !Object.values(rule).some((list) => listOf(list).length)) errors.push(`${where}: needs a rule that tells it from the other`);
+  });
+}
+
 /** Whether the viewer can hang by `protocol`. -> { valid, errors }: errors name each thing wrong, for a person. */
 export function validate(protocol) {
   if (!isObject(protocol)) return { valid: false, errors: ["a protocol must be an object"] };
   const errors = [];
-  const { name, scope, layout, match, panes, screens, fold } = protocol;
+  const { name, scope, layout, match, studies, panes, screens, fold } = protocol;
   if (!isText(name)) errors.push("name is missing");
   if (scope !== undefined && !SCOPES.includes(scope)) errors.push(`scope must be one of ${SCOPES.join(", ")}`);
   if (!LAYOUTS.includes(layout)) errors.push(`layout must be one of ${LAYOUTS.join(", ")}`);
@@ -74,6 +125,7 @@ export function validate(protocol) {
     if (protocol[key] !== undefined && !isBoolean(protocol[key])) errors.push(`${key} must be true or false`);
   if (match !== undefined && !isObject(match)) errors.push("match must be an object");
   else checkMembers(match || {}, MATCH, "match", errors);
+  if (studies !== undefined) checkStudies(studies, errors);
   if (screens !== undefined) {
     if (!Array.isArray(screens) || screens.length < 1 || screens.length > MAX_SCREENS)
       errors.push(`screens must be a list of 1 to ${MAX_SCREENS}`);
@@ -97,6 +149,15 @@ export function validate(protocol) {
     if (pane.study === undefined) errors.push(`${where}: study is missing`);
     checkMembers(pane, PANE, where, errors);
     if (isObject(pane.display)) checkMembers(pane.display, DISPLAY, `${where}: display`, errors);
+    if (isObject(pane.look)) checkMembers(pane.look, LOOK, `${where}: look`, errors);
+    if (isObject(pane.linked)) checkMembers(pane.linked, LINKED, `${where}: linked`, errors);
+    if (isObject(pane.fuse)) {
+      const { look, ...selector } = pane.fuse;
+      checkMembers(selector, SELECTOR, `${where}: fuse`, errors);
+      if (look !== undefined && !isObject(look)) errors.push(`${where}: fuse: look must be an object`);
+      else checkMembers(look || {}, FUSE_LOOK, `${where}: fuse: look`, errors);
+    }
+    if (isIndex(pane.sameSeriesAs) && pane.sameSeriesAs >= i) errors.push(`${where}: sameSeriesAs must be an earlier pane's index`);
     if (isIndex(pane.sameAsPane) && (pane.sameAsPane >= panes.length || pane.sameAsPane === i))
       errors.push(`${where}: sameAsPane must be another pane's index`);
     const screen = hanging.paneScreen(pane);
@@ -112,31 +173,38 @@ export function validate(protocol) {
   return { valid: errors.length === 0, errors };
 }
 
-const listOf = (value) => (Array.isArray(value) ? value : []);
 const quoted = (words) => words.map((word) => `"${word}"`).join(" or ");
 
 function describePane(pane) {
   if (!isObject(pane)) return "nothing";
+  if (pane.blank) return "empty";
   const prior = pane.study === "prior";
   if (Number.isInteger(pane.sameAsPane))
     return prior ? `the prior's series like pane ${pane.sameAsPane + 1}` : `the stack of pane ${pane.sameAsPane + 1}`;
   const words = [pane.modality, pane.bodyPart, pane.laterality, pane.viewPosition, pane.plane].filter(Boolean);
-  if (listOf(pane.descriptions).length) words.push(quoted(pane.descriptions));
+  words.push(...listOf(pane.imageTypes));
+  for (const key of ["descriptions", "words"]) if (listOf(pane[key]).length) words.push(quoted(pane[key]));
   if (pane.view) words.push(pane.view === "3d" ? "3D" : `${pane.view} MPR`);
   if (pane.rank || !words.length) words.push(pane.rank ? `series ${pane.rank + 1}` : "the main series");
   if (pane.fuse) words.push(`fused with ${pane.fuse.modality}`);
   return `${prior ? "prior " : ""}${words.join(" ")}`;
 }
 
+function describeRule(rule, between) {
+  const [modalities, bodyParts, descriptions] = ["modalities", "bodyParts", "descriptions"].map((key) =>
+    listOf((rule || {})[key]),
+  );
+  const all = [modalities.join(between), ...bodyParts, descriptions.length ? quoted(descriptions) : ""];
+  return all.filter(Boolean).join(", ") || "Any study";
+}
+
 /** A protocol in one line: its studies, its layout (one per screen) and what each pane shows. No patient data. */
 export function describe(protocol) {
   if (!isObject(protocol)) return "Not a protocol";
   const { match, panes, link } = protocol;
-  const [modalities, bodyParts, descriptions] = ["modalities", "bodyParts", "descriptions"].map((key) =>
-    listOf((match || {})[key]),
-  );
-  const studies =
-    [...modalities, ...bodyParts, ...(descriptions.length ? [quoted(descriptions)] : [])].join(", ") || "Any study";
+  const rules = Array.isArray(protocol.studies) && protocol.studies.length ? protocol.studies : null;
+  // Of `match` any of the modalities will do, of a rule of `studies` all of them are needed.
+  const studies = rules ? rules.map((rule) => describeRule(rule, "/")).join(" and ") : describeRule(match, ", ");
   const layout = hanging
     .protocolScreens(protocol)
     .map((screen) => screen.layout)

@@ -134,7 +134,6 @@ test("a protocol for a PET/CT and slides hangs from either study, and for anothe
   await expect(row(6)).toContainText("Empty");
   await expect(dialog.locator(".hp-save-problem:not([hidden])")).toHaveCount(0);
   await expect(dialog.locator(".hp-save-update")).toHaveCount(0);
-  if (process.env.DV_SHOT) { await page.waitForTimeout(600); await page.locator('#hp-save-modal .modal-content').screenshot({ path: process.env.DV_SHOT }); }
   // A rule that finds another series is marked while the reader looks at it.
   await row(3).locator(".hp-save-rule").selectOption("0");
   await row(3).locator(".hp-save-on").uncheck();

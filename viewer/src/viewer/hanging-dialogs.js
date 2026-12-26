@@ -186,7 +186,7 @@
     const panes = panesPart(draft, refresh);
     $body.append(studiesPart(draft, refresh), panes.$part);
     for (const note of draft.notes) $body.append($("<p class='text-warning small hp-save-general'></p>").text(note));
-    $body.append($("<p class='text-muted small'></p>").text(t("A protocol fits other patients: the slice, zoom, pan, crops and the place on a slide aren't part of it. Save the state for this patient keeps them.")));
+    $body.append($("<p class='text-muted small'></p>").text(t("A protocol fits other patients: the slice, zoom, pan, crops and the place on a slide aren't part of it. \"Save the state for this patient\" keeps them.")));
     $body.append($("<div class='checkbox'></div>").append($("<label></label>")
       .append("<input type='checkbox' id='hp-save-auto'> ")
       .append(document.createTextNode(t("Apply automatically on open")))));

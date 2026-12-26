@@ -8,6 +8,7 @@ const assert = require("node:assert/strict");
 (globalThis.DV = globalThis.DV || {}).$ = () => ({ length: 0, trigger() {} });
 const { StudyStore } = require("../src/viewer/study-store.js");
 const HP = require("../src/viewer/hanging-protocol.js");
+const HS = require("../src/viewer/hanging-save.js");
 const { HangingController } = require("../src/viewer/hanging-controller.js");
 const { ViewportGrid } = require("../src/viewer/viewport-grid.js");
 const { SurfaceManager } = require("../src/viewer/surface-manager.js");
@@ -768,18 +769,24 @@ test("validate accepts every built-in and a layout saved from the screen, and na
   for (const protocol of HP.BUILTIN_PROTOCOLS)
     assert.deepEqual(H.validate(protocol), { valid: true, errors: [] }, protocol.id);
   const series = { modality: "MG", seriesDescription: "VIEW", laterality: "R", viewPosition: "CC" };
-  const saved = HP.buildProtocolFromPanes({
-    name: "Mine",
-    study: { modalities: ["MG"], bodyParts: ["BREAST"] },
-    layout: "1x2",
-    screens: [{ layout: "1x2" }, { layout: "1x1" }],
+  const image = { modality: "MG", seriesDescription: "VIEW", laterality: "R", viewPosition: "CC", imageCount: 1 };
+  const stack = { modality: "CT", seriesDescription: "THIN", parallelStack: true, imageCount: 90 };
+  const study = (uid, studyDate, seriesList) => ({ uid, seriesList, summary: { studyInstanceUID: uid, studyDate, modalities: ["CT", "MG"], bodyParts: ["BREAST"] } });
+  const studies = [study("1.1", "20260102", [image, stack, { ...stack, seriesDescription: "THIN BONE" }]), study("1.2", "20250102", [image])];
+  const look = { window: { center: 40, width: 400, unit: "HU" }, slab: { mm: 10, projection: "mip" }, invert: true, colormap: "hot-iron" };
+  const saved = HS.protocolOf(HS.draftOf({
+    open: "1.1", studies, related: studies.map((s) => s.summary), link: true, layout: "1x2", screens: [{ layout: "2x2" }, { layout: "1x1" }],
     panes: [
-      { study: "current", series, display: { orient: ["P", "L"], size: "group" } },
-      { study: "current", series, view: "3d", camera: "left", preset: "bone" },
-      { study: "prior", series, sameAsPaneIndex: 0, screen: 1 },
+      { screen: 0, studyUid: "1.1", seriesIndex: 0, display: { orient: ["P", "L"], size: "group" }, linked: { group: null, window: false } },
+      { screen: 0, studyUid: "1.1", seriesIndex: 1, view: "3d", camera: "left", preset: "bone", linked: { group: "B", zoomPan: false } },
+      { screen: 0, studyUid: "1.1", seriesIndex: 1, view: "coronal", look, fuse: { studyUid: "1.1", seriesIndex: 2, look: { colormap: "hot-iron", opacity: 0.5, window: look.window } } },
+      { screen: 0, blank: true },
+      { screen: 1, studyUid: "1.2", seriesIndex: 0 },
     ],
-  });
+  }), { name: "Mine" });
   assert.deepEqual(H.validate(saved), { valid: true, errors: [] });
+  const members = new Set(saved.panes.flatMap((pane) => Object.keys(pane)));
+  for (const member of ["blank", "sameSeriesAs", "sameAsPane", "look", "linked", "fuse", "display", "preset"]) assert.ok(members.has(member), member);
   const good = {
     name: "P",
     scope: "org",
@@ -806,6 +813,15 @@ test("validate accepts every built-in and a layout saved from the screen, and na
     [{ ...good, panes: [{ study: "current", screen: 1 }] }, /pane 1.*screen/],
     [{ ...good, screens: [{ layout: "1x1" }, { layout: "9x9" }] }, /screen 2.*layout/],
     [{ ...good, panes: [{ study: "current", fuse: {} }] }, /pane 1.*fuse/],
+    [{ ...good, panes: [{ study: "current", fuse: { modality: "PT", uid: "1.2" } }] }, /pane 1: fuse.*uid/],
+    [{ ...good, panes: [{ study: "current", fuse: { modality: "PT", look: { opacity: 40 } } }] }, /pane 1: fuse.*opacity/],
+    [{ ...good, panes: [{ study: "current", look: { window: { center: 1, width: 2 } } }] }, /pane 1: look.*window/],
+    [{ ...good, panes: [{ study: "current", linked: { group: "Z" } }] }, /pane 1: linked.*group/],
+    [{ ...good, panes: [{ study: "current" }, { study: "current", sameSeriesAs: 1 }] }, /pane 2.*sameSeriesAs/],
+    [{ ...good, studies: [] }, /studies/],
+    [{ ...good, studies: [{ modalities: ["CT"] }, { modalities: [] }] }, /study 2/],
+    [{ ...good, studies: [{ modality: ["CT"] }] }, /study 1.*modality/],
+    [{ ...good, studies: [{ modalities: ["CT"] }, { modalities: ["PT"] }, { modalities: ["SM"] }] }, /studies.*1 to 2/],
   ];
   for (const [protocol, message] of wrong) {
     const { valid, errors } = H.validate(protocol);
@@ -824,11 +840,11 @@ test("4x4: a layout of the grid and of a protocol, which keeps sixteen panes sav
   // Every layout of the grid is one that a protocol may name, and the other way round.
   assert.deepEqual(Object.keys(ViewportGrid.PANE_COUNT_BY_LAYOUT).sort(), Object.keys(HP.HP_LAYOUT_SHAPES).sort());
   for (const [name, [rows, cols]] of Object.entries(HP.HP_LAYOUT_SHAPES)) assert.equal(ViewportGrid.PANE_COUNT_BY_LAYOUT[name], rows * cols, name);
-  const series = { modality: "CT", seriesDescription: "AXIAL" };
-  const panes = Array.from({ length: 17 }, () => ({ study: "current", series }));
-  const saved = HP.buildProtocolFromPanes({ name: "Sixteen", study: { modalities: ["CT"] }, panes });
-  assert.equal(saved.layout, "4x4");
-  assert.equal(saved.panes.length, 16, "the 17th is past the largest layout");
+  const seriesList = [{ modality: "CT", seriesDescription: "AXIAL" }];
+  const studies = [{ uid: "1.1", seriesList, summary: { studyInstanceUID: "1.1", modalities: ["CT"] } }];
+  const panes = Array.from({ length: 16 }, () => ({ studyUid: "1.1", seriesIndex: 0 }));
+  const saved = HS.protocolOf(HS.draftOf({ open: "1.1", studies, related: [], layout: "4x4", panes }), { name: "Sixteen" });
+  assert.equal(saved.panes.length, 16);
   assert.deepEqual(H.validate(saved), { valid: true, errors: [] });
   const good = { name: "P", scope: "org", layout: "4x4", match: {}, panes: [{ study: "current" }] };
   assert.deepEqual(H.validate(good).errors, []);
@@ -851,6 +867,14 @@ test("describe says what a protocol is for and what it hangs", () => {
       panes: [{ study: "current", plane: "axial", descriptions: ["lung", "thin"] }],
     }),
     'CT, CHEST, "low dose": 1x1; axial "lung" or "thin"',
+  );
+  assert.equal(
+    H.describe({
+      layout: "2x2",
+      studies: [{ modalities: ["CT", "PT"] }, { modalities: ["SM"] }],
+      panes: [{ study: "current", modality: "PT", words: ["corrected"] }, { study: "current", blank: true }, { study: "prior", modality: "SM", rank: 1 }],
+    }),
+    'CT/PT and SM: 2x2; PT "corrected", empty, prior SM series 2',
   );
 });
 
