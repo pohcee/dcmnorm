@@ -2610,7 +2610,7 @@
     const mine = () => [...c.out.values()].filter((item) => item.unseen && item.user === c.me && !c.sending.has(item.sop));
     if (!mine().length || !currentMetadata()) return;
     // An image that went to another study of the patient: that one's list is asked. One that can't be loaded lists nothing.
-    const others = new Set(mine().map((item) => item.study).filter((uid) => uid && uid !== c.studyUid && !c.studyStore.getEntry(uid)));
+    const others = new Set(mine().map((item) => item.study).filter((uid) => uid && uid !== c.studyUid));
     for (const uid of others) await unlessClosed(c, c.studyStore.getOrLoadStudy(uid)).catch(() => null);
     if (ctx !== c || !currentMetadata()) return;
     const unseen = mine();
@@ -3369,6 +3369,7 @@
     const series = () => (typeof controller.shownContent === "function" ? controller.shownContent().series : "");
     const asked = series();
     const target = imageStudyOf(c, controller); // of the click, as the picture
+    const shownMetadata = controller.studyEntry && controller.studyEntry.metadata;
     const { label: where = "" } = imageStudies(controller).find((s) => s.studyUid === target) || {};
     const shot = await controller.captureRgb();
     if (ctx !== c) return emptyResult();
@@ -3404,6 +3405,7 @@
     if ((await isOutdated(c, picture)) || moved()) return emptyResult();
     const built = objectsApi().buildSecondaryCapture({
       facts: factsOf(metadata, target), metadata, rgb: shot.rgb, width: shot.width, height: shot.height, source: shot.ref || undefined,
+      sourceMetadata: shownMetadata || metadata,
       by: who.name, user: who.key, now: new Date(),
     });
     const res = await storeOneOffs([built], [], { picture, where });

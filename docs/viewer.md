@@ -463,7 +463,7 @@ or `window.DV_AUTOSTART = false` before `page.js` runs.
   through the sink. After the save the pane shows the saved REG; a later edit of the pair enables Save again, and the next
   REG supersedes the previous one.
 
-**Sinks.** Which sink a session gets:
+<a id="sinks"></a>**Sinks.** Which sink a session gets:
 - `sink` left out: an opened provider gets `DVSinks.defaultSinkFor(provider)`, a DirectorySink when the provider has a
   folder handle and the browser can write files (`FileSystemFileHandle.prototype.createWritable`), else a DownloadSink. A
   host `source` without a `sink` gets none.

@@ -906,6 +906,23 @@ test("saveImage: no sc in the sink, nothing shown, and a refused capture store n
 
 const listed = (studyUid, date, modalities, more) => ({ studyInstanceUID: studyUid, studyDate: date, studyDescription: `STUDY ${date}`, modalities, ...more });
 const OLDER = "1.2.826.0.1.3680043.10.1512.77";
+// The image's own study says what it is, wherever it is saved to.
+test("a lossy image saved to another study is still said to be lossy, and names its source", async () => {
+  const v = await viewer({ sink: takesOthers(), studies: patientStudies });
+  const metadata = structuredClone(v.entry.metadata);
+  const inst = metadata.series.flatMap((s) => s.instances).find((i) => i.SOPInstanceUID === SOP().ct1);
+  inst.LossyImageCompression = "01";
+  const pane = { ...paneOf(F.STUDY_A1, "CT"), studyEntry: { studyInstanceUID: F.STUDY_A1, metadata }, captureRgb: async () => shot() };
+  v.SS.chooseImageStudy(pane, F.STUDY_A2);
+  await v.SS.saveImage(pane);
+  const [object] = v.sink.calls[0].objects;
+  assert.equal(object.studyUid, F.STUDY_A2);
+  const j = JSON.parse(wasm.readJson(object.bytes));
+  assert.equal([].concat(j.LossyImageCompression)[0], "01");
+  assert.equal([].concat(j.SourceImageSequence[0].ReferencedSOPInstanceUID)[0], SOP().ct1);
+  v.close();
+});
+
 // A pane that shows a series of `modality` of `study`.
 const paneOf = (study, modality) => ({ studyEntry: { studyInstanceUID: study }, selectedSeries: { modality }, isImageSelectionActive: () => false, captureRgb: async () => ({ ...shot(), ref: null }) });
 const takesOthers = (opts) => Object.assign(fakeSink(opts), { otherStudies: true });
