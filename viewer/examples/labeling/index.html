@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<!-- Serve the folder viewer/ and open examples/labeling/ in a browser. -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Labeling with the viewer</title>
+    <link rel="stylesheet" href="host.css" />
+  </head>
+  <body>
+    <header>
+      <strong>Labeling demo</strong>
+      <span id="about">Made-up images, drawn in this page. No patient, and not for diagnosis.</span>
+      <label>Suggestions from
+        <select id="model">
+          <option value="demo">Demo spot finder (in this page)</option>
+          <option value="server">A server of your own</option>
+        </select>
+      </label>
+      <input id="url" type="url" placeholder="https://your-server/label" aria-label="Address of the model's server" hidden />
+      <button id="show" type="button" aria-expanded="false" aria-controls="result">Show the result</button>
+      <button id="reset" type="button">Start again</button>
+    </header>
+    <main>
+      <div id="viewer"></div>
+      <aside id="result" hidden>
+        <div>
+          <strong>What the host gets</strong>
+          <button id="download" type="button">Download JSON</button>
+        </div>
+        <pre id="json" tabindex="0"></pre>
+      </aside>
+    </main>
+    <script type="module" src="host.js"></script>
+  </body>
+</html>

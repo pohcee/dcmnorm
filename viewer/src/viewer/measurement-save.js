@@ -710,9 +710,10 @@
     });
   }
 
+  // Without those of an extension (record.extension), which keeps them itself: they are in no draft and no save.
   const ownRecords = () => {
     const s = store();
-    return s ? s.list({ studyUid: ctx.studyUid }).filter((r) => !r.readOnly) : [];
+    return s ? s.list({ studyUid: ctx.studyUid }).filter((r) => !r.readOnly && !r.extension) : [];
   };
 
   // Every record of the open study in the store, read-only ones (another user's, or not yet known as this user's) too.
@@ -915,7 +916,7 @@
     const s = store();
     if (s) {
       s.on((event, record) => {
-        if (!ctx || ctx.restoring || !record || record.readOnly || record.studyUid !== ctx.studyUid) return;
+        if (!ctx || ctx.restoring || !record || record.readOnly || record.extension || record.studyUid !== ctx.studyUid) return;
         // An edit makes a stored record unsaved again (its GSPS no longer shows it as it is).
         if (event === "update" && record.gsps) record.gsps = null;
         if (event === "remove") ctx.removed.set(record.id, record);

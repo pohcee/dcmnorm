@@ -138,6 +138,7 @@
   const isMeasurable = (type) => !!(TOOLS[type] && TOOLS[type].refType);
 
   // One palette for the SVG overlay and the snapshot canvas, so a report picture looks like the pane.
+  // A record of an extension's (record.extension) may have a label { name, color, dashed, values }: its colour is the shape's.
   const STYLE = Object.freeze({
     stroke: "#ffb347",
     selected: "#ffe066",
@@ -152,6 +153,7 @@
     handleRadius: 4,
     dotRadius: 4,
   });
+  const DASHES = [7, 5]; // of a label that is `dashed`
   const FREEHAND_MAX_POINTS = 500;
   const MIN_DRAG_PX = 4; // screen pixels a press must move to count as a drag (else it is a click)
   const FINGER_HIT = Object.freeze({ handleRadius: 22, tolerance: 14 }); // a press of a finger (byFinger): a larger target
@@ -507,6 +509,15 @@
    *   lines: the on-image label; aria: spoken text. lines and aria are in the viewer's language.
    */
   function describe(record, header = undefined) {
+    const said = describeOwn(record, header);
+    const { label } = record;
+    if (!label) return said;
+    // An extension's label (record.label) comes first, or stands alone. `short` stays the value: it is no text of the viewer's.
+    const lines = [label.name, ...(label.values === false ? [] : said.lines)];
+    return { ...said, shown: [label.name, ...(label.values === false ? [] : [said.shown])].filter(Boolean).join(": "), lines, aria: `${label.name}, ${said.aria}` };
+  }
+
+  function describeOwn(record, header) {
     const name = TOOLS[record.type] ? TOOLS[record.type].label : tr("Measurement");
     if (record.type === "text") {
       const text = String(record.text || "");
@@ -1012,6 +1023,8 @@
         type: record.type,
         selected: record.id === selectedId,
         aria: desc.aria,
+        color: (record.label && record.label.color) || null,
+        dashed: !!(record.label && record.label.dashed),
         polys,
         ticks,
         heads,
@@ -1098,7 +1111,7 @@
     const doc = svg.ownerDocument;
     while (svg.firstChild) svg.removeChild(svg.firstChild);
     for (const g of groups) {
-      const color = g.selected ? STYLE.selected : STYLE.stroke;
+      const color = g.selected ? STYLE.selected : g.color || STYLE.stroke;
       const el = svgEl(doc, "g", { class: `measure measure-${g.type}${g.selected ? " measure-selected" : ""}`, "data-id": g.id, role: "img", "aria-label": g.aria });
       const title = svgEl(doc, "title");
       title.textContent = g.aria;
@@ -1110,7 +1123,9 @@
         for (const s of strokes) {
           el.appendChild(svgEl(doc, s.tag, {
             points: ptsAttr(s.pts),
-            fill: pass === "line" && s.fill ? STYLE.fill : "none",
+            fill: pass === "line" && s.fill ? g.color || STYLE.fill : "none",
+            ...(pass === "line" && s.fill && g.color ? { "fill-opacity": 0.1 } : {}),
+            ...(pass === "line" && g.dashed ? { "stroke-dasharray": DASHES.join(" ") } : {}),
             stroke: pass === "halo" ? STYLE.halo : color,
             "stroke-width": pass === "halo" ? STYLE.haloWidth : STYLE.lineWidth,
             "stroke-linejoin": "round",
@@ -1171,12 +1186,13 @@
       for (const s of strokes) {
         if (s.fill) {
           path(s.pts, true);
-          ctx.fillStyle = STYLE.fill;
+          ctx.fillStyle = g.color ? `${g.color}1a` : STYLE.fill;
           ctx.fill();
         }
       }
       for (const pass of ["halo", "line"]) {
-        ctx.strokeStyle = pass === "halo" ? STYLE.halo : STYLE.stroke;
+        ctx.strokeStyle = pass === "halo" ? STYLE.halo : g.color || STYLE.stroke;
+        if (ctx.setLineDash) ctx.setLineDash(pass === "line" && g.dashed ? DASHES : []);
         ctx.lineWidth = pass === "halo" ? STYLE.haloWidth : STYLE.lineWidth;
         for (const s of strokes) {
           path(s.pts, s.closed);
@@ -1185,7 +1201,7 @@
       }
       for (const h of g.heads) {
         path(h, true);
-        ctx.fillStyle = STYLE.stroke;
+        ctx.fillStyle = g.color || STYLE.stroke;
         ctx.fill();
       }
       for (const d of g.dots || []) {
@@ -1530,6 +1546,9 @@
         const under = this.c.getSelectedImageInstance && this.c.getSelectedImageInstance();
         if (under) record.planeSop = under.sopInstanceUID;
       }
+      // Drawn with the tool that an extension gave the left button: it is the extension's, which keeps it (no draft, no save).
+      const pen = DV.viewerConfig && DV.viewerConfig.penFor ? DV.viewerConfig.penFor(type) : null;
+      if (pen) Object.assign(record, { extension: pen.extension, label: pen.label });
       return record;
     }
 

@@ -304,7 +304,7 @@ function paint() {
 
 // ---- events ----
 
-const READS = { "annotations-changed": "annotations", "key-images-changed": "keyImages", "view-changed": "state" };
+const READS = { "annotations-changed": "annotations", "key-images-changed": "keyImages", "view-changed": "state", "tool-changed": "tool" };
 const reads = (mine, event) => JSON.stringify(mine.view[READS[event]]());
 
 // What the host is given: the view has its study in it, if there is one.
@@ -382,6 +382,7 @@ function endEvents(mine) {
 }
 
 function switchedOff(id, what, error) {
+  safely(() => session.view.release(id)); // its tool is the reader's no more
   console.error(`[viewer] extension "${id}" is switched off: ${what}:`, error);
   safely(() => {
     session.off = [...session.off, { id, text: `${id}: ${what}: ${why(error)}` }];
@@ -567,6 +568,7 @@ const api = {
         ...view,
         open: (reference, signal, onMissing) => ofStudy(false, () => view.open(reference, signal, onMissing)),
         capture: (pane) => ofStudy(null, () => view.capture(pane)),
+        render: (reference, options, signal) => ofStudy(null, () => view.render(reference, options, AbortSignal.any([signal, mine.left.signal]))),
       },
       viewerKey: (key) => viewerConfig.commandOf(key),
       warn,
@@ -649,7 +651,13 @@ const api = {
   },
 
   /** Another pane may be the active one, or the layout another. */
-  panesMayHaveChanged: () => mayHaveChanged("view-changed"),
+  panesMayHaveChanged() {
+    mayHaveChanged("view-changed");
+    mayHaveChanged("tool-changed");
+  },
+
+  /** The left button may have another tool in some pane. */
+  toolMayHaveChanged: () => mayHaveChanged("tool-changed"),
 
   keyImagesMayHaveChanged: () => mayHaveChanged("key-images-changed"),
 

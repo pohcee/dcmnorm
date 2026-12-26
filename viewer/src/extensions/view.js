@@ -1,7 +1,8 @@
 // What an extension asks the viewer (docs/viewer-host-contract.md section 9.3, ctx.session.view, annotations and
 // keyImages), over the viewer's scripts. Plain values only: nothing of the viewer itself is handed out.
 //
-//   createView({ DV, placeOf, live }) -> { state, open, capture, annotations, keyImages }
+//   createView({ DV, placeOf, live }) -> { state, open, capture, annotations, keyImages, images, render, tool } and, for the
+//   annotations an extension has itself (own-annotations.js), { annotate, change, remove, use, release }
 //     live     () -> whether the session it was made for is still there: after it, whatever is open then is not its own
 //     placeOf  (controller) -> the place it shows ({ study, series, sop, frame }), or null
 //
@@ -11,6 +12,8 @@
 //
 // open() shows studies the reader can open here, no others: a reference that names another patient's finds nothing.
 import { createAnnotations } from "./annotation-values.js";
+import { createOwnAnnotations } from "./own-annotations.js";
+import { createPictures } from "./pictures.js";
 import { inOrder, lacking, lackingSlide, missesVolume, placeName, readView, saveView, volumesOf } from "./saved-view.js";
 
 const isCount = (value) => Number.isInteger(value) && value >= 1;
@@ -306,5 +309,6 @@ export function createView({ DV, placeOf, live }) {
     }));
   };
 
-  return { state, open, capture, annotations, keyImages };
+  const context = { DV, live, allowed };
+  return { state, open, capture, annotations, keyImages, ...createOwnAnnotations(context), ...createPictures(context) };
 }

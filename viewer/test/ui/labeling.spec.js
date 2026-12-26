@@ -1,0 +1,289 @@
+const { test, expect } = require("./fixtures");
+const { hostPage } = require("./host-page");
+
+// Labeling (docs/viewer.md "Labeling") in the page of examples/labeling/, and the parts of the viewer it stands on: marks of an
+// extension's own, a tool for them, and small pictures. The task, the work and the model's answers are node-tested
+// (test/labeling.test.js, test/model.test.js).
+
+const KEPT = "dcmnorm-labeling-demo";
+const DEMO = () => `${process.env.DV_UITEST_WEB}/examples/labeling/`;
+const kept = (page) => page.evaluate((key) => JSON.parse(localStorage.getItem(key)), KEPT);
+const first = async (page) => (await kept(page))?.items[0];
+const press = (page, name) => page.getByRole("button", { name }).click();
+
+async function openDemo(page) {
+  await page.goto(DEMO());
+  await expect(page.getByText("Image 1 of 10")).toBeVisible({ timeout: 40000 });
+  await expect(page.locator("#viewer .viewport-pane").first()).toHaveAttribute("data-picture", /^(full|reduced)$/, { timeout: 30000 });
+}
+async function draw(page, from, to) {
+  const box = await page.locator("#viewer .viewport-area").first().boundingBox();
+  await page.mouse.move(box.x + from[0], box.y + from[1]);
+  await page.mouse.down();
+  await page.mouse.move(box.x + to[0], box.y + to[1], { steps: 5 });
+  await page.mouse.up();
+}
+
+test.describe("the demo", () => {
+  test.skip(!!process.env.DV_UITEST_SITE, "a built site has no examples");
+
+  test("the viewer is the simplified one: one pane, no measuring tools, saving or reports", async ({ page }) => {
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    page.on("console", (m) => /config\.|switched off/.test(m.text()) && errors.push(m.text()));
+    await openDemo(page);
+    await expect(page.locator("#viewer .viewport-pane")).toHaveCount(1);
+    for (const id of ["#local-btn-open", "#dv-save-group", "#btn-measure", "#btn-mpr"]) {
+      const part = page.locator(`#viewer ${id}`);
+      if (await part.count()) await expect(part).toBeHidden();
+    }
+    await page.keyboard.press("m"); // the viewer's length tool
+    await draw(page, [250, 250], [320, 300]);
+    expect(await page.evaluate(() => globalThis.DV.studyStore.getMeasurementStore().list({}).length)).toBe(0);
+    expect(errors).toEqual([]);
+  });
+
+  test("a reader draws, answers and goes on; it is kept, and there again after a reload, at the first image left", async ({ page }) => {
+    await openDemo(page);
+    await press(page, "Done, next");
+    await expect(page.getByRole("alert")).toHaveText("Answer: How is the image?");
+    await page.keyboard.press("1");
+    await expect(page.getByRole("button", { name: /^Round spot/ }).first()).toHaveAttribute("aria-pressed", "true");
+    await draw(page, [300, 300], [360, 350]);
+    await expect(page.getByRole("button", { name: "Delete Round spot 1" })).toBeVisible();
+    await page.getByLabel("Limited").check();
+    await page.getByLabel("What is wrong with it?").pressSequentially("n1 dark"); // keys of the viewer's and the panel's, typed
+    await expect(page.getByLabel("What is wrong with it?")).toHaveValue("n1 dark");
+    await press(page, "Done, next");
+    await expect(page.getByText("Image 2 of 10")).toBeVisible();
+    await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+    const item = await first(page);
+    expect(item.status).toBe("done");
+    expect(item.answers.reason.value).toBe("n1 dark");
+    expect(item.labels).toHaveLength(1);
+    expect(item.labels[0]).toMatchObject({ label: "spot", type: "ellipse", source: "reader", state: "accepted", columns: 512, rows: 512 });
+
+    await page.reload();
+    await expect(page.getByText("Image 2 of 10")).toBeVisible({ timeout: 40000 });
+    await press(page, "Back");
+    await expect(page.getByRole("button", { name: "Delete Round spot 1" })).toBeVisible();
+    await expect(page.getByLabel("What is wrong with it?")).toHaveValue("n1 dark");
+    // Moved on the image: the same label with other points. Then deleted there.
+    const box = await page.locator("#viewer .viewport-area").first().boundingBox();
+    await page.getByRole("button", { name: /^Round spot 1/ }).click();
+    await page.mouse.click(box.x + 330, box.y + 300);
+    await draw(page, [330, 300], [330, 330]);
+    await expect.poll(async () => JSON.stringify((await first(page)).labels[0].points)).not.toBe(JSON.stringify(item.labels[0].points));
+    expect((await first(page)).labels[0].id).toBe(item.labels[0].id);
+    await page.keyboard.press("Delete");
+    await expect.poll(async () => (await first(page)).labels.length).toBe(0);
+  });
+
+  test("a model suggests for all; the reader accepts, rejects and submits", async ({ page }) => {
+    await openDemo(page);
+    await press(page, "Suggest for all 10 left");
+    await expect(page.getByText(/labels suggested\./)).toBeVisible({ timeout: 30000 });
+    await expect(page.getByText("10 answers suggested.")).toBeVisible();
+    await press(page, "Done, next");
+    await expect(page.getByRole("alert")).toHaveText(/Accept or reject \d suggestions?\./);
+    const names = page.getByRole("button", { name: /^Reject Round spot/ });
+    const count = await names.count();
+    expect(count).toBeGreaterThan(0);
+    await names.first().click();
+    await expect(names).toHaveCount(count - 1);
+    for (let n = 0; n < 10; n += 1) {
+      await expect(page.getByText(`Image ${n + 1} of 10`)).toBeVisible();
+      await page.keyboard.press("y");
+      await page.keyboard.press("n");
+    }
+    await expect(page.getByText("Everything is done. Look it over and submit it.")).toBeVisible();
+    await press(page, "Submit");
+    await expect(page.getByText("Submitted. Thank you.")).toBeVisible();
+    const result = JSON.parse(await page.locator("#json").textContent());
+    expect(result.progress).toEqual({ total: 10, done: 10, skipped: 0, todo: 0 });
+    expect(result.items[0].labels.filter((l) => l.state === "rejected")).toHaveLength(1);
+    expect(result.items.flatMap((i) => i.labels).every((l) => l.source === "model" && l.by === "Demo spot finder" && l.state !== "suggested")).toBe(true);
+  });
+
+  test("the reader's own server gets pictures and instructions and no identifier; its places are put on the image", async ({ page }) => {
+    const bodies = [];
+    await page.route("**/label", async (route) => {
+      const request = route.request().postDataJSON();
+      bodies.push(request);
+      const images = request.images.map(({ id, width, height }) => ({ id, labels: [{ label: "spot", box: [width / 4, height / 4, width / 2, height / 2], confidence: 0.9 }], answers: { quality: "good" } }));
+      await route.fulfill({ json: { images } });
+    });
+    await openDemo(page);
+    await page.locator("#model").selectOption("server");
+    await page.locator("#url").fill(DEMO().replace("examples/labeling/", "label"));
+    await press(page, "Only this one");
+    await expect(page.getByText("1 label suggested.")).toBeVisible();
+    expect(bodies).toHaveLength(1);
+    const [{ images, instructions }] = bodies;
+    expect(images).toHaveLength(1);
+    expect([images[0].width, images[0].height, images[0].mime]).toEqual([256, 256, "image/jpeg"]);
+    expect(Buffer.from(images[0].data, "base64").subarray(0, 2).toString("hex")).toBe("ffd8");
+    expect(instructions).toContain("Mark every bright, round spot");
+    expect(JSON.stringify({ ...bodies[0], images: null })).not.toMatch(/1\.2\.826|DEMO|NOBODY/);
+    await expect.poll(async () => (await first(page))?.labels.map((l) => l.points)).toEqual([[[128, 128], [256, 256]]]);
+  });
+
+  test("a server that fails is said, and nothing else is lost", async ({ page, consoleErrors }) => {
+    consoleErrors.allow(/status of 401/);
+    await page.route("**/label", (route) => route.fulfill({ status: 401, body: "" }));
+    await openDemo(page);
+    await page.locator("#model").selectOption("server");
+    await page.locator("#url").fill(DEMO().replace("examples/labeling/", "label"));
+    await press(page, "Only this one");
+    await expect(page.getByRole("alert")).toContainText("1 image failed: the model's server answered 401");
+    await expect(page.getByRole("button", { name: "Suggest for all 10 left" })).toBeEnabled();
+  });
+});
+
+// The parts an extension gets, over the synthetic study of patient A.
+test.describe("an extension's own marks, tool and pictures", () => {
+  const open = async (page, options = {}) => {
+    await hostPage(page);
+    await page.evaluate(async (given) => {
+      const extensions = [{ id: "host.x", activate: ({ session }) => void (window.__x = session) }];
+      await window.__host.open({ studyUid: "1.2.826.0.1.3680043.10.1512.1", extensions, ...given });
+      window.__image = () => window.__x.view.state();
+    }, options);
+    await expect(page.locator("#viewer .viewport-pane").first()).toHaveAttribute("data-picture", /^(full|reduced)$/, { timeout: 30000 });
+    await expect.poll(() => page.evaluate(() => !!window.__image()?.sop)).toBe(true);
+  };
+
+  test("a mark is there, is changed and goes; it is no unsaved work, and another extension's is left alone", async ({ page }) => {
+    await open(page);
+    const got = await page.evaluate(() => {
+      const { sop } = window.__image();
+      const { annotations } = window.__x;
+      const id = annotations.add({ type: "rect", sop, points: [[2, 3], [8, 9]], label: { name: "Here", color: "#ff0000" } });
+      const added = annotations.list().find((a) => a.id === id);
+      const isChanged = annotations.update(id, { points: [[1, 1], [5, 5]], label: { name: "There" } });
+      const now = annotations.list().find((a) => a.id === id);
+      return {
+        added, now, isChanged, elsewhere: annotations.add({ type: "rect", sop: "1.2.3", points: [[1, 1], [2, 2]] }), other: annotations.update("nothing", {}),
+        unsaved: window.__host.session.unsaved(), isGone: annotations.remove(id) && annotations.list().length === 0,
+      };
+    });
+    expect(got.added).toMatchObject({ type: "rect", extension: "host.x", made: [[2, 3], [8, 9]], label: { name: "Here", color: "#ff0000" } });
+    expect(got.now).toMatchObject({ made: [[1, 1], [5, 5]], label: { name: "There" } });
+    expect([got.isChanged, got.elsewhere, got.other, got.unsaved, got.isGone]).toEqual([true, null, false, false, true]);
+  });
+
+  test("its tool draws with its label until the reader takes another", async ({ page }) => {
+    await open(page);
+    expect(await page.evaluate(() => window.__x.tools.use("ellipse", { label: { id: "a", name: "A" } }))).toBe(true);
+    await draw(page, [200, 200], [260, 250]);
+    const mine = () => page.evaluate(() => window.__x.annotations.list().map((a) => [a.type, a.extension, a.label && a.label.id]));
+    await expect.poll(mine).toEqual([["ellipse", "host.x", "a"]]);
+    expect(await page.evaluate(() => window.__x.tools.current())).toEqual({ tool: "measure-ellipse", extension: "host.x", label: { id: "a", name: "A" } });
+    await page.keyboard.press("e"); // the viewer's own ellipse
+    await page.waitForTimeout(50);
+    expect((await page.evaluate(() => window.__x.tools.current())).extension).toBeUndefined();
+  });
+
+  test("a picture is as small as asked, in the image's proportions, and none is given without allow.exportImage", async ({ page }) => {
+    await open(page);
+    const ask = () => page.evaluate(async () => {
+      const list = window.__x.images.list();
+      const of = list.find((i) => i.modality === "CT" && i.here);
+      const got = await window.__x.images.render({ sop: of.sop }, { maxSize: 100, format: "png" });
+      return got && { ...got, blob: got.blob.type, of: [of.columns, of.rows], burnedIn: of.burnedIn };
+    });
+    const got = await ask();
+    expect(got.blob).toBe("image/png");
+    expect([got.columns, got.rows]).toEqual(got.of);
+    expect(got.width / got.height).toBeCloseTo(got.columns / got.rows, 1);
+    expect(Math.max(got.width, got.height)).toBeLessThanOrEqual(100);
+    expect(got.burnedIn).toBe(null);
+    expect(await page.evaluate(() => window.__x.images.render({ sop: "1.2.3" }))).toBe(null);
+    await page.evaluate(() => window.__host.session.configure({ allow: { exportImage: false } }));
+    expect(await ask()).toBe(null);
+  });
+});
+
+// labeling() in a page of the host's own, over the synthetic study of patient A: `given` is run in the page and gives its options.
+test.describe("a host's own task", () => {
+  const STUDY = "1.2.826.0.1.3680043.10.1512.1";
+  const TASK = { id: "t", title: "Look", labels: [{ id: "a", name: "Alpha" }], questions: [{ id: "q", text: "Good?", options: ["yes", "no"] }] };
+  async function start(page, task, given) {
+    await hostPage(page);
+    await page.evaluate(`window.__calls = []; window.__given = (${given})()`);
+    await page.evaluate(async ([taskOf, studyUid]) => {
+      const { labeling } = await import(window.__host.module.replace("index.js", "labeling/index.js"));
+      window.__work = labeling({ task: taskOf, ...window.__given });
+      await window.__host.open(window.__work.options({ studyUid }));
+    }, [task, STUDY]);
+    await expect(page.getByRole("button", { name: "Done, next" })).toBeVisible({ timeout: 30000 });
+  }
+
+  test("labels that can't be loaded are never written over; Try again loads them", async ({ page }) => {
+    await start(page, TASK, () => ({
+      load: async () => {
+        if (!window.__up) throw new Error("the server is down");
+        return null;
+      },
+      save: async (result) => void window.__calls.push(result),
+    }));
+    await expect(page.getByRole("alert")).toHaveText("The labels could not be loaded: the server is down");
+    await expect(page.getByRole("button", { name: /^Alpha/ })).toBeDisabled();
+    await expect(page.getByLabel("yes")).toBeDisabled();
+    await page.waitForTimeout(1200);
+    expect(await page.evaluate(() => [window.__calls.length, window.__work.result()])).toEqual([0, null]);
+    await page.evaluate(() => (window.__up = true));
+    await press(page, "Try again");
+    await page.getByLabel("yes").check();
+    await expect.poll(() => page.evaluate(() => window.__calls.length)).toBe(1);
+  });
+
+  test("labels that can't be saved are said, tried again, and asked about before the viewer closes", async ({ page }) => {
+    await start(page, TASK, () => ({
+      save: async () => {
+        window.__calls.push("save");
+        if (!window.__up) throw new Error("no room");
+      },
+    }));
+    await page.getByLabel("yes").check();
+    await expect(page.getByText("Not saved: no room")).toBeVisible();
+    await page.evaluate(() => void window.__host.session.close().then((closed) => (window.__closed = closed)));
+    await expect(page.getByText("The labels of this study have not been saved.")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect.poll(() => page.evaluate(() => window.__closed)).toBe(false);
+    await page.evaluate(() => (window.__up = true));
+    await press(page, "Try again");
+    await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+    expect(await page.evaluate(() => window.__host.session.close())).toBe(true);
+  });
+
+  test("by series: a request for each with its frames, an answer for the whole, and labels on the frame they are of", async ({ page }) => {
+    await start(page, { ...TASK, unit: "series", images: { modalities: ["MR", "CT"] } }, () => ({
+      model: {
+        name: "m", version: "1", format: "png", parallel: 1,
+        send: async (request) => {
+          window.__calls.push(request.images.map((i) => [i.modality, i.frame ?? null]));
+          const last = request.images.at(-1);
+          return { images: [{ id: last.id, labels: [{ label: "a", box: [2, 2, last.width / 2, last.height / 2] }], answers: { q: "no" } }] };
+        },
+      },
+    }));
+    const got = await page.evaluate(() => window.__work.suggest());
+    expect(got).toMatchObject({ labels: 3, answers: 3, refused: 0, failed: [] });
+    const { calls, result } = await page.evaluate(() => ({ calls: window.__calls, result: window.__work.result() }));
+    expect(calls).toHaveLength(3);
+    expect(calls).toContainEqual([["MR", 1], ["MR", 2], ["MR", 3]]);
+    expect(result.items).toHaveLength(3);
+    const frames = result.items.map((item) => item.labels[0].frame).sort();
+    expect(frames).toEqual([1, 1, 3]);
+    expect(result.items.every((item) => item.answers.q.state === "suggested" && item.answers.q.by === "m 1")).toBe(true);
+    // Applied from elsewhere: it takes the place of what waits, but not of what the reader has done.
+    const applied = await page.evaluate(() => {
+      const [{ labels: [{ sop }] }] = window.__work.result().items;
+      return window.__work.apply([{ sop, labels: [{ label: "a", box: [1, 1, 9, 9] }, { label: "zzz", box: [1, 1, 9, 9] }] }], { by: "batch" });
+    });
+    expect(applied).toEqual({ labels: 1, answers: 0, refused: 1 });
+    const [item] = (await page.evaluate(() => window.__work.result())).items;
+    expect(item.labels.map((l) => [l.by, l.points])).toEqual([["batch", [[1, 1], [9, 9]]]]);
+  });
+});

@@ -323,3 +323,31 @@ export async function conforms(element: Element, storage: StudyStorage, files: M
   files.set(sop, file).set(stack[1]!.sop, withLevels(stack[1]!, [200]).bytes);
   return results.filter((r) => !r.ok).map((r) => `${r.id} ${r.ok === null ? r.skipped : `${r.error} (${r.contract})`}`);
 }
+
+// ---- labeling, and a model ----
+
+import { labeling, type LabelingResult } from "dcmnorm-viewer/labeling";
+import { framesOf, httpModel, runModel } from "dcmnorm-viewer/model";
+
+export async function label(el: HTMLElement, keep: (result: LabelingResult) => Promise<void>) {
+  const work = labeling({
+    task: {
+      id: "t", labels: [{ id: "a", shape: "polygon", max: 2 }],
+      questions: [{ id: "q", text: "?", options: ["yes", "no"] }, { id: "why", text: "Why?", type: "text", when: { question: "q", is: "no" } }],
+    },
+    save: keep,
+    model: { send: httpModel({ url: "/label", headers: async () => ({ authorization: "x" }) }), maxSize: 512, batch: 4 },
+  });
+  await mount(el, work.options({ studyUid: "1.2.3", onOpen: null }));
+  work.apply([{ sop: "1.2", labels: [{ label: "a", box: [1, 2, 3, 4] }], answers: { q: "yes" } }], { by: "a model" });
+  // @ts-expect-error there is no such shape
+  labeling({ task: { id: "t", labels: [{ id: "a", shape: "blob" }] } });
+}
+export const report = (session: ExtensionSession, send: (request: object) => Promise<string>) =>
+  runModel<{ text: string }>({ session, send, kind: "report", images: [framesOf(session.images.list())], read: (answer) => ({ text: String(answer) }) });
+export function own(session: ExtensionSession) {
+  const id = session.annotations.add({ type: "rect", sop: "1.2", points: [[0, 0], [4, 4]], label: { name: "A", color: "#ff0000" } });
+  if (id) session.annotations.update(id, { points: [[1, 1], [4, 4]] });
+  session.on("tool-changed", () => session.tools.current()?.label?.name);
+  return session.tools.use("ellipse", { label: { name: "A" } });
+}
