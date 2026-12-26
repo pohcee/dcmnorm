@@ -26,6 +26,9 @@
   let ctx = null; // {store, studyUid, studyStore, grid, off, isHeld, chosen: "segmentation|segment"}
 
   const host = () => DV.byId("segments-list");
+  const editor = () => DV.segmentationEditor || null;
+  // Whether the reader can change it: made here, and not for reading only.
+  const canChange = (record) => !!(editor() && editor().canDraw && record.isOwn && record.model && !record.model.readOnly);
   const isOpen = () => !!(typeof DVFindingsPanel !== "undefined" && DVFindingsPanel.currentTab && DVFindingsPanel.currentTab() === "segments"); // eslint-disable-line no-undef
 
   // The open study's own first, then those of the others that are open.
@@ -58,13 +61,42 @@
     const isChosen = ctx.chosen === key;
     const about = [segment.type && segment.type.meaning, segment.anatomicRegion && segment.anatomicRegion.meaning, segment.source.name].filter((x, i, all) => x && x !== name && all.indexOf(x) === i).join(" · ");
     const color = DVSegmentationModel.rgbToHex(segment.color); // eslint-disable-line no-undef
-    return `<li class="seg-row${isChosen ? " selected" : ""}${segment.visible ? "" : " seg-off"}" data-seg-segment="${esc(segment.uid)}">
+    const canEdit = canChange(record);
+    const isActive = canEdit && !!editor().active && editor().active.segment === segment.uid && editor().active.segmentation === record.id;
+    const isListed = !!(canEdit && editor().labels && segment.label);
+    return `<li class="seg-row${isChosen ? " selected" : ""}${isActive ? " active" : ""}${segment.visible ? "" : " seg-off"}" data-seg-segment="${esc(segment.uid)}">
       ${eye(segment.visible, key, name)}
-      <input type="color" class="seg-colour" value="${color}" data-seg-key="${esc(key)}/colour" title="${esc(t("Color of {name}", { name }))}" aria-label="${esc(t("Color of {name}", { name }))}">
-      <button type="button" class="seg-name" data-seg-act="go" data-seg-key="${esc(key)}/go" title="${esc(t("Go to {name}", { name }))}"><span class="seg-text" dir="auto">${esc(name)}</span>${about ? `<span class="seg-about" dir="auto">${esc(about)}</span>` : ""}</button>
+      <input type="color" class="seg-colour" value="${color}" data-seg-key="${esc(key)}/colour" title="${esc(t("Color of {name}", { name }))}" aria-label="${esc(t("Color of {name}", { name }))}"${isListed ? " disabled" : ""}>
+      <button type="button" class="seg-name" data-seg-act="${canEdit ? "choose" : "go"}" data-seg-key="${esc(key)}/go"${canEdit ? ` aria-pressed="${isActive}"` : ""} title="${esc(canEdit ? t("Draw {name}", { name }) : t("Go to {name}", { name }))}">${segment.locked ? '<span class="glyphicon glyphicon-lock" aria-hidden="true"></span> ' : ""}<span class="seg-text" dir="auto">${esc(name)}</span>${about ? `<span class="seg-about" dir="auto">${esc(about)}</span>` : ""}</button>
       <span class="seg-size">${measured && !measured.pixels ? esc(t("empty")) : esc(segmentSize(measured))}</span>
       ${isChosen ? `<label class="seg-range"><span>${esc(t("Opacity"))}</span><input type="range" min="0.05" max="1" step="0.05" value="${segment.opacity}" data-seg-opacity data-seg-key="${esc(key)}/opacity"><span class="seg-value">${percent(segment.opacity)}</span></label>` : ""}
+      ${isChosen && canEdit ? editHtml(segment, key, name, isListed) : ""}
     </li>`;
+  }
+
+  const button = (act, key, text, more = "") => `<button type="button" class="btn btn-default btn-xs" data-seg-act="${act}" data-seg-key="${esc(key)}/${act}"${more}>${esc(text)}</button>`;
+
+  // The chosen segment, where it can be changed: its name (or the label of the host's list) and what can be done with it.
+  function editHtml(segment, key, name, isListed) {
+    const { labels } = editor();
+    let field = "";
+    if (isListed) {
+      const options = labels.map((l) => `<option value="${esc(l.id)}"${l.id === segment.label.id ? " selected" : ""}>${esc(l.name)}</option>`);
+      if (!labels.some((l) => l.id === segment.label.id)) options.unshift(`<option value="" selected>${esc(t("{name} (no longer in the list)", { name }))}</option>`);
+      field = `<select class="form-control" data-seg-label data-seg-key="${esc(key)}/label" aria-label="${esc(t("Label"))}">${options.join("")}</select>`;
+    } else {
+      field = `<input type="text" class="form-control" maxlength="64" list="seg-names" value="${esc(name)}" data-seg-name data-seg-key="${esc(key)}/name" aria-label="${esc(t("Name of the segment"))}" title="${esc(t("A name of the list brings its coded meaning with it"))}">`;
+    }
+    return `<div class="seg-edit">${field}</div>
+      <div class="seg-actions">${button("go", key, t("Go to"))}${button("lock", key, segment.locked ? t("Unlock") : t("Lock"), ` aria-pressed="${segment.locked}"`)}${button("remove", key, t("Delete"))}</div>`;
+  }
+
+  function groupActions(record) {
+    const e = editor();
+    if (!e || !e.canDraw || !record.model) return "";
+    if (canChange(record)) return `<div class="seg-actions">${button("new", record.id, t("New segment"))}${button("remove", record.id, t("Delete all"))}</div>`;
+    if (record.isPartial) return "";
+    return `<div class="seg-actions">${button("copy", record.id, t("Edit a copy"))}</div>`;
   }
 
   function recordHtml(record) {
@@ -85,6 +117,7 @@
       ${about ? `<div class="seg-note" dir="auto">${esc(about)}</div>` : ""}
       ${state ? `<div class="seg-note" role="status">${esc(state)}</div>` : ""}
       ${model ? `<ul class="seg-list">${model.segments.map((s) => segmentHtml(record, s, isWhole)).join("")}</ul>` : ""}
+      ${groupActions(record)}
       ${canBePlain ? `<button type="button" class="seg-plain" data-seg-act="plain" data-seg-key="${esc(record.id)}/plain">${esc(isPlain ? t("Not as plain frames") : t("Show as plain frames"))}</button>` : ""}
     </section>`;
   }
@@ -104,7 +137,8 @@
     // Read whole now, for the sizes.
     for (const record of list) if (record.state === "ready" && !ctx.store.isWhole(record) && !record.isPartial) ctx.store.want(record, record.loading.at);
     const focused = box.contains(document.activeElement) ? document.activeElement.getAttribute("data-seg-key") : null;
-    box.innerHTML = list.length ? styleHtml(ctx.store.style) + list.map(recordHtml).join("") : `<div class="fm-hint">${esc(t("No segmentations in this study."))}</div>`;
+    const names = `<datalist id="seg-names">${DV.segmentCodes.names().map((name) => `<option value="${esc(name)}"></option>`).join("")}</datalist>`;
+    box.innerHTML = list.length ? styleHtml(ctx.store.style) + list.map(recordHtml).join("") + names : `<div class="fm-hint">${esc(t("No segmentations in this study."))}</div>`;
     if (focused) {
       const again = [...box.querySelectorAll("[data-seg-key]")].find((el) => el.getAttribute("data-seg-key") === focused);
       if (again) again.focus();
@@ -119,6 +153,17 @@
       queued = false;
       render();
     });
+  }
+
+  // While something is being painted the sizes follow a little behind the pixels.
+  let later = 0;
+  function scheduleQuiet() {
+    if (!later) {
+      later = setTimeout(() => {
+        later = 0;
+        schedule();
+      }, 250);
+    }
   }
 
   const refOf = (el) => {
@@ -159,11 +204,54 @@
         schedule();
         store.goTo(ref, { by: "reader" }).then((isShown) => !isShown && failed(new Error(t("The images it belongs to are not in this study"))), failed);
         break;
+      case "choose": {
+        const key = `${ref.segmentation}|${ref.segment}`;
+        ctx.chosen = ctx.chosen === key && editor().active && editor().active.segment === ref.segment ? "" : key;
+        change(() => editor().setActive(ref, "reader"));
+        schedule();
+        break;
+      }
+      case "new":
+        change(() => {
+          editor().addForReader({ into: ref.segmentation });
+          ctx.chosen = `${editor().active.segmentation}|${editor().active.segment}`;
+        });
+        schedule();
+        break;
+      case "lock":
+        change(() => editor().setProperties(ref, { locked: !store.find(ref).segment.locked }));
+        break;
+      case "remove":
+        change(() => editor().remove(ref));
+        break;
+      case "copy":
+        editor().copyOf(ref.segmentation).then((copy) => {
+          if (ctx && copy.model.segments[0]) ctx.chosen = `${copy.id}|${copy.model.segments[0].uid}`;
+          schedule();
+        }, failed);
+        break;
       case "plain":
         plain(ref.segmentation).catch(failed);
         break;
       default: break;
     }
+  }
+
+  function change(fn) {
+    try {
+      fn();
+    } catch (error) {
+      if (!error.code) throw error;
+      DV.setStatusText(error.message);
+    }
+  }
+
+  // A name of the list brings its codes; another one keeps those that there are.
+  function rename(ref, text) {
+    const name = text.trim();
+    const { segment } = ctx.store.find(ref) || {};
+    if (name && segment && name !== segment.name) change(() => editor().setProperties(ref, { name, ...(DV.segmentCodes.find(name) || {}) }));
+    schedule();
   }
 
   // While a slider or a colour is being chosen its control stays as it is; the images follow at once.
@@ -173,6 +261,18 @@
     ctx.isHeld = !isDone;
     const { store } = ctx;
     const style = el.getAttribute("data-seg-style");
+    if (el.hasAttribute("data-seg-name")) {
+      if (isDone) rename(refOf(el), el.value);
+      return;
+    }
+    if (el.hasAttribute("data-seg-label")) {
+      const label = editor().labels.find((l) => l.id === el.value);
+      if (isDone && label) {
+        const { name, color, type, category, anatomicRegion, laterality } = editor().segmentProps({ label });
+        change(() => editor().setProperties(refOf(el), { name, color, type, category, anatomicRegion, laterality, label }));
+      }
+      return;
+    }
     if (style) store.setStyle({ [style]: Number(el.value) });
     else if (el.type === "color") store.setSegment(refOf(el), { color: DVSegmentationModel.hexToRgb(el.value) }, "reader"); // eslint-disable-line no-undef
     else if (el.hasAttribute("data-seg-opacity")) store.setSegment(refOf(el), { opacity: Number(el.value) }, "reader");
@@ -190,9 +290,18 @@
       box.addEventListener("click", onClick, { signal });
       box.addEventListener("input", onInput, { signal });
       box.addEventListener("change", onInput, { signal });
-      box.addEventListener("keydown", (event) => event.target.matches("input") && event.stopPropagation(), { signal }); // an arrow moves the slider, not the images
+      box.addEventListener("focusout", () => {
+        if (ctx) ctx.isHeld = false;
+      }, { signal });
+      box.addEventListener("keydown", (event) => {
+        if (!event.target.matches("input, select")) return;
+        event.stopPropagation(); // an arrow moves the slider, not the images
+        if (event.key === "Enter" && event.target.hasAttribute("data-seg-name")) event.target.blur();
+      }, { signal });
     }
-    ctx.off = store.on(schedule);
+    const offs = [store.on(({ draw }) => (draw ? scheduleQuiet() : schedule()))];
+    if (editor()) offs.push(editor().on((what) => what !== "tool" && schedule()));
+    ctx.off = () => offs.forEach((off) => off());
     render();
     return true;
   }

@@ -27,7 +27,20 @@ export const PLAN_MISMATCH = "DV_PLAN_MISMATCH";
 /** A prepared asset is cut short or damaged: drop it. */
 export const ASSET_INVALID = "DV_ASSET_INVALID";
 
+// Of the calls that change segmentations. A refused call has changed nothing.
+/** The sizes, frames or images don't fit, or there is no such segment. */
+export const SEG_GRID = "DV_SEG_GRID";
+/** The data isn't what its encoding says, or can't be read. */
+export const SEG_ENCODING = "DV_SEG_ENCODING";
+/** The label or the source of a segment can't be used. */
+export const SEG_LABEL = "DV_SEG_LABEL";
+/** It is read-only, locked or another extension's. */
+export const SEG_LOCKED = "DV_SEG_LOCKED";
+/** There is no room in memory for more. */
+export const SEG_LIMIT = "DV_SEG_LIMIT";
+
 export const ERROR_CODES = Object.freeze([
   CONTRACT_MISMATCH, UNSUPPORTED, STUDY_NOT_FOUND, ACCESS_DENIED, STORAGE_FAILED, DATA_PENDING, DATA_DAMAGED,
   CODEC_UNSUPPORTED, LOAD_FAILED, WORKERS_UNAVAILABLE, PLAN_MISMATCH, ASSET_INVALID,
+  SEG_GRID, SEG_ENCODING, SEG_LABEL, SEG_LOCKED, SEG_LIMIT,
 ]);

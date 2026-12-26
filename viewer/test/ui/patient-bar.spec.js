@@ -488,7 +488,7 @@ test.describe("by touch", () => {
   test("a finger scrolls More tools, and presses nothing on the way", async ({ page }) => {
     await open(page);
     await patient(page, { name: LONG });
-    await page.setViewportSize({ width: 1280, height: 400 });
+    await page.setViewportSize({ width: 1280, height: 452 });
     await look(page);
     await page.locator("#viewer #btn-toolbar-more").tap();
     const entry = await page.locator("#viewer #btn-transform-select").boundingBox();

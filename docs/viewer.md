@@ -17,7 +17,7 @@ It shows:
 - 2D stacks, multi-frame images and videos, MPR and 3D;
 - fusion, [hanging protocols](#hanging-protocols-and-saved-states) and measurements;
 - key images, SR, KOS and PDF documents;
-- segmentations over the images they were made from;
+- segmentations over the images they were made from, and tools to draw and change them;
 - whole slide images, DICOM or in the scanners' own file formats, in a deep-zoom viewport;
 - the patient's prior studies from the same files.
 
@@ -865,6 +865,7 @@ without, and have all of it, so nothing has to be asked for:
 | `annotations-changed` | `{ study, annotations }`: the list of [measurements](#measurements-as-values) |
 | `key-images-changed` | `{ study, keyImages }` |
 | `segmentations-changed` | `{ study, segmentations, changes }`: the list as `segmentations.list()` gives it, and what was done since the last time, `[{ segmentation, segment?, what, by }]`: `what` is `"added"`, `"removed"`, `"mask"`, `"properties"` or `"visible"`, and `by` is `"reader"` or `"code"` |
+| `active-segment-changed` | `{ segmentation, segment }`, what the reader draws now, or `null` |
 | `view-changed` | What the active pane shows: `{ pane, study, series, sop, frame, window, layout, view }`, as `view.state()` |
 
 ```js
@@ -1163,10 +1164,11 @@ config: {
 - **`tools.hide`** takes a tool from the toolbar, the pane's menu and the keyboard: `scroll`, `window`, `zoom`, `pan`,
   `rotate`, `crosshair`, `measure` (all of them) or one of `measure-length`, `measure-angle`, `measure-cobb`,
   `measure-ellipse`, `measure-rect`, `measure-freehand`, `measure-polygon`, `measure-arrow`, `measure-text`,
-  `measure-count`; `navigate`, `cine`,
+  `measure-count`; `segment` (all that draws segments) or one of `segment-brush`, `segment-eraser`, `segment-freehand`,
+  `segment-polygon`, `segment-copy` (to the next image), `segment-undo`; `navigate`, `cine`,
   `transform`, `mpr`, `link`, `fusion`, `overlay`, `tiles`, `metadata`, `histogram`, `save-image`, `save-image-dicom`,
   `save-movie`, `layout`, `protocol`. The keys that move through the images stay.
-- **`tools.mouse`**: `left` is the tool a pane starts with and goes back to (a drag tool, `measure` or `measure-...`);
+- **`tools.mouse`**: `left` is the tool a pane starts with and goes back to (a drag tool, `measure`, `segment`, or a tool of either);
   `middle` and `right` are a drag tool (`scroll`, `window`, `zoom`, `pan`, `rotate`, `crosshair`); `wheel` is `scroll` or
   `zoom`, whatever the tool is. With a tool on the right button, a click without a drag still opens the pane's menu. On an
   image that a tool does nothing on, the viewer's own choice applies.
@@ -1192,12 +1194,15 @@ config: {
   | `fusion-toggle` | H | `cancel` | Escape |
   | `fusion-less`, `fusion-more` | [, ] | `key-image` | K |
   | `volume-3d` | V | `link-group` | L |
-  | `previous-slide`, `next-slide` | Comma, Period (`,`, `.`) | | |
+  | `previous-slide`, `next-slide` | Comma, Period (`,`, `.`) | `segment-brush` | B |
+  | `segment-undo` | Ctrl+Z, Meta+Z | `segment-eraser` | R |
+  | `segment-redo` | Ctrl+Shift+Z, Meta+Shift+Z | `segment-freehand`, `segment-polygon` | none |
+  | | | `segment-copy-previous`, `segment-copy-next` | none |
 
   Enter closes a polygon being drawn; it is no command and can't be given another key.
 
 - **`windowPresets`** replaces the viewer's own windows of a modality. The windows in the image itself always come first.
-- **`panels`**: `series`, `findings`, `report`, `documents`. `open` is the tab the sidebar starts with, the first of the
+- **`panels`**: `series`, `findings`, `segments`, `report`, `documents`. `open` is the tab the sidebar starts with, the first of the
   list there is; the reader's own choice is neither asked for nor overwritten. `documents` can be hidden, not opened: it is
   a window of its own, which a browser only opens on a click.
 - **`patientBar`**: `name`, `id`, `sex`, `birthDate`, `accession`, in this order. The name is put first when it is left out.
@@ -1214,11 +1219,18 @@ config: {
   [Languages](#languages).
 - **`theme`**: the colours `primary`, `background`, `backgroundDeep`, `text`, `textMuted`, `border`, `card` and `bar`, and
   `font`, each a CSS value. A `text` or `textMuted` that can't be seen on `bar`, `background` or `card` is refused.
+- **`segmentation`**, how the reader [draws segments](#drawing-segments):
+  - `labels`: the segments that they can make, `[{ id, name, color, type?, category?, anatomicRegion?, laterality? }]`, with colors as `"#rrggbb"`
+    and codes as `{ value, scheme, meaning }`. They pick one and can't rename or recolor it. Without a list the names are free. Segments that are
+    there already, or that a file has, stay as they are.
+  - `overlap`: `"replace"` (the default; what is drawn takes the pixels from the other segments of that segmentation) or `"allow"`. The reader can change it.
+  - `encoding` of new segmentations: `"binary"` (the default), `"labelmap"` or `"fractional"`.
 - **`notice`** is the line in the top bar, before that of `branding`; `null` is none.
 - **`allow`**, each true unless it is set to false. It hides the feature; it is no access control, which is the host's,
   behind its sink and stores.
   - `save`: nothing goes to the sink, drafts neither, and there is no Report tab.
   - `measure`: no measuring tools; what was drawn stays.
+  - `segment`: no tools that draw segments, and nothing to change them in the Segments tab; they are shown, and code can change them.
   - `keyImages`: no star, strip, menu entry or key.
   - `registrationStore`: registrations are kept for the page only, and not offered to the study.
   - `editOrgProtocols`: the organisation's hanging protocols can be used, not made or changed.
@@ -1430,8 +1442,8 @@ and open `examples/extension/`.
 | `view.open(reference, { onMissing? })` | Shows it again in the active pane: any of `study`, `series`, `sop`, `frame`, `window`, a `view` that was kept, or a `measurement` by its id. Resolves with whether it is shown. |
 | `view.capture(pane?)` | What a pane shows, as a PNG `Blob`, without the text in its corners: the active one, the one with that number, or a place as `view.state()` or `text` gave it. `null` without an image, when the pane doesn't show that image any more, and when the image or the patient's details were replaced, corrected or withdrawn before the picture was made, or may have been (the host told of a change and didn't say within 5 s what it is). |
 | `annotations.list()`, `keyImages.list()` | The measurements, with their [values](#measurements-as-values), and the key images of the opened study. |
-| `segmentations` | `list()`, `setVisible({ segmentation, segment? }, visible)`, `goTo({ segmentation, segment? })`: the [segmentations](#segmentations) of the study and of the priors that are open. The page around the viewer has the same as `session.segmentations`. |
-| `on(event, listener)` | Calls `listener({ changes })` after `"segmentations-changed"`, `listener()` after `"annotations-changed"`, `"key-images-changed"` or `"view-changed"` (another active pane, image or plane, or another look of it), and `listener({ studyUid })` after `"study-opened"`. Gives the function that ends it. |
+| `segmentations` | `list()`, `setVisible({ segmentation, segment? }, visible)`, `goTo({ segmentation, segment? })`: the [segmentations](#segmentations) of the study and of the priors that are open; and `create`, `add`, `update`, `remove`, `mask`, `setActive`, `importObject` ([Segments from code](#segments-from-code)). The page around the viewer has the same as `session.segmentations`. |
+| `on(event, listener)` | Calls `listener({ changes })` after `"segmentations-changed"`, `listener({ segmentation, segment } \| null)` after `"active-segment-changed"`, `listener()` after `"annotations-changed"`, `"key-images-changed"` or `"view-changed"` (another active pane, image or plane, or another look of it), and `listener({ studyUid })` after `"study-opened"`. Gives the function that ends it. |
 | `before("close" \| "change-study", answer)` | Asked before the viewer closes, and before `session.openStudy` or "Open..." leaves the study. `answer()` gives true, or `false` or a reason (or a promise of it): then the reader is asked, and can stay. |
 
 A pane is `{ pane, study, series, sop, frame }`: its number, and what is in it. `frame` counts from 1 and is null for an
@@ -2609,6 +2621,65 @@ frames of an ultrasound loop. `dcmnorm-wasm` reads it in the decode workers.
   at once. Up to 512 MB of masks are held; what is beyond isn't drawn, and the tab says so.
 - `panels.hide: ["segments"]` takes the tab away. A `source` of the host's own shows segmentations when it has the capability `segmentations`
   (`studies.segmentation` and `studies.segmentationFrames`, see `viewer/src/viewer/study-source.js`); the package's own do.
+
+### Drawing segments
+
+The toolbar's Segment button has the tools, and its arrow their settings. They work on every image that is shown by itself: stacks, single
+images in color or grey, the frames of a loop or video (drawing stops it), and the cells of the tile mode. The viewer code is
+`viewer/src/viewer/segmentation-edit.js` (changes, undo) and `segmentation-tools.js`.
+
+- **Brush** (B) and **Eraser** (R), as wide as the ring that is shown; Alt + wheel or the slider changes that. The size is a share of the image's smaller
+  side, so it fits an X-ray as well as a CT. **Ball** paints through the neighboring slices too, on series whose slices have a place in the patient.
+- **Freehand fill** and **Polygon fill** fill an outline, or cut it out. A polygon ends with a double-click, Enter or a click on its first point; Backspace takes
+  the last corner back.
+- Shift turns a tool around for one stroke: the brush erases, an outline is cut out. Escape drops what isn't finished.
+- **A pixel is in** when its center is inside the brush or the outline; what is drawn are pixels of the image itself, whatever the zoom, rotation or flip.
+- **The first stroke makes a segmentation** of the series with one segment in it. More segments come from "New segment", in the tool's settings and in the Segments
+  tab, where a click on a name says which one is drawn. The chosen one has its name, color, opacity, a lock and Delete there. The name field offers names with a
+  coded meaning (SNOMED CT); any other name is written as "Tissue".
+- **Copy to next image** and **previous**: the segment as it is on this image, and the image after it is shown.
+- **Undo** (Ctrl+Z) and Redo go through the last 100 changes, or 128 MB of them, whoever made them: the reader's, those in the tab, and a call from code each count as one.
+- **What a file has can't be changed.** "Edit a copy" in the tab takes the place of it, and the original is hidden, not lost.
+- Of a series whose images have different sizes a segmentation is of the one image, or of the stack, that was drawn on.
+
+### Segments from code
+
+`ctx.session.segmentations` of an [extension](#extensions), and `session.segmentations` for the page:
+
+| Call | What it does |
+| --- | --- |
+| `create({ on, title?, readOnly?, encoding? })` | A new segmentation, empty, on the images of `on: { study?, series, sop? }`; with `sop` on that instance alone. Gives its id |
+| `add(id, { label, source }, mask?)` | A new segment. `label` is as in `config.segmentation.labels`, or `{ id }` of one there. `source` is `{ kind: "manual" }`, or `{ kind: "automatic" \| "semiautomatic", name, version? }` with the algorithm's name. Gives the segment's `uid` |
+| `update({ segmentation, segment }, { label?, source?, mask?, mode? })` | `mode` is `"replace"` (the default: frames that the mask doesn't name are emptied), `"add"` or `"subtract"` |
+| `remove({ segmentation, segment? })` | The segment, or all of it |
+| `mask(ref, { frames?, encoding?, order? })` | The segment's mask at the image's own size, only of frames that have some: `"bytes"`, `"bits"`, `"rle"` or `"fraction"` |
+| `setActive(ref \| null)` | What the reader draws next. With `tools.mouse.left: "segment-brush"` a page can open with the brush in hand |
+| `importObject(bytes)` | A DICOM SEG or Label Map Segmentation as a file, from a model for example. Read-only; the reader can edit a copy |
+
+Each call is one step of the undo. One that is refused has changed nothing, and its error has a `code`: `DV_SEG_GRID`, `DV_SEG_ENCODING`, `DV_SEG_LABEL`,
+`DV_SEG_LOCKED` or `DV_SEG_LIMIT`. An extension, and the page, changes only what it made itself. The reader can change it too: `edited` of the segment is true
+then, and `by` in `segmentations-changed` is `"reader"`.
+
+#### Masks from code
+
+```js
+await session.segmentations.add(id, { label, source: { kind: "automatic", name: "Lung model", version: "2.1" } }, {
+  size: [512, 512],               // rows, columns of the picture that the model had
+  sourceSize: [2048, 2048],       // of the image; needed when it is another
+  planes: [{ on: { sop, frame: 0 }, encoding: "rle", order: "rows", counts: [2, 1, 3] }],
+});
+```
+
+- **`rle`**: the lengths of runs, the first outside the mask; it is 0 when the first pixel is inside, and no other may be. They add up to rows × columns. `order` has to
+  be given: `"rows"` goes along the top row first, `"columns"` down the left column, as COCO's uncompressed counts do. Of 2 rows of 3 pixels with only the top right one
+  inside it is `[2, 1, 3]` by rows and `[4, 1, 1]` by columns.
+- **`png`**: 8 bit grey without transparency; whatever isn't 0 is inside.
+- **`polygons`**: `[[[x, y], ...], ...]` in pixels of the picture from the outer corner of the first one, whose center is (0.5, 0.5). By the even-odd rule: an outline inside
+  another is a hole.
+- **`bytes`**, **`bits`** (eight pixels to a byte, the lowest bit first, rows without padding) and **`fraction`** (0 to 255 for 0 to 1), by rows.
+- **Another size** is brought to the image's by the nearest pixel center; polygons are scaled as points and filled then. The picture has to be the whole image, not cropped,
+  padded, turned or flipped. `sourceSize` that isn't the image's is refused, and so are other proportions, unless `anyAspect: true` says that they are meant.
+- Frames are named, never counted; `frame` starts at 0. A mask is of one segment: a label map takes an `add` for each of its values.
 
 ## Registering a prior
 

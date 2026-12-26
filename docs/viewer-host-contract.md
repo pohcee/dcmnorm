@@ -194,7 +194,7 @@ session.features             // FEATURES of the package: see Versions
   | `saved-states` | `stores.states` (§9.2): the screens of one patient, to come back to; a viewer without it names the store on the console as unknown |
   | `protocol-files` | `session.hanging.exportDicom` and `importDicom`: a protocol as a DICOM Hanging Protocol object |
   | `protocol-changes` | `stores.protocols.onChange`, `session.on("protocols-changed")`, `session.hanging.list()` and `refresh()` (§8, §9.2); a viewer without it reads the host's protocols as a study is opened and as its dialog is, and tells nothing |
-  | `segmentations` | segmentations over the images: `ctx.session.segmentations` and `session.segmentations`, the event `segmentations-changed` (§8), the panel ID `"segments"` ([docs/viewer.md](viewer.md#segmentations)) |
+  | `segmentations` | segmentations over the images: `ctx.session.segmentations` and `session.segmentations`, with what draws and changes them, the events `segmentations-changed` and `active-segment-changed` (§8), `config.segmentation`, the tool IDs `segment...`, `allow.segment`, the panel ID `"segments"` ([docs/viewer.md](viewer.md#segmentations)); a viewer without it names the IDs and keys on the console as unknown |
   | `mpr-volumes` | the preparer's `plan(..., { volumes })` and `planOpen`'s `volumes` (§5.1, §6): the volume of a series that will be opened in MPR or 3D is prepared also where it is its frames in order, and the viewer opens MPR on it. A viewer without it builds such a volume from the frames; a preparer without it ignores the option |
 - 1.0: never published. Everything not listed under a later minor was already in it.
 
@@ -727,12 +727,13 @@ interface PaneState { study?: string; series?: string; sop?: string; frame?: num
 | `annotations-changed` | Measurements or annotations changed | `study`, `annotations`: all of them, as `annotations.list()` (§9.3) |
 | `key-images-changed` | Key images changed | `study`, `keyImages`: all of them |
 | `segmentations-changed` | A segmentation was read, hidden or changed (feature `segmentations`) | `study`, `segmentations`: all of them; `changes[]`: what was done since the last time, and `by` whom, `"reader"` or `"code"` |
+| `active-segment-changed` | The reader draws another segment now, or none (feature `segmentations`) | `segmentation`, `segment`; the detail is `null` when there is none |
 | `view-changed` | Another active pane, image, plane or look | `study`, `series` and the rest of `view.state()` (§9.3) |
 | `closed` | The session ended | `reason` |
 
 - `first-image` and `layout-ready` mean drawn, after the frame was presented, not merely decoded. With a storage that is the
   stored image; where a source of the host's own gives a rendered picture first, it is that picture.
-- `annotations-changed`, `key-images-changed`, `segmentations-changed` and `view-changed` need no extension. A new listener is first told what there is once a
+- `annotations-changed`, `key-images-changed`, `segmentations-changed`, `active-segment-changed` and `view-changed` need no extension. A new listener is first told what there is once a
   study is open, and each next study is told likewise; then only what differs from what the listener was told last, once for a
   turn. Nothing comes after the session closed, or of a study once `openStudy` has left it.
 - Each load event (`study-opening` to `study-changed`) also has `series`, how many are known so far, and `bytes`, the size of the files
@@ -895,7 +896,10 @@ view.open(reference, { onMissing? });  // show a saved reference: series, image,
 view.capture(pane);    // what it shows, as an image
 annotations.list(); keyImages.list();     // annotations: kind, state, values and statistics with UCUM units, place
 segmentations.list();  segmentations.setVisible(ref, visible);  segmentations.goTo(ref);   // also session.segmentations
+segmentations.create({ on, title? });  segmentations.add(id, { label, source }, mask?);  segmentations.update(ref, change);
+segmentations.remove(ref);  segmentations.mask(ref, options?);  segmentations.setActive(ref);  segmentations.importObject(bytes);
 on("annotations-changed" | "key-images-changed" | "segmentations-changed" | "view-changed", listener): () => void;   // -> ends it
+on("active-segment-changed", (ref | null) => void): () => void;
 on("study-opened", ({ studyUid }) => void): () => void;   // the first study and each next one
 before("close" | "change-study", async () => boolean | string);   // false or a reason: ask the reader
 ```
@@ -933,6 +937,10 @@ before("close" | "change-study", async () => boolean | string);   // false or a 
 - A region's statistics have the number and unit that the viewer shows and saves: SUV by body weight where it can be worked out,
   else the stored unit, by the header of now. `approximate` (not of every pixel), `clipped` (part of the region is outside the image)
   and `atDetector` (a size that isn't the patient's) are said apart.
+- `segmentations`: what a call makes or changes is one step of the reader's undo, and what is refused has changed nothing: the error's
+  `code` is one of `DV_SEG_...` (§11). An extension changes only what it made itself, and so does the page; the reader can edit all of
+  it but what is `readOnly`. When the extension ends, what it made is the reader's. A mask names its frames, by SOP Instance UID and frame, and has the
+  size of its picture; the encodings are in [docs/viewer.md](viewer.md#masks-from-code).
 - `on` tells after what changed can be read, once for a turn, and only when it reads otherwise than before. It ends when the
   session closes and when the next study opens. A listener that throws is an error as any other.
 - `"study-opened"` is told once for each study, the first one included, when its state can be read. It is the one subscription
@@ -1163,6 +1171,11 @@ dcmnorm-viewer/testing    conformance kit
 | `DV_WORKERS_UNAVAILABLE` | No decode worker could be started (opening, where the study has no prepared index; preparing, 5.1), or two failed at the same step of opening: not the host's storage's fault, may be retried |
 | `DV_PLAN_MISMATCH` | The files are not what their headers said when the item was planned (5.1): plan again |
 | `DV_ASSET_INVALID` | A prepared asset is cut short or damaged (5.1): drop it |
+| `DV_SEG_GRID` | Of the calls that change segmentations (§9.3): the sizes, frames or images don't fit, or there is no such segment |
+| `DV_SEG_ENCODING` | The same: the data isn't what its encoding says, or can't be read |
+| `DV_SEG_LABEL` | The same: the label or the source of a segment can't be used |
+| `DV_SEG_LOCKED` | The same: it is read-only, locked or another extension's |
+| `DV_SEG_LIMIT` | The same: there is no room in memory for more |
 
 ### Conformance kit
 

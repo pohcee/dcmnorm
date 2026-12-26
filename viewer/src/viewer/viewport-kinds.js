@@ -55,6 +55,7 @@
     "btn-tool-zoom-group",
     "btn-tool-pan",
     "btn-tool-measure-group",
+    "btn-tool-segment-group",
     "multiframe-controls",
     "btn-transform-select",
     "btn-mpr-select",
@@ -97,13 +98,13 @@
 
   const TOOLS_BY_KIND = Object.freeze({
     stack: new Set([
-      ...GLOBAL, "btn-tool-scroll", "btn-tool-window-group", "btn-tool-zoom-group", "btn-tool-pan", "btn-tool-measure-group",
+      ...GLOBAL, "btn-tool-scroll", "btn-tool-window-group", "btn-tool-zoom-group", "btn-tool-pan", "btn-tool-measure-group", "btn-tool-segment-group",
       "btn-transform-select", "btn-tool-crosshair-group", "btn-link-select", "btn-tool-histogram", "btn-save-image",
       "btn-save-image-dicom", "multiframe-controls", "btn-mpr-select", "btn-overlay-select", "btn-save-movie",
       "btn-zoom-fit", "btn-zoom-native-100", "key-image", IMAGE_NAV, ...measure(IMAGE_MEASURE_TOOLS),
     ]),
     tiles: new Set([
-      ...GLOBAL, "btn-tool-scroll", "btn-tool-window-group", "btn-tool-zoom-group", "btn-tool-pan", "btn-tool-measure-group",
+      ...GLOBAL, "btn-tool-scroll", "btn-tool-window-group", "btn-tool-zoom-group", "btn-tool-pan", "btn-tool-measure-group", "btn-tool-segment-group",
       "btn-transform-select", "btn-link-select", "btn-zoom-fit", "btn-zoom-native-100", "key-image", IMAGE_NAV, ...measure(IMAGE_MEASURE_TOOLS),
     ]),
     slide: new Set([
@@ -140,6 +141,8 @@
     t: "measure:text",
     u: "measure:polygon",
     d: "measure:count",
+    b: "btn-tool-segment-group", // brush
+    r: "btn-tool-segment-group", // eraser
     a: "btn-tool-window-group", // auto window
     ...Object.fromEntries("0123456789".split("").map((digit) => [digit, "btn-tool-window-group"])), // window presets
     l: "btn-link-select", // cycle the pane's link group
@@ -252,7 +255,7 @@
   // kind otherwise (rotate in MPR / 3D, scroll elsewhere). A mode the kind can use comes back unchanged.
   function toolFallback(kind, toolMode, options) {
     const mode = String(toolMode || "");
-    const control = mode.startsWith("measure-") ? `measure:${mode.slice(8)}` : TOOL_MODE_CONTROL[mode];
+    const control = mode.startsWith("measure-") ? `measure:${mode.slice(8)}` : mode.startsWith("segment-") ? "btn-tool-segment-group" : TOOL_MODE_CONTROL[mode];
     if (!control || controlAllowed(kind, control, options)) return toolMode;
     if (kind === "slide") return "pan";
     return kind === "mpr" || kind === "3d" ? "mpr-rotate" : "scroll";

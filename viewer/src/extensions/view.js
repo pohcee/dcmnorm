@@ -11,6 +11,7 @@
 //
 // open() shows studies the reader can open here, no others: a reference that names another patient's finds nothing.
 import { createAnnotations } from "./annotation-values.js";
+import { createSegmentations } from "./segmentations.js";
 import { inOrder, lacking, lackingSlide, missesVolume, placeName, readView, saveView, volumesOf } from "./saved-view.js";
 
 const isCount = (value) => Number.isInteger(value) && value >= 1;
@@ -306,13 +307,5 @@ export function createView({ DV, placeOf, live }) {
     }));
   };
 
-  // The study's own, and those of the priors that are open.
-  const segmentations = () => (live() && DV.segmentations ? DV.segmentations.list() : []);
-  const showSegment = (ref, visible) => {
-    if (live() && DV.segmentations) DV.segmentations.setVisible(ref, visible);
-    return null;
-  };
-  const goToSegment = async (ref) => live() && !!DV.segmentations && DV.segmentations.goTo(ref);
-
-  return { state, open, capture, annotations, keyImages, segmentations, showSegment, goToSegment };
+  return { state, open, capture, annotations, keyImages, ...createSegmentations({ DV, live }) };
 }

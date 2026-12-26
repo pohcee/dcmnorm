@@ -99,6 +99,11 @@
       this._lastSlot = 0;
     }
 
+    /** Something about it is another than before, other than its pixels: a name, a colour. */
+    touch() {
+      this.version = nextRev();
+    }
+
     // ---- segments ----
 
     /** Adds a segment; `slot` and what isn't given are filled in. */
@@ -470,6 +475,27 @@
       return to;
     }
 
+    /**
+     * The segments and pixels of another segmentation, on this one's grid: planeOf[plane here] is the plane there, or -1. Tiles are shared
+     * until one of the two changes (_writable makes its own).
+     */
+    copyFrom(other, planeOf) {
+      const here = new Map(planeOf.map((there, plane) => [there, plane]).filter(([there]) => there >= 0));
+      this.wide = other.wide;
+      this._lastSlot = other._lastSlot;
+      this.segments = other.segments.map((s) => ({ ...s, visible: true, locked: false }));
+      this.layers = other.layers.map((layer) => {
+        const planes = new Map();
+        for (const [plane, tiles] of layer.planes) {
+          if (!here.has(plane)) continue;
+          planes.set(here.get(plane), new Map(tiles));
+          for (const tile of tiles.values()) this.bytes += Segmentation.sizeOf(tile);
+        }
+        return { ...layer, slots: new Set(layer.slots), planes };
+      });
+      this.version = nextRev();
+    }
+
     // ---- changes ----
 
     /** A change of the pixels that can be taken back: write with it, then commit(). One at a time. */
@@ -621,6 +647,33 @@
       return Edit._full;
     }
 
+    /** Which segments have other pixels than before, and on which planes: Map(slot -> Set of planes). Before commit(). */
+    changedSlots() {
+      const out = new Map();
+      const add = (slot, plane) => {
+        if (!out.has(slot)) out.set(slot, new Set());
+        out.get(slot).add(plane);
+      };
+      for (const { layer, plane, index, tile } of this.kept.values()) {
+        const now = (layer.planes.get(plane) || new Map()).get(index) || null;
+        const own = layer.fraction ? [...layer.slots][0] : 0;
+        const read = (of) => (!of ? () => 0 : typeof of.v === "number" ? () => of.v : (i) => of.v[i]);
+        const [a, b] = [read(tile), read(now)];
+        let last = 0; // a slot that is noted already, so that a large area is quick
+        for (let i = 0; i < TILE * TILE; i++) {
+          const [was, is] = [a(i), b(i)];
+          if (was === is) continue;
+          for (const value of [was, is]) {
+            if (!value || value === last) continue;
+            add(own || value, plane);
+            last = value;
+          }
+        }
+      }
+      // Moved to a layer of its own, a segment has the same pixels as before.
+      return out;
+    }
+
     commit() {
       for (const { layer, plane, index } of this.kept.values()) this.model.pack(layer, plane, index);
       this.made.clear();
@@ -656,6 +709,31 @@
     get planes() {
       return [...new Set([...this.kept.values()].map((k) => k.plane))];
     }
+  }
+
+  // ---- grids ----
+
+  /**
+   * The grid of a file with, besides its own planes, one for each image of `images` (a grid of parallel planes) that it has none for: a file
+   * leaves out what is empty. {grid, planeOf} as copyFrom takes it.
+   */
+  function extendGrid(file, images) {
+    const same = { grid: file, planeOf: file.planes.map((_, i) => i) };
+    const [first] = file.planes;
+    if (file.kind !== "planes" || images.kind !== "planes" || !first.geometry) return same;
+    const { row, column, position } = first.geometry;
+    const normal = cross(row, column);
+    const heightOf = (p) => dot(minus(p, position), normal);
+    const all = file.planes.map((plane, from) => ({ plane, from, at: heightOf(plane.geometry.position) }));
+    const reach = (file.stepMm || images.stepMm || 1) / 4;
+    for (const { geometry, sources } of images.planes) {
+      if (Math.abs(dot(cross(geometry.row, geometry.column), normal)) < PARALLEL) return same;
+      const at = heightOf(geometry.position);
+      if (all.some((p) => Math.abs(p.at - at) < reach)) continue;
+      all.push({ from: -1, at, plane: { ...first, sources, geometry: { ...first.geometry, position: [0, 1, 2].map((k) => position[k] + at * normal[k]) } } });
+    }
+    all.sort((a, b) => a.at - b.at);
+    return { grid: { ...file, planes: all.map((p) => p.plane) }, planeOf: all.map((p) => p.from) };
   }
 
   // ---- from a file ----
@@ -747,5 +825,5 @@
     return best && { plane: best.plane, matrix: best.matrix };
   }
 
-  return { TILE, HALF, COLORS, Segmentation, Edit, fromDescription, planeFor, toGrid, invert, apply, patientPoint, imagePoint, stepOf, hexToRgb, rgbToHex };
+  return { TILE, HALF, COLORS, Segmentation, Edit, extendGrid, fromDescription, planeFor, toGrid, invert, apply, patientPoint, imagePoint, stepOf, hexToRgb, rgbToHex };
 });

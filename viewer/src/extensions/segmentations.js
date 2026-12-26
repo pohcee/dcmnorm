@@ -1,0 +1,230 @@
+// The segmentations as an extension and the host's page read and change them (docs/viewer-host-contract.md "Segments from
+// code"), over the session's store and editor (src/viewer/segmentation-store.js, segmentation-edit.js).
+//
+//   createSegmentations({ DV, live }) -> { segmentations, showSegment, goToSegment, segments }
+//     segments   { create, add, update, remove, mask, setActive, importObject, release }: `owner` first, the id of the
+//                extension that calls, or null for the page. A refusal is an error with a code (DV_SEG_...), and then nothing was changed.
+//                release(owner): the extension is gone; what it made is the reader's from then on
+//
+// Whatever a call needs is read and checked before anything is changed; then all of it is one step of the undo.
+import { readSegmentLabel } from "../config/schema.js";
+
+const KINDS = ["manual", "semiautomatic", "automatic"];
+const MODES = ["replace", "add", "subtract"];
+const HALF = 128;
+
+export function createSegmentations({ DV, live }) {
+  const masks = () => globalThis.DVSegmentationMask; // a script of the viewer's, which come after this
+  const need = (ok, code, text) => {
+    if (!ok) throw masks().segError(code, text);
+  };
+  const store = () => {
+    need(live() && DV.segmentations && DV.segmentationEditor, "DV_SEG_GRID", "no study is open");
+    return DV.segmentations;
+  };
+  const editor = () => store() && DV.segmentationEditor;
+
+  // ---- what is given ----
+
+  function readSource(source) {
+    const { kind, name, version } = source || {};
+    need(KINDS.includes(kind), "DV_SEG_LABEL", `source.kind must be one of ${KINDS.join(", ")}`);
+    const isNamed = typeof name === "string" && name.trim() !== "";
+    need(kind === "manual" || isNamed, "DV_SEG_LABEL", `source.name: a segment that is ${kind} needs the name of its algorithm`);
+    return { kind, ...(isNamed ? { name: name.trim() } : {}), ...(version ? { version: String(version) } : {}) };
+  }
+
+  function readLabel(label) {
+    const list = editor().labels;
+    const listed = list && label && list.find((l) => l.id === label.id);
+    if (list) {
+      need(listed, "DV_SEG_LABEL", `there is no label "${label && label.id}" in config.segmentation.labels`);
+      return listed;
+    }
+    const problems = [];
+    const read = readSegmentLabel(label, "label", (text) => problems.push(text));
+    need(read, "DV_SEG_LABEL", problems[0]);
+    return read;
+  }
+
+  function found(ref, owner, { isSegment = true } = {}) {
+    const one = ref && typeof ref === "object" ? store().find(ref) : null;
+    need(one && (one.segment || !isSegment), "DV_SEG_GRID", isSegment ? "there is no such segment" : "there is no such segmentation");
+    return owner === undefined ? one : mine(one, owner);
+  }
+
+  function mine(one, owner) {
+    const { record, segment } = one;
+    need(record.isOwn && !record.model.readOnly, "DV_SEG_LOCKED", "it is read-only");
+    need((record.model.extension || null) === owner, "DV_SEG_LOCKED", record.model.extension ? `it belongs to the extension "${record.model.extension}"` : "it isn't this extension's");
+    need(!segment || !segment.locked, "DV_SEG_LOCKED", "the segment is locked");
+    return one;
+  }
+
+  const frameOf = (on) => {
+    const { sop, frame = 0 } = on || {};
+    need(typeof sop === "string" && sop && Number.isInteger(frame) && frame >= 0, "DV_SEG_GRID", "on must be { sop, frame }, the frame from 0");
+    return { sop, frame };
+  };
+  const planeOf = (model, on) => {
+    const { sop, frame } = frameOf(on);
+    const plane = model.grid.planes.findIndex((p) => p.sources.some((s) => s.sop === sop && s.frame === frame));
+    need(plane >= 0, "DV_SEG_GRID", `frame ${frame} of ${sop} is no image of this segmentation`);
+    return plane;
+  };
+
+  // A mask on the segmentation's own planes: [{plane, crop}]; crop null: nothing on it.
+  async function readMask(mask, model, isFraction) {
+    need(mask && typeof mask === "object" && Array.isArray(mask.planes), "DV_SEG_ENCODING", "a mask is { size, planes }");
+    const seen = new Set();
+    // All at once: the data is taken as it is now, whatever its owner does with it afterwards.
+    return Promise.all(mask.planes.map(async (given) => {
+      const plane = planeOf(model, given && given.on);
+      need(!seen.has(plane), "DV_SEG_GRID", "a frame is named twice");
+      seen.add(plane);
+      need(masks().ENCODINGS.includes(given.encoding), "DV_SEG_ENCODING", `encoding must be one of ${masks().ENCODINGS.join(", ")}`);
+      const image = model.grid.planes[plane];
+      masks().checkSize(mask.size, mask.sourceSize, image, !!mask.anyAspect);
+      const crop = await masks().decodePlane(given, mask.size, image);
+      if (crop && given.encoding !== "fraction" && isFraction) crop.data = crop.data.map((v) => (v ? 255 : 0));
+      if (crop && given.encoding === "fraction" && !isFraction) crop.data = crop.data.map((v) => (v >= HALF ? 1 : 0));
+      return { plane, crop };
+    }));
+  }
+
+  function draw(step, record, segment, planes, mode) {
+    const edit = step.draw(record);
+    const { overlap } = editor();
+    if (mode === "replace") for (const plane of record.model.layerOf(segment.slot).planes.keys()) edit.clear(segment.slot, plane);
+    for (const { plane, crop } of planes) if (crop) edit.paint(segment.slot, plane, crop, { erase: mode === "subtract", overlap });
+  }
+
+  const room = () => need(store().bytes() < DV.SEGMENTATION_MAX_BYTES, "DV_SEG_LIMIT", "there is no room for more segments");
+
+  // ---- the calls ----
+
+  const segments = {
+    async create(owner, options) {
+      const { on, title = "", readOnly = false, encoding } = options || {};
+      need(on && typeof on.series === "string", "DV_SEG_GRID", "on must be { series }, with `sop` for one image of it");
+      need(encoding === undefined || ["binary", "labelmap", "fractional"].includes(encoding), "DV_SEG_ENCODING", 'encoding must be "binary", "labelmap" or "fractional"');
+      const e = editor();
+      room();
+      const entry = DV.studyStore.getEntry(on.study || DV.getStudyUid());
+      const series = ((entry && entry.seriesList) || []).find((s) => s.seriesInstanceUID === on.series && (!on.sop || s.slide || DV.getSeriesImageInstances(s).some((i) => i.sopInstanceUID === on.sop)));
+      need(series, "DV_SEG_GRID", "there is no such series in the studies that are open");
+      const record = e.newRecord(entry.studyInstanceUID, { ...e.gridFor(entry, { series, sop: on.sop || null }), title: String(title || ""), extension: owner });
+      record.model.readOnly = !!readOnly;
+      if (encoding) record.model.encoding = record.kind = encoding;
+      e.change("code", (step) => step.addRecord(record));
+      return record.id;
+    },
+
+    async add(owner, id, given, mask) {
+      const { record } = foundOwn({ segmentation: id }, owner);
+      const label = readLabel((given || {}).label);
+      const source = readSource((given || {}).source);
+      room();
+      const { model } = record;
+      const isFraction = model.encoding === "fractional";
+      const planes = mask === undefined || mask === null ? [] : await readMask(mask, model, isFraction);
+      need(store().record(id) === record, "DV_SEG_GRID", "the segmentation is gone");
+      const e = editor();
+      return e.change("code", (step) => {
+        const segment = step.addSegment(record, e.segmentProps({ label, source }), { fraction: isFraction });
+        draw(step, record, segment, planes, "add");
+        return segment;
+      }).uid;
+    },
+
+    async update(owner, ref, change) {
+      const { mask, mode = "replace", label, source } = change || {};
+      need(MODES.includes(mode), "DV_SEG_ENCODING", `mode must be one of ${MODES.join(", ")}`);
+      const { record, segment } = foundOwn(ref, owner, true);
+      const props = {};
+      if (label !== undefined) {
+        const { name, color, type, category, anatomicRegion, laterality, label: kept } = editor().segmentProps({ label: readLabel(label) });
+        Object.assign(props, { name, color: color || segment.color, type, category, anatomicRegion, laterality, label: kept });
+      }
+      if (source !== undefined) props.source = readSource(source);
+      const planes = mask === undefined || mask === null ? null : await readMask(mask, record.model, segment.fraction);
+      const now = foundOwn(ref, owner, true);
+      need(now.record === record && now.segment === segment, "DV_SEG_GRID", "the segment is gone");
+      editor().change("code", (step) => {
+        if (Object.keys(props).length) step.set(record, segment, props);
+        if (planes) draw(step, record, segment, planes, mode);
+      });
+    },
+
+    async remove(owner, ref) {
+      const { segment } = foundOwn(ref, owner, !!(ref && ref.segment));
+      editor().remove({ segmentation: ref.segmentation, ...(segment ? { segment: segment.uid } : {}) }, "code");
+    },
+
+    async mask(owner, ref, options) {
+      const { frames, encoding = "bytes", order = "rows" } = options || {};
+      need(["bytes", "bits", "rle", "fraction"].includes(encoding), "DV_SEG_ENCODING", 'encoding must be "bytes", "bits", "rle" or "fraction"');
+      need(order === "rows" || order === "columns", "DV_SEG_ENCODING", 'order must be "rows" or "columns"');
+      const { record, segment } = found(ref);
+      await store().whole(record);
+      need(record.state === "ready" && !record.isPartial, "DV_SEG_LIMIT", "it is too large to be read whole");
+      const { model } = record;
+      const wanted = frames ? frames.map((on) => planeOf(model, on)) : [...model.layerOf(segment.slot).planes.keys()].sort((a, b) => a - b);
+      const [{ rows, columns }] = model.grid.planes;
+      const planes = [];
+      for (const plane of wanted) {
+        const bytes = model.maskOf(segment.slot, plane, { fraction: encoding === "fraction" });
+        const [source] = model.grid.planes[plane].sources;
+        if (bytes && source) planes.push({ on: { sop: source.sop, frame: source.frame }, ...masks().encodePlane(bytes, rows, columns, encoding, order) });
+      }
+      return { size: [rows, columns], planes };
+    },
+
+    setActive(owner, ref) {
+      const e = editor();
+      if (ref === null || ref === undefined) return void e.setActive(null);
+      found(ref);
+      return void e.setActive(ref);
+    },
+
+    async importObject(owner, given) {
+      const isBytes = given instanceof ArrayBuffer || ArrayBuffer.isView(given);
+      need(isBytes, "DV_SEG_ENCODING", "the bytes of a DICOM object must be given");
+      room();
+      const record = await store().readGiven(new Blob([given]), { studyUid: DV.getStudyUid(), extension: owner });
+      const image = store().imagesOfGrid(record).next();
+      need(!image.done, "DV_SEG_GRID", "the images it belongs to are not in the studies that are open");
+      record.studyUid = image.value.entry.studyInstanceUID;
+      editor().change("code", (step) => step.addRecord(record));
+      return record.id;
+    },
+
+    release(owner) {
+      for (const record of DV.segmentations ? DV.segmentations.all() : []) if (record.model && record.model.extension === owner) record.model.extension = null;
+    },
+  };
+
+  function foundOwn(ref, owner, isSegment = false) {
+    return found(ref, owner, { isSegment });
+  }
+
+  // The study's own, and those of the priors that are open.
+  const segmentations = () => (live() && DV.segmentations ? DV.segmentations.list() : []);
+  const showSegment = (ref, visible) => {
+    if (live() && DV.segmentations) DV.segmentations.setVisible(ref, visible);
+    return null;
+  };
+  const activeSegment = () => (live() && DV.segmentationEditor ? DV.segmentationEditor.active : null);
+  const goToSegment = async (ref) => live() && !!DV.segmentations && DV.segmentations.goTo(ref);
+  return { segmentations, showSegment, goToSegment, activeSegment, segments };
+}
+
+/** The calls of `segments` for one owner, as a host sees them. `ask(fn)`: runs it, or says why not. */
+export const segmentCalls = (ask) => ({
+  create: (options) => ask((s, owner) => s.create(owner, options)),
+  add: (id, segment, mask) => ask((s, owner) => s.add(owner, id, segment, mask)),
+  update: (ref, change) => ask((s, owner) => s.update(owner, ref, change)),
+  remove: (ref) => ask((s, owner) => s.remove(owner, ref)),
+  mask: (ref, options) => ask((s, owner) => s.mask(owner, ref, options)),
+  importObject: (bytes) => ask((s, owner) => s.importObject(owner, bytes)),
+});

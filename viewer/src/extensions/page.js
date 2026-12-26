@@ -19,6 +19,7 @@
 import { viewerConfig } from "../config/apply.js";
 import { keyOfEvent } from "../config/schema.js";
 import { createRegistry, OPENED } from "./registry.js";
+import { segmentCalls } from "./segmentations.js";
 import { clearCorners, cut, make, setBadges, setCorners } from "./texts.js";
 import { createView, placeIn } from "./view.js";
 import "../viewer/i18n.js";
@@ -304,13 +305,14 @@ function paint() {
 
 // ---- events ----
 
-const READS = { "annotations-changed": "annotations", "key-images-changed": "keyImages", "segmentations-changed": "segmentations", "view-changed": "state" };
+const READS = { "annotations-changed": "annotations", "key-images-changed": "keyImages", "segmentations-changed": "segmentations", "active-segment-changed": "activeSegment", "view-changed": "state" };
 const SEGMENTS = "segmentations-changed"; // told with what was done, `changes`, since it was told last
 const reads = (mine, event) => JSON.stringify(mine.view[READS[event]]());
 
 // What the host is given: the view has its study in it, if there is one.
 function payload(mine, event) {
   const now = mine.view[READS[event]]();
+  if (event === "active-segment-changed") return JSON.stringify(now);
   if (event === SEGMENTS) return JSON.stringify({ study: DV.getStudyUid() || null, segmentations: now, changes: mine.segmentChanges });
   return JSON.stringify(event === "view-changed" ? now : { study: DV.getStudyUid() || null, [READS[event]]: now });
 }
@@ -362,6 +364,7 @@ function tell(mine, grid) {
       if (mine.said.get(event) === now && !changes.length) return;
       mine.said.set(event, now);
       if (event === SEGMENTS) mine.registry.tell(event, { changes: structuredClone(changes) });
+      else if (event === "active-segment-changed") mine.registry.tell(event, structuredClone(mine.view.activeSegment()));
       else mine.registry.tell(event);
     });
   }
@@ -526,6 +529,11 @@ function askReader(mine, moment, objections) {
   });
 }
 
+const pageSegments = () => {
+  if (!session || !session.grid) throw Object.assign(new Error("no study is open"), { code: "DV_SEG_GRID" });
+  return session.view.segments;
+};
+
 const api = {
   /** A session's extensions; nothing of them runs before start(). */
   open(extensions) {
@@ -670,7 +678,11 @@ const api = {
     list: () => (session && session.grid ? structuredClone(session.view.segmentations()) : []),
     setVisible: (ref, visible) => void (session && session.view.showSegment(ref, visible)),
     goTo: async (ref) => !!session && session.view.goToSegment(ref),
+    ...segmentCalls(async (fn) => fn(pageSegments(), null)),
+    setActive: (ref) => pageSegments().setActive(null, ref),
   }),
+
+  activeSegmentChanged: () => mayHaveChanged("active-segment-changed"),
 
   /** What the pane shows may be another view now. Said often: it costs nothing while nobody listens. */
   viewMayHaveChanged(controller) {

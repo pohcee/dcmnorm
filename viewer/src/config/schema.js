@@ -14,6 +14,9 @@ const frozen = (list) => Object.freeze(list);
 /** The measuring tools, by their own name (src/viewer/measurements.js). Hiding "measure" hides them all. */
 export const MEASURE_TOOLS = frozen(["length", "angle", "cobb", "ellipse", "rect", "freehand", "polygon", "arrow", "text", "count"]);
 
+/** The tools that draw segments (src/viewer/segmentation-tools.js). Hiding "segment" hides them all; what is there is still shown. */
+export const SEGMENT_TOOLS = frozen(["brush", "eraser", "freehand", "polygon"]);
+
 /** What tools.hide takes: the toolbar's tools, as they are there, in the pane's menu and on the keyboard. */
 export const TOOL_IDS = frozen([
   "scroll",
@@ -24,6 +27,10 @@ export const TOOL_IDS = frozen([
   "crosshair",
   "measure",
   ...MEASURE_TOOLS.map((name) => `measure-${name}`),
+  "segment",
+  ...SEGMENT_TOOLS.map((name) => `segment-${name}`),
+  "segment-copy",
+  "segment-undo",
   "navigate",
   "cine",
   "transform",
@@ -44,7 +51,7 @@ export const TOOL_IDS = frozen([
 const DRAG_TOOLS = frozen(["scroll", "window", "zoom", "pan", "rotate", "crosshair"]);
 /** What each mouse button, and the wheel, can be given. */
 export const MOUSE_TOOLS = Object.freeze({
-  left: frozen([...DRAG_TOOLS, "measure", ...MEASURE_TOOLS.map((name) => `measure-${name}`)]),
+  left: frozen([...DRAG_TOOLS, "measure", ...MEASURE_TOOLS.map((name) => `measure-${name}`), "segment", ...SEGMENT_TOOLS.map((name) => `segment-${name}`)]),
   middle: DRAG_TOOLS,
   right: DRAG_TOOLS,
   wheel: frozen(["scroll", "zoom"]),
@@ -80,6 +87,14 @@ export const COMMANDS = Object.freeze({
   "measure-count": ["D"],
   "count-next-class": ["Shift+D"],
   "delete-measurement": ["Delete", "Backspace"],
+  "segment-brush": ["B"],
+  "segment-eraser": ["R"],
+  "segment-freehand": [],
+  "segment-polygon": [],
+  "segment-copy-previous": [],
+  "segment-copy-next": [],
+  "segment-undo": ["Ctrl+Z", "Meta+Z"],
+  "segment-redo": ["Ctrl+Shift+Z", "Meta+Shift+Z"],
   cancel: ["Escape"],
   "window-auto": ["A"],
   "window-default": ["0"],
@@ -100,6 +115,11 @@ export const COMMAND_TOOL = Object.freeze({
   ...Object.fromEntries(["scroll", "window", "zoom", "pan", "crosshair"].map((tool) => [`tool-${tool}`, tool])),
   ...Object.fromEntries(MEASURE_TOOLS.map((name) => [`measure-${name}`, `measure-${name}`])),
   "delete-measurement": "measure",
+  ...Object.fromEntries(SEGMENT_TOOLS.map((name) => [`segment-${name}`, `segment-${name}`])),
+  "segment-copy-previous": "segment-copy",
+  "segment-copy-next": "segment-copy",
+  "segment-undo": "segment-undo",
+  "segment-redo": "segment-undo",
   "count-next-class": "measure-count",
   "window-auto": "window",
   "window-default": "window",
@@ -144,6 +164,7 @@ export const THEME_TOKENS = frozen(Object.keys(THEME));
 export const ALLOW = frozen([
   "save",
   "measure",
+  "segment",
   "keyImages",
   "registrationStore",
   "editOrgProtocols",
@@ -325,6 +346,32 @@ function readOverlay(value, say) {
   return out;
 }
 
+/**
+ * A label of a segment: { id, name, color, type?, category?, anatomicRegion?, laterality? }, the codes { value, scheme, meaning }. What can't be used
+ * is told to `say`; undefined then.
+ */
+export function readSegmentLabel(label, where, say) {
+  if (!isObject(label)) return void say(`${where}: must be { id, name, color }`);
+  const isText = (value) => typeof value === "string" && value.trim() !== "";
+  for (const name of ["id", "name"]) if (!isText(label[name])) return void say(`${where}.${name}: must be text`);
+  if ([...label.name.trim()].length > 64) return void say(`${where}.name: is longer than 64 characters`);
+  if (typeof label.color !== "string" || !/^#[0-9a-f]{6}$/i.test(label.color)) return void say(`${where}.color: must be "#rrggbb", not ${shown(label.color)}`);
+  const out = { id: label.id, name: label.name.trim(), color: label.color.toLowerCase() };
+  for (const name of ["type", "category", "anatomicRegion"]) {
+    const code = label[name];
+    if (code === undefined || code === null) continue;
+    if (!isObject(code) || !["value", "scheme", "meaning"].every((k) => isText(code[k]))) return void say(`${where}.${name}: must be { value, scheme, meaning }`);
+    out[name] = { value: code.value.trim(), scheme: code.scheme.trim(), meaning: code.meaning.trim() };
+  }
+  if (label.laterality !== undefined && label.laterality !== null) {
+    if (!["R", "L", "B", "U"].includes(label.laterality)) return void say(`${where}.laterality: must be "R", "L", "B" or "U"`);
+    out.laterality = label.laterality;
+  }
+  return out;
+}
+
+const SEGMENTATION = { overlap: ["replace", "allow"], encoding: ["binary", "labelmap", "fractional"] };
+
 const READERS = {
   tools: (value, say) =>
     readMembers(value, ["hide", "mouse"], "tools", say, (name, held) => {
@@ -387,6 +434,21 @@ const READERS = {
       if (typeof text !== "string" || text.trim() === "" || !supports(property, text))
         return void say(`theme.${token}: ${shown(text)} is no ${property === "color" ? "colour" : "font"}`);
       return text;
+    }),
+  segmentation: (value, say) =>
+    readMembers(value, ["labels", "overlap", "encoding"], "segmentation", say, (name, held) => {
+      if (name !== "labels") {
+        if (SEGMENTATION[name].includes(held)) return held;
+        return void say(`segmentation.${name}: ${shown(held)} is not one of ${SEGMENTATION[name].join(", ")}`);
+      }
+      if (!Array.isArray(held)) return void say(`segmentation.labels: must be a list, not ${shown(held)}`);
+      const labels = [];
+      held.forEach((label, i) => {
+        const read = readSegmentLabel(label, `segmentation.labels[${i}]`, say);
+        if (read && labels.some((l) => l.id === read.id)) say(`segmentation.labels[${i}].id: ${shown(read.id)} is there twice`);
+        else if (read) labels.push(read);
+      });
+      return labels;
     }),
   notice: (value, say) => {
     if (typeof value === "string") return value;

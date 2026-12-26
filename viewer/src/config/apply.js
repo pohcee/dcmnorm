@@ -12,6 +12,7 @@ import {
   MEASURE_TOOLS,
   PANEL_IDS,
   PATIENT_FIELDS,
+  SEGMENT_TOOLS,
   THEME,
   TOOL_IDS,
   bindKeys,
@@ -39,6 +40,7 @@ const TOOL_PARTS = {
   crosshair: ["#btn-tool-crosshair-group"],
   measure: ["#btn-tool-measure-group", "#measure-tool-panel"],
   ...Object.fromEntries(MEASURE_TOOLS.map((name) => [`measure-${name}`, [`[data-measure-tool="${name}"]`]])),
+  segment: ["#btn-tool-segment-group", "#segment-tool-panel"],
   navigate: ["#btn-nav-group"],
   cine: ["#multiframe-controls"],
   transform: ["#btn-transform-select"],
@@ -92,12 +94,13 @@ const KEY_HINTS = [
   ["#btn-tool-mpr", "volume-3d"],
   ["#btn-mpr-3d", "volume-3d"],
   ...MEASURE_TOOLS.map((name) => [`[data-measure-tool="${name}"]`, `measure-${name}`]),
+  ["#btn-tool-segment", "segment-brush"],
 ];
 const ARROWS = { ArrowUp: "↑", ArrowDown: "↓", ArrowLeft: "←", ArrowRight: "→" };
 const shownKey = (key) => key.replace(/Arrow(Up|Down|Left|Right)/, (name) => ARROWS[name]);
 
 // The modes of ViewportController.viewerToolMode by tool.
-const modeOf = (tool) => (tool === "rotate" ? "mpr-rotate" : tool);
+const modeOf = (tool) => (tool === "rotate" ? "mpr-rotate" : tool === "segment" ? `segment-${SEGMENT_TOOLS.find((name) => !toolOff(`segment-${name}`)) || "brush"}` : tool);
 const toolOfMode = (mode) => (mode === "mpr-rotate" ? "rotate" : mode);
 
 let root = null; // the viewer's element, while there is a session
@@ -126,6 +129,8 @@ function toolOff(id) {
   if (id === "save-image-dicom") return !allowed("save");
   if (id === "measure") return !allowed("measure") || MEASURE_TOOLS.every((name) => hides(`measure-${name}`));
   if (id.startsWith("measure-")) return !allowed("measure") || hides("measure");
+  if (id === "segment") return !allowed("segment") || SEGMENT_TOOLS.every((name) => hides(`segment-${name}`));
+  if (id.startsWith("segment-")) return !allowed("segment") || hides("segment");
   return false;
 }
 
@@ -478,7 +483,7 @@ const api = {
       shift = !!id;
     }
     if (!id || commandOff(id)) return null;
-    const known = COMMANDS[id].includes(pressed) ? pressed : COMMANDS[id][0];
+    const known = COMMANDS[id].includes(pressed) ? pressed : COMMANDS[id][0] || id; // one without a key of its own: its name
     const key = known.replace(/^Shift\+/, "");
     return { key, shiftKey: shift || known !== key, preventDefault: () => event.preventDefault() };
   },
@@ -488,6 +493,9 @@ const api = {
 
   /** A key as it is shown: "↑" for "ArrowUp". */
   keyText: (key) => shownKey(key),
+
+  /** What the host says of segments: { labels, overlap, encoding }. */
+  segmentation: () => config.segmentation || {},
 
   /** The key to show where the viewer's own is `key` ("W"): "" when its command has none. */
   keyFor(key) {

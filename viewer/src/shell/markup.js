@@ -202,6 +202,18 @@ export const MARKUP = `
                 <span class="glyphicon glyphicon-chevron-down"></span>
               </button>
             </div>
+            <!-- Segment: the last-used drawing tool; the chevron opens the tools (#segment-tool-panel, src/viewer/segmentation-tools.js). -->
+            <div class="btn-group" id="btn-tool-segment-group" style="display:none;">
+              <button class="btn btn-default btn-sm" id="btn-tool-segment"
+                title="Draw segments (B) — brush, eraser and outlines that are filled">
+                <span class="measure-tool-icon"><svg class="measure-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 2.5 7 9M7 9l-1.8-.6C3.4 8.6 3.6 11 1.8 12.4c2 1.3 5.6 1 6.4-1.2z"/></svg></span>
+                <span class="btn-label">Segment</span>
+              </button>
+              <button class="btn btn-default btn-sm tool-panel-toggle" id="btn-tool-segment-toggle"
+                title="Tools for drawing segments">
+                <span class="glyphicon glyphicon-chevron-down"></span>
+              </button>
+            </div>
           </div>
           <div id="multiframe-controls" class="multiframe-controls" style="display:none;">
             <button class="btn btn-default btn-sm" id="btn-multiframe-play" title="Play">
@@ -481,6 +493,7 @@ export const MARKUP = `
             </label>
           </div>
         </div>
+        <div class="viewer-tool-panel" id="segment-tool-panel"></div>
         <div class="viewer-tool-panel" id="measure-tool-panel">
           <label id="measure-tools-label">Measure &amp; annotate</label>
           <div class="measure-tool-grid" role="group" aria-labelledby="measure-tools-label">

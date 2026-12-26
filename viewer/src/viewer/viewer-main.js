@@ -506,6 +506,10 @@ function startViewer(source, studyUid, { station = null, events = null, askedAt 
       source: studySource, studyStore, grid: viewportGrid, setStatus: (text) => mine.say(text),
       storage: () => (DV.viewerConfig ? DV.viewerConfig.storage() : window.localStorage),
     });
+    DV.segmentationEditor = new DV.SegmentationEditor({
+      store: DV.segmentations, studyStore, grid: viewportGrid, setStatus: (text) => mine.say(text),
+      storage: () => (DV.viewerConfig ? DV.viewerConfig.storage() : window.localStorage),
+    });
   }
   if (events) loadEvents = new DV.LoadEvents({ events, source: studySource, grid: viewportGrid, studyUid: getStudyUid(), askedAt, isFilling: () => !!surfaceManager && surfaceManager.isFilling });
   revealGate = new DV.RevealGate({ grid: viewportGrid, isFilling: () => !!surfaceManager && (surfaceManager.isFilling || surfaceManager.isHanging) });
@@ -685,6 +689,7 @@ function startViewer(source, studyUid, { station = null, events = null, askedAt 
       () => window.DVDocumentsWindow && DVDocumentsWindow.destroy(),
       () => window.DVFindingsPanel && DVFindingsPanel.close(),
       () => DV.segmentationPanel && DV.segmentationPanel.close(),
+      () => DV.segmentationEditor && DV.segmentationEditor.close(),
       () => DV.segmentations && DV.segmentations.close(),
       () => DV.plainSegmentations && DV.plainSegmentations.clear(),
       () => DV.KeyImages && DV.KeyImages.close(),
@@ -719,7 +724,7 @@ function startViewer(source, studyUid, { station = null, events = null, askedAt 
     openStudyUid = "";
     studySource = studyStore = seriesPanel = viewportGrid = surfaceManager = hangingController = layoutState = studyArrival = null;
     loadEvents = revealGate = null;
-    DV.toolbarOverflow = DV.diagnostics = DV.segmentations = null;
+    DV.toolbarOverflow = DV.diagnostics = DV.segmentations = DV.segmentationEditor = null;
     return windows;
   }
 }

@@ -1479,14 +1479,17 @@ export class WasmStudySource {
 
   // A segmentation's header, and frames of it (segmentation-ops.js): read in the worker by ranges, whatever the file's size.
   async _segmentation(entry, payload) {
-    const { file } = this._instance(payload);
-    return this._job(entry, "segmentation", { file: wireFile(this._recordOf(file.id)) });
+    return this._job(entry, "segmentation", { file: this._segmentationFile(payload) });
+  }
+
+  // `given`: {id, readable}, an object that isn't in the study.
+  _segmentationFile(payload) {
+    return payload.given ? { id: payload.given.id, readable: payload.given.readable } : wireFile(this._recordOf(this._instance(payload).file.id));
   }
 
   async _segmentationFrames(entry, payload) {
-    const { file } = this._instance(payload);
     const frames = (Array.isArray(payload.frames) ? payload.frames : []).map(Number).filter((k) => Number.isInteger(k) && k >= 0);
-    return this._job(entry, "segmentationFrames", { file: wireFile(this._recordOf(file.id)), frames });
+    return this._job(entry, "segmentationFrames", { file: this._segmentationFile(payload), frames });
   }
 
   // One tile (frame `frameIndex` of the slide instance `sopInstanceUID`) as a texture, the optical path's ICC profile applied

@@ -324,6 +324,8 @@ export interface WorkEventMap {
   "key-images-changed": { study: string | null; keyImages: KeyImageSummary[] };
   /** `changes`: what was done since the last time; none the first time. */
   "segmentations-changed": { study: string | null; segmentations: SegmentationSummary[]; changes: SegmentationChange[] };
+  /** What the reader draws now, or null. */
+  "active-segment-changed": { segmentation: string; segment: string } | null;
   /** The active pane: another one, another image or plane, or another look of it. */
   "view-changed": ViewPlace;
 }

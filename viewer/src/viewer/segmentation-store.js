@@ -31,6 +31,9 @@
 
   const SEG_CLASSES = new Set(["1.2.840.10008.5.1.4.1.1.66.4", "1.2.840.10008.5.1.4.1.1.66.7"]);
 
+  let givenId = 0;
+  const coded = (code, message) => Object.assign(new Error(message), { code });
+
   const text = (value) => {
     const v = Array.isArray(value) ? value[0] : value;
     if (v && typeof v === "object") return text(v.Value || v.Alphabetic || "");
@@ -99,7 +102,33 @@
       }
     }
 
+    /** What was done, told by the one who did it (segmentation-edit.js). */
+    changed(changes) {
+      this._tell(changes);
+    }
+
+    /** Pixels are others while they are being drawn: the panes draw them with the next frame. */
+    redraw() {
+      if (this._redrawing) return;
+      this._redrawing = true;
+      window.requestAnimationFrame(() => {
+        this._redrawing = false;
+        this._tell();
+      });
+    }
+
     // ---- which there are ----
+
+    /** One that was made here, not read from the study. */
+    addOwn(record) {
+      const list = this.records(record.studyUid);
+      if (!list.includes(record)) list.push(record);
+    }
+
+    removeOwn(record) {
+      const list = this.records(record.studyUid);
+      if (list.includes(record)) list.splice(list.indexOf(record), 1);
+    }
 
     /** The study's list as its metadata has it now. Of what is read of one that stays, all stays. */
     refresh(studyUid) {
@@ -171,11 +200,39 @@
 
     // ---- reading ----
 
+    /**
+     * Reads one that isn't in the study: the bytes of an object that code hands over, as a Blob. -> its record, which isn't in the list yet. A refusal is
+     * an error with a code.
+     */
+    async readGiven(blob, { studyUid, extension = null }) {
+      const id = `given-${++givenId}`;
+      const record = this._newRecord(studyUid, { seriesInstanceUID: "", seriesNumber: null }, { sopInstanceUID: id, sopClassUID: [...SEG_CLASSES][0] });
+      Object.assign(record, { id, sop: null, isOwn: true, isGiven: true, given: { id, readable: { kind: "file", file: blob } }, savedVersion: null });
+      if (record.state !== "listed") throw coded("DV_SEG_ENCODING", record.problem);
+      let d;
+      try {
+        d = await this.source.wsRequest("studies.segmentation", this._idsOf(record));
+        if (!d.layout) throw new Error(d.problem || "it doesn't say where its frames are");
+      } catch (error) {
+        throw coded("DV_SEG_ENCODING", `it can't be read: ${(error && error.message) || error}`);
+      }
+      const entry = this.studyStore.getEntry(studyUid);
+      const patient = text(entry && entry.metadata && entry.metadata.PatientID);
+      if (d.patientId && patient && d.patientId !== patient) throw coded("DV_SEG_GRID", "it is of another patient");
+      this._take(record, d);
+      record.model.extension = extension;
+      return record;
+    }
+
+    _idsOf(record) {
+      return { studyInstanceUID: record.studyUid, seriesInstanceUID: record.seriesUid, sopInstanceUID: record.sop || "", ...(record.given ? { given: record.given } : {}) };
+    }
+
     /** Reads the header of a segmentation. -> the record, whatever came of it */
     describe(record) {
       if (record.state !== "listed") return record.describing || Promise.resolve(record);
       record.state = "reading";
-      const ids = { studyInstanceUID: record.studyUid, seriesInstanceUID: record.seriesUid, sopInstanceUID: record.sop };
+      const ids = this._idsOf(record);
       const mine = (record.describing = this.source
         .wsRequest("studies.segmentation", ids)
         .then((d) => {
@@ -236,6 +293,10 @@
       return record;
     }
 
+    bytes() {
+      return this._bytes();
+    }
+
     _bytes() {
       return this.all().reduce((n, r) => n + (r.model ? r.model.bytes : 0), 0);
     }
@@ -274,7 +335,7 @@
         loading.running += 1;
         const planes = [...new Set(batch.map((f) => f.plane))];
         for (const plane of planes) loading.coming.add(plane);
-        const ids = { studyInstanceUID: record.studyUid, seriesInstanceUID: record.seriesUid, sopInstanceUID: record.sop };
+        const ids = this._idsOf(record);
         this.source
           .wsRequest("studies.segmentationFrames", { ...ids, frames: batch.map((f) => f.index), priority: isWanted ? "texture" : "background" })
           .then(({ frames }) => {
@@ -380,6 +441,7 @@
       const found = this.find(ref);
       if (!found || !found.segment) return false;
       Object.assign(found.segment, change);
+      found.record.model.touch();
       this._tell([{ segmentation: found.record.id, segment: found.segment.uid, what: "properties", by }]);
       return true;
     }
@@ -409,6 +471,14 @@
       }
     }
 
+    /** The label of the host's list that a segment of a file has by its coded type and name; null: none. */
+    labelFor(segment) {
+      const { labels } = (DV.viewerConfig && DV.viewerConfig.segmentation && DV.viewerConfig.segmentation()) || {};
+      const type = segment.type || {};
+      const label = (labels || []).find((l) => l.name === segment.name && (!l.type || (l.type.value === type.value && l.type.scheme === type.scheme)));
+      return label ? { ...label } : null;
+    }
+
     /** What an extension and the host read (docs/viewer-host-contract.md, "Segmentations"). */
     list(studyUid) {
       const records = studyUid ? this.records(studyUid) : this.all();
@@ -416,14 +486,14 @@
         const { model } = record;
         const { study, series, sop } = model.on || {};
         return {
-          id: record.id, title: record.title, readOnly: !!model.readOnly, saved: !record.isOwn,
+          id: record.id, title: record.title, readOnly: !!model.readOnly, saved: !record.isOwn || record.savedVersion === model.version,
           on: { study: study || record.studyUid, series: series || "", ...(sop ? { sop } : {}) },
           extension: model.extension || null,
           visible: record.visible,
           segments: model.segments.map((s) => {
             const measured = this.isWhole(record) ? model.measure(s.slot) : null;
             return {
-              uid: s.uid, label: s.label || null, name: s.name, color: M.rgbToHex(s.color), visible: s.visible, locked: s.locked,
+              uid: s.uid, label: s.label ? { ...s.label } : this.labelFor(s), name: s.name, color: M.rgbToHex(s.color), visible: s.visible, locked: s.locked,
               source: { ...s.source }, edited: s.edited, frames: measured ? measured.planes : 0,
               volumeMl: measured ? measured.volumeMl : null, areaMm2: measured ? measured.areaMm2 : null,
             };
@@ -486,6 +556,26 @@
         }
         return -1;
       });
+    }
+
+    /** The same of its grid, before any of its pixels are read. */
+    *imagesOfGrid(record) {
+      const n = record.model.grid.planes.length;
+      for (const plane of [n >> 1, 0, n - 1]) {
+        const image = this.imageOfPlane(record, plane);
+        if (image) yield image;
+      }
+    }
+
+    /** Images of the session's studies that it is of, from its middle outwards. */
+    *imagesOf(record) {
+      const used = [...new Set(record.model.layers.flatMap((layer) => [...layer.planes.keys()]))].sort((a, b) => a - b);
+      const middle = used.length >> 1;
+      for (let i = 0; i < used.length; i++) {
+        const plane = used[middle + (i % 2 ? (i + 1) >> 1 : -(i >> 1))];
+        const image = plane === undefined ? null : this.imageOfPlane(record, plane);
+        if (image) yield image;
+      }
     }
 
     /** Shows the middle of a segment (or of the segmentation) in the active pane, or in `controller`. -> whether it is shown */
@@ -552,7 +642,7 @@
     }
   }
 
-  Object.assign(DV, { SegmentationStore, segmentationImageOf: imageOf, segmentationDate: dateOf, SEGMENTATION_STYLE: DEFAULT_STYLE });
+  Object.assign(DV, { SEGMENTATION_MAX_BYTES: MAX_BYTES, SegmentationStore, segmentationImageOf: imageOf, segmentationDate: dateOf, SEGMENTATION_STYLE: DEFAULT_STYLE });
   if (DV.studyViews) {
     DV.studyViews.register({
       name: "the segmentations",

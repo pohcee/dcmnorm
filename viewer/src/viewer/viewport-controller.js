@@ -788,6 +788,8 @@ class ViewportController {
     this.measureOverlay = typeof DVMeasurements !== "undefined" ? new DVMeasurements.MeasurementOverlay(this) : null;
     // The segments over the image (src/viewer/segmentation-layer.js).
     this.segmentationLayer = DV.SegmentationLayer ? new DV.SegmentationLayer(this) : null;
+    this.segmentPanelOpen = false;
+    this.segmentTool = DV.SegmentTool ? new DV.SegmentTool(this) : null;
     // The whole slide viewport (src/viewer/slide-viewport.js), made when this pane first opens a slide.
     this.slideViewport = null;
     // Its overlay (src/viewer/slide-hud.js): made with an open slide, gone with it.
@@ -1515,7 +1517,7 @@ class ViewportController {
   // The reader has the picture in hand: a drag with a tool, or a measurement that isn't finished.
   get isHeld() {
     const { measureOverlay, slideViewport } = this;
-    return !!(this.dragState || (measureOverlay && measureOverlay.isEditing) || (slideViewport && slideViewport.isDragged));
+    return !!(this.dragState || (measureOverlay && measureOverlay.isEditing) || (slideViewport && slideViewport.isDragged) || (this.segmentTool && this.segmentTool.isBusy));
   }
 
   get isReserved() {
@@ -1550,6 +1552,7 @@ class ViewportController {
     if (this._tileLayer) this._tileLayer.dispose(); // the layer both drew with
     this._tileLayer = null;
     if (this.measureOverlay) this.measureOverlay.destroy();
+    if (this.segmentTool) this.segmentTool.destroy();
     if (this.segmentationLayer) this.segmentationLayer.destroy();
     if (this._touchInput) this._touchInput.destroy();
     $(this.win).off(this._eventNamespace);
@@ -1623,6 +1626,7 @@ class ViewportController {
   _renderMeasurements() {
     if (this.segmentationLayer) this.segmentationLayer.render({ fromView: true });
     if (this.measureOverlay) this.measureOverlay.render();
+    if (this.segmentTool) this.segmentTool.render();
   }
 
   _autoWindowCacheKey(selected) {
@@ -2296,6 +2300,7 @@ class ViewportController {
     if (mode === "scroll") return !mpr;
     if (mode === "mpr-rotate") return mpr;
     if (mode.startsWith("measure-")) return this.isMeasureToolAvailable();
+    if (mode.startsWith("segment-")) return !!this.segmentTool && this.segmentTool.isAvailable();
     if (mode === "crosshair") return this.isCrosshairToolAvailable();
     if (!this.isImageSelectionActive() && !mpr) return false;
     if (mode !== "window") return true;
@@ -3402,7 +3407,11 @@ class ViewportController {
     $("#windowlevel-tool-panel").toggle(showWindowLevel);
     $("#mpr-tool-panel").toggle(showMpr);
     $("#measure-tool-panel").toggle(showMeasure);
-    $("#viewer-tool-settings").toggleClass("visible", showZoom || showWindowLevel || showMpr || showMeasure);
+    const showSegment = this.segmentPanelOpen && String(this.viewerToolMode).startsWith("segment-");
+    $("#segment-tool-panel").toggle(showSegment);
+    $("#btn-tool-segment-toggle").toggleClass("active", showSegment);
+    $("#viewer-tool-settings").toggleClass("visible", showZoom || showWindowLevel || showMpr || showMeasure || showSegment);
+    if (showSegment) DV.segmentTools.paint(this);
     $("#btn-tool-zoom-toggle").toggleClass("active", showZoom);
     $("#btn-tool-window-toggle").toggleClass("active", showWindowLevel);
     $("#btn-tool-mpr-toggle").toggleClass("active", showMpr);
@@ -3460,7 +3469,9 @@ class ViewportController {
     if (!this.isMeasureToolMode()) {
       this.measurePanelOpen = false;
     }
+    if (!mode.startsWith("segment-")) this.segmentPanelOpen = false;
     if (this.measureOverlay) this.measureOverlay.abortEdit();
+    if (this.segmentTool) this.segmentTool.dropUnfinished();
     if (!this.isImageSelectionActive()) {
       this.stopMultiframePlayback();
     }
@@ -3502,6 +3513,7 @@ class ViewportController {
     // again right after, in the same task (nothing is drawn in between).
     if (typeof DV.ViewportKinds !== "undefined") DV.ViewportKinds.clearToolbarKind(document);
     this._paintToolModeToolbar();
+    if (DV.segmentTools) DV.segmentTools.paint(this);
     this._applyToolbarKind();
   }
 
@@ -7558,6 +7570,7 @@ class ViewportController {
 
     viewportArea.on("wheel", (event) => {
       if (!this.selectedSeries) return;
+      if (this.segmentTool && this.segmentTool.onWheel(event.originalEvent || event)) return void event.preventDefault();
       if (this.slideViewport && this.slideViewport.active) return; // the slide viewport's own listener zooms
       // Over a PDF the wheel scrolls its pages (the box's own scrolling); ←/→ and the steppers go to the next PDF.
       if (event.target && event.target.closest && event.target.closest(".viewer-pdf")) return;
@@ -7615,6 +7628,8 @@ class ViewportController {
       if (event.target && event.target.closest && event.target.closest(".viewer-pdf")) return;
       // A measuring tool takes the press: draw, select, move or edit (src/viewer/measurements.js).
       if (this.measureOverlay && this.measureOverlay.onMouseDown(event.originalEvent || event)) return;
+      // So does one that draws segments (src/viewer/segmentation-tools.js).
+      if (this.segmentTool && !given && this.segmentTool.onMouseDown(event.originalEvent || event)) return;
       const at = DV.ownPoint(event, this.doc); // a drag's moves are in the viewer's own px
       // Crosshair (movable): the press places the shared crosshair point
       // and renavigates every comparable linked pane to it; dragging moves it (mousemove below,

@@ -24,6 +24,7 @@ const MADE_BY_SCRIPTS = {
   "movie-save.js": [3, "Save Movie"],
   "pdf-document.js": [1, "the panes"], // and the documents window, which draws itself again
   "segmentation-layer.js": [2, "the segmentations"],
+  "segmentation-tools.js": [2, "the segmentations"], // the brush's ring and the outline being drawn
   "series-panel.js": [1, "the series panel"],
   "slide-hud.js": [2, "the panes"],
   "slide-tray.js": [1, "the panes"], // the tray's thumbnails

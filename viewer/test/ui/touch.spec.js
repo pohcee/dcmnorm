@@ -227,6 +227,42 @@ test.describe("touch on a stack", () => {
     expect(await lengths(page)).toHaveLength(2);
   });
 
+  test("a finger paints a segment; a second finger drops the stroke and zooms", async ({ page }) => {
+    const f = await fingers(page);
+    const box = await paneBox(page);
+    const [x, y] = [box.x + box.width / 2 - 60, box.y + box.height / 2];
+    const painted = () => page.evaluate(async () => {
+      const api = DV.viewerExtensions.segmentations;
+      let n = 0;
+      for (const one of api.list()) {
+        for (const segment of one.segments) {
+          const { planes } = await api.mask({ segmentation: one.id, segment: segment.uid });
+          for (const plane of planes) n += plane.data.reduce((sum, v) => sum + (v ? 1 : 0), 0);
+        }
+      }
+      return n;
+    });
+    await setTool(page, "segment-brush");
+    await drag(f, x, y, 120, 0);
+    const first = await painted();
+    expect(first).toBeGreaterThan(0);
+    const before = await view(page);
+    expect(before.image).toBe(0);
+    await f.batch(async () => {
+      await f.down(1, x, y + 100);
+      for (const d of [10, 20, 30]) await f.move(1, x + d, y + 100);
+      await f.down(2, x + 150, y + 100);
+      for (const d of [10, 20, 30]) await f.move(2, x + 150 + d, y + 100);
+      await f.up(2);
+      await f.up(1);
+    });
+    expect(await painted()).toBe(first);
+    expect((await view(page)).zoom).toBeGreaterThan(before.zoom);
+    // One step to undo: the dropped stroke left none.
+    await page.keyboard.press("Control+z");
+    expect(await painted()).toBe(0);
+  });
+
   test("a pane's text isn't selected by a finger that rests on it; a report's still can be", async ({ page }) => {
     const select = (selector) => page.locator(selector).first().evaluate((el) => {
       const style = getComputedStyle(el);

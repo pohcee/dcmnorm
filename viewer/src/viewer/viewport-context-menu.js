@@ -55,6 +55,7 @@
     pan: { selector: "#btn-tool-pan" },
     crosshair: { selector: "#btn-tool-crosshair", presence: "#btn-tool-crosshair-group" },
     measure: { selector: "#btn-tool-measure", presence: "#btn-tool-measure-group" },
+    segment: { selector: "#btn-tool-segment", presence: "#btn-tool-segment-group" },
     transform: { selector: "#btn-transform-select" },
     mpr: { selector: "#btn-tool-mpr", presence: "#btn-mpr-select" },
     metadata: { selector: "#btn-show-metadata" },
@@ -99,6 +100,7 @@
    * state: {
    *   controls: { [CONTROLS key]: { shown, disabled, active } },
    *   measureTools: [{ name, label, key }], measureMode: tool name or null, measureAvailable,
+   *   segmentTools: [{ name, label, key }], segmentMode: tool name or null,
    *   imageActive, mprActive, vrAvailable, vrActive (3D), keyImage: null (key images off) | { shown, marked }, paneCount, maximized,
    *   registration: null | { items: [{ id, label, disabled, checkable?, checked? } | { separator: true }] },
    *   fusion: null | { items: [same shape] } (fusion.js PaneFusion.menuState)
@@ -106,7 +108,7 @@
    * }
    * -> [{ type: "item", id, label, key, icon, checkable, checked, disabled, action } | { type: "separator" }
    *     | { type: "submenu", id, label, icon, disabled, items }]
-   * action: { click: selector } | { measure: tool } | { run: "autoWindowLevel" | "resetView" | "keyImage" | "maximize" | "toggleVolumeRendering" }
+   * action: { click: selector } | { measure: tool } | { segment: tool } | { run: "autoWindowLevel" | "resetView" | "keyImage" | "maximize" | "toggleVolumeRendering" }
    */
   function buildItems(state) {
     const s = state || {};
@@ -134,6 +136,17 @@
           // A slide's count: the class new points get, rename and clear (also the HUD count line's menu).
           ...(s.count ? [{ type: "separator" }, { type: "submenu", id: "count-class", label: t("Count class"), icon: null, disabled: measureDisabled, items: slideCountItems(s) }] : []),
         ],
+      });
+    }
+
+    if (control("segment").shown) {
+      const segmentDisabled = !usable(control("segment"));
+      tools.push({
+        type: "submenu", id: "segment", label: t("Draw segments"), icon: null, disabled: segmentDisabled,
+        items: (s.segmentTools || []).map((tool) => ({
+          type: "item", id: `segment-${tool.name}`, label: tool.label, key: tool.key, checkable: true,
+          checked: s.segmentMode === tool.name, disabled: segmentDisabled, action: { segment: tool.name },
+        })),
       });
     }
 
@@ -817,6 +830,8 @@
         return !button || button.style.display !== "none"; // its own style: the panel itself is closed most of the time
       }).map((name) => ({ name, label: M.TOOLS[name].label, key: M.TOOLS[name].key })) : [],
       measureMode: mode,
+      segmentTools: DV.segmentTools ? DV.segmentTools.items() : [],
+      segmentMode: DV.segmentTools ? DV.segmentTools.nameOf(controller.viewerToolMode) : null,
       measureAvailable: typeof controller.isMeasureToolAvailable === "function" ? controller.isMeasureToolAvailable() : false,
       imageActive: typeof controller.isImageSelectionActive === "function" && controller.isImageSelectionActive(),
       mprActive: !!(controller.mprController && controller.mprController.active),
@@ -847,7 +862,7 @@
   // The entries for how the pane shows its series, whatever image it is at. Any other is for the image that was clicked
   // on, or for where the pane is (a registration).
   const FOR_PANE = Object.freeze([
-    "measure", "tileGrid", "fusion", "wlPreset", "nativeZoom", "imageEdge", "linkGroup", "linkPanes", "paneAspect",
+    "measure", "segment", "tileGrid", "fusion", "wlPreset", "nativeZoom", "imageEdge", "linkGroup", "linkPanes", "paneAspect",
     "mprView", "mprSlab", "mprProjection", "vrPreset", "vrCamera",
   ]);
   const RUNS_FOR_PANE = new Set([
@@ -910,6 +925,8 @@
       DV.$(action.click).trigger("click");
     } else if (action.extension) {
       DV.viewerExtensions.run(action.extension, controller.win || undefined);
+    } else if (action.segment) {
+      DV.segmentTools.choose(controller, action.segment, { keep: true });
     } else if (action.measure) {
       // Like the measure panel's tool list: choose, never toggle off.
       if (controller.viewerToolMode !== `measure-${action.measure}`) controller.toggleMeasureTool(action.measure);
