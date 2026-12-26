@@ -563,3 +563,83 @@ test("a prior can't be chosen by the open study's first series (a report): its p
     v.restore();
   }
 });
+
+// ---- A protocol for a pair of studies, and the patient's other studies known only after the open one is hung ----
+
+const PAIR = {
+  ...TOMO_MLO, id: "personal:pair", name: "Pair", layout: "1x2", studies: [{ modalities: ["MG"] }, { modalities: ["MG"], bodyParts: ["BREAST"] }],
+  panes: [tomoPane("prior", "R"), tomoPane("current", "R")],
+};
+async function pairOpened(before = () => {}) {
+  const v = viewer({ protocols: [PAIR] });
+  const said = [];
+  v.controller.setStatus = (text) => said.push(text);
+  await v.give(CUR, v.studies.get(CUR).list, true);
+  await v.give(PRI, v.studies.get(PRI).list, true);
+  await v.open();
+  await v.settle();
+  const first = v.controller.protocol.id;
+  before(v);
+  v.related();
+  await v.settle();
+  return { v, first, said };
+}
+
+test("a protocol for a pair takes the place of the first choice when the other study turns out to be there", async () => {
+  const { v, first, said } = await pairOpened();
+  try {
+    assert.equal(first, "builtin:mg");
+    assert.equal(v.controller.protocol.id, PAIR.id);
+    assert.deepEqual(v.grid.controllers.map((c) => c.studyEntry && c.studyEntry.studyInstanceUID), [PRI, CUR]);
+    assert.deepEqual(said.filter((text) => text.includes("Protocol menu")), []);
+  } finally {
+    v.restore();
+  }
+});
+
+test("a protocol for a pair that another application stores only now counts, and what the reader does on the other screen too", async () => {
+  for (const isTouched of [false, true]) {
+    const protocols = [];
+    const v = viewer({ protocols });
+    try {
+      await v.give(CUR, v.studies.get(CUR).list, true);
+      await v.give(PRI, v.studies.get(PRI).list, true);
+      await v.open();
+      await v.settle();
+      const first = v.controller.protocol.id;
+      if (isTouched) v.input(v.second, "pointerdown");
+      protocols.push(PAIR);
+      v.related();
+      await v.settle();
+      assert.equal(v.controller.protocol.id, isTouched ? first : PAIR.id);
+    } finally {
+      v.restore();
+    }
+  }
+});
+
+test("a protocol whose rule for the other study was changed looks for that study anew", async () => {
+  const { v } = await pairOpened();
+  try {
+    assert.equal(v.controller.priorRow.studyInstanceUID, PRI);
+    const studies = [{ modalities: ["MG"] }, { modalities: ["CT"] }];
+    v.controller._hang({ ...PAIR, studies }, ++v.controller.generation);
+    await v.settle();
+    assert.equal(v.controller.priorRow, null);
+    assert.equal(v.grid.controllers[0].studyEntry, null, "no mammogram where a CT is asked for");
+  } finally {
+    v.restore();
+  }
+});
+
+test("once the reader has done something, that protocol is only offered, once", async () => {
+  const { v, first, said } = await pairOpened((v) => v.input(v.main, "wheel"));
+  try {
+    assert.equal(v.controller.protocol.id, first);
+    v.related();
+    await v.settle();
+    assert.deepEqual(said.filter((text) => text.includes("Protocol menu")), ["The protocol Pair fits this patient's studies too: it is in the Protocol menu"]);
+  } finally {
+    v.restore();
+  }
+});

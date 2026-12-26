@@ -7,7 +7,7 @@
 // height), and starts it with DcmnormViewer.start (src/start.js: the options, and the session). It replaces what the
 // element holds. The page needs nothing else: the markup (shell/markup.js), the styles (shell/viewer.css), the scripts
 // (shell/load.js), the workers, the wasm module, the fonts and the images come from addresses relative to this module.
-//   session.contract  "1.2", the contract version (major.minor)
+//   session.contract  "1.3", the contract version (major.minor)
 //   session.opened    resolves with { studyUid } once the study is open (with a storage: once it is laid out)
 //   session.on(name, fn) -> off(). "closed": the session has ended and the element is empty; with { reason }: "closed"
 //                     (close() was called), or why the storage took the study back ("signed-out", "access", ...).
@@ -15,7 +15,10 @@
 //                     study has come (viewer/load-events.js, docs/viewer.md "Events")
 //   session.configure(partial)  changes options.config while the viewer runs: what `partial` names, the rest stays
 //   session.hanging   .edit(id) shows a hanging protocol in the viewer's dialog -> whether there is one;
-//                     .saveCurrentAs({ name, scope, auto, match }) -> Promise of the protocol saved of what is on screen
+//                     .saveCurrentAs({ name, scope, auto, match | studies }) -> Promise of the protocol saved of what is
+//                     on screen; .list() -> the reader's and the organisation's; .refresh() -> Promise of them, read again
+//                     where they are kept (session.on("protocols-changed") tells of changes); .exportDicom(id) -> Promise of the bytes of a DICOM Hanging Protocol file;
+//                     .importDicom(bytes, { scope }) -> Promise of { protocol, notes }, the protocol of such a file saved
 //   session.openStudy(studyUid)   with a storage: the session goes on with another study of it (docs/viewer.md "The next
 //                     study"). -> Promise of true once it is laid out, or of false when the reader was asked (work
 //                     no draft can keep, an extension's objection) and stays;
@@ -45,7 +48,7 @@ import { bindPage, discard, empty } from "./shell/jquery-private.js";
 import { FEATURES } from "./features.js";
 
 /** The contract version this viewer implements. */
-export const CONTRACT = "1.2";
+export const CONTRACT = "1.3";
 /** The optional parts of the contract this viewer has (src/features.js). */
 export { FEATURES };
 const STYLES = new URL("./shell/viewer.css", import.meta.url).href;
@@ -437,6 +440,19 @@ export async function mount(element, options = {}) {
       saveCurrentAs: async (given) => {
         if (closing) throw new Error("the viewer is closed");
         return DV.saveProtocol(given || {});
+      },
+      list: () => (closing ? [] : DV.listProtocols()),
+      refresh: async () => {
+        if (closing) throw new Error("the viewer is closed");
+        return DV.refreshProtocols();
+      },
+      exportDicom: async (id) => {
+        if (closing) throw new Error("the viewer is closed");
+        return DV.exportProtocol(id);
+      },
+      importDicom: async (bytes, given) => {
+        if (closing) throw new Error("the viewer is closed");
+        return DV.importProtocol(bytes, given || {});
       },
     };
     const { openStudy } = session;

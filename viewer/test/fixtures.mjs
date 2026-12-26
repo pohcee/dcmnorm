@@ -894,13 +894,14 @@ export function tileColour(textureOrResponse, dataBytes = textureOrResponse && t
  *   specimen      { id, shortDescription, stains: [CodeMeaning, ...], container }: the Specimen module on every instance
  *                 (Container Identifier, one Specimen Description Sequence item with its identifier, short description and
  *                 one preparation step of "Using substance" (SCT 424361007) items, one per stain); none by default
+ *   study, patient, date   the study's UID, { patientId, patientName } and its date, for a slide of another patient
  * -> [{ name, bytes, sop, kind: "dicom" }], the levels first (base first), then THUMBNAIL, LABEL, OVERVIEW.
  */
 export function syntheticSlide(
   wasm,
-  { columns, rows, tile, levels = [1, 4, 16], extras = [], thumbnail = false, opticalPaths = 1, focalPlanes = 1, sparseHoles = [], aspectSkew = null, pixelSpacingMm = 0.0005, objectiveLensPower = null, monochrome = false, series = 1, specimen = null }
+  { columns, rows, tile, levels = [1, 4, 16], extras = [], thumbnail = false, opticalPaths = 1, focalPlanes = 1, sparseHoles = [], aspectSkew = null, pixelSpacingMm = 0.0005, objectiveLensPower = null, monochrome = false, series = 1, specimen = null, study = SLIDE_STUDY, patient = SLIDE_ALPHA, date = "20261201" }
 ) {
-  const seriesUid = `${SLIDE_STUDY}.${series}`;
+  const seriesUid = `${study}.${series}`;
   const sorted = (items) => items.sort((a, b) => a.tag - b.tag);
   const codeItem = (value, scheme, meaning) => sorted([el(0x00080100, "SH", value), el(0x00080102, "SH", scheme), el(0x00080104, "LO", meaning)]);
   const specimenModule = !specimen ? [] : [
@@ -929,7 +930,7 @@ export function syntheticSlide(
     // pixelSpacingMm: one number, or [row, col] (DICOM's order) for non-square pixels.
     const spacing = (axisTotal, levelTotal, axis) => num((Array.isArray(pixelSpacingMm) ? pixelSpacingMm[axis] : pixelSpacingMm) * (axisTotal / levelTotal));
     const document = doc([
-      ...common({ ...SLIDE_ALPHA, study: SLIDE_STUDY, series: seriesUid, sop, sopClass: WSI_SOP_CLASS, modality: "SM", number: n, seriesNumber: series, date: "20261201", description: "SLIDE SYNTHETIC" }),
+      ...common({ ...patient, study, series: seriesUid, sop, sopClass: WSI_SOP_CLASS, modality: "SM", number: n, seriesNumber: series, date, description: "SLIDE SYNTHETIC" }),
       el(0x00080008, "CS", imageType),
       el(0x00209311, "CS", organization),
       ...specimenModule,
@@ -1275,3 +1276,61 @@ const explicitLong = (group, element, vr, value) => {
   view.setUint32(8, value.length, true);
   return concat([head, value]);
 };
+
+/**
+ * Two patients, each with a PET/CT and, some days later, a study of two slides (H&E and an immunostain), as different scanners
+ * write them: the first PET is in g/ml, the second in Bq/ml with its dose; the series come in another order, with other
+ * numbers, and the second PET/CT has one CT more. `which`: "C" or "D".
+ * -> { petCt, slides: the studies' UIDs, files: [{ path, bytes }] }
+ */
+export const PAIR = Object.freeze({
+  C: { petCt: "1.2.826.0.1.3680043.10.1512.41", slides: "1.2.826.0.1.3680043.10.1512.42" },
+  D: { petCt: "1.2.826.0.1.3680043.10.1512.43", slides: "1.2.826.0.1.3680043.10.1512.44" },
+});
+export function petCtWithSlides(wasm, which) {
+  const isFirst = which === "C";
+  const patient = isFirst ? { patientId: "SYN-C", patientName: "SYNTHETIC^CHARLIE" } : { patientId: "SYN-D", patientName: "SYNTHETIC^DELTA" };
+  const { petCt, slides } = PAIR[which];
+  const files = [];
+  const stack = ({ number, modality, name, value, size, spacing, header = [] }) => {
+    const slices = 12;
+    const series = `${petCt}.${number}`;
+    for (let k = 1; k <= slices; k += 1) {
+      const px = Int16Array.from({ length: size * size }, (_, i) => value(((i % size) - size / 2) * spacing, (Math.floor(i / size) - size / 2) * spacing, k - slices / 2));
+      const sop = `${series}.${k}`;
+      const document = ct({ ...patient, study: petCt, series, sop, number: k, seriesNumber: number, modality, size, date: isFirst ? "20260901" : "20261010", description: "PET CT WHOLE BODY", pixels: () => new Uint8Array(px.buffer) });
+      const own = {
+        0x0008103e: name,
+        0x00200032: [String((-size / 2) * spacing), String((-size / 2) * spacing), String(k * 5)],
+        0x00280030: [String(spacing), String(spacing)],
+        ...(modality === "PT" ? { 0x00080016: "1.2.840.10008.5.1.4.1.1.128", 0x00281050: "2500", 0x00281051: "5000", 0x00281052: "0", 0x00281053: isFirst ? "0.001" : "2" } : {}),
+      };
+      for (const element of document.dataset) if (own[element.tag] !== undefined) element.value = own[element.tag];
+      document.dataset.push(el(0x00200052, "UI", `${petCt}.99`), ...header);
+      document.dataset.sort((a, b) => a.tag - b.tag);
+      files.push({ path: `PAIR/${which}/S${number}/I${String(k).padStart(2, "0")}`, bytes: wasm.datasetWrite(document, {}) });
+    }
+  };
+  const body = (x, y) => (Math.hypot(x, y) < 60 ? 1064 : 24);
+  // The hot spot has an SUV of 10 in both: 10 g/ml, or 50000 Bq/ml at 70 kg and 350 MBq.
+  const uptake = (x, y, z) => (Math.hypot(x - 20, y - 10, z * 5) < 15 ? (isFirst ? 10000 : 25000) : Math.hypot(x, y) < 60 ? (isFirst ? 1000 : 2500) : 0);
+  const dose = [el(0x00541001, "CS", "BQML"), el(0x00541102, "CS", "ADMIN"), el(0x00101030, "DS", "70"), el(0x00540016, "SQ", [[el(0x00181074, "DS", "350000000")]])];
+  const units = isFirst ? [el(0x00541001, "CS", "GML"), el(0x00541006, "CS", "BW")] : dose;
+  const ctStack = (number, name) => stack({ number, modality: "CT", name, value: body, size: 64, spacing: 2.5 });
+  const pet = (number, name) => stack({ number, modality: "PT", name, value: uptake, size: 32, spacing: 5, header: units });
+  if (isFirst) {
+    ctStack(2, "CT LOW DOSE");
+    pet(3, "PET CORRECTED");
+    pet(4, "PET UNCORRECTED");
+  } else {
+    pet(101, "PET WB UNCORRECTED");
+    pet(102, "PET WB CORRECTED");
+    ctStack(203, "CT LOW DOSE WB");
+  }
+  const slideDate = isFirst ? "20260910" : "20261020";
+  const slide = (series, stain, columns) => syntheticSlide(wasm, { columns, rows: 768, tile: 256, levels: [1, 4], series, study: slides, patient, date: slideDate, specimen: { id: `S-${series}`, stains: [stain] } })
+    .forEach((f) => files.push({ path: `PAIR/${which}/SM${series}/${f.name}`, bytes: f.bytes }));
+  slide(1, "Hematoxylin", 1024);
+  slide(2, "Ki67", 1280);
+  return { petCt, slides, files };
+}

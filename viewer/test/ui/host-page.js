@@ -1,6 +1,6 @@
 // A host's page for the tests of mount() (src/index.js): one element, #viewer, which the page gives the window's size,
 // and a policy without 'unsafe-inline'.
-//   hostPage(page, {head, body, assets, csp}) serves it as <static origin>/host/index.html, with `assets` ({name: text})
+//   hostPage(page, {head, body, assets, csp, files}) serves it as <static origin>/host/index.html, with `assets` ({name: text})
 //   beside
 //                                         it, opens it and puts window.__host there:
 //     .open(options)     mounts the viewer in #viewer over the synthetic study of patient A (options.patient: "B" that
@@ -10,6 +10,7 @@
 //     .provider(patient) the study's files; "AB": both patients' in one provider
 //     .slow(patient)     the options of a source of the host's own over them, whose answers can be held (docs/viewer.md
 //                        "A host's own StudySource"): .hold(stage) and .release(stage) with a stage of STAGES
+//                                         files: more patients' files, as studyFiles() has them ({ C: [{path, base64}] })
 //   expectImage(page)                     an image of the open study is on screen
 const path = require("node:path");
 const { expect } = require("./fixtures");
@@ -123,7 +124,7 @@ function hostScript({ given, root }) {
   };
 }
 
-async function hostPage(page, { head = "", body = '<div id="viewer"></div>', assets = {}, csp = CSP } = {}) {
+async function hostPage(page, { head = "", body = '<div id="viewer"></div>', assets = {}, csp = CSP, files = {} } = {}) {
   const html =
     `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>A host</title>` +
     `<link rel="stylesheet" href="size.css">${head}</head><body>${body}</body></html>`;
@@ -139,7 +140,7 @@ async function hostPage(page, { head = "", body = '<div id="viewer"></div>', ass
     });
   });
   await page.goto(`${WEB()}/host/index.html`);
-  await page.evaluate(hostScript, { given: await studyFiles(), root: base() });
+  await page.evaluate(hostScript, { given: { ...(await studyFiles()), ...files }, root: base() });
 }
 
 async function expectImage(page) {

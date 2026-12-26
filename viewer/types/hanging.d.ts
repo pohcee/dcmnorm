@@ -20,7 +20,7 @@ export interface StationSummary {
 export interface PlanOpenInput {
   /** `headers`: one per series is enough. Once there are any they decide, not the summary. */
   current: { summary: StudySummary; headers?: DicomJson[] };
-  /** The patient's other studies. */
+  /** All of the patient's other studies: which of them are hung depends on the protocol, so don't choose among them before. */
   candidates?: StudySummary[];
   /** By Study Instance UID. */
   priorHeaders?: Record<string, DicomJson[]>;
@@ -32,7 +32,7 @@ export interface PlanOpenInput {
 }
 
 export interface OpenPlan {
-  /** The studies that will be hung, best first. */
+  /** The studies that will be hung beside the current one, up to three, in the order the protocol names them: what to download. */
   priors: string[];
   /** The current study's images. The list is the order to fetch them in, whatever their `priority`. */
   order: DemandItem[];
@@ -45,13 +45,17 @@ export interface OpenPlan {
 /** What the viewer will show and in which order it needs it. The same input always gives the same answer. */
 export function planOpen(input?: PlanOpenInput): OpenPlan;
 
-/** The protocol the viewer hangs such a study by: there always is one. */
+/**
+ * The protocol the viewer hangs such a study by: there always is one. One that says which other studies it needs is
+ * taken only when `related`, the patient's other studies, has them all, and `study` its `studyInstanceUID` and `studyDate`.
+ */
 export function selectProtocol(
-  study: { modalities?: string[]; bodyParts?: string[]; description?: string },
+  study: { modalities?: string[]; bodyParts?: string[]; description?: string; studyInstanceUID?: string; studyDate?: string },
   protocols?: Protocol[],
+  related?: StudySummary[] | null,
 ): Protocol;
 
-/** The prior that is hung beside `current`, or `null`. */
+/** The latest prior, or `null`. What a protocol hangs may be others: `planOpen` says which. */
 export function selectPrior<T extends StudySummary>(current: StudySummary, related: T[]): T | null;
 
 /** `errors` name each thing that is wrong, for a person. */
