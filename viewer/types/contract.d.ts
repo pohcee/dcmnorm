@@ -341,6 +341,11 @@ export interface ViewerStores {
     update(id: string, protocol: Protocol, version?: number): Promise<Protocol | void>;
     remove(id: string): Promise<unknown>;
     reorder(scope: ProtocolScope, ids: string[]): Promise<Protocol[] | void>;
+    /**
+     * 1.3: the viewer listens from the start of the session. Call `listener` when the protocols were changed by anyone else: the
+     * viewer reads `list` again. -> ends it, called when the session closes.
+     */
+    onChange?(listener: () => void): (() => void) | void;
   };
   /**
    * 1.3: the screens of one patient as a reader left them, under a name. They are of these studies: patient data, unlike a
@@ -906,4 +911,4 @@ export type Feature =
   | "draft-base" | "kept-fusion" | "shown-values" | "pane-state" | "annotation-links" | "work-events" | "start-screen" | "disc"
   | "save" | "document-titles" | "layout-4x4" | "persistence" | "playback" | "mpr-volumes"
   | "compact-chrome" | "status-slot" | "linked-windows" | "quiet-open" | "touch-input" | "phone-layout" | "tablet-layout"
-  | "languages" | "ranged-reads" | "paired-protocols" | "saved-states" | "protocol-files";
+  | "languages" | "ranged-reads" | "paired-protocols" | "saved-states" | "protocol-files" | "protocol-changes";

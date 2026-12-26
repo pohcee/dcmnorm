@@ -496,6 +496,21 @@
     };
 
     draw();
+    // What is changed elsewhere shows here too, but never over a name being typed or a question that is open: those draw
+    // the list again when they are done.
+    let drawn = JSON.stringify(store.list());
+    const offStore = store.on(() => {
+      const now = JSON.stringify(store.list());
+      if (now === drawn || $list.find(".hp-manage-name-input, .hp-manage-delete-ok").length) return;
+      drawn = now;
+      const focused = document.activeElement && $list[0].contains(document.activeElement) ? document.activeElement : null;
+      const at = focused && focused.closest("[data-protocol-id]");
+      draw();
+      const again = at && [...$list[0].querySelectorAll("[data-protocol-id]")].find((el) => el.dataset.protocolId === at.dataset.protocolId);
+      const same = again && [...again.querySelectorAll("button, input")][[...at.querySelectorAll("button, input")].indexOf(focused)];
+      if (same) same.focus();
+    });
+    $m.on("hidden.bs.modal", () => typeof offStore === "function" && offStore());
     // Not just what this page loaded: another window may have changed them.
     store.refresh().then((list) => { if (list) draw(); });
     if (id) $m.on("shown.bs.modal", () => DV.reveal($list.find(".hp-manage-current")[0], { block: "nearest" }));

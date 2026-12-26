@@ -1295,7 +1295,7 @@ the console and not used.
 
 ```ts
 stores: {
-  protocols?:     { list(): Promise<Protocol[]>; create(p); update(id, p, version); remove(id); reorder(scope, ids) },
+  protocols?:     { list(): Promise<Protocol[]>; create(p); update(id, p, version); remove(id); reorder(scope, ids); onChange?(listener) },
   states?:        { list(studyUids: string[]): Promise<SavedState[]>; save(state); remove(id) },
   registrations?: { list(studyUids: string[]); put(r); remove(id, version); storeToStudy?(id) },
   preferences?:   { load(): Promise<object>; save(partial): Promise<void> },
@@ -1338,6 +1338,34 @@ A store that rejects, throws or never answers doesn't hold the images up. The st
 console, and a change the reader made is said to have failed. After `session.close()` an answer changes nothing.
 
 A store goes before the plugin of the same name.
+
+**Protocols that several applications share.** One place (a bridge, a server) may keep the protocols for the viewer and other
+applications. Changes go both ways while the viewer is open:
+
+```js
+stores: { protocols: { ...bridge, onChange: (listener) => bridge.subscribe(listener) } }   // changed elsewhere -> the viewer
+session.on("protocols-changed", ({ source, protocols, added, updated, removed, reordered }) => {   // changed -> the others
+  if (source === "viewer") tellTheOthers(protocols);
+});
+```
+
+- **To the viewer:** `onChange(listener)` is called once as the session starts. Call `listener()` whenever the protocols were
+  changed by anyone, the viewer's own changes too if that is easier. The viewer then calls `list` again; a burst of calls gives
+  one or two reads. Return a function that ends it, which is called when the session closes. A host without such a
+  subscription calls `session.hanging.refresh()`, which reads `list` again and resolves with the protocols.
+- **From the viewer:** `"protocols-changed"` comes after a change has been stored, with every protocol there is now in `protocols`
+  (the reader's and the organisation's, in their order), the ids of those `added`, `updated` and `removed`, and whether the rest
+  were `reordered`. `source` is `"viewer"` for what the reader or the host's call of `session.hanging` did here, and `"store"` for
+  what came from the store. It works without `stores.protocols` too. Only a difference is told, so passing a change on and
+  getting it back ends there. The list at the start isn't told, unless it took over 2 seconds. A listener that comes later asks
+  `session.hanging.list()`.
+- **What the reader sees:** the Protocol menu and "Manage my protocols" follow at once, the latter not over a name being typed.
+  What is hung stays as it is: the new rules count from the next study, or when the reader picks the protocol. A reader who
+  changes a protocol that was changed elsewhere meanwhile is told so, if the store rejects an older `version` with
+  `status: 409`.
+- Without `stores.protocols`, the viewer's windows in the same browser follow each other by themselves (not with
+  `persistence: "none"`).
+- The event has the protocols themselves, with the words their rules look for. They hold no UIDs, dates or patient's name.
 
 **From the host's own buttons.** `session.hanging.edit(id)` shows a protocol in "Manage my protocols" and returns whether
 there is one. `session.hanging.saveCurrentAs({ name, scope, auto, match, studies })` stores what is on the screens and resolves

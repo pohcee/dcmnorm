@@ -6,9 +6,10 @@
  * viewer. The built-ins come from hanging-protocol.js. Blocked or full storage keeps the list for this page only.
  *
  * Global `DVHangingProtocols` (classic script); module.exports for node tests.
- *   createStore({ storage?, keep? }) -> { load, refresh, list, save, update, remove, reorder, on }
+ *   createStore({ storage?, keep? }) -> { load, refresh, list, save, update, remove, reorder, on, close }
  *   keep: "page" reads the protocols stored before and keeps what changes only in this page's memory (mount's
  *   persistence "none": a saved protocol has words of the study's descriptions).
+ *   Other windows of this browser: what one changes, the others have at once (the "storage" event), until close().
  *   load / refresh resolve the list and never reject.
  *   reorder(scope, ids): the whole group's ids in their new order; resolves the new list.
  *   save/update/remove reject with an Error { status, code, message, errors?, protocol? }. errorMessage(err) -> display text.
@@ -58,6 +59,7 @@
     const storage = () => (opts.keep === "page" ? inPage : stored());
     const listeners = [];
     let current = null;
+    let isHeld = false; // what couldn't be written: the storage's list is older than this page's
     const read = () => {
       try {
         const stored = storage();
@@ -71,30 +73,48 @@
       if (!current) current = read();
       return current.slice();
     };
-    const set = (next) => {
-      current = next;
-      try {
-        const stored = storage();
-        if (stored) stored.setItem(LOCAL_CACHE_KEY, JSON.stringify(next));
-      } catch (error) {
-        /* blocked or full: kept for this page only */
-      }
-      listeners.forEach((listener) => {
+    const tell = (next) => {
+      listeners.slice().forEach((listener) => {
         try {
           listener(next.slice());
         } catch (error) {
           console.warn("[hanging] protocol list listener failed", error);
         }
       });
+    };
+    const set = (next) => {
+      current = next;
+      try {
+        const stored = storage();
+        if (stored) stored.setItem(LOCAL_CACHE_KEY, JSON.stringify(next));
+        isHeld = false;
+      } catch (error) {
+        isHeld = true; // blocked or full: kept for this page only
+      }
+      tell(next);
       return next.slice();
     };
+    // What another window of this browser has written meanwhile.
+    const reread = () => {
+      const next = isHeld ? list() : read();
+      if (JSON.stringify(next) !== JSON.stringify(list())) {
+        current = next;
+        tell(next);
+      }
+      return list();
+    };
+    const onStorage = (event) => {
+      if (event.key === LOCAL_CACHE_KEY || event.key === null) reread();
+    };
+    const hears = opts.keep !== "page" && opts.storage === undefined && typeof window !== "undefined" && !!window.addEventListener;
+    if (hears) window.addEventListener("storage", onStorage);
     const fail = (status, code, message) => Object.assign(new Error(message), { status, code, errors: null, protocol: null, protocols: null });
     const newId = () => `local-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
     const KEYS = ["name", "enabled", "auto", "match", "studies", "layout", "link", "panes", "screens", "fold"];
     const content = (input) => KEYS.reduce((out, k) => (input[k] !== undefined ? { ...out, [k]: input[k] } : out), {});
     return {
       load: () => Promise.resolve(list()),
-      refresh: () => Promise.resolve(list()),
+      refresh: () => Promise.resolve(reread()),
       list,
       save(protocol) {
         const all = list();
@@ -131,7 +151,16 @@
         const mine = all.filter((p) => p.scope === scope).sort((a, b) => (rank.has(a.id) ? rank.get(a.id) : 1e9) - (rank.has(b.id) ? rank.get(b.id) : 1e9));
         return Promise.resolve(set([...mine, ...all.filter((p) => p.scope !== scope)]));
       },
-      on: (listener) => listeners.push(listener),
+      on(listener) {
+        listeners.push(listener);
+        return () => {
+          if (listeners.includes(listener)) listeners.splice(listeners.indexOf(listener), 1);
+        };
+      },
+      close() {
+        if (hears) window.removeEventListener("storage", onStorage);
+        listeners.length = 0;
+      },
     };
   }
 

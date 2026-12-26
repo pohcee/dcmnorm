@@ -135,6 +135,10 @@ export const stores: ViewerStores = {
     update: async () => {},
     remove: async () => {},
     reorder: async () => {},
+    onChange: (listener) => {
+      window.addEventListener("focus", listener);
+      return () => window.removeEventListener("focus", listener);
+    },
   },
   states: {
     list: async (studyUids) => states.filter((state) => state.studies.some((uid) => studyUids.includes(uid))),
@@ -238,6 +242,8 @@ export async function show(element: Element, storage: StudyStorage, files: File[
   session.configure({ dateFormat: "MM/DD/YYYY", overlay: null, tools: { mouse: null } });
   if (!session.hanging.edit("p1")) await session.hanging.saveCurrentAs({ name: "Mine", match: { modalities: ["CT"] } });
     await session.hanging.saveCurrentAs({ name: "A pair", studies: [{ modalities: ["CT", "PT"] }, { modalities: ["SM"] }] });
+    session.on("protocols-changed", ({ source, protocols, added, reordered }) => source === "viewer" && console.log(protocols.length, added.join(), reordered));
+    console.log(session.hanging.list().length, (await session.hanging.refresh()).length);
     const { protocol: imported, notes } = await session.hanging.importDicom(await session.hanging.exportDicom("p1"), { scope: "personal" });
     console.log(imported.studies?.length, notes.join());
   const { studyUid } = await session.opened;

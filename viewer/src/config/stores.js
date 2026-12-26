@@ -139,6 +139,31 @@ function protocolStore(host, deps, deadlines) {
     if (got === LATE) throw failure({ message: `stores.protocols.${name}() did not answer`, status: 0 });
     return got;
   };
+  // Changed at the host by someone else: the list is read again, once more for what was told while it was being read.
+  let isFollowing = false;
+  let isStale = false;
+  const follow = async () => {
+    isStale = true;
+    if (isFollowing) return;
+    isFollowing = true;
+    while (isStale && !closed) {
+      isStale = false;
+      try {
+        if ((await within(deadlines.answer, read)) === LATE && !closed) warn("stores.protocols.list() did not answer after a change");
+      } catch (error) {
+        if (!closed) warn(`stores.protocols.list() failed: ${why(error)}`);
+      }
+    }
+    isFollowing = false;
+  };
+  let unfollow = null;
+  if (typeof host.onChange === "function") {
+    try {
+      unfollow = host.onChange(() => void follow());
+    } catch (error) {
+      warn(`stores.protocols.onChange() failed: ${why(error)}`);
+    }
+  }
   const usable = (value) => (deps.clean([value]) || [])[0];
   return {
     hasOrg: true, // "Organization" can be chosen for a protocol
@@ -152,6 +177,12 @@ function protocolStore(host, deps, deadlines) {
       if (!saved) {
         const made = (p) => !before.has(p.id) && p.name === protocol.name && p.scope === protocol.scope;
         return confirmed("create", made);
+      }
+      // Where the host puts a new one, its list says: a place guessed here would be told to the page as a change of order.
+      if (typeof host.onChange === "function") {
+        const got = await within(deadlines.answer, read).catch(() => LATE);
+        if (closed) throw failure({ message: "the viewer is closed", code: "closed" });
+        if (got !== LATE && list.some((p) => p.id === saved.id)) return saved;
       }
       changed([saved, ...list.filter((p) => p.id !== saved.id)]);
       return saved;
@@ -190,6 +221,11 @@ function protocolStore(host, deps, deadlines) {
     close() {
       closed = true;
       listeners.clear();
+      try {
+        if (typeof unfollow === "function") unfollow();
+      } catch (error) {
+        warn(`stores.protocols.onChange(): ${why(error)}`);
+      }
     },
   };
 }

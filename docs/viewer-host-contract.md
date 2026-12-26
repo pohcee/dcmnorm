@@ -134,7 +134,9 @@ session.features             // FEATURES of the package: see Versions
   such a protocol wrong. `match` is still written beside `studies`, for an older viewer. Protocols from before work as they did.
   `selectProtocol` has a third argument, the patient's other studies. `stores.states` came, and
   `session.hanging.exportDicom` and `importDicom`, and `studies` for `saveCurrentAs`; without `match` it now writes `studies`, whose
-  modalities a study has to have all. Features `paired-protocols`, `saved-states`, `protocol-files`.
+  modalities a study has to have all. `stores.protocols.onChange`, the event
+  `protocols-changed`, `session.hanging.list()` and `refresh()` are for protocols that several applications share. Features
+  `paired-protocols`, `saved-states`, `protocol-files`, `protocol-changes`.
 - 1.2: byte ranges on demand (§3.5). A handle may say `onDemand: { bytes: true }`; the viewer then reads a whole slide image's
   header, finds its frames and asks for the byte ranges of the tiles it draws (a `ranges` item in `demand`, §4), and its parts may
   have holes (§3.4). An instance may say how many bytes the host holds, holes and all (`received`, §3.1). A host without
@@ -189,6 +191,7 @@ session.features             // FEATURES of the package: see Versions
   | `paired-protocols` | a protocol's `studies` and what 1.3 added to its panes (§9.2); a viewer without it reads `match` and leaves out what it doesn't know, and its `validate` calls the protocol wrong |
   | `saved-states` | `stores.states` (§9.2): the screens of one patient, to come back to; a viewer without it names the store on the console as unknown |
   | `protocol-files` | `session.hanging.exportDicom` and `importDicom`: a protocol as a DICOM Hanging Protocol object |
+  | `protocol-changes` | `stores.protocols.onChange`, `session.on("protocols-changed")`, `session.hanging.list()` and `refresh()` (§8, §9.2); a viewer without it reads the host's protocols as a study is opened and as its dialog is, and tells nothing |
   | `mpr-volumes` | the preparer's `plan(..., { volumes })` and `planOpen`'s `volumes` (§5.1, §6): the volume of a series that will be opened in MPR or 3D is prepared also where it is its frames in order, and the viewer opens MPR on it. A viewer without it builds such a volume from the frames; a preparer without it ignores the option |
 - 1.0: never published. Everything not listed under a later minor was already in it.
 
@@ -717,6 +720,7 @@ interface PaneState { study?: string; series?: string; sop?: string; frame?: num
 | `study-changed` | Objects were added to a list that had been complete, or replaced, while open | `study`, `added`, `replaced`: how many |
 | `layout-changed` | Layout, pane contents or active pane changed | `LayoutState` (as in `docs/viewer.md` "Layout") |
 | `playback` | A pane's cine started, stopped, or began or ended buffering | `playing` (any pane), `panes` (how many), `started` (this pane plays), `study`, `series`, `sop`, `buffering` (this pane waits for decoded frames); `fps` and `clock` while it plays |
+| `protocols-changed` | 1.3: the reader's or the organisation's protocols are others now, wherever that was done | `source`: `"viewer"` or `"store"`, `protocols`: all of them, `added`, `updated`, `removed`: ids, `reordered` |
 | `annotations-changed` | Measurements or annotations changed | `study`, `annotations`: all of them, as `annotations.list()` (§9.3) |
 | `key-images-changed` | Key images changed | `study`, `keyImages`: all of them |
 | `view-changed` | Another active pane, image, plane or look | `study`, `series` and the rest of `view.state()` (§9.3) |
@@ -740,7 +744,7 @@ interface PaneState { study?: string; series?: string; sop?: string; frame?: num
   background, isn't visible. `study-complete` and `study-incomplete` are told again when that changes, and for priors too; a
   failure that is `retrying` hasn't ended.
 - A listener runs by itself: one that throws or takes long changes nothing for the viewer or for other listeners. One that is
-  added late first hears the latest of each event that still holds, but for `study-changed` and `layout-changed`; listeners that
+  added late first hears the latest of each event that still holds, but for `study-changed`, `layout-changed` and `protocols-changed`; listeners that
   are added together hear them in the order in which they happened.
 - `playback` is for a host that works in the background (preparing, downloading the next studies): while `playing`, it SHOULD
   make way, as with the preparer's `setLimits` (§5.1), since a cine's frames are decoded on the same cores. A pane that
@@ -836,7 +840,8 @@ interface ViewerConfig {
 
 ```ts
 stores: {
-  protocols?:     { list(): Promise<Protocol[]>; create(p); update(id, p, version); remove(id); reorder(scope, ids) },
+  protocols?:     { list(): Promise<Protocol[]>; create(p); update(id, p, version); remove(id); reorder(scope, ids);
+                    onChange?(listener: () => void): () => void },                                        // onChange: 1.3
   states?:        { list(studyUids: string[]): Promise<SavedState[]>; save(state); remove(id) },          // 1.3
   registrations?: { list(studyUids: string[]); put(r); remove(id, version?); storeToStudy?(id) },
   preferences?:   { load(): Promise<object>; save(partial): Promise<void> },
@@ -847,6 +852,9 @@ stores: {
 - Protocols carry a scope (`builtin`, `org`, `personal`) and a schema version. The editor for them can be opened from the host too:
   `session.hanging.edit(id)`, `session.hanging.saveCurrentAs(...)`.
 - A store MUST give a protocol back with all its members, also those it doesn't know.
+- 1.3: a store that others change too SHOULD have `onChange`: the host calls its listener after any change, and the viewer reads
+  `list` again. `session.hanging.refresh()` does the same once. The viewer tells of every difference with `protocols-changed` (§8),
+  and with `source` whether it was made here. It never hangs a study again because of one.
 - 1.3: `studies` says which studies a protocol is for, one rule or two. A study has to have all the modalities of its rule (of
   `match`, any one). Of a pair, the panes' `"current"` is the first rule's study and `"prior"` the second's, whichever is open and
   whichever is older; the other study is one of the same patient (§7 rule 4), the closest in date.

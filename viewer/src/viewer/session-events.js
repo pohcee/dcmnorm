@@ -11,7 +11,8 @@
  *   told()                 -> Promise: the listeners have been called with everything there was until now. One that was
  *                          closed meanwhile never resolves
  *   close()                nothing is heard any more
- * Events carry UIDs, counts and times only (a layout: the protocol's name too), never names, IDs or descriptions.
+ * Events carry UIDs, counts and times only (a layout: the protocol's name too), never names, IDs or descriptions; but for
+ * "protocols-changed", which has the protocols themselves, with the words that their rules look for.
  */
 (function (DV) {
 class SessionEvents {

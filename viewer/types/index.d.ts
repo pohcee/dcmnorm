@@ -105,6 +105,19 @@ export interface PlaybackEvent {
   buffering: boolean;
 }
 
+/** The session's "protocols-changed" event. The lists have ids. */
+export interface ProtocolsChange {
+  /** "viewer": changed here, by the reader or through `session.hanging`. "store": what keeps them has others now. */
+  source: "viewer" | "store";
+  /** All there are now but the built-in ones, in their order. */
+  protocols: Protocol[];
+  added: string[];
+  updated: string[];
+  removed: string[];
+  /** The ones that stay are in another order. */
+  reordered: boolean;
+}
+
 export interface ViewerSession {
   /** "1.3". */
   readonly contract: string;
@@ -140,6 +153,11 @@ export interface ViewerSession {
    * listener off.
    */
   on(event: "playback", listener: (event: PlaybackEvent) => void): () => void;
+  /**
+   * 1.3 (feature "protocol-changes"): the reader's or the organisation's hanging protocols are others now, whoever changed them.
+   * Only differences are told, so what a host passes on and gets back isn't told again. -> takes the listener off.
+   */
+  on(event: "protocols-changed", listener: (event: ProtocolsChange) => void): () => void;
   /** `set` and `applyProtocol` wait for a study that is being opened, and answer with what was applied. */
   readonly layout: {
     get(): LayoutState;
@@ -169,6 +187,10 @@ export interface ViewerSession {
       /** 1.3: over what is derived from the screens, a rule for each kind of study there. Not with `match`. */
       studies?: StudyRule[];
     }): Promise<Protocol>;
+    /** 1.3: the reader's and the organisation's protocols as the viewer knows them now. */
+    list(): Protocol[];
+    /** 1.3: reads them again where they are kept, and answers with them. For a host whose store has no `onChange`. */
+    refresh(): Promise<Protocol[]>;
     /** 1.3: the bytes of a DICOM Hanging Protocol file of a protocol, also a built-in one. */
     exportDicom(id: string): Promise<Uint8Array>;
     /**

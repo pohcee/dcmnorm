@@ -500,7 +500,12 @@ function startViewer(source, studyUid, { station = null, events = null, askedAt 
   // Built-in protocols + the user's own: the host's protocolStore plugin, else localStorage (with persistence "none" only
   // read: what the reader saves is kept for the page).
   const plugins = DV.DcmnormViewer ? DV.DcmnormViewer.plugins() : {};
-  const hangingStore = plugins.protocolStore || DVHangingProtocols.createStore(persistence === "none" ? { keep: "page" } : {});
+  const ownStore = plugins.protocolStore ? null : DVHangingProtocols.createStore(persistence === "none" ? { keep: "page" } : {});
+  // A change of them, made here or elsewhere, is told to the host.
+  const protocolChanges = DVProtocolChanges.watch(plugins.protocolStore || ownStore, (change) => {
+    if (events && mine.live()) events.emit("protocols-changed", change);
+  });
+  const hangingStore = protocolChanges.store;
   const canOrg = () => (hangingStore.hasOrg || DV.hasPerm("viewer.protocols_org", clientConfig))
     && (!DV.viewerConfig || DV.viewerConfig.allowed("editOrgProtocols"));
   // One patient's screens as they were (src/extensions/saved-state.js): made below, with the layout.
@@ -674,6 +679,8 @@ function startViewer(source, studyUid, { station = null, events = null, askedAt 
       () => loadEvents && loadEvents.close(),
       () => revealGate && revealGate.close(),
       () => hangingController && hangingController.close(),
+      () => protocolChanges.close(),
+      () => ownStore && ownStore.close(),
       () => DV.toolbarOverflow && DV.toolbarOverflow.destroy(),
       () => DV.diagnostics.close(),
       () => source && typeof source.close === "function" && source.close(),
@@ -806,6 +813,13 @@ async function exportProtocol(id) {
   if (!protocol) throw new Error(`there is no protocol ${id}`);
   return (await DVHangingFiles.toFile(protocol)).bytes;
 }
+// The reader's and the organisation's protocols as they are known now, and read again where they are kept.
+const listProtocols = () => (hangingController ? structuredClone(hangingController.store.list()) : []);
+async function refreshProtocols() {
+  if (!hangingController) throw new Error("no study is open");
+  await hangingController.store.refresh();
+  return listProtocols();
+}
 async function importProtocol(bytes, given) {
   if (!hangingController) throw new Error("no study is open");
   if (given.scope !== undefined && given.scope !== "personal" && given.scope !== "org") throw new Error(`importDicom: scope ${JSON.stringify(given.scope)} is neither "personal" nor "org"`);
@@ -815,7 +829,7 @@ async function importProtocol(bytes, given) {
 }
 
 // What other files use.
-Object.assign(DV, { setStatusText, clearStatusTextOf, getStudyUid, getViewportSize, wirePage, startViewer, editProtocol, saveProtocol, exportProtocol, importProtocol });
+Object.assign(DV, { setStatusText, clearStatusTextOf, getStudyUid, getViewportSize, wirePage, startViewer, editProtocol, saveProtocol, exportProtocol, importProtocol, listProtocols, refreshProtocols });
 for (const [name, get] of Object.entries({
   studySource: () => studySource,
   studyStore: () => studyStore,
