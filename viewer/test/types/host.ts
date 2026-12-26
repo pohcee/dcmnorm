@@ -238,8 +238,8 @@ export async function show(element: Element, storage: StudyStorage, files: File[
   session.configure({ dateFormat: "MM/DD/YYYY", overlay: null, tools: { mouse: null } });
   if (!session.hanging.edit("p1")) await session.hanging.saveCurrentAs({ name: "Mine", match: { modalities: ["CT"] } });
     await session.hanging.saveCurrentAs({ name: "A pair", studies: [{ modalities: ["CT", "PT"] }, { modalities: ["SM"] }] });
-    const { protocol, notes } = await session.hanging.importDicom(await session.hanging.exportDicom("p1"), { scope: "personal" });
-    console.log(protocol.studies?.length, notes.join());
+    const { protocol: imported, notes } = await session.hanging.importDicom(await session.hanging.exportDicom("p1"), { scope: "personal" });
+    console.log(imported.studies?.length, notes.join());
   const { studyUid } = await session.opened;
   const off = session.on("layout-changed", ({ screens }) => console.log(screens.length));
   const { screens, protocol } = await session.layout.applyProtocol("builtin:compare");
