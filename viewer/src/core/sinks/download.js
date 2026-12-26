@@ -14,6 +14,7 @@ export class DownloadSink {
     this.kind = "download";
     this.doc = doc || globalThis.document;
     this.capabilities = new Set(SINK_CAPABILITIES);
+    this.otherStudies = true; // which study an object is of is in its file
     this.drafts = drafts || localDrafts();
     this._now = now || (() => new Date());
   }

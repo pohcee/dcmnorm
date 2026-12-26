@@ -1,6 +1,6 @@
 // Secondary Capture: the rendered viewport saved as a single-frame RGB image any viewer shows.
 //
-//   buildSecondaryCapture({facts, metadata, rgb, width, height, source?, caption?, by, user, now?})
+//   buildSecondaryCapture({facts, metadata, rgb, width, height, source?, sourceMetadata?, caption?, by, user, now?})
 //     -> {kind: "sc", dataset, bulk: rgb, sopInstanceUid, seriesInstanceUid}
 //
 // rgb      width * height * 3 bytes, interleaved (PlanarConfiguration 0), the screen pixels as shown (window, zoom, pan,
@@ -8,6 +8,7 @@
 // source   {series?, sop, sopClass?, frame?} the image shown: SourceImageSequence. Resolved against `metadata`: the study
 //          is the authority for the SOP class, and a frame is kept only for a multi-frame image that has it (otherwise the image is
 //          referenced whole). An image that is not in the study is not referenced.
+// sourceMetadata  the study of `source`, when the capture goes to another one (`facts`, `metadata`); default `metadata`.
 // caption  free text for Image Comments (LT; written with the ST rules: at most 1024 characters, controls dropped).
 // Lossy Image Compression is "01" when the shown image is lossy (its own (0028,2110) is "01", or its transfer syntax is a lossy
 // one), with its ratio and method copied when present (PS3.3 C.7.6.1.1.5); else "00".
@@ -45,9 +46,9 @@ const DESCRIPTION = "Viewer image saved as displayed (window, zoom, pan, rotatio
 const validSize = (n) => Number.isInteger(n) && n >= 1 && n <= 65535;
 
 // The image shown, resolved against the study; a frame the image does not have falls back to the whole image.
-function shownImage(metadata, studyUid, source) {
+function shownImage(metadata, source) {
   if (!source || !source.sop) return null;
-  const at = (frame) => resolveKosReferences(metadata, [{ sop: source.sop, frame }], { studyUid }).groups[0] || null;
+  const at = (frame) => resolveKosReferences(metadata, [{ sop: source.sop, frame }]).groups[0] || null;
   return at(source.frame) || (source.frame !== undefined ? at(undefined) : null);
 }
 
@@ -55,7 +56,7 @@ function shownImage(metadata, studyUid, source) {
  * @param {object} args see the header
  * @returns {{kind: "sc", dataset: object, bulk: Uint8Array, sopInstanceUid: string, seriesInstanceUid: string}}
  */
-export function buildSecondaryCapture({ facts, metadata, rgb, width, height, source, caption, by, user, now }) {
+export function buildSecondaryCapture({ facts, metadata, rgb, width, height, source, sourceMetadata = metadata, caption, by, user, now }) {
   if (!facts || !facts.studyUid) throw new Error("source has no StudyInstanceUID");
   if (!validSize(width) || !validSize(height)) throw new Error(`image size ${width}x${height} is not 1..65535`);
   if (!(rgb instanceof Uint8Array) || rgb.length !== width * height * 3) throw new Error(`rgb must hold ${width * height * 3} bytes`);
@@ -78,12 +79,12 @@ export function buildSecondaryCapture({ facts, metadata, rgb, width, height, sou
   ds["00080033"] = el("TM", tmOf(when, facts));
   ds["00200020"] = empty("CS"); // PatientOrientation (type 2C: this IOD has no Image Plane module)
   ds["00082111"] = el("ST", st(DESCRIPTION)); // DerivationDescription
-  const shown = shownImage(metadata, facts.studyUid, source);
+  const shown = shownImage(sourceMetadata, source);
   if (shown) ds["00082112"] = seq(sopRefItem({ sopClass: shown.sopClass, sop: shown.sop, frames: shown.frames })); // SourceImageSequence
   const note = st(caption).trim();
   if (note) ds["00204000"] = el("LT", note); // ImageComments
   ds["00280301"] = el("CS", "YES"); // BurnedInAnnotation: the source may carry burned-in text, and graphics are composited in
-  const lossy = shown ? lossyOf(metadata, shown.sop) : { lossy: false, ratio: [], method: [] };
+  const lossy = shown ? lossyOf(sourceMetadata, shown.sop) : { lossy: false, ratio: [], method: [] };
   ds["00282110"] = el("CS", lossy.lossy ? "01" : "00"); // LossyImageCompression
   if (lossy.ratio.length) ds["00282112"] = el("DS", ...lossy.ratio); // LossyImageCompressionRatio
   if (lossy.method.length) ds["00282114"] = el("CS", ...lossy.method); // LossyImageCompressionMethod

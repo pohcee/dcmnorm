@@ -12,6 +12,7 @@ export class DirectorySink {
     this.kind = "directory";
     this.handle = handle;
     this.capabilities = new Set(SINK_CAPABILITIES);
+    this.otherStudies = true; // which study an object is of is in its file
     this.drafts = drafts || localDrafts();
     this._permission = null; // true once granted
     this._request = null; // {used, promise}: the permission request a store() has not used yet

@@ -902,6 +902,164 @@ test("saveImage: no sc in the sink, nothing shown, and a refused capture store n
   v.close();
 });
 
+// ---- which study a saved image goes to -------------------------------------------------------------------------------
+
+const listed = (studyUid, date, modalities, more) => ({ studyInstanceUID: studyUid, studyDate: date, studyDescription: `STUDY ${date}`, modalities, ...more });
+const OLDER = "1.2.826.0.1.3680043.10.1512.77";
+// The image's own study says what it is, wherever it is saved to.
+test("a lossy image saved to another study is still said to be lossy, and names its source", async () => {
+  const v = await viewer({ sink: takesOthers(), studies: patientStudies });
+  const metadata = structuredClone(v.entry.metadata);
+  const inst = metadata.series.flatMap((s) => s.instances).find((i) => i.SOPInstanceUID === SOP().ct1);
+  inst.LossyImageCompression = "01";
+  const pane = { ...paneOf(F.STUDY_A1, "CT"), studyEntry: { studyInstanceUID: F.STUDY_A1, metadata }, captureRgb: async () => shot() };
+  v.SS.chooseImageStudy(pane, F.STUDY_A2);
+  await v.SS.saveImage(pane);
+  const [object] = v.sink.calls[0].objects;
+  assert.equal(object.studyUid, F.STUDY_A2);
+  const j = JSON.parse(wasm.readJson(object.bytes));
+  assert.equal([].concat(j.LossyImageCompression)[0], "01");
+  assert.equal([].concat(j.SourceImageSequence[0].ReferencedSOPInstanceUID)[0], SOP().ct1);
+  v.close();
+});
+
+// A pane that shows a series of `modality` of `study`.
+const paneOf = (study, modality) => ({ studyEntry: { studyInstanceUID: study }, selectedSeries: { modality }, isImageSelectionActive: () => false, captureRgb: async () => ({ ...shot(), ref: null }) });
+const takesOthers = (opts) => Object.assign(fakeSink(opts), { otherStudies: true });
+const targetOf = (v, pane) => (v.SS.imageStudies(pane).find((s) => s.chosen) || {}).studyUid;
+// The open study has CT, MR and US; the prior has CT and PT.
+const patientStudies = () => [
+  listed(F.STUDY_A1, "20261101", ["CT", "MR", "US"]),
+  listed(OLDER, "20240101", ["PT"]),
+  listed(F.STUDY_A2, "20251101", ["CT", "PT"]),
+];
+
+test("a saved image goes to the open study when that has its modality, else to the latest study that has it", async () => {
+  const v = await viewer({ sink: takesOthers(), studies: patientStudies });
+  assert.equal(targetOf(v, paneOf(F.STUDY_A2, "CT")), F.STUDY_A1, "a prior's CT beside the CT that is read");
+  assert.equal(targetOf(v, paneOf(OLDER, "PT")), F.STUDY_A2, "the latest with PT, whatever the order of the list");
+  assert.equal(targetOf(v, paneOf(F.STUDY_A1, "MR")), F.STUDY_A1);
+  assert.equal(targetOf(v, paneOf(F.STUDY_A2, "NM")), F.STUDY_A2, "listed with it nowhere: its own study");
+  for (const derived of ["OT", "SC", "PR", ""]) assert.equal(targetOf(v, paneOf(OLDER, derived)), OLDER, `${derived || "none"} says nothing of the exam: its own study`);
+  v.close();
+});
+
+test("saveImage stores the image in the other study, with that study's details, and shows it there", async () => {
+  const v = await viewer({ sink: takesOthers(), studies: patientStudies });
+  const reloads = v.studyStore.reloads;
+  const res = await v.SS.saveImage(paneOf(F.STUDY_A2, "PT"));
+  assert.equal(res.stored.length, 1);
+  const [object] = v.sink.calls[0].objects;
+  assert.equal(object.studyUid, F.STUDY_A2);
+  const j = JSON.parse(wasm.readJson(object.bytes));
+  assert.equal([].concat(j.StudyInstanceUID)[0], F.STUDY_A2);
+  assert.equal([].concat(j.StudyDate)[0], "20251101");
+  assert.equal([].concat(j.StudyDescription)[0], "CT CHEST PRIOR SYNTHETIC");
+  assert.deepEqual(v.studyStore.otherReloads, [F.STUDY_A2]);
+  assert.equal(v.studyStore.reloads, reloads, "the open study got nothing");
+  const there = v.studyStore.getEntry(F.STUDY_A2).metadata.series.flatMap((s) => s.instances.map((i) => i.SOPInstanceUID));
+  assert.ok(there.includes(object.sopInstanceUid));
+  assert.match(v.status.at(-1), /^Saved 1 object \(20251101 STUDY 20251101\)$/);
+  // The next one joins the same series.
+  await v.SS.saveImage(paneOf(F.STUDY_A2, "PT"));
+  assert.equal(v.sink.calls[1].objects[0].seriesUid, object.seriesUid);
+  v.close();
+});
+
+test("the reader's choice of a study holds for the images of the study it was made on", async () => {
+  const v = await viewer({ sink: takesOthers(), studies: patientStudies });
+  const prior = paneOf(F.STUDY_A2, "CT");
+  assert.deepEqual(v.SS.imageStudies(prior).map((s) => s.studyUid), [F.STUDY_A1, F.STUDY_A2, OLDER], "newest first");
+  v.SS.chooseImageStudy(prior, F.STUDY_A2);
+  assert.equal(targetOf(v, prior), F.STUDY_A2);
+  assert.equal(targetOf(v, paneOf(F.STUDY_A1, "CT")), F.STUDY_A1, "the open study's images aren't meant");
+  v.SS.chooseImageStudy(prior, "1.2.3");
+  assert.equal(targetOf(v, prior), F.STUDY_A2, "a study that isn't the patient's is no choice");
+  await v.SS.saveImage(prior);
+  assert.equal(v.sink.calls[0].objects[0].studyUid, F.STUDY_A2);
+  v.SS.chooseImageStudy(prior, F.STUDY_A1);
+  assert.equal(targetOf(v, prior), F.STUDY_A1);
+  v.close();
+});
+
+test("a host's sink that doesn't take other studies gets every image for the open study, and offers no choice", async () => {
+  const v = await viewer({ studies: patientStudies });
+  assert.deepEqual(v.SS.imageStudies(paneOf(F.STUDY_A2, "PT")), []);
+  await v.SS.saveImage(paneOf(F.STUDY_A2, "PT"));
+  assert.equal(v.sink.calls[0].objects[0].studyUid, F.STUDY_A1);
+  assert.match(v.status.at(-1), /^Saved 1 object$/);
+  v.close();
+});
+
+test("one study, or no list: nothing to choose, the open study", async () => {
+  for (const studies of [undefined, () => [patientStudies()[0]]]) {
+    const v = await viewer({ sink: takesOthers(), studies });
+    assert.deepEqual(v.SS.imageStudies(paneOf(F.STUDY_A1, "CT")), []);
+    await v.SS.saveImage(paneOf(F.STUDY_A1, "CT"));
+    assert.equal(v.sink.calls[0].objects[0].studyUid, F.STUDY_A1);
+    v.close();
+  }
+});
+
+test("a study that may not be shown, or can't be loaded, takes no image: nothing is stored anywhere", async () => {
+  const refused = () => patientStudies().map((s) => (s.studyInstanceUID === F.STUDY_A2 ? { ...s, refusal: "another patient" } : s));
+  const v = await viewer({ sink: takesOthers(), studies: refused });
+  assert.ok(!v.SS.imageStudies(paneOf(OLDER, "PT")).some((s) => s.studyUid === F.STUDY_A2));
+  assert.equal(targetOf(v, paneOf(OLDER, "PT")), OLDER);
+  v.studyStore.getOrLoadStudy = async () => { throw new Error("gone"); };
+  const res = await v.SS.saveImage(paneOf(OLDER, "PT"));
+  assert.equal(res.stored.length, 0);
+  assert.equal(v.sink.calls.length, 0);
+  assert.match(v.status.at(-1), /^Not saved: /);
+  v.close();
+});
+
+test("refused once its header is read: nothing is stored", async () => {
+  let refusal = "";
+  const v = await viewer({ sink: takesOthers(), studies: () => patientStudies().map((s) => (s.studyInstanceUID === F.STUDY_A2 ? { ...s, refusal } : s)) });
+  const load = v.studyStore.getOrLoadStudy;
+  v.studyStore.getOrLoadStudy = async (uid) => {
+    const loaded = await load(uid);
+    refusal = "another patient";
+    return loaded;
+  };
+  await v.SS.saveImage(paneOf(F.STUDY_A2, "PT"));
+  assert.equal(v.sink.calls.length, 0);
+  assert.match(v.status.at(-1), /^Not saved: another patient/);
+  v.close();
+});
+
+test("an image of another study that is on its way: settled by that study's list, and discarded from it", async () => {
+  const queueing = () => {
+    const sink = takesOthers();
+    sink.store = async (objects, opts) => {
+      sink.calls.push({ objects, opts });
+      return { stored: [], queued: objects.map((o) => o.sopInstanceUid), failed: [] };
+    };
+    return sink;
+  };
+  const sink = queueing();
+  let say;
+  sink.onStatus = (fn) => ((say = fn), () => {});
+  const v = await viewer({ sink, studies: patientStudies });
+  await v.SS.saveImage(paneOf(F.STUDY_A2, "PT"));
+  const [{ sopInstanceUid: sop, studyUid }] = sink.calls[0].objects;
+  assert.equal(studyUid, F.STUDY_A2);
+  assert.equal(v.SS.state().queued, 1);
+  say({ sopInstanceUid: sop, state: "failed", error: "full" });
+  await tick(10);
+  v.close();
+  // Opened again: from the draft it is in its own study, and Discard takes it out of that one.
+  const again = await viewer({ sink, studies: patientStudies });
+  await tick(30);
+  const sops = async () => (await again.source.wsRequest("studies.metadata", { studyInstanceUID: F.STUDY_A2 })).metadata.series.flatMap((s) => s.instances.map((i) => i.SOPInstanceUID));
+  assert.ok((await sops()).includes(sop), "shown in its study from the draft's copy");
+  assert.equal(again.SS.state().discardable, 1);
+  assert.equal(again.SS.discardFailed(), 1);
+  assert.ok(!(await sops()).includes(sop));
+  again.close();
+});
+
 // ---- config.allow.save switched off while something is saved --------------------------------------------------------
 
 // Every save waits for the name; meanwhile the host takes saving away. Nothing reaches the sink, the reader reads why.

@@ -3209,6 +3209,8 @@
 .dv-viewer:not(#_) .slide-tray-hide:hover, .dv-viewer:not(#_) .slide-tray-hide:focus-visible { color: #fff; }
 .dv-viewer:not(#_) .pane-low .slide-tray { height: 56px; }
 .dv-viewer:not(#_) .pane-low .slide-tray-label { display: none; }
+.dv-viewer:not(#_) #dv-save-menu { max-height: 70cqh; overflow-y: auto; }
+.dv-viewer:not(#_) #dv-save-menu [data-dv-save-study] > a { max-width: 420px; overflow: hidden; text-overflow: ellipsis; }
 /* app/css/local.css */
 .dv-viewer:not(#_) .local-start[hidden], .dv-viewer:not(#_) .local-start [hidden], .dv-viewer:not(#_) .local-topbar [hidden], .dv-viewer:not(#_) #local-files-status[hidden] { display: none !important; }
 .dv-viewer:not(#_) .local-topbar { display: flex; align-items: center; gap: 16px; min-height: 60px; padding-right: 15px; }

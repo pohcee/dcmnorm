@@ -31,6 +31,7 @@ globalThis.DVI18n.add("es-419", {
   "Save your work to the study": "Guardar su trabajo en el estudio",
   "Save options": "Opciones de guardado",
   "Save this image to the study": "Guardar esta imagen en el estudio",
+  "Save images to": "Guardar imágenes en",
   "Set your name…": "Indicar su nombre…",
   "Download instead": "Descargar en su lugar",
   "Discard what could not be stored…": "Descartar lo que no se pudo guardar…",
