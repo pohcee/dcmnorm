@@ -90,7 +90,7 @@
     };
     const fail = (status, code, message) => Object.assign(new Error(message), { status, code, errors: null, protocol: null, protocols: null });
     const newId = () => `local-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-    const KEYS = ["name", "enabled", "auto", "match", "layout", "link", "panes", "screens", "fold"];
+    const KEYS = ["name", "enabled", "auto", "match", "studies", "layout", "link", "panes", "screens", "fold"];
     const content = (input) => KEYS.reduce((out, k) => (input[k] !== undefined ? { ...out, [k]: input[k] } : out), {});
     return {
       load: () => Promise.resolve(list()),
@@ -111,7 +111,13 @@
         if (at < 0) return Promise.reject(fail(404, null, "Not found"));
         if (changes && Number.isInteger(changes.version) && changes.version !== all[at].version) return Promise.reject(fail(409, "stale", "stale"));
         const next = all.slice();
+        // A member given as undefined goes (a protocol that had screens and has none now).
+        const gone = KEYS.filter((k) => changes && k in changes && changes[k] === undefined);
         next[at] = { ...all[at], ...content(changes || {}), version: all[at].version + 1 };
+        for (const k of gone) delete next[at][k];
+        if (all.some((p, i) => i !== at && p.name === next[at].name) && next[at].name !== all[at].name) {
+          return Promise.reject(Object.assign(fail(409, "name_taken", `A protocol named "${next[at].name}" already exists`), { taken: next[at].name }));
+        }
         set(next);
         return Promise.resolve(next[at]);
       },

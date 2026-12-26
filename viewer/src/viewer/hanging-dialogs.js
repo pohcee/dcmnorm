@@ -1,16 +1,18 @@
 /**
- * Hanging protocol dialogs in the viewer: "Save current layout as my protocol"
- * and "Manage my protocols". Bootstrap 3 modals; never alert/confirm/prompt. Every name goes
+ * Hanging protocol dialogs in the viewer: "Save current layout as my protocol" (what is on screen as hanging-save.js makes a
+ * general protocol of it: the studies it is for and a line for each pane, to change before it is saved) and "Manage my
+ * protocols". Bootstrap 3 modals; never alert/confirm/prompt. Every name goes
  * in as text. Asks in the dialog before a delete. Keys typed here stay here (the viewer's single-key shortcuts are on the
  * document).
  *
  * Global `DVHangingDialogs` (classic script); module.exports for the pure helpers (test/hanging-protocol-client.test.js):
- *   openSave({ store, controller, canOrg, setStatus }) | openManage({ store, canOrg?, id? })   canOrg(): the
+ *   openSave({ store, controller, canOrg, setStatus }) | openManage({ store, canOrg?, id?, states? })   canOrg(): the
  *     organisation's protocols too, not only the reader's, asked whenever it matters; id: the one to show
+ *   openSaveState({ states, setStatus })   the state of this patient's screens (states: src/extensions/saved-state.js)
  *   configChanged()   what canOrg() says may have changed: the open dialog follows, and tells the reader
  *   saveAs({ store, controller, given }) -> Promise of the saved protocol: what is on screen, without a dialog; given is
- *     { name, scope?, auto?, match? }, as the dialog asks for them; what can't be stored as given is an error
- *   splitWords(text), defaultName(study, layout)
+ *     { name, scope?, auto?, match?, studies? }, as the dialog asks for them; what can't be stored as given is an error
+ *   splitWords(text), defaultName(modalities, layout)
  */
 (function (root, factory) {
   if (typeof module === "object" && module.exports) module.exports = factory();
@@ -30,27 +32,10 @@
     return seen;
   }
 
-  // Modality and layout only: no patient data and no study description in a name.
-  function defaultName(study, layout) {
-    const modalities = ((study && study.modalities) || []).filter((m) => !["SR", "KO", "PR", "SC", "OT", "DOC"].includes(m));
-    return [modalities.join("/"), layout].filter(Boolean).join(" ") || t("My protocol");
+  // Modalities and layout only: no patient data and no study description in a name.
+  function defaultName(modalities, layout) {
+    return [modalities.map((list) => list.join("/")).filter(Boolean).join(" + "), layout].filter(Boolean).join(" ") || t("My protocol");
   }
-
-  const protocolFrom = (screen, form) => {
-    const protocol = DV.buildProtocolFromPanes({
-      name: form.name,
-      study: screen.study,
-      panes: screen.panes,
-      layout: screen.layout,
-      link: screen.link,
-      scope: form.scope,
-      screens: screen.screens,
-    });
-    screen.samesAsStack.forEach(([index, stack]) => { protocol.panes[index] = { study: "current", sameAsPane: stack }; });
-    protocol.auto = form.auto;
-    protocol.match = { modalities: form.modalities, bodyParts: form.bodyParts, descriptions: form.descriptions };
-    return protocol;
-  };
 
   const orgOff = () => t("The organisation's protocols can't be made or changed here any more.");
   let open = null; // { $m, follow }: the dialog that is open, and what it does when the config has changed
@@ -80,40 +65,143 @@
     .append($("<input type='text' class='form-control input-sm' autocomplete='off'>").attr("id", id).val(value))
     .append(hint ? $("<p class='help-block'></p>").text(hint) : null);
 
+  const layoutOf = (screen) => (screen.screens ? screen.screens.map((s) => s.layout).join(" + ") : screen.layout);
+  const RULES = [
+    ["modalities", "hp-save-modalities", () => t("Modalities, all of them")],
+    ["bodyParts", "hp-save-bodyparts", () => t("Body parts, any of them")],
+    ["descriptions", "hp-save-descriptions", () => t("Words in the study description, any of them")],
+  ];
+  // Everything of a stored protocol that an update replaces: what the new one hasn't goes.
+  const CONTENT = { fold: undefined, screens: undefined, studies: undefined };
+
+  // The studies that the protocol is for. onChange(): a rule was typed.
+  function studiesPart(draft, onChange) {
+    const $part = $("<div class='hp-save-studies'></div>");
+    $part.append($("<h5></h5>").text(t("Use when a patient has")));
+    draft.rules.forEach((rule, i) => {
+      const $study = $("<fieldset class='hp-save-study'></fieldset>");
+      if (draft.rules.length > 1) $study.append($("<legend></legend>").text(i === 0 ? t("One study that fits") : t("And another that fits")));
+      const $fields = $("<div class='hp-save-fields'></div>").appendTo($study);
+      for (const [key, id, label] of RULES) {
+        const $field = textField(i ? `${id}-${i + 1}` : id, label(), (rule[key] || []).join(", "));
+        $field.find("input").on("input", (event) => {
+          rule[key] = splitWords(event.currentTarget.value);
+          onChange();
+        });
+        $fields.append($field);
+      }
+      $part.append($study);
+    });
+    $part.append($("<p class='help-block'></p>").text(draft.rules.length > 1
+      ? t("Separate several values with commas; an empty field fits any study. The protocol opens from either of the two, whichever is older; of several that fit, the closest in date is taken.")
+      : t("Separate several values with commas; an empty field fits any study.")));
+    return $part;
+  }
+
+  // One line for each cell. -> { $part, refresh(problems) }: problems says per cell what would be there instead.
+  function panesPart(draft, onChange) {
+    const { hangingSave } = DV;
+    const $list = $("<ol class='list-unstyled hp-save-panes'></ol>");
+    const rows = draft.panes.map((pane, i) => {
+      const $row = $("<li class='hp-save-pane'></li>").attr("data-pane", i + 1);
+      const $words = $("<span class='hp-save-words'></span>");
+      if (pane.isBlank) {
+        $row.append($("<span class='hp-save-number'></span>").text(`${i + 1}. `), $words.text(hangingSave.describe(draft, i)));
+        return { $row, refresh() {} };
+      }
+      const $on = $("<input type='checkbox' class='hp-save-on'>").prop("checked", true).on("change", (event) => {
+        pane.on = event.currentTarget.checked;
+        onChange();
+      });
+      $row.append($("<label></label>").append($on, ` ${i + 1}. `, $words));
+      const $more = $("<div class='hp-save-more'></div>");
+      if (pane.choices.length > 1 && pane.follows == null) {
+        const $rule = $("<select class='form-control input-sm hp-save-rule'></select>").attr("aria-label", t("Which series pane {n} takes", { n: i + 1 }));
+        pane.choices.forEach((choice, k) => $rule.append($("<option></option>").val(k).text(hangingSave.selectorWords({ ...choice.selector, view: pane.source.view }))));
+        $rule.val(pane.choice).on("change", () => {
+          pane.choice = Number($rule.val());
+          onChange();
+        });
+        $more.append($rule);
+      }
+      if (hangingSave.shownWords({ look: pane.source.look, fuse: pane.fuse })) {
+        $more.append($("<label class='hp-save-look'></label>").append(
+          $("<input type='checkbox'>").prop("checked", true).on("change", (event) => {
+            pane.withLook = event.currentTarget.checked;
+            onChange();
+          }),
+          ` ${t("Keep how it is shown")}`,
+        ));
+      }
+      const $note = $("<div class='text-muted small hp-save-note'></div>");
+      const $problem = $("<div class='text-danger small hp-save-problem'></div>");
+      $row.append($more, $note, $problem);
+      return {
+        $row,
+        refresh(problem) {
+          $words.text(hangingSave.describe(draft, i));
+          $row.toggleClass("text-muted", !pane.on);
+          $more.prop("hidden", !pane.on || !$more.children().length);
+          const left = hangingSave.leftOutWords(draft, i);
+          const notes = [hangingSave.noteOf(draft, i), left.length ? t("Not kept: {what}", { what: left.join(", ") }) : ""].filter(Boolean);
+          $note.text(notes.join(" ")).prop("hidden", !notes.length);
+          $problem.text(problem || "").prop("hidden", !problem);
+        },
+      };
+    });
+    $list.append(rows.map((row) => row.$row));
+    const $part = $("<div></div>").append($("<h5 class='hp-save-panes-title'></h5>").text(t("Panes")), $list);
+    return { $part, refresh: (problems) => rows.forEach((row, i) => row.refresh(problems[i])) };
+  }
+
   function openSave({ store, controller, canOrg, setStatus }) {
     const screen = controller.screenForSave();
     if (!screen.panes.length) {
       if (setStatus) setStatus(t("No series on screen to save"));
       return;
     }
-    const proposed = oneScreenProposal(screen);
-    // Every window with panes is one screen of the protocol.
-    const screens = screen.screens || null;
+    const { hangingSave } = DV;
+    const draft = hangingSave.draftOf(screen);
+    const started = controller.startedFrom();
+    const source = started && (started.scope !== "org" || canOrg()) ? started : null;
     const $m = modal("hp-save-modal", t("Save current layout as my protocol"),
-      `<button type="button" class="btn btn-default" data-dismiss="modal"></button> <button type="button" class="btn btn-primary hp-save-ok"></button>`);
-    $m.find(".modal-footer .btn-default").text(t("Cancel"));
-    $m.find(".hp-save-ok").text(t("Save"));
+      `<button type="button" class="btn btn-default hp-save-cancel" data-dismiss="modal"></button> <button type="button" class="btn btn-default hp-save-update"></button> <button type="button" class="btn btn-primary hp-save-ok"></button>`);
+    $m.find(".modal-dialog").addClass("modal-lg");
+    $m.find(".hp-save-cancel").text(t("Cancel"));
+    $m.find(".hp-save-ok").text(source ? t("Save as new") : t("Save"));
+    if (source) $m.find(".hp-save-update").text(t("Update {name}", { name: source.name }));
+    else $m.find(".hp-save-update").remove();
     const $body = $m.find(".modal-body");
-    if (screens) $body.append($("<p class='help-block hp-save-screens'></p>").text(t("Saves the panes of all {count} screens, each with its own layout.", { count: screens.length })));
-    $body.append(textField("hp-save-name", t("Name"), defaultName(screen.study, screens ? screens.map((s) => s.layout).join(" + ") : screen.layout)));
+    // Every window with panes is one screen of the protocol.
+    if (screen.screens) $body.append($("<p class='help-block hp-save-screens'></p>").text(t("Saves the panes of all {count} screens, each with its own layout.", { count: screen.screens.length })));
+    $body.append(textField("hp-save-name", t("Name"), source ? source.name : defaultName(draft.rules.map((rule) => rule.modalities), layoutOf(screen))));
     $body.append($("<div class='hp-name-error text-danger' role='alert' hidden></div>"));
-    $body.append($("<p class='help-block'></p>").text(t("Applies to studies that fit everything below. Separate several values with commas; an empty field fits any study.")));
-    $body.append(textField("hp-save-modalities", t("Modalities"), (proposed.match.modalities || []).join(", ")));
-    $body.append(textField("hp-save-bodyparts", t("Body parts"), (proposed.match.bodyParts || []).join(", ")));
-    $body.append(textField("hp-save-descriptions", t("Words in the study description"), ""));
+
+    const given = () => ({
+      name: $body.find("#hp-save-name").val(),
+      scope: $body.find("#hp-save-scope").val() || "personal",
+      auto: $body.find("#hp-save-auto").prop("checked"),
+    });
+    const refresh = () => panes.refresh(hangingSave.replay(draft, hangingSave.protocolOf(draft, given())));
+    const panes = panesPart(draft, refresh);
+    $body.append(studiesPart(draft, refresh), panes.$part);
+    for (const note of draft.notes) $body.append($("<p class='text-warning small hp-save-general'></p>").text(note));
+    $body.append($("<p class='text-muted small'></p>").text(t("A protocol fits other patients: the slice, zoom, pan, crops and the place on a slide aren't part of it. Save the state for this patient keeps them.")));
     $body.append($("<div class='checkbox'></div>").append($("<label></label>")
-      .append("<input type='checkbox' id='hp-save-auto' checked> ")
+      .append("<input type='checkbox' id='hp-save-auto'> ")
       .append(document.createTextNode(t("Apply automatically on open")))));
+    $body.find("#hp-save-auto").prop("checked", source ? source.auto !== false : true);
     if (canOrg()) {
       $body.append($("<div class='form-group hp-save-scope'></div>")
         .append($("<label for='hp-save-scope'></label>").text(t("Scope")))
         .append($("<select id='hp-save-scope' class='form-control input-sm'></select>").append(
           $("<option value='personal'></option>").text(t("Only me")),
           $("<option value='org'></option>").text(t("Organization")),
-        )));
+        ).val(source && source.scope === "org" ? "org" : "personal")));
     }
     const $error = $("<div class='hp-save-error alert alert-danger' role='alert' hidden></div>");
     $body.append($error);
+    refresh();
     open = {
       $m,
       follow: () => {
@@ -121,24 +209,17 @@
         if (canOrg() || !$scope.length) return;
         const chosen = $scope.val() === "org";
         $body.find(".hp-save-scope").remove();
+        if (source && source.scope === "org") $m.find(".hp-save-update").remove();
         if (chosen) $error.text(t("The organisation's protocols can't be made or changed here any more. Save keeps this one for you only.")).prop("hidden", false);
       },
     };
 
-    $m.find(".hp-save-ok").on("click", () => {
-      const $ok = $m.find(".hp-save-ok").prop("disabled", true);
+    const keep = (run) => {
+      const $buttons = $m.find(".hp-save-ok, .hp-save-update").prop("disabled", true);
       const $nameError = $body.find(".hp-name-error");
       $nameError.prop("hidden", true).text("");
       $error.prop("hidden", true).text("");
-      const protocol = protocolFrom(screen, {
-        name: $body.find("#hp-save-name").val(),
-        scope: $body.find("#hp-save-scope").val() || "personal",
-        auto: $body.find("#hp-save-auto").prop("checked"),
-        modalities: splitWords($body.find("#hp-save-modalities").val()),
-        bodyParts: splitWords($body.find("#hp-save-bodyparts").val()),
-        descriptions: splitWords($body.find("#hp-save-descriptions").val()),
-      });
-      store.save(protocol).then((saved) => {
+      run(hangingSave.protocolOf(draft, given())).then((saved) => {
         if (controller.closed) return; // saved all the same; the page may show another study by now
         controller.markSaved(saved);
         if (setStatus) setStatus(t("Saved protocol: {name}", { name: saved.name }));
@@ -147,29 +228,36 @@
         const message = DVHangingProtocols.errorMessage(error); // eslint-disable-line no-undef
         if (error.code === "name_taken") $nameError.text(message).prop("hidden", false);
         else $error.text(message).prop("hidden", false);
-        $ok.prop("disabled", false);
+        $buttons.prop("disabled", false);
       });
-    });
+    };
+    $m.find(".hp-save-ok").on("click", () => keep((protocol) => store.save(protocol)));
+    // As it is now, not as it was when it was hung: only what the dialog shows is replaced.
+    $m.find(".hp-save-update").on("click", () => keep((protocol) => store.update(source.id, { ...CONTENT, ...protocol, version: source.version })));
     $m.on("shown.bs.modal", () => DV.hasFocus($m) && $body.find("#hp-save-name").trigger("focus").trigger("select"));
     $m.modal("show");
   }
 
-  const oneScreenProposal = (screen) =>
-    DV.buildProtocolFromPanes({ name: "x", study: screen.study, panes: screen.panes, layout: screen.layout, screens: screen.screens });
-
   const MATCH = ["modalities", "bodyParts", "descriptions"];
-  function checkGiven({ scope, match }) {
+  function checkRule(rule, what) {
+    if (typeof rule !== "object" || !rule || Array.isArray(rule)) throw new Error(`saveCurrentAs: ${what} must be an object of lists`);
+    for (const [key, list] of Object.entries(rule)) {
+      if (!MATCH.includes(key)) throw new Error(`saveCurrentAs: ${what}.${key} is not known`);
+      if (list !== undefined && !(Array.isArray(list) && list.every((word) => typeof word === "string"))) {
+        throw new Error(`saveCurrentAs: ${what}.${key} must be a list of texts`);
+      }
+    }
+  }
+
+  function checkGiven({ scope, match, studies }) {
     if (scope !== undefined && scope !== "personal" && scope !== "org") {
       throw new Error(`saveCurrentAs: scope ${JSON.stringify(scope)} is neither "personal" nor "org"`);
     }
-    if (match === undefined || match === null) return;
-    if (typeof match !== "object" || Array.isArray(match)) throw new Error("saveCurrentAs: match must be an object of lists");
-    for (const [key, list] of Object.entries(match)) {
-      if (!MATCH.includes(key)) throw new Error(`saveCurrentAs: match.${key} is not known`);
-      if (list !== undefined && !(Array.isArray(list) && list.every((word) => typeof word === "string"))) {
-        throw new Error(`saveCurrentAs: match.${key} must be a list of texts`);
-      }
-    }
+    if (match != null && studies != null) throw new Error("saveCurrentAs takes match or studies, not both");
+    if (match != null) checkRule(match, "match");
+    if (studies == null) return;
+    if (!Array.isArray(studies)) throw new Error("saveCurrentAs: studies must be a list of rules");
+    studies.forEach((rule, i) => checkRule(rule, `studies[${i}]`));
   }
 
   async function saveAs({ store, controller, given }) {
@@ -178,19 +266,64 @@
     checkGiven(given);
     const screen = controller.screenForSave();
     if (!screen.panes.length) throw new Error("there is no series on screen to save");
-    const proposed = oneScreenProposal(screen).match;
-    const match = { ...proposed, ...given.match };
-    return store.save(protocolFrom(screen, {
-      name,
-      scope: given.scope === "org" ? "org" : "personal",
-      auto: given.auto !== false,
-      modalities: match.modalities || [],
-      bodyParts: match.bodyParts || [],
-      descriptions: match.descriptions || [],
-    }));
+    const { hangingSave } = DV;
+    const draft = hangingSave.draftOf(screen);
+    if (given.studies) {
+      if (given.studies.length !== draft.rules.length) throw new Error(`saveCurrentAs: studies must have ${draft.rules.length} (one for each study on screen)`);
+      draft.rules = draft.rules.map((rule, i) => ({ ...rule, ...given.studies[i] }));
+    }
+    const isPair = draft.rules.length > 1;
+    if (given.match && isPair) throw new Error("saveCurrentAs: two kinds of studies are on screen, which studies says, not match");
+    const protocol = hangingSave.protocolOf(draft, { name, scope: given.scope, auto: given.auto });
+    if (given.match) {
+      // The rule as a host has always given it: any one of its modalities will do.
+      const match = { ...draft.rules[0], ...given.match };
+      protocol.match = Object.fromEntries(MATCH.map((key) => [key, match[key] || []]));
+      delete protocol.studies;
+    }
+    return store.save(protocol);
   }
 
-  function openManage({ store, canOrg = () => false, id = null }) {
+  // The screens of this patient as they are, under a name. states: createSavedStates() (src/extensions/saved-state.js).
+  function openSaveState({ states, setStatus }) {
+    const $m = modal("hp-state-modal", t("Save the state for this patient"),
+      `<button type="button" class="btn btn-default hp-state-cancel" data-dismiss="modal"></button> <button type="button" class="btn btn-primary hp-state-ok"></button>`);
+    $m.find(".hp-state-cancel").text(t("Cancel"));
+    const $ok = $m.find(".hp-state-ok").text(t("Save"));
+    const $body = $m.find(".modal-body");
+    const taken = states.list().map((state) => state.name);
+    let name = t("As I left it");
+    for (let n = 2; taken.includes(name); n++) name = t("As I left it ({n})", { n });
+    $body.append(textField("hp-state-name", t("Name"), name));
+    const $error = $("<div class='hp-state-error text-danger' role='alert' hidden></div>");
+    $body.append($error, $("<p class='text-muted small'></p>").text(t("Every pane exactly as it is now, with its slice, zoom, camera and place on a slide. It is listed at the top of the Protocol menu whenever one of these studies is open, and is never applied by itself.")));
+    const commit = () => {
+      const typed = $body.find("#hp-state-name").val().trim();
+      const fail = (text) => {
+        $error.text(text).prop("hidden", false);
+        $ok.prop("disabled", false);
+      };
+      if (!typed) return fail(t("Give it a name."));
+      $error.prop("hidden", true);
+      $ok.prop("disabled", true);
+      states.save(typed).then(() => {
+        if (setStatus) setStatus(t("Saved for this patient: {name}", { name: typed }));
+        $m.modal("hide");
+      }).catch((error) => fail(error.code === "name_taken"
+        ? t("A saved state named \"{name}\" already exists", { name: typed })
+        : DVHangingProtocols.errorMessage(error))); // eslint-disable-line no-undef
+    };
+    $ok.on("click", commit);
+    $body.find("#hp-state-name").on("keydown", (event) => {
+      if (event.key !== "Enter") return;
+      event.preventDefault();
+      commit();
+    });
+    $m.on("shown.bs.modal", () => DV.hasFocus($m) && $body.find("#hp-state-name").trigger("focus").trigger("select"));
+    $m.modal("show");
+  }
+
+  function openManage({ store, canOrg = () => false, id = null, states = null }) {
     const $m = modal("hp-manage-modal", t("Manage my protocols"), `<button type="button" class="btn btn-default" data-dismiss="modal"></button>`);
     $m.find(".modal-footer .btn-default").text(t("Close"));
     const $body = $m.find(".modal-body");
@@ -234,6 +367,29 @@
       if (org.length || other.length) heading(t("Mine"));
       if (!mine.length) $list.append($("<li class='list-group-item hp-manage-empty'></li>").text(t("You have no protocols yet. Use Save current layout as my protocol.")));
       mine.forEach((protocol, i) => $list.append(row(protocol, i, mine)));
+      const saved = states ? states.list() : [];
+      if (saved.length) heading(t("Saved for this patient"));
+      saved.forEach((state) => $list.append(stateRow(state)));
+    };
+
+    // "Delete" asks first, in the row. run() -> a Promise
+    const askDelete = ($actions, question, run) => {
+      const $yes = $("<button type='button' class='btn btn-danger btn-xs hp-manage-delete-ok'></button>").text(t("Delete"));
+      const $no = $("<button type='button' class='btn btn-default btn-xs'></button>").text(t("Keep it"));
+      $actions.empty().append($("<span></span>").text(`${question} `), $no, " ", $yes);
+      $no.on("click", draw);
+      $yes.on("click", () => {
+        $error.prop("hidden", true);
+        run().then(draw).catch(fail);
+      });
+    };
+
+    const stateRow = (state) => {
+      const $delete = $("<button type='button' class='btn btn-default btn-xs hp-manage-delete'></button>").text(t("Delete"));
+      const $actions = $("<div class='hp-manage-actions'></div>").append($delete);
+      $delete.on("click", () => askDelete($actions, t("Delete this saved state? This cannot be undone."), () => states.remove(state.id)));
+      return $("<li class='list-group-item hp-manage-state'></li>").attr("data-state-id", state.id)
+        .append($("<div class='hp-manage-name'></div>").text(state.name), $actions);
     };
 
     // Up/down: the whole personal list in its new order, one request. focusClass: the button to focus after.
@@ -257,11 +413,9 @@
 
     const row = (protocol, i, mine) => {
       const $row = $("<li class='list-group-item hp-manage-row'></li>").attr("data-protocol-id", protocol.id).toggleClass("hp-manage-current", protocol.id === id);
-      const match = protocol.match || {};
+      const words = (rule) => [rule.modalities, rule.bodyParts, rule.descriptions].flatMap((list) => list || []).join(", ") || t("Any study");
       // A damaged one is in no other list: here it can be deleted.
-      const detail = DV.hpHangable(protocol)
-        ? [match.modalities, match.bodyParts, match.descriptions].flatMap((list) => list || []).join(", ") || t("Any study")
-        : t("Damaged, never used");
+      const detail = DV.hpHangable(protocol) ? (protocol.studies || [protocol.match || {}]).map(words).join(" + ") : t("Damaged, never used");
       const $name = $("<div class='hp-manage-name'></div>").text(protocol.name);
       const $detail = $("<small class='text-muted'></small>").text(t("{rules}, layout {layout}", { rules: detail, layout: protocol.layout }));
       const $auto = $("<label class='hp-manage-auto'></label>")
@@ -302,18 +456,7 @@
         $input.on("keydown", (event) => { if (event.key === "Enter") commit(); });
       });
 
-      $delete.on("click", () => {
-        const $yes = $("<button type='button' class='btn btn-danger btn-xs hp-manage-delete-ok'></button>").text(t("Delete"));
-        const $no = $("<button type='button' class='btn btn-default btn-xs'></button>").text(t("Keep it"));
-        $actions.empty().append($("<span></span>").text(`${t("Delete this protocol? This cannot be undone.")} `), $no, " ", $yes);
-        $no.on("click", draw);
-        $yes.on("click", () => {
-          $error.prop("hidden", true);
-          store.remove(protocol.id).then(() => {
-            draw();
-          }).catch(fail);
-        });
-      });
+      $delete.on("click", () => askDelete($actions, t("Delete this protocol? This cannot be undone."), () => store.remove(protocol.id)));
       return $row;
     };
 
@@ -324,5 +467,5 @@
     $m.modal("show");
   }
 
-  return { openSave, openManage, configChanged, saveAs, splitWords, defaultName };
+  return { openSave, openSaveState, openManage, configChanged, saveAs, splitWords, defaultName };
 });

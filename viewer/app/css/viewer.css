@@ -984,6 +984,64 @@ body {
   font-weight: normal;
 }
 
+/* "Save current layout as my protocol": the studies side by side with their rule, then a line for each pane. */
+.hp-save-studies h5,
+.hp-save-panes-title {
+  margin: 14px 0 6px;
+  font-weight: 700;
+}
+
+.hp-save-study legend {
+  margin-bottom: 6px;
+  border: 0;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.hp-save-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 0 12px;
+  align-items: end;
+}
+
+.hp-save-fields label {
+  font-size: 12px;
+  font-weight: normal;
+}
+
+.hp-save-fields .form-group {
+  margin-bottom: 8px;
+}
+
+.hp-save-pane {
+  padding: 6px 0;
+  border-top: 1px solid var(--border-color);
+}
+
+.hp-save-pane label {
+  margin: 0;
+  font-weight: normal;
+}
+
+.hp-save-pane .hp-save-more:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  align-items: center;
+  margin: 4px 0 0 18px;
+}
+
+.hp-save-pane .hp-save-rule {
+  width: auto;
+  max-width: 100%;
+}
+
+.hp-save-pane .hp-save-note,
+.hp-save-pane .hp-save-problem {
+  margin-left: 18px;
+}
+
 .patient-info-bar .meta-item {
   display: flex;
   align-items: baseline;

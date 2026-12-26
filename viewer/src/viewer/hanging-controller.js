@@ -79,7 +79,8 @@ class HangingController {
   // than this; setStatus(text): the status bar.
   // arriving(studyUid): whether more of the study is to come. seriesKnown(studyUid): whether every series of the study is
   // known, with what its header says (a study that is still arriving may have more); without it all of them always are.
-  constructor({ grid, studyStore, store, setStatus, getSurfaceManager, $menu, onSave, onManage, arriving = () => false, seriesKnown = () => true }) {
+  // states: { list() -> the open study's saved states, open(id), onSave() }, for the menu; null has none.
+  constructor({ grid, studyStore, store, setStatus, getSurfaceManager, $menu, onSave, onManage, states = null, arriving = () => false, seriesKnown = () => true }) {
     this.arriving = arriving;
     this.seriesKnown = seriesKnown;
     this._waiting = new WeakSet(); // panes kept dark for a series their protocol names, which isn't known yet
@@ -96,6 +97,7 @@ class HangingController {
     this.getSurfaceManager = getSurfaceManager || (() => null);
     this.onSave = onSave || (() => {});
     this.onManage = onManage || (() => {});
+    this.states = states;
 
     this.generation = 0;
     this.entry = null;
@@ -1149,6 +1151,8 @@ class HangingController {
       this.resetToDefault();
     }
     else if (action === "manage") this.onManage();
+    else if (action === "state") this.states.open(protocolId);
+    else if (action === "save-state") this.states.onSave();
   }
 
   renderMenu() {
@@ -1165,7 +1169,12 @@ class HangingController {
       $link.append($("<span class='hp-menu-label'></span>").text(label));
       items.push($("<li></li>").append($link));
     };
-    if (others.length) header(t("For this study"));
+    const states = this.states ? this.states.list() : [];
+    if (states.length) {
+      header(t("Saved for this patient"));
+      states.forEach((state) => item(state.name, "state", state.id, false));
+    }
+    if (others.length || states.length) header(t("For this study"));
     matching.forEach((p) => item(DV.protocolLabel(p), "protocol", p.id, p.id === activeId));
     if (others.length) {
       header(t("Others"));
@@ -1177,6 +1186,7 @@ class HangingController {
     if (typeof DV.MprController !== "undefined" && DV.MprController.isVolumeRenderingAvailable()) item(t("MPR + 3D"), "mpr3d", null, activeId === HangingController.MPR_3D_ID);
     divider();
     item(t("Save current layout as my protocol..."), "save");
+    if (this.states) item(t("Save the state for this patient..."), "save-state");
     item(t("Reset to default"), "reset");
     item(t("Manage my protocols..."), "manage");
     this.$menu.empty().append(items);

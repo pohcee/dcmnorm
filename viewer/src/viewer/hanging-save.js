@@ -36,14 +36,20 @@ function isSafeWord(word, forbidden) {
   return /^[a-z]{3,}$/.test(word) || SHORT_NAMES.test(word);
 }
 
-// The words of a series' description that may be stored, then each two of them that stand together, as they are written.
+// The clues of a series' description that may be stored: its words, the same as whole words ("corrected" is in "uncorrected"
+// too), then each two of them that stand together, as they are written.
 function wordsOf(series, forbidden) {
   const text = lower(series.seriesDescription) || lower(series.protocolName);
   const tokens = [...text.matchAll(/[a-z0-9]+/g)].map((m) => ({ word: m[0], at: m.index, end: m.index + m[0].length }));
   const safe = tokens.map((token) => isSafeWord(token.word, forbidden));
   const single = tokens.filter((_, i) => safe[i]).map((token) => token.word);
   const pairs = tokens.slice(1).map((token, i) => (safe[i] && safe[i + 1] ? text.slice(tokens[i].at, token.end) : null)).filter(Boolean);
-  return [...new Set(single), ...new Set(pairs)];
+  return { single: [...new Set(single)], pairs: [...new Set(pairs)] };
+}
+
+function clueWords(series, forbidden) {
+  const { single, pairs } = wordsOf(series, forbidden);
+  return [...single.map((word) => ({ descriptions: [word] })), ...single.map((word) => ({ words: [word] })), ...pairs.map((pair) => ({ descriptions: [pair] }))];
 }
 
 /**
@@ -86,7 +92,7 @@ function selectorsFor(list, index, among, forbidden = new Set()) {
   const plane = rules.classifySeries(series).plane;
   if (plane) narrow([{ plane }]);
   narrow(rules.hpImageTypeTokens(series).filter((token) => rules.hpCodeValue(token) && !forbidden.has(token.toLowerCase())).map((token) => ({ imageTypes: [token] })));
-  narrow(wordsOf(series, forbidden).map((word) => ({ descriptions: [word] })));
+  narrow(clueWords(series, forbidden));
   // Still several: the place among them.
   return out.map((choice) => {
     const place = fits(choice.selector).indexOf(index);
@@ -164,7 +170,7 @@ function followOf(screen, panes, pane, i) {
     && lower(p.series.laterality) === lower(pane.series.laterality) && lower(p.series.viewPosition) === lower(pane.series.viewPosition));
   if (!candidates.length) return;
   const cellOf = (k) => k - screen.panes.findIndex((p) => (p.screen || 0) === (screen.panes[k].screen || 0));
-  const wordsIn = (series) => new Set(wordsOf(series, new Set()));
+  const wordsIn = (series) => new Set(wordsOf(series, new Set()).single);
   const mine = wordsIn(pane.series);
   const plane = rules.classifySeries(pane.series).plane;
   const score = ({ p, k }) => (rules.classifySeries(p.series).plane === plane ? 100 : 0)
@@ -269,6 +275,7 @@ function selectorWords(selector) {
     selector.plane && (selector.view ? t("acquired {plane}", { plane: VIEWS[selector.plane] }) : VIEWS[selector.plane]),
     ...(selector.imageTypes || []).map((type) => t("image type {type}", { type })),
     (selector.descriptions || []).length && t("with {words} in its description", { words: selector.descriptions.map((word) => `"${word}"`).join(t(" or ")) }),
+    (selector.words || []).length && t("with the word {words} in its description", { words: selector.words.map((word) => `"${word}"`).join(t(" or ")) }),
     selector.rank ? t("number {n} of those that fit", { n: selector.rank + 1 }) : null,
   ].filter(Boolean).join(", ") || t("the main series");
 }

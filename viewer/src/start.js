@@ -26,14 +26,15 @@
 //               DirectorySink over the opened folder when the browser can write files, else a DownloadSink), chosen once
 //               the study is open; with a host source, none. DcmnormViewer.identity() is plugins.identity, else the local
 //               one (DVIdentity.local).
-//     plugins   { protocolStore?, registrationStore?, reporting?, identity? } (spec section 5.4): the viewer's can()
+//     plugins   { protocolStore?, stateStore?, registrationStore?, reporting?, identity? } (spec section 5.4): the viewer's can()
 //               gating (viewer-main.js studySourceCan) is true for a plugin the host gave.
 //               protocolStore replaces the localStorage protocol store: the methods of DVHangingProtocols.createStore()
-//               (hanging-protocol-client.js): load, refresh, list, save, update, remove, reorder, on.
+//               (hanging-protocol-client.js): load, refresh, list, save, update, remove, reorder, on. stateStore replaces
+//               the localStorage store of saved states: list, save, remove (saved-states-client.js).
 //               registrationStore replaces the page's memory registration store and offers "Save registration to
 //               study": list, save, remove, store, each resolving { status, body } (registration-controller.js).
 //               reporting is the host's own: no Report tab.
-//               mount() makes protocolStore, registrationStore and identity of its option `stores` (src/config/stores.js).
+//               mount() makes protocolStore, stateStore, registrationStore and identity of its option `stores` (src/config/stores.js).
 //     branding  a Partial<Branding> (src/viewer/branding.js) applied to the viewer's markup. With a storage, provider, source,
 //               sink, stores, plugins or extensions of a host the viewer says nothing of local files and uploads, and shows
 //               the project's version and links only for `links: true`.
@@ -91,7 +92,7 @@
     t: (text, p) => text.replace(/\{(\w+)\}/g, (all, k) => (p && Object.hasOwn(p, k) ? String(p[k]) : all)),
   };
 
-  var PLUGINS = ["protocolStore", "registrationStore", "reporting", "identity"];
+  var PLUGINS = ["protocolStore", "stateStore", "registrationStore", "reporting", "identity"];
   // The codes `opened` rejects with.
   var OPEN_FAILURES = ["DV_NO_STUDIES", "DV_PROVIDER_FAILED", "DV_WORKERS_UNAVAILABLE"];
   var current = null; // { session, plugins, sink }

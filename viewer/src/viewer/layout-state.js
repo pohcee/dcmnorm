@@ -119,6 +119,11 @@ class LayoutState {
     return this.hanging.generation - this._released;
   }
 
+  // The same, for one who lays the panes out with set() and goes on with them (src/extensions/saved-state.js).
+  get hungAs() {
+    return this._closed ? null : this._hanging;
+  }
+
   // Something of the layout may be another now.
   changed() {
     if (this._closed || !this._open) return;
@@ -139,7 +144,7 @@ class LayoutState {
   }
 
   // The windows that show the study: [{ screenId, id (the grid's) }].
-  _windows() {
+  windows() {
     const main = { screenId: this.surfaces.primary.id, id: DV.ViewportGrid.MAIN_SURFACE };
     return [main, ...this.surfaces.filled().map((s) => ({ screenId: s.screen.id, id: s.id }))];
   }
@@ -150,7 +155,7 @@ class LayoutState {
     }
     const active = this.grid.activeController;
     const out = { screens: [], active: null };
-    for (const { screenId, id } of this._windows()) {
+    for (const { screenId, id } of this.windows()) {
       const panes = this.grid.surfaceControllers(id);
       const shape = shapeOf(this.grid.surfaces.get(id).layout);
       out.screens.push({ screenId, ...shape, panes: panes.map(LayoutState.paneState) });
@@ -186,7 +191,7 @@ class LayoutState {
   async set(state) {
     if (!state || !Array.isArray(state.screens)) throw new TypeError("layout.set needs a LayoutState");
     await this._ready();
-    const windows = this._windows();
+    const windows = this.windows();
     const at = (screenId) => windows.find((w) => w.screenId === String(screenId));
     // The screens that aren't named stay as they are: what their panes wait for stays awaited, and what a protocol has begun
     // there is finished.

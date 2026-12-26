@@ -2729,6 +2729,16 @@
 .dv-viewer:not(#_) .hp-manage-row.hp-manage-current { border-left: 3px solid var(--primary-color); }
 .dv-viewer:not(#_) .hp-manage-row .hp-manage-actions { margin-top: 4px; }
 .dv-viewer:not(#_) .hp-manage-row .hp-manage-auto { margin: 0 8px 0 0; font-weight: normal; }
+.dv-viewer:not(#_) .hp-save-studies h5, .dv-viewer:not(#_) .hp-save-panes-title { margin: 14px 0 6px; font-weight: 700; }
+.dv-viewer:not(#_) .hp-save-study legend { margin-bottom: 6px; border: 0; color: var(--text-muted); font-size: 13px; }
+.dv-viewer:not(#_) .hp-save-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 0 12px; align-items: end; }
+.dv-viewer:not(#_) .hp-save-fields label { font-size: 12px; font-weight: normal; }
+.dv-viewer:not(#_) .hp-save-fields .form-group { margin-bottom: 8px; }
+.dv-viewer:not(#_) .hp-save-pane { padding: 6px 0; border-top: 1px solid var(--border-color); }
+.dv-viewer:not(#_) .hp-save-pane label { margin: 0; font-weight: normal; }
+.dv-viewer:not(#_) .hp-save-pane .hp-save-more:not([hidden]) { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; margin: 4px 0 0 18px; }
+.dv-viewer:not(#_) .hp-save-pane .hp-save-rule { width: auto; max-width: 100%; }
+.dv-viewer:not(#_) .hp-save-pane .hp-save-note, .dv-viewer:not(#_) .hp-save-pane .hp-save-problem { margin-left: 18px; }
 .dv-viewer:not(#_) .patient-info-bar .meta-item { display: flex; align-items: baseline; gap: 5px; min-width: 0; max-width: 100%; }
 .dv-viewer:not(#_) .patient-info-bar .meta-label { color: var(--text-muted); white-space: nowrap; flex-shrink: 0; }
 .dv-viewer:not(#_) .patient-info-bar .meta-value { color: var(--text-light); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

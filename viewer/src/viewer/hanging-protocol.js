@@ -353,7 +353,7 @@ const hpIsWordList = (value) => value == null || Array.isArray(value);
 const hpIsMatch = (match) => ["modalities", "bodyParts", "descriptions"].every((key) => hpIsWordList((match || {})[key]));
 const HP_MAX_STUDIES = 2; // the viewer hangs one other study beside the open one
 const hpHangable = (protocol) => hpIsObject(protocol) && Array.isArray(protocol.panes) && protocol.panes.length > 0
-  && protocol.panes.every((pane) => hpIsObject(pane) && hpIsWordList(pane.descriptions) && hpIsWordList(pane.imageTypes))
+  && protocol.panes.every((pane) => hpIsObject(pane) && hpIsWordList(pane.descriptions) && hpIsWordList(pane.words) && hpIsWordList(pane.imageTypes))
   && hpIsMatch(protocol.match)
   && (protocol.studies == null || (Array.isArray(protocol.studies) && protocol.studies.length > 0
     && protocol.studies.length <= HP_MAX_STUDIES && protocol.studies.every((rule) => hpIsObject(rule) && hpIsMatch(rule))));
@@ -1016,6 +1016,10 @@ function hpSelectorMatches(pane, series, plane) {
     const text = `${hpText(series.seriesDescription)} ${hpText(series.protocolName)}`.toLowerCase();
     if (!pane.descriptions.some((rule) => text.includes(String(rule).toLowerCase()))) return false;
   }
+  if (pane.words && pane.words.length) {
+    const words = `${hpText(series.seriesDescription)} ${hpText(series.protocolName)}`.toLowerCase().split(/[^a-z0-9]+/);
+    if (!pane.words.some((rule) => words.includes(String(rule).toLowerCase()))) return false;
+  }
   return true;
 }
 
@@ -1151,7 +1155,7 @@ function hpPickLikeSeries(ctx, reference, referencePlane, referenceMatched = fal
 // without a match it waits while more of the study's series may come.
 const HP_NAMING_KEYS = ["modality", "bodyPart", "plane", "laterality", "viewPosition"];
 function hpNamesSeries(pane) {
-  return HP_NAMING_KEYS.some((key) => pane[key] != null && String(pane[key]) !== "") || ["descriptions", "imageTypes"].some((key) => Array.isArray(pane[key]) && pane[key].length > 0);
+  return HP_NAMING_KEYS.some((key) => pane[key] != null && String(pane[key]) !== "") || ["descriptions", "words", "imageTypes"].some((key) => Array.isArray(pane[key]) && pane[key].length > 0);
 }
 
 // Whether the study has an unused diagnostic series of the reference's modality and view: what a prior pane that follows it

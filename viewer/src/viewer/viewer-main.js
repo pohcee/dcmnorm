@@ -199,7 +199,7 @@ function getViewportSize() {
 // reserved for a prior.
 // windowsReady: the other windows are there and show nothing of an earlier study (SurfaceManager.prepare). Until then
 // nothing of this one is drawn, in any window.
-async function loadCurrentStudyAndRelated({ live, say, laidOut }, windowsReady) {
+async function loadCurrentStudyAndRelated({ live, say, laidOut, savedStates }, windowsReady) {
   const studyUid = getStudyUid();
   if (!studyUid) {
     say(t("Ready"));
@@ -236,6 +236,7 @@ async function loadCurrentStudyAndRelated({ live, say, laidOut }, windowsReady) 
   if (!live()) return;
   surfaceManager.start(hangingController.surfaceInput);
   layoutState.open();
+  savedStates.load();
   if (studyArrival) studyArrival.refresh();
   laidOut.resolve();
   if (loadEvents) loadEvents.laidOut(entry.metadata.series.reduce((n, series) => n + series.instances.length, 0));
@@ -493,6 +494,18 @@ function startViewer(source, studyUid, { station = null, events = null, askedAt 
   const hangingStore = plugins.protocolStore || DVHangingProtocols.createStore(persistence === "none" ? { keep: "page" } : {});
   const canOrg = () => (hangingStore.hasOrg || DV.hasPerm("viewer.protocols_org", clientConfig))
     && (!DV.viewerConfig || DV.viewerConfig.allowed("editOrgProtocols"));
+  // One patient's screens as they were (src/extensions/saved-state.js): made below, with the layout.
+  let savedStates = null;
+  const openState = async (id) => {
+    const state = savedStates.list().find((one) => one.id === id);
+    if (!state) return;
+    const shown = await savedStates.open(state);
+    if (!shown || !mine.live()) return;
+    const parts = [t("Opened {name}.", { name: state.name })];
+    if (shown.panes.length) parts.push(t("Not exactly as it was: pane {panes}.", { panes: shown.panes.join(", ") }));
+    if (shown.screens) parts.push(tn("{n} of its screens isn't open.", "{n} of its screens aren't open.", shown.screens));
+    mine.say(parts.join(" "));
+  };
   hangingController = new DV.HangingController({
     grid: viewportGrid,
     studyStore,
@@ -520,7 +533,14 @@ function startViewer(source, studyUid, { station = null, events = null, askedAt 
       canOrg,
       setStatus: mine.say,
     }),
-    onManage: (id) => DVHangingDialogs.openManage({ store: hangingStore, canOrg, id }),
+    onManage: (id) => DVHangingDialogs.openManage({ store: hangingStore, canOrg, id, states: savedStates }),
+    states: {
+      list: () => (savedStates ? savedStates.list() : []),
+      open: (id) => {
+        openState(id).catch((error) => console.warn("[viewer] the saved state could not be opened:", error && error.message ? error.message : error));
+      },
+      onSave: () => DVHangingDialogs.openSaveState({ states: savedStates, setStatus: mine.say }),
+    },
   });
   surfaceManager = new DV.SurfaceManager({
     grid: viewportGrid,
@@ -548,6 +568,15 @@ function startViewer(source, studyUid, { station = null, events = null, askedAt 
     studyStore,
     onChange: (state) => { if (events) events.emit("layout-changed", state); },
   });
+  savedStates = DV.createSavedStates({
+    grid: viewportGrid,
+    layoutState,
+    hanging: hangingController,
+    store: plugins.stateStore || DVSavedStates.createStore(persistence === "none" ? { keep: "page" } : {}),
+    live: mine.live,
+    onChange: () => { if (mine.live()) hangingController.renderMenu(); },
+  });
+  mine.savedStates = savedStates;
   viewportGrid.onLayoutChosen = () => {
     if (!mine.live()) return;
     hangingController.layoutChosen();

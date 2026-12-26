@@ -1,6 +1,6 @@
 // The host's stores (docs/viewer-host-contract.md section 9.2) as the viewer's own parts use them:
 //   adaptStores(stores, deps) -> { plugins, preferences, problems, close() }
-// `plugins` goes to DcmnormViewer.start: protocolStore (the methods of DVHangingProtocols.createStore()),
+// `plugins` goes to DcmnormViewer.start: protocolStore (the methods of DVHangingProtocols.createStore()), stateStore (saved-states-client.js'),
 // registrationStore (registration-controller.js: every answer { status, body }) and identity. `preferences` has Storage's
 // methods, for the few settings the viewer keeps. A store that rejects, throws, answers late or never answers is named on
 // the console and never holds the images up; after close() an answer changes nothing.
@@ -17,6 +17,7 @@
 
 const METHODS = {
   protocols: ["list", "create", "update", "remove", "reorder"],
+  states: ["list", "save", "remove"],
   registrations: ["list", "put", "remove"],
   preferences: ["load", "save"],
   identity: ["current"],
@@ -439,6 +440,30 @@ function preferencesOf(host, deps) {
   };
 }
 
+// Saved states (src/viewer/saved-states-client.js), as the menu and the dialogs use them: in time, or an error.
+function stateStore(host, deadlines) {
+  let closed = false;
+  const ask = async (name, run) => {
+    let got;
+    try {
+      got = await within(deadlines.answer, run);
+    } catch (error) {
+      throw asFailure(error);
+    }
+    if (closed) throw failure({ message: "the viewer is closed", code: "closed" });
+    if (got === LATE) throw failure({ message: `stores.states.${name}() did not answer`, status: 0 });
+    return got;
+  };
+  return {
+    list: (studyUids) => ask("list", () => host.list(studyUids)),
+    save: (state) => ask("save", () => host.save(state)),
+    remove: (id) => ask("remove", () => host.remove(id)),
+    close() {
+      closed = true;
+    },
+  };
+}
+
 /** The stores that can be used, and a line for each that can't. */
 export function readStores(given) {
   const problems = [];
@@ -464,6 +489,7 @@ export function adaptStores(given, deps) {
   const preferences = stores.preferences ? preferencesOf(stores.preferences, deps) : null;
   const plugins = {};
   if (stores.protocols) plugins.protocolStore = protocolStore(stores.protocols, deps, deadlines);
+  if (stores.states) plugins.stateStore = stateStore(stores.states, deadlines);
   if (stores.registrations) plugins.registrationStore = registrationStore(stores.registrations, deps, deadlines);
   if (stores.identity) plugins.identity = identityOf(stores.identity, deps, deadlines);
   return {
