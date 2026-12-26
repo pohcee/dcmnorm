@@ -111,7 +111,8 @@ function fakeSink({ kind = "directory", fail, draft = null, saveDraft } = {}) {
 /**
  * The viewer around the controller: a measurement store, a study store over the real source (reloadStudyMetadata
  * re-reads it and fires dv:study-metadata-changed on `doc`), DVMeasurementSave and DVStudySave initialised. opts:
- * {sink, identity, identityApi, objects, patch(metadata), init: false}
+ * {sink, identity, identityApi, objects, patch(metadata), studies: the patient's studies as the series panel lists them,
+ * init: false}
  */
 async function viewer(opts = {}) {
   const { MS, SS } = fresh();
@@ -124,11 +125,31 @@ async function viewer(opts = {}) {
   const md = await read();
   const entry = { metadata: md, loadPromise: Promise.resolve({ metadata: md }) };
   const store = new Measurements.MeasurementStore();
+  // The patient's other studies, loaded when they are asked for (as StudyStore's).
+  const others = new Map();
+  const readOther = async (uid) => (await source.wsRequest("studies.metadata", { studyInstanceUID: uid })).metadata;
   const studyStore = {
-    getEntry: (uid) => (uid === F.STUDY_A1 ? entry : null),
+    getEntry: (uid) => (uid === F.STUDY_A1 ? entry : others.get(uid) || null),
     getMeasurementStore: () => store,
+    async getOrLoadStudy(uid) {
+      if (uid === F.STUDY_A1) return entry;
+      if (!others.has(uid)) {
+        const other = { studyInstanceUID: uid, metadata: await readOther(uid) };
+        other.loadPromise = Promise.resolve(other);
+        others.set(uid, other);
+      }
+      return others.get(uid);
+    },
     reloads: 0,
-    async reloadStudyMetadata() {
+    otherReloads: [],
+    async reloadStudyMetadata(uid = F.STUDY_A1) {
+      if (uid !== F.STUDY_A1) {
+        studyStore.otherReloads.push(uid);
+        const other = await studyStore.getOrLoadStudy(uid);
+        other.metadata = await readOther(uid);
+        doc.dispatchEvent(new CustomEvent("dv:study-metadata-changed", { detail: { studyInstanceUID: uid } }));
+        return other;
+      }
       studyStore.reloads += 1;
       entry.metadata = await read();
       entry.loadPromise = Promise.resolve({ metadata: entry.metadata });
@@ -161,6 +182,7 @@ async function viewer(opts = {}) {
     source,
     sink,
     identity: opts.identity || { current: () => ({ name: "Ana" }) },
+    ...(opts.studies ? { studies: opts.studies } : {}),
     setStatus: (text) => status.push(text),
     deps: {
       objects,

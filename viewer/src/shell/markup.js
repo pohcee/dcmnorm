@@ -41,6 +41,9 @@ export const MARKUP = `
         <ul class="dropdown-menu dropdown-menu-right" role="menu" id="dv-save-menu">
           <!-- With chrome "compact" (src/index.js) the toolbar's Save as DICOM is here, so the row has one save control. -->
           <li role="presentation"><a href="#" role="menuitem" id="dv-save-image" hidden>Save this image to the study</a></li>
+          <!-- The patient's studies are listed after it, when there are several (src/viewer/study-save.js). -->
+          <li role="presentation" class="dropdown-header" id="dv-save-studies" hidden>Save images to</li>
+          <li class="divider" role="separator" id="dv-save-studies-end" hidden></li>
           <li role="presentation"><a href="#" role="menuitem" id="dv-save-name">Set your name&hellip;</a></li>
           <li role="presentation"><a href="#" role="menuitem" id="dv-save-download" hidden>Download instead</a></li>
           <li role="presentation"><a href="#" role="menuitem" id="dv-save-discard" hidden>Discard what could not be stored&hellip;</a></li>

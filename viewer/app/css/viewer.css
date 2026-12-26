@@ -3799,3 +3799,15 @@ body.dv-chrome-compact > .navbar {
 .slide-tray-hide:hover, .slide-tray-hide:focus-visible { color: #fff; }
 .pane-low .slide-tray { height: 56px; }
 .pane-low .slide-tray-label { display: none; }
+
+/* The Save menu lists the patient's studies (src/viewer/study-save.js), however many and long. */
+#dv-save-menu {
+  max-height: 70vh;
+  overflow-y: auto;
+}
+
+#dv-save-menu [data-dv-save-study] > a {
+  max-width: 420px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
