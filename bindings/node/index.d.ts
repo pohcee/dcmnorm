@@ -957,6 +957,13 @@ export interface PointObject {
 }
 
 /**
+ * Reads slide annotations (Microscopy Bulk Simple Annotations, 1.2.840.10008.5.1.4.1.1.91.1): `json` is what
+ * `dcmnorm --seg-info` prints of them (docs/cli.md, "Slide annotations"), `points` the columns and rows of
+ * all points of all shapes, or x, y and z when `dimensions` is 3. Rejects any other object.
+ */
+export declare function readAnnotations(filePath: string): Promise<PointObject>
+
+/**
  * Reads the full DICOM dataset as JSON. Mirrors plain `dcmnorm file.dcm`
  * (flat/name keys, bulk data as a URI reference, by default) or
  * `--format standard --keys hex --bulk-data inline`.
@@ -1718,6 +1725,14 @@ export interface VolumeRenderOptions {
 
 /** The dictionary VR of a tag, or null. */
 export declare function vrOf(tag: number): string | null
+
+/**
+ * Writes slide annotations to `outputPath`, or resolves with their bytes as `data` without one.
+ * `specJson` says what they are in the words of `readAnnotations` (docs/cli.md, "Slide annotations"),
+ * `points` and `offsets` are the shapes as it gives them, `sourcePaths` the one image that they are on:
+ * the base level of the slide. UIDs that the description doesn't have are made up.
+ */
+export declare function writeAnnotations(specJson: string, sourcePaths: Array<string>, points: Float64Array, offsets: Uint32Array, outputPath?: string | undefined | null): Promise<WrittenObject>
 
 /**
  * Writes a DICOMDIR (Media Storage Directory, Explicit VR Little Endian) for a File-set:

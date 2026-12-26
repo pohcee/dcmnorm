@@ -424,6 +424,13 @@ re-indexing can't help).
 - `writeStructureSet(String specJson, List<String> sourcePaths, double[] points, int[] offsets, String outputPath) -> WrittenObject` -
   writes a structure set of what `readStructureSet` gives, or of a new description, and of the images that it
   is about. `outputPath` may be `null`.
+- `readAnnotations(String filePath | Path) -> PointObject` - slide annotations (Microscopy Bulk Simple
+  Annotations): `getJson()` is [their description](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#slide-annotations)
+  (the groups, with how many shapes of which type each has), `getPoints()` the column and row of all points (x,
+  y and z in mm when `dimensions` is 3), `getOffsets()` where each shape begins.
+- `writeAnnotations(String specJson, List<String> sourcePaths, double[] points, int[] offsets, String outputPath) -> WrittenObject` -
+  writes what `readAnnotations` gives, or a new description and its shapes. `sourcePaths` is the one image that
+  they are on, the base level of the slide.
 
 All throw `DcmnormException`: the readers for any other object, the writers for a description, pixels or
 points that make none.

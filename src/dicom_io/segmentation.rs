@@ -37,12 +37,16 @@ use super::types::ReadError;
 #[cfg(not(target_arch = "wasm32"))]
 use super::volume_export::VolumeGeometry;
 
+mod annotations;
 #[cfg(not(target_arch = "wasm32"))]
 mod mask;
 mod rtstruct;
 pub mod shapes;
 mod write;
 
+pub use annotations::{
+    build_annotations, read_annotations, SlideAnnotations, ANNOTATIONS_SOP_CLASS_UID,
+};
 #[cfg(not(target_arch = "wasm32"))]
 pub use mask::{build_segmentation_from_mask, read_mask_volume, MaskSamples, MaskVolume};
 pub use rtstruct::{

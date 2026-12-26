@@ -286,6 +286,12 @@ All functions operate synchronously on in-memory `Uint8Array` buffers after `awa
   points, one more than there are contours). `writeStructureSet(spec, sources, points, offsets)` writes one
   of the same and returns the file. The errors' codes are `DV_RTSTRUCT_CLASS`, `DV_RTSTRUCT_IO` and
   `DV_RTSTRUCT_INVALID`.
+- Slide annotations: `readAnnotations(source)` gives Microscopy Bulk Simple Annotations as `{ description,
+  points, offsets }`: their groups ([the description](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#slide-annotations)),
+  the columns and rows of all points as one `Float32Array` (`Float64Array` when the file has 64 bits or
+  millimetres), and where each shape begins. `writeAnnotations(spec, sources, points, offsets)` writes them,
+  `sources` being the header of the slide's base level. The errors' codes are `DV_ANN_CLASS`, `DV_ANN_IO` and
+  `DV_ANN_INVALID`.
 - Masks as shapes, for a worker: a mask is a `Uint8Array` with a byte for each pixel, its size `[columns,
   rows, slices]`. `maskToContours(mask, columns, rows)` gives the outlines as `{ points, offsets, parents }`
   (flat typed arrays; holes name the line they are in), `contoursToMask(points, offsets, columns, rows)`

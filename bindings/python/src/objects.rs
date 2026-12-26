@@ -4,7 +4,8 @@
 use std::path::PathBuf;
 
 use ::dcmnorm::dicom_io::{
-    build_segmentation_of_bytes, build_structure_set, read_dicom_file, read_source_header,
+    build_annotations, build_segmentation_of_bytes, build_structure_set,
+    read_annotations as dcm_read_annotations, read_dicom_file, read_source_header,
     read_structure_set as dcm_read_structure_set, write_new_object, ObjectBuildEnv,
     PointObjectError,
 };
@@ -186,10 +187,44 @@ fn write_structure_set(
     })
 }
 
+/// Reads slide annotations (Microscopy Bulk Simple Annotations, 1.2.840.10008.5.1.4.1.1.91.1): `json` is what
+/// `dcmnorm --seg-info` prints of them (docs/cli.md, "Slide annotations"), `points` the columns and rows of
+/// all points of all shapes, or x, y and z when `dimensions` is 3. Raises `DcmnormError` for any other object.
+#[pyfunction]
+fn read_annotations(py: Python<'_>, path: PathBuf) -> PyResult<PointObject> {
+    read_points(py, path, |object| {
+        dcm_read_annotations(object).map(|read| (read.description, read.points, read.offsets))
+    })
+}
+
+/// Writes slide annotations to `output_path`, or returns their bytes as `data` without one. `spec` (a JSON
+/// string or a dict) says what they are in the words of `read_annotations` (docs/cli.md, "Slide
+/// annotations"), `points` and `offsets` are the shapes as it gives them (arrays, numpy arrays or lists),
+/// `source_paths` the one image that they are on: the base level of the slide. UIDs that the description
+/// doesn't have are made up.
+#[pyfunction]
+#[pyo3(signature = (spec, source_paths, points, offsets, output_path=None))]
+fn write_annotations(
+    py: Python<'_>,
+    spec: &Bound<'_, PyAny>,
+    source_paths: Vec<PathBuf>,
+    points: &Bound<'_, PyAny>,
+    offsets: &Bound<'_, PyAny>,
+    output_path: Option<PathBuf>,
+) -> PyResult<WrittenObject> {
+    let (points, offsets) = (doubles_of(points)?, wholes_of(offsets)?);
+    write_object(py, spec, source_paths, output_path, |spec, sources| {
+        build_annotations(spec, sources, &ObjectBuildEnv::system(), &points, &offsets)
+            .map_err(to_py_err)
+    })
+}
+
 pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<WrittenObject>()?;
     module.add_class::<PointObject>()?;
     module.add_function(wrap_pyfunction!(write_segmentation, module)?)?;
+    module.add_function(wrap_pyfunction!(read_annotations, module)?)?;
+    module.add_function(wrap_pyfunction!(write_annotations, module)?)?;
     module.add_function(wrap_pyfunction!(read_structure_set, module)?)?;
     module.add_function(wrap_pyfunction!(write_structure_set, module)?)?;
     Ok(())

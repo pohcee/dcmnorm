@@ -306,6 +306,8 @@ dcmnorm --seg-convert organs.dcm structures.dcm --seg-type rtstruct
 dcmnorm --seg-create structures.dcm ct-series/ organs.dcm
 ```
 
+`--seg-info` also describes slide annotations (Microscopy Bulk Simple Annotations): the groups of points, polygons and other shapes on a slide, how many each has, and their measurements.
+
 ## DICOM media (DICOMDIR)
 
 To put studies on a CD/DVD/USB stick that other viewers can open, files need PS3.10 File IDs (folders and names of 1-8 characters `A-Z 0-9 _`, no extension) and a `DICOMDIR` at the root:

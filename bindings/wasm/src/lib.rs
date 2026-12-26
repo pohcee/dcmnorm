@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+mod annotations;
 mod dataset;
 mod dicomdir;
 mod frames;

@@ -10,12 +10,13 @@ use dcmnorm_core::{DataElement, PrimitiveValue, Tag, VR};
 use dcmnorm_dictionary::{tags, uids};
 use dcmnorm_object::{DefaultDicomObject, FileMetaTableBuilder};
 use serde_json::{json, Value as Json};
+use std::collections::HashMap;
 use std::fmt;
 
 use super::flat_json::read_flat_json_value;
 use super::spatial_registration::{
-    code_item, copy_patient_and_study, is_valid_uid, put_patient_and_study, put_sequence, put_str,
-    put_type2, sop_class_of, text_of, Item, RegistrationBuildEnv,
+    code_item, copy_patient_and_study, is_valid_uid, items_of, put_patient_and_study, put_sequence,
+    put_str, put_type2, sop_class_of, text_of, Item, RegistrationBuildEnv,
 };
 use super::standard_json::read_standard_json_value;
 use super::types::ReadError;
@@ -87,6 +88,54 @@ pub(super) fn identity_json(object: &DefaultDicomObject) -> Json {
         "seriesDescription": text(tags::SERIES_DESCRIPTION),
         "manufacturer": text(tags::MANUFACTURER),
     })
+}
+
+pub(super) fn hex_color([r, g, b]: [u8; 3]) -> String {
+    format!("#{r:02x}{g:02x}{b:02x}")
+}
+
+/// The images that an object names, each once, as its description has them.
+#[derive(Default)]
+pub(super) struct References {
+    pub list: Vec<Json>,
+    known: HashMap<String, usize>,
+}
+
+impl References {
+    /// The number of the image that `item` names.
+    pub fn add(&mut self, item: &Item, series: Option<&str>) -> Option<usize> {
+        let sop = text_of(item, tags::REFERENCED_SOP_INSTANCE_UID)?;
+        if let Some(&at) = self.known.get(&sop) {
+            return Some(at);
+        }
+        self.known.insert(sop.clone(), self.list.len());
+        self.list.push(json!({
+            "sopClassUid": text_of(item, tags::REFERENCED_SOP_CLASS_UID),
+            "sopInstanceUid": sop,
+            "seriesInstanceUid": series,
+        }));
+        Some(self.list.len() - 1)
+    }
+
+    /// The series of the images, from the Common Instance Reference.
+    pub fn find_series(&mut self, object: &Item) {
+        let others = items_of(
+            object,
+            tags::STUDIES_CONTAINING_OTHER_REFERENCED_INSTANCES_SEQUENCE,
+        );
+        let series = std::iter::once(object)
+            .chain(others)
+            .flat_map(|study| items_of(study, tags::REFERENCED_SERIES_SEQUENCE));
+        for series in series {
+            let uid = text_of(series, tags::SERIES_INSTANCE_UID);
+            for instance in items_of(series, tags::REFERENCED_INSTANCE_SEQUENCE) {
+                let sop = text_of(instance, tags::REFERENCED_SOP_INSTANCE_UID);
+                if let Some(&at) = sop.and_then(|sop| self.known.get(&sop)) {
+                    self.list[at]["seriesInstanceUid"] = json!(uid);
+                }
+            }
+        }
+    }
 }
 
 /// `offsets` cut `total` values into parts: they begin at 0, never fall and end at `total`. Returns how

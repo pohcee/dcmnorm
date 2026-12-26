@@ -412,6 +412,13 @@ bytes, so a header claiming e.g. 65535 x 65535 RGB is refused before anything is
 - `write_structure_set(spec, source_paths, points, offsets, output_path=None) -> WrittenObject` - writes a
   structure set of what `read_structure_set` gives, or of a new description, and of the images that it is
   about. The numbers may be arrays, numpy arrays (`float64` and `uint32` are the fastest) or lists.
+- `read_annotations(path) -> PointObject` - slide annotations (Microscopy Bulk Simple Annotations): `json` is
+  [their description](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#slide-annotations) (the groups,
+  with how many shapes of which type each has), `points` the column and row of all points (x, y and z in mm
+  when `dimensions` is 3), `offsets` where each shape begins.
+- `write_annotations(spec, source_paths, points, offsets, output_path=None) -> WrittenObject` - writes what
+  `read_annotations` gives, or a new description and its shapes. `source_paths` is the one image that they are
+  on, the base level of the slide.
 
 All raise `DcmnormError`: the readers for any other object, the writers for a description, pixels or points
 that make none.

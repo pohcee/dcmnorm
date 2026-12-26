@@ -18,8 +18,9 @@ use super::shapes::{contours_to_mask, join_holes, mask_to_contours};
 use super::write::{color_of, laterality_of, property_type, Algorithm, SourceGeometry};
 use super::*;
 use crate::dicom_io::derived_object::{
-    check_class, check_offsets, identity_json, reference_item, references_of, ImageReference,
-    NewObject, ObjectBuildEnv, ObjectKind, PointObjectError, Spec, SpecResult,
+    check_class, check_offsets, hex_color, identity_json, reference_item, references_of,
+    ImageReference, NewObject, ObjectBuildEnv, ObjectKind, PointObjectError, References, Spec,
+    SpecResult,
 };
 use crate::dicom_io::spatial_registration::{
     copy_patient_and_study, ds_value, put_sequence, put_str, put_type2,
@@ -80,29 +81,6 @@ fn display_color(item: &Item) -> Option<[u8; 3]> {
         .map(|v| v.trim().parse().ok())
         .collect();
     values?.try_into().ok()
-}
-
-/// The images that an object names, each once.
-#[derive(Default)]
-struct References {
-    list: Vec<Json>,
-    known: HashMap<String, usize>,
-}
-
-impl References {
-    fn add(&mut self, item: &Item, series: Option<&str>) -> Option<usize> {
-        let sop = text_of(item, tags::REFERENCED_SOP_INSTANCE_UID)?;
-        if let Some(&at) = self.known.get(&sop) {
-            return Some(at);
-        }
-        self.known.insert(sop.clone(), self.list.len());
-        self.list.push(json!({
-            "sopClassUid": text_of(item, tags::REFERENCED_SOP_CLASS_UID),
-            "sopInstanceUid": sop,
-            "seriesInstanceUid": series,
-        }));
-        Some(self.list.len() - 1)
-    }
 }
 
 /// Reads an RT Structure Set. What is wrong with parts of it is in the description's `warnings`; a contour
@@ -313,10 +291,6 @@ pub fn read_structure_set(object: &DefaultDicomObject) -> Result<StructureSet, P
         points,
         offsets,
     })
-}
-
-pub(super) fn hex_color([r, g, b]: [u8; 3]) -> String {
-    format!("#{r:02x}{g:02x}{b:02x}")
 }
 
 /// Where a frame of a source image lies.

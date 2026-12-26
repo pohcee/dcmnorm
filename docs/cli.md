@@ -168,7 +168,8 @@ Frames (see [Index the frames of a file](#index-the-frames-of-a-file-with---inde
 
 Segmentations (see [Describe a segmentation](#describe-a-segmentation-with---seg-info),
 [Export a segmentation as a volume](#export-a-segmentation-as-a-volume-with---seg-export),
-[Write a segmentation](#write-a-segmentation-with---seg-create) and [Structure sets](#structure-sets)):
+[Write a segmentation](#write-a-segmentation-with---seg-create), [Structure sets](#structure-sets) and
+[Slide annotations](#slide-annotations)):
 
 - `--seg-info`
 - `--seg-export`
@@ -756,6 +757,43 @@ The bindings read the points too: `readStructureSet` (Node, Java, WebAssembly) a
 
 Contours are `CLOSED_PLANAR` unless `contours.type` says otherwise, and each is given the image that it lies on
 unless `contours.source` (and `sourceFrame`) names one of `references`, which are the images by default.
+
+### Slide annotations
+
+Slide annotations (Microscopy Bulk Simple Annotations, `1.2.840.10008.5.1.4.1.1.91.1`) are groups of points, lines,
+polygons, ellipses and rectangles on a slide, up to millions of them. `--seg-info` describes them:
+
+```bash
+dcmnorm --seg-info nuclei.dcm
+```
+
+- `dimensions` is 2 for pixels: a point is a column and a row, from 0 at the top left corner of the image's
+  total pixel matrix (`pixelOrigin` `VOLUME`) or of its frame `frame` (`FRAME`). With 3 a point is x, y and z in
+  millimetres on the slide (`frameOfReferenceUid`). `references` has the image that they are on.
+- `groups[]` are shapes of one type and meaning, in the words of `segments[]`: `number`, `label`, `description`,
+  `category`, `type`, `laterality`, `anatomicRegion`, `algorithmType`, `algorithmName`, `algorithmVersion`,
+  `algorithmFamily` and `color`. `uid` is the group's own; `graphicType` is `POINT`, `POLYLINE`, `POLYGON`,
+  `ELLIPSE` or `RECTANGLE`; `shapes` is how many it has, and `firstShape` which of all is its first.
+  `coordinates` says whether the file has 32 bits (`float`) or 64 (`double`) for each number.
+- `opticalPaths` has the identifiers of the optical paths that a group is of, or `null` for all. `zPlanes` is
+  the z that all its points have, with other planes that it is of; `allZPlanes` says it is of all.
+- `measurements[]` of a group have a `type` and a `unit` (codes), and `values`: one per shape, `null` where a
+  shape has none, or only those of the `shapes` listed (counted in the group from 0).
+- `warnings[]` says what is wrong. A group whose shapes can't be read has 0 `shapes`.
+
+The bindings read and write the shapes: `readAnnotations` and `writeAnnotations` (Python: `read_annotations`,
+`write_annotations`) give and take that description, `points` (all coordinates in one list, `dimensions` for each
+point, shape after shape, the groups in their order) and `offsets` (where each shape begins, counted in points, and
+where the last one ends). The image is the base level of the slide. The least description of new ones:
+
+```json
+{ "groups": [{ "label": "Nuclei", "graphicType": "POLYGON", "shapes": 2 }] }
+```
+
+- A polygon can't have a hole, a channel to one, or lines that cross: such a one is refused. It may touch itself in a
+  point. Its direction is corrected, and so is where a rectangle begins and which axis of an ellipse comes first.
+- An ellipse is the two ends of its long axis and then those of its short one; a rectangle is its four corners.
+- Numbers are written with 32 bits when all of a group's fit, else with 64, unless `coordinates` says which.
 
 ### Vendor slide files (SVS, TIFF, OME-TIFF, SCN, BIF, NDPI)
 

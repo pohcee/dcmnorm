@@ -4,8 +4,9 @@
 use std::path::PathBuf;
 
 use dcmnorm::dicom_io::{
-    build_segmentation_of_bytes, build_structure_set, read_dicom_file, read_source_header,
-    read_structure_set, write_new_object, ObjectBuildEnv, PointObjectError, WrittenObject,
+    build_annotations, build_segmentation_of_bytes, build_structure_set, read_annotations,
+    read_dicom_file, read_source_header, read_structure_set, write_new_object, ObjectBuildEnv,
+    PointObjectError, WrittenObject,
 };
 use dcmnorm_object::{DefaultDicomObject, InMemDicomObject};
 use jni::objects::{
@@ -227,5 +228,34 @@ pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeWriteStructureSet<'
         (&spec_json, &source_paths, &output_path),
         (&points, &offsets),
         build_structure_set,
+    )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeReadAnnotations<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    file_path: JString<'local>,
+) -> jobject {
+    read_points(&mut env, &file_path, |object| {
+        read_annotations(object).map(|read| (read.description, read.points, read.offsets))
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeWriteAnnotations<'local>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    spec_json: JString<'local>,
+    source_paths: JObjectArray<'local>,
+    points: JDoubleArray<'local>,
+    offsets: JIntArray<'local>,
+    output_path: JString<'local>,
+) -> jobject {
+    write_points(
+        env,
+        (&spec_json, &source_paths, &output_path),
+        (&points, &offsets),
+        build_annotations,
     )
 }

@@ -4,7 +4,8 @@
 use std::path::PathBuf;
 
 use dcmnorm::dicom_io::{
-    build_segmentation_of_bytes, build_structure_set, read_dicom_file, read_source_header,
+    build_annotations, build_segmentation_of_bytes, build_structure_set,
+    read_annotations as dcm_read_annotations, read_dicom_file, read_source_header,
     read_structure_set as dcm_read_structure_set, write_new_object, ObjectBuildEnv,
     PointObjectError, WrittenObject as DcmWrittenObject,
 };
@@ -172,6 +173,42 @@ pub fn write_structure_set(
         output_path,
         move |spec, sources| {
             build_structure_set(spec, sources, &ObjectBuildEnv::system(), &points, &offsets)
+                .map_err(to_napi_err)
+        },
+    )
+}
+
+/// Reads slide annotations (Microscopy Bulk Simple Annotations, 1.2.840.10008.5.1.4.1.1.91.1): `json` is what
+/// `dcmnorm --seg-info` prints of them (docs/cli.md, "Slide annotations"), `points` the columns and rows of
+/// all points of all shapes, or x, y and z when `dimensions` is 3. Rejects any other object.
+#[napi(ts_return_type = "Promise<PointObject>")]
+pub fn read_annotations(file_path: String) -> AsyncTask<ReadPointsTask> {
+    AsyncTask::new(ReadPointsTask {
+        file_path: PathBuf::from(file_path),
+        read: |object| {
+            dcm_read_annotations(object).map(|read| (read.description, read.points, read.offsets))
+        },
+    })
+}
+
+/// Writes slide annotations to `outputPath`, or resolves with their bytes as `data` without one.
+/// `specJson` says what they are in the words of `readAnnotations` (docs/cli.md, "Slide annotations"),
+/// `points` and `offsets` are the shapes as it gives them, `sourcePaths` the one image that they are on:
+/// the base level of the slide. UIDs that the description doesn't have are made up.
+#[napi(ts_return_type = "Promise<WrittenObject>")]
+pub fn write_annotations(
+    spec_json: String,
+    source_paths: Vec<String>,
+    points: Float64Array,
+    offsets: Uint32Array,
+    output_path: Option<String>,
+) -> AsyncTask<WriteObjectTask> {
+    WriteObjectTask::new(
+        spec_json,
+        source_paths,
+        output_path,
+        move |spec, sources| {
+            build_annotations(spec, sources, &ObjectBuildEnv::system(), &points, &offsets)
                 .map_err(to_napi_err)
         },
     )

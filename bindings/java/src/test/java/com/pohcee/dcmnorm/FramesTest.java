@@ -78,6 +78,7 @@ public final class FramesTest {
         testSpatialRegistration();
         testSegmentations();
         testStructureSets();
+        testSlideAnnotations();
         testDescribeWsiLayout();
         System.out.println("frame, registration, segmentation and WSI layout tests passed");
     }
@@ -192,6 +193,27 @@ public final class FramesTest {
             throw new AssertionError("expected DcmnormException");
         } catch (DcmnormException error) {
             check(error.getMessage().contains("offsets"), error.getMessage());
+        }
+    }
+
+    private static void testSlideAnnotations() throws Exception {
+        List<String> slide = List.of(fixture("wsi_synth/pyramid_l0_jpeg.dcm").toString());
+        for (String name : new String[] {"flat.dcm", "space.dcm"}) {
+            PointObject found = Dcmnorm.readAnnotations(fixture("ann/" + name));
+            Path file = Files.createTempFile("dcmnorm-ann", ".dcm");
+            Dcmnorm.writeAnnotations(found.getJson(), slide, found.getPoints(), found.getOffsets(), file.toString());
+            PointObject again = Dcmnorm.readAnnotations(file);
+            Files.delete(file);
+            check(java.util.Arrays.equals(found.getPoints(), again.getPoints()), "points of " + name);
+            check(java.util.Arrays.equals(found.getOffsets(), again.getOffsets()), "offsets of " + name);
+            checkEquals(Json.asMap(Json.parse(found.getJson())).get("groups"),
+                Json.asMap(Json.parse(again.getJson())).get("groups"), "groups of " + name);
+        }
+        try {
+            Dcmnorm.readAnnotations(fixture("ct.dcm"));
+            throw new AssertionError("expected DcmnormException");
+        } catch (DcmnormException error) {
+            check(error.getMessage().contains("not slide annotations"), error.getMessage());
         }
     }
 

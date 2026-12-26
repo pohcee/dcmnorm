@@ -964,6 +964,35 @@ public final class Dcmnorm {
             Objects.requireNonNull(offsets, "offsets"), outputPath);
     }
 
+    /**
+     * Reads slide annotations (Microscopy Bulk Simple Annotations, 1.2.840.10008.5.1.4.1.1.91.1): {@link
+     * PointObject#getJson()} is what {@code dcmnorm --seg-info} prints of them (docs/cli.md, "Slide
+     * annotations"), {@link PointObject#getPoints()} the columns and rows of all points of all shapes, or
+     * x, y and z when {@code dimensions} is 3. Throws for any other object.
+     */
+    public static PointObject readAnnotations(String filePath) throws DcmnormException {
+        return nativeReadAnnotations(Objects.requireNonNull(filePath, "filePath"));
+    }
+
+    /** {@link #readAnnotations(String)} for a {@link Path}. */
+    public static PointObject readAnnotations(Path file) throws DcmnormException {
+        return readAnnotations(Objects.requireNonNull(file, "file").toString());
+    }
+
+    /**
+     * Writes slide annotations to {@code outputPath}, or returns their bytes when {@code outputPath} is
+     * {@code null}. {@code specJson} says what they are in the words of {@link #readAnnotations(String)}
+     * (docs/cli.md, "Slide annotations"), {@code points} and {@code offsets} are the shapes as it gives
+     * them, {@code sourcePaths} the one image that they are on: the base level of the slide. UIDs that the
+     * description doesn't have are made up.
+     */
+    public static WrittenObject writeAnnotations(String specJson, List<String> sourcePaths, double[] points,
+        int[] offsets, String outputPath) throws DcmnormException {
+        return nativeWriteAnnotations(Objects.requireNonNull(specJson, "specJson"),
+            sourcePaths.toArray(new String[0]), Objects.requireNonNull(points, "points"),
+            Objects.requireNonNull(offsets, "offsets"), outputPath);
+    }
+
     // -----------------------------------------------------------------------------------------
     // Spatial Registration: readSpatialRegistration / writeSpatialRegistration
     // -----------------------------------------------------------------------------------------
@@ -1141,6 +1170,11 @@ public final class Dcmnorm {
 
     private static native WrittenObject nativeWriteSegmentation(String specJson, String[] sourcePaths, byte[] data,
         String outputPath) throws DcmnormException;
+
+    private static native PointObject nativeReadAnnotations(String filePath) throws DcmnormException;
+
+    private static native WrittenObject nativeWriteAnnotations(String specJson, String[] sourcePaths,
+        double[] points, int[] offsets, String outputPath) throws DcmnormException;
 
     private static native PointObject nativeReadStructureSet(String filePath) throws DcmnormException;
 

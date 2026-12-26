@@ -518,6 +518,15 @@ in [the CLI docs](../../docs/cli.md#register-two-volumes).
 - `writeStructureSet(specJson: string, sourcePaths: string[], points: Float64Array, offsets: Uint32Array, outputPath?): Promise<{ sopInstanceUid, seriesInstanceUid, data? }>`
   - What it does: writes a structure set of what `readStructureSet` gives, or of a new description, and of
     the images that it is about.
+- `readAnnotations(filePath): Promise<{ json, points, offsets }>`
+  - What it does: reads slide annotations (Microscopy Bulk Simple Annotations). `json` is [their description](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#slide-annotations):
+    the groups, with how many shapes of which type each has. `points` has the column and row of all points (x, y
+    and z in mm when `dimensions` is 3), `offsets` where each shape begins, counted in points, and where the last
+    one ends.
+  - Rejects any other SOP Class.
+- `writeAnnotations(specJson: string, sourcePaths: string[], points: Float64Array, offsets: Uint32Array, outputPath?): Promise<{ sopInstanceUid, seriesInstanceUid, data? }>`
+  - What it does: writes what `readAnnotations` gives, or a new description and its shapes. `sourcePaths` is the
+    one image that they are on, the base level of the slide.
 - `readSpatialRegistration(filePath): Promise<string>`
   - What it does: a Spatial Registration object (`.66.1`, or the pre/post matrices of a
     Deformable `.66.3`) as a JSON string.

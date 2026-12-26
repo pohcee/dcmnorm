@@ -30,10 +30,10 @@ use dcmnorm::dicom_io::{
 };
 // Volume rendering (--vr), kept in its own import list.
 use dcmnorm::dicom_io::{
-    build_segmentation_from_mask, convert_segmentation, read_mask_volume, read_source_header,
-    read_structure_set, segmentation_from_structure_set, structure_set_from_segmentation,
-    write_dicom_bytes, ObjectBuildEnv, Segmentation, SegmentationError, SegmentationKind,
-    STRUCTURE_SET_SOP_CLASS_UID,
+    build_segmentation_from_mask, convert_segmentation, read_annotations, read_mask_volume,
+    read_source_header, read_structure_set, segmentation_from_structure_set,
+    structure_set_from_segmentation, write_dicom_bytes, ObjectBuildEnv, Segmentation,
+    SegmentationError, SegmentationKind, ANNOTATIONS_SOP_CLASS_UID, STRUCTURE_SET_SOP_CLASS_UID,
 };
 use dcmnorm::dicom_io::{
     orbit_basis_about, parse_on_off, render_volume, render_volume_views,
@@ -822,7 +822,7 @@ struct Cli {
     #[arg(
         long,
         action = ArgAction::SetTrue,
-        help = "Describe a segmentation (SEG or label map) or an RT Structure Set as JSON to OUTPUT or stdout, instead of the default DICOM/JSON conversion: its segments (number, label, codes, colour, algorithm), the images it was made from, and where every frame lies: slices of a volume, frames of an X-ray or cine, or tiles of a slide; of a structure set its regions, and the type and the image of every contour. Reads only a segmentation's header",
+        help = "Describe a segmentation (SEG or label map), an RT Structure Set or slide annotations as JSON to OUTPUT or stdout, instead of the default DICOM/JSON conversion: its segments (number, label, codes, colour, algorithm), the images it was made from, and where every frame lies: slices of a volume, frames of an X-ray or cine, or tiles of a slide; of a structure set its regions, and the type and the image of every contour; of slide annotations their groups. Reads only a segmentation's header",
         help_heading = "Segmentations",
         display_order = 78
     )]
@@ -5439,18 +5439,36 @@ fn validate_segmentation_flags(cli: &Cli) -> Result<(), Box<dyn std::error::Erro
     Ok(())
 }
 
+/// What `--seg-info` prints of `input`: a segmentation, or an object made of points.
+fn describe_segmentation(input: &Path) -> Result<JsonValue, Box<dyn std::error::Error>> {
+    let error = match read_segmentation(&mut io::BufReader::new(fs::File::open(input)?)) {
+        Ok(segmentation) => return Ok(segmentation.to_json()),
+        Err(error) => error,
+    };
+    let of_points = [STRUCTURE_SET_SOP_CLASS_UID, ANNOTATIONS_SOP_CLASS_UID];
+    let may_be = match &error {
+        SegmentationError::NotASegmentation(class) => of_points.contains(&class.as_str()),
+        // A segmentation has to begin as a DICOM file does.
+        _ => !has_dicm_prefix(input),
+    };
+    let Some(object) = may_be.then(|| read_dicom_file(input).ok()).flatten() else {
+        return Err(error.into());
+    };
+    let class = object.element(tags::SOP_CLASS_UID).ok();
+    let class = class.and_then(|class| class.to_str().ok());
+    match class.as_deref().map(|class| class.trim_end_matches('\0')) {
+        Some(STRUCTURE_SET_SOP_CLASS_UID) => Ok(read_structure_set(&object)?.description),
+        Some(ANNOTATIONS_SOP_CLASS_UID) => Ok(read_annotations(&object)?.description),
+        _ => Err(error.into()),
+    }
+}
+
 fn run_seg_info(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
     let input = &cli.paths[0];
     if let Some(output) = cli.paths.get(1) {
         refuse_output_over_input(input, output, "--seg-info")?;
     }
-    let segmentation = read_segmentation(&mut io::BufReader::new(fs::File::open(input)?));
-    let description = match segmentation {
-        Err(SegmentationError::NotASegmentation(class)) if class == STRUCTURE_SET_SOP_CLASS_UID => {
-            read_structure_set(&read_dicom_file(input)?)?.description
-        }
-        segmentation => segmentation?.to_json(),
-    };
+    let description = describe_segmentation(input)?;
     let text = serde_json::to_string_pretty(&description)?;
     match cli.paths.get(1) {
         Some(path) => fs::write(path, text + "\n")?,
@@ -8819,6 +8837,17 @@ mod tests {
         export("seg/overlap.dcm", "nii", &[1]).unwrap();
         assert!(export("seg/binary.dcm", "nii", &[9]).is_err());
         assert!(export("seg/xray.dcm", "nii", &[]).is_err());
+    }
+
+    #[test]
+    fn seg_info_describes_objects_of_points() {
+        let files = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test/files");
+        let about = |name: &str| super::describe_segmentation(&files.join(name));
+        assert_eq!(about("ann/flat.dcm").unwrap()["groups"][0]["shapes"], 3);
+        // This one has no preamble.
+        assert_eq!(about("rtstruct.dcm").unwrap()["rois"][0]["contours"], 3);
+        let error = about("nometa.dcm").unwrap_err().to_string();
+        assert!(error.contains("not a segmentation"), "{error}");
     }
 
     #[test]

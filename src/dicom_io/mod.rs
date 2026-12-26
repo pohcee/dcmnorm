@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod annotation_tests;
 pub mod api_error;
 mod bulk_data;
 mod common;
@@ -203,11 +205,12 @@ pub use scp::{
 #[cfg(not(target_arch = "wasm32"))]
 pub use secondary_capture::{write_reformatted_dicom_slice, SecondaryCaptureError, SliceGeometry};
 pub use segmentation::{
-    build_segmentation, build_segmentation_of_bytes, build_structure_set, convert_segmentation,
-    frame_length as segmentation_frame_length, is_segmentation_sop_class, read_segmentation,
-    read_structure_set, segmentation_from_structure_set, shapes, structure_set_from_segmentation,
-    SegmentInfo, Segmentation, SegmentationError, SegmentationFrame, SegmentationKind,
-    SegmentationLayout, SegmentationPlane, SegmentationReference, StructureSet,
+    build_annotations, build_segmentation, build_segmentation_of_bytes, build_structure_set,
+    convert_segmentation, frame_length as segmentation_frame_length, is_segmentation_sop_class,
+    read_annotations, read_segmentation, read_structure_set, segmentation_from_structure_set,
+    shapes, structure_set_from_segmentation, SegmentInfo, Segmentation, SegmentationError,
+    SegmentationFrame, SegmentationKind, SegmentationLayout, SegmentationPlane,
+    SegmentationReference, SlideAnnotations, StructureSet, ANNOTATIONS_SOP_CLASS_UID,
     LABEL_MAP_SEGMENTATION_SOP_CLASS_UID, SEGMENTATION_SOP_CLASS_UID, STRUCTURE_SET_SOP_CLASS_UID,
 };
 #[cfg(not(target_arch = "wasm32"))]

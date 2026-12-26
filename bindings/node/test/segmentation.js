@@ -76,6 +76,21 @@ const sha256 = (bytes) => crypto.createHash("sha256").update(bytes).digest("hex"
     await assert.rejects(d.writeStructureSet(set.json, [], set.points.subarray(3), set.offsets), /offsets/);
     await assert.rejects(d.readStructureSet(path.join(files, "ct.dcm")), /not an RT Structure Set/);
   }
+  // Slide annotations, of another program and written again.
+  for (const name of ["flat.dcm", "space.dcm"]) {
+    const expected = JSON.parse(fs.readFileSync(path.join(files, "ann", "expected.json"), "utf8"))[name];
+    const found = await d.readAnnotations(path.join(files, "ann", name));
+    assert.deepStrictEqual([[...found.points], [...found.offsets]], [expected.points, expected.offsets]);
+    const slide = path.join(files, "wsi_synth", "pyramid_l0_jpeg.dcm");
+    const out = path.join(os.tmpdir(), `dcmnorm-ann-${process.pid}.dcm`);
+    await d.writeAnnotations(found.json, [slide], found.points, found.offsets, out);
+    const again = await d.readAnnotations(out);
+    fs.unlinkSync(out);
+    assert.deepStrictEqual(JSON.parse(again.json).groups, JSON.parse(found.json).groups);
+    assert.deepStrictEqual(again.points, found.points);
+    await assert.rejects(d.writeAnnotations(found.json, [slide], found.points, found.offsets.subarray(1)), /offsets/);
+    await assert.rejects(d.readAnnotations(path.join(files, "ct.dcm")), /not slide annotations/);
+  }
   const binary = path.join(files, "seg", "binary.dcm");
   await assert.rejects(d.readSegmentationFrames(binary, [99]), /there is no frame 99/);
   await assert.rejects(d.readSegmentation(path.join(files, "ct.dcm")), /not a segmentation/);

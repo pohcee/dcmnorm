@@ -454,6 +454,32 @@ def test_segmentations():
             raise AssertionError("expected DcmnormError")
 
 
+def test_slide_annotations():
+    with open(fixture("ann/expected.json")) as f:
+        expected = json.load(f)
+    slide = fixture("wsi_synth/pyramid_l0_jpeg.dcm")
+    for name in ("flat.dcm", "space.dcm"):
+        found = dcmnorm.read_annotations(fixture(f"ann/{name}"))
+        assert list(found.points) == expected[name]["points"]
+        assert list(found.offsets) == expected[name]["offsets"]
+        with tempfile.TemporaryDirectory() as folder:
+            out = os.path.join(folder, "ann.dcm")
+            dcmnorm.write_annotations(found.json, [slide], found.points, found.offsets, out)
+            again = dcmnorm.read_annotations(out)
+        assert json.loads(again.json)["groups"] == json.loads(found.json)["groups"]
+        assert again.points == found.points
+        for call, words in (
+            (lambda: dcmnorm.read_annotations(fixture("ct.dcm")), "not slide annotations"),
+            (lambda: dcmnorm.write_annotations(found.json, [slide], found.points, found.offsets[1:]), "offsets"),
+        ):
+            try:
+                call()
+            except dcmnorm.DcmnormError as error:
+                assert words in str(error), str(error)
+            else:
+                raise AssertionError("expected DcmnormError")
+
+
 def test_structure_sets():
     found = dcmnorm.read_structure_set(fixture("rtstruct.dcm"))
     description = json.loads(found.json)
