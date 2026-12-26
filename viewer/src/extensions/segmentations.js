@@ -107,13 +107,14 @@ export function createSegmentations({ DV, live }) {
     async create(owner, options) {
       const { on, title = "", readOnly = false, encoding } = options || {};
       need(on && typeof on.series === "string", "DV_SEG_GRID", "on must be { series }, with `sop` for one image of it");
-      need(encoding === undefined || ["binary", "labelmap", "fractional"].includes(encoding), "DV_SEG_ENCODING", 'encoding must be "binary", "labelmap" or "fractional"');
+      need(encoding === undefined || ["binary", "labelmap", "fractional", "rtstruct"].includes(encoding), "DV_SEG_ENCODING", 'encoding must be "binary", "labelmap", "fractional" or "rtstruct"');
       const e = editor();
       room();
       const entry = DV.studyStore.getEntry(on.study || DV.getStudyUid());
       const series = ((entry && entry.seriesList) || []).find((s) => s.seriesInstanceUID === on.series && (!on.sop || s.slide || DV.getSeriesImageInstances(s).some((i) => i.sopInstanceUID === on.sop)));
       need(series, "DV_SEG_GRID", "there is no such series in the studies that are open");
       const record = e.newRecord(entry.studyInstanceUID, { ...e.gridFor(entry, { series, sop: on.sop || null }), title: String(title || ""), extension: owner });
+      need(encoding !== "rtstruct" || (record.model.grid.kind === "planes" && record.model.grid.frameOfReference), "DV_SEG_ENCODING", 'encoding "rtstruct": the images have no place in the patient');
       record.model.readOnly = !!readOnly;
       if (encoding) record.model.encoding = record.kind = encoding;
       e.change("code", (step) => step.addRecord(record));

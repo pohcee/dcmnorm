@@ -95,12 +95,12 @@
 
   // What it is saved as; one that it can't be is there, and says why.
   function encodingHtml(record) {
-    const names = { binary: t("Yes or no for each pixel"), labelmap: t("Label map"), fractional: t("Probabilities") };
+    const names = { binary: t("Yes or no for each pixel"), labelmap: t("Label map"), fractional: t("Probabilities"), rtstruct: t("Contours (RT Structure Set)") };
     const options = Object.entries(names).map(([id, name]) => {
       const why = editor().whyNotAs(record, id);
       return `<option value="${id}"${id === record.model.encoding ? " selected" : ""}${why ? ` disabled title="${esc(why)}"` : ""}>${esc(name)}</option>`;
     });
-    const why = editor().whyNotAs(record, "labelmap");
+    const why = ["labelmap", "rtstruct"].map((id) => editor().whyNotAs(record, id)).filter(Boolean).join(". ");
     return `<label class="seg-saved-as"><span>${esc(t("Saved as"))}</span><select class="form-control" data-seg-encoding data-seg-key="${esc(record.id)}/encoding"${why ? ` title="${esc(why)}"` : ""}>${options.join("")}</select></label>`;
   }
 
@@ -108,7 +108,7 @@
     const e = editor();
     if (!e || !e.canDraw || !record.model) return "";
     if (canChange(record)) {
-      const canDownload = saving() && !saving().can("seg") && ctx.store.needsSave(record);
+      const canDownload = saving() && !saving().can(DV.segmentationKindOf(record)) && ctx.store.needsSave(record);
       return `${encodingHtml(record)}<div class="seg-actions">${button("new", record.id, t("New segment"))}${button("remove", record.id, t("Delete all"))}${canDownload ? button("download", record.id, t("Download")) : ""}</div>`;
     }
     if (record.isPartial) return "";
@@ -120,7 +120,7 @@
     const { store } = ctx;
     if (!record.isOwn || !record.model || record.model.readOnly || !saving()) return "";
     if (!store.needsSave(record)) return record.savedAs ? t("Saved") : "";
-    return saving().can("seg") ? t("Not saved") : t("Not saved: this storage takes no segmentations");
+    return saving().can(DV.segmentationKindOf(record)) ? t("Not saved") : t("Not saved: this storage takes no segmentations");
   }
 
   // Two saves that didn't know of each other: both are in the list.
@@ -143,14 +143,15 @@
     const isWhole = store.isWhole(record);
     const { model } = record;
     const title = record.title || t("Segmentation");
-    const about = [model && model.origin && model.origin.creator.split("=")[0].split("^").filter(Boolean).join(" "), DV.segmentationDate(record), record.kind === "fractional" ? t("probabilities") : "", savedText(record), isOneOfTwo(record) ? t("one of two versions") : ""].filter(Boolean).join(" · ");
+    const about = [model && model.origin && model.origin.creator.split("=")[0].split("^").filter(Boolean).join(" "), DV.segmentationDate(record), record.kind === "fractional" ? t("probabilities") : record.kind === "rtstruct" ? t("contours") : "", savedText(record), isOneOfTwo(record) ? t("one of two versions") : ""].filter(Boolean).join(" · ");
     let state = "";
     if (record.state === "reading" || record.state === "listed") state = t("Reading...");
     else if (record.problem) state = record.problem;
     else if (record.isPartial) state = t("Too large to show whole");
+    else if (!isWhole && record.contours) state = t("Reading...");
     else if (!isWhole) state = tn("Reading: {n} image left", "Reading: {n} images left", record.loading.left.size);
     const isPlain = DV.plainSegmentations.has(record.sop);
-    const canBePlain = !record.isOwn && record.state !== "unshown";
+    const canBePlain = !record.isOwn && !record.isStructures && record.state !== "unshown";
     return `<section class="seg-group${record.visible ? "" : " seg-off"}" data-seg-record="${esc(record.id)}">
       <div class="seg-head">${model ? eye(record.visible, record.id, title) : ""}<span class="seg-title" dir="auto" title="${esc(title)}">${esc(title)}</span></div>
       ${about ? `<div class="seg-note" dir="auto">${esc(about)}</div>` : ""}

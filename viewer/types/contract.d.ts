@@ -522,7 +522,7 @@ export interface Segmentations {
   importObject(bytes: ArrayBuffer | ArrayBufferView): Promise<string>;
 }
 
-export type SegmentationEncoding = "binary" | "labelmap" | "fractional";
+export type SegmentationEncoding = "binary" | "labelmap" | "fractional" | "rtstruct"; // "rtstruct": contours, of images with a place in the patient
 
 /** `frame` counts from 0. */
 export interface FrameRef {
@@ -999,7 +999,7 @@ export interface ProtocolWindow {
 
 // ---- 10. Saving -----------------------------------------------------------------------------------------------------
 
-export type StoredObjectKind = "gsps" | "kos" | "reg" | "sr" | "sc" | "pdf" | "seg"; // "seg": 1.4, a Segmentation or a Label Map Segmentation
+export type StoredObjectKind = "gsps" | "kos" | "reg" | "sr" | "sc" | "pdf" | "seg" | "rtstruct"; // 1.4: "seg", a Segmentation or a Label Map Segmentation; "rtstruct", an RT Structure Set
 
 export interface StoredObject {
   kind: StoredObjectKind;

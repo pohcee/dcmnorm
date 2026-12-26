@@ -129,7 +129,7 @@ session.features             // FEATURES of the package: see Versions
 
 ### Versions
 
-- 1.4: segmentations are drawn and saved (feature `segmentations`). A sink (§10.1) may take objects of the kind `seg`, and keep the bytes
+- 1.4: segmentations are drawn and saved (feature `segmentations`). A sink (§10.1) may take objects of the kinds `seg` and `rtstruct`, and keep the bytes
   that drafts name with `saveDraftData` and `loadDraftData` (§10.2). A sink without any of it works as before: segments can be drawn, and
   the reader is told that they aren't saved there.
 - 1.3: hanging protocols (§9.2) may have `studies` in the place of `match`, for one study or up to four of a patient, and

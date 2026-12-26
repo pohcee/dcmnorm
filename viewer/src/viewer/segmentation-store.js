@@ -14,23 +14,29 @@
  *   that the viewer can't show, or a source that can't read one)
  * A segment is named by its uid, a segmentation by its id: the SOP Instance UID of one that was read.
  *
+ * An RT Structure Set has `contours` too (segmentation-contours.js), which is what is drawn on an image; the model has their insides as pixels, for
+ * all else. Its grid is that of the images, so it is made anew when those are others (`structures`: what the file says).
+ *
  * A file can hold thousands of frames. The header says what they are of; the pixels of a plane are read when it is shown, and then the
  * others from there outwards, so that a slice that comes next is there already.
  */
 (function (DV) {
   "use strict";
-  const { t } = typeof DVI18n !== "undefined" ? DVI18n : require("./i18n.js");
+  const { t, tn } = typeof DVI18n !== "undefined" ? DVI18n : require("./i18n.js");
   const M = typeof DVSegmentationModel !== "undefined" ? DVSegmentationModel : require("./segmentation-model.js");
 
   const STYLE_KEY = "dv-viewer-segments";
   const MODES = ["both", "outline", "fill"];
   const DEFAULT_STYLE = Object.freeze({ mode: "both", width: 2, opacity: 0.35 });
   const MAX_BYTES = 512 * 1024 * 1024; // of tiles, all segmentations together
-  const OUR_SERIES = "Segmentations"; // src/core/objects/common.js SERIES.seg
+  const OUR_SERIES = ["Segmentations", "Structure Sets"]; // src/core/objects/common.js SERIES.seg, SERIES.rtstruct
   const BATCH_FRAMES = 24; // frames asked for at once
   const BATCHES = 2; // requests of one file on their way
 
+  const FILL_LINES = 64; // regions on an image whose inside is asked for at once
+
   const SEG_CLASSES = new Set(["1.2.840.10008.5.1.4.1.1.66.4", "1.2.840.10008.5.1.4.1.1.66.7"]);
+  const STRUCTURES = "1.2.840.10008.5.1.4.1.1.481.3"; // RT Structure Set
 
   let givenId = 0;
   const coded = (code, message) => Object.assign(new Error(message), { code });
@@ -184,6 +190,7 @@
     refresh(studyUid) {
       const entry = this.studyStore.getEntry(studyUid);
       if (entry && entry.seriesList) this._listed.add(studyUid);
+      this._followImages();
       const known = new Map((this._studies.get(studyUid) || []).map((r) => [r.id, r]));
       const list = [];
       const replaced = this._replaced();
@@ -204,14 +211,25 @@
       return list;
     }
 
+    // Structure sets lie on the images that are here: when those are others, they are placed anew.
+    _followImages() {
+      let now = null;
+      for (const record of this.all()) {
+        if (!record.structures || record.isOwn) continue;
+        now = now === null ? this._imagesOfStudies() : now;
+        if (record.imagesSeen !== now && !this._takeStructures(record, record.structures) && !record.model) record.state = "failed";
+      }
+    }
+
     _newRecord(studyUid, series, inst) {
-      const isSeg = SEG_CLASSES.has(inst.sopClassUID);
+      const isStructures = inst.sopClassUID === STRUCTURES;
+      const isSeg = SEG_CLASSES.has(inst.sopClassUID) || isStructures;
       const state = isSeg && this.canRead ? "listed" : "unshown";
       return {
         id: inst.sopInstanceUID, studyUid, seriesUid: series.seriesInstanceUID, sop: inst.sopInstanceUID, sopClass: inst.sopClassUID,
         seriesNumber: series.seriesNumber, title: series.seriesDescription || "", state, visible: true, model: null, isOwn: false,
         problem: state === "listed" ? "" : isSeg ? t("This source can't show segmentations") : t("This kind of segmentation can't be shown yet"),
-        loading: null,
+        loading: null, isStructures, seriesTitle: series.seriesDescription || "",
       };
     }
 
@@ -251,7 +269,7 @@
       let any = false;
       for (const record of this.all()) {
         if (record.isOwn || !sops.has(record.sop) || record.state === "unshown") continue;
-        Object.assign(record, { model: null, state: "listed", problem: "", loading: null });
+        Object.assign(record, { model: null, state: "listed", problem: "", loading: null, contours: null, structures: null });
         any = true;
       }
       if (any) this._tell();
@@ -269,16 +287,18 @@
       Object.assign(record, { id, sop: null, isOwn: true, isGiven: true, given: { id, readable: { kind: "file", file: blob } }, savedVersion: null });
       if (record.state !== "listed") throw coded("DV_SEG_ENCODING", record.problem);
       let d;
+      const structures = await this.source.wsRequest("studies.structureSet", this._idsOf(record)).catch(() => null); // refused for any other object
       try {
-        d = await this.source.wsRequest("studies.segmentation", this._idsOf(record));
-        if (!d.layout) throw new Error(d.problem || "it doesn't say where its frames are");
+        d = structures ? structures.description : await this.source.wsRequest("studies.segmentation", this._idsOf(record));
+        if (!structures && !d.layout) throw new Error(d.problem || "it doesn't say where its frames are");
       } catch (error) {
         throw coded("DV_SEG_ENCODING", `it can't be read: ${(error && error.message) || error}`);
       }
       const entry = this.studyStore.getEntry(studyUid);
       const patient = text(entry && entry.metadata && entry.metadata.PatientID);
       if (d.patientId && patient && d.patientId !== patient) throw coded("DV_SEG_GRID", "it is of another patient");
-      this._take(record, d);
+      if (!structures) this._take(record, d);
+      else if (!this._takeStructures(record, structures)) throw coded("DV_SEG_GRID", "the images it belongs to are not in the studies that are open");
       record.model.extension = extension;
       return record;
     }
@@ -293,9 +313,14 @@
       record.state = "reading";
       const ids = this._idsOf(record);
       const mine = (record.describing = this.source
-        .wsRequest("studies.segmentation", ids)
+        .wsRequest(record.isStructures ? "studies.structureSet" : "studies.segmentation", ids)
         .then((d) => {
           if (this.closed || record.describing !== mine) return record;
+          if (record.isStructures) {
+            if (!this._takeStructures(record, d)) Object.assign(record, { state: "failed", problem: t("The images it belongs to are not in this study") });
+            this._tell(record.state === "ready" ? [{ segmentation: record.id, what: "added", by: "code" }] : []);
+            return record;
+          }
           if (!d.layout) throw Object.assign(new Error(d.problem || "it doesn't say where its frames are"), { isOfFile: true });
           this._take(record, d);
           this._tell([{ segmentation: record.id, what: "added", by: "code" }]);
@@ -312,9 +337,95 @@
       return mine;
     }
 
+    // A series that the viewer saved is of all segmentations.
+    _nameOf(record, d, own) {
+      return (OUR_SERIES.includes(record.title) && own ? own : record.title) || d.seriesDescription || own || d.contentLabel || t("Segmentation");
+    }
+
+    // ---- RT Structure Sets ----
+
+    // The images that a structure set was drawn on: {grid, on, count} or null. The series that it names most, else one in its frame of reference.
+    _gridOfStructures(record, { description: d, points, offsets }) {
+      const entries = [record.studyUid, ...this._studies.keys()].filter((uid, i, all) => all.indexOf(uid) === i).map((uid) => this.studyStore.getEntry(uid)).filter((e) => e && e.seriesList);
+      const named = new Set(d.references.map((r) => r.sopInstanceUid));
+      const all = entries.flatMap((entry) => entry.seriesList.filter((series) => !series.slide).map((series) => {
+        const instances = DV.getSeriesImageInstances(series);
+        return { entry, series, instances, hits: instances.filter((i) => named.has(i.sopInstanceUID)).length };
+      })).filter((s) => s.instances.length && (s.hits || s.entry.studyInstanceUID === record.studyUid));
+      const frames = new Set([d.frameOfReferenceUid, ...d.rois.map((r) => r.frameOfReferenceUid)].filter(Boolean));
+      let best = null;
+      for (const { entry, series, instances, hits } of all.sort((a, b) => b.hits - a.hits)) {
+        if (best && hits < best.hits) break;
+        const images = instances.flatMap((inst) => {
+          const metadata = DV.findInstanceMetadataInStudy(entry.metadata, inst.seriesInstanceUID, inst.sopInstanceUID);
+          return Array.from({ length: DV.getFrameCountForInstance(inst) }, (_, frame) => imageOf(inst.sopInstanceUID, frame, metadata));
+        }).filter((image) => image.geometry && frames.has(image.frameOfReference));
+        const grid = DV.segmentationGridOf(images);
+        if (!grid || grid.kind !== "planes") continue;
+        const contours = DVSegmentationContours.fromStructureSet({ description: d, points, offsets }, { id: record.id, title: "", grid }); // eslint-disable-line no-undef
+        const found = { hits, off: contours.off, grid, on: { study: entry.studyInstanceUID, series: series.seriesInstanceUID } };
+        // Of several in one frame of reference, that with the most contours on its images.
+        if (!best || found.off < best.off) best = found;
+        if (hits && !best.off) break;
+      }
+      return best;
+    }
+
+    // -> whether its images are here
+    _takeStructures(record, structures) {
+      const { description: d } = structures;
+      const at = this._gridOfStructures(record, structures);
+      record.structures = structures;
+      record.imagesSeen = this._imagesOfStudies();
+      if (!at) return false;
+      const lies = at.grid.planes.map((p) => p.sources.map((s) => `${s.sop}/${s.frame}`).join()).join();
+      if (record.model && record.liesOn === lies) return true;
+      const looks = new Map(record.model ? record.model.segments.map(({ slot, color, opacity, visible }) => [slot, { color, opacity, visible }]) : []);
+      record.liesOn = lies;
+      const title = this._nameOf({ ...record, title: record.seriesTitle }, d, d.structureSetName || d.contentDescription);
+      const { model, contours, off } = DVSegmentationContours.fromStructureSet(structures, { id: record.id, title, grid: at.grid, on: at.on }); // eslint-disable-line no-undef
+      for (const segment of model.segments) Object.assign(segment, looks.get(segment.slot));
+      Object.assign(record, {
+        model, contours, title, state: "ready", problem: off ? tn("{n} contour is on none of the images", "{n} contours are on none of the images", off) : "", kind: "rtstruct", warnings: d.warnings || [], patientId: d.patientId || "",
+        loading: { left: new Map(), coming: new Set(), wanted: [], running: 1, values: null, at: 0, scale: 1, total: contours.size },
+      });
+      this._fill(record).catch((error) => {
+        if (this.closed || record.model !== model) return;
+        console.warn(`[viewer] the contours of ${record.sop} could not be filled`, error);
+        record.problem = t("It can't be shown: {reason}", { reason: (error && error.message) || String(error) });
+        record.isPartial = true;
+        record.loading.running = 0;
+        this._tell();
+      });
+      return true;
+    }
+
+    _imagesOfStudies() {
+      return [...this._studies.keys()].map((uid) => this.studyStore.getEntry(uid)).filter((e) => e && e.seriesList).map((e) => e.seriesList.reduce((n, s) => n + DV.getSeriesImageInstances(s).length, 0)).join();
+    }
+
+    // The pixels inside the contours. What is drawn over an image doesn't wait for them.
+    async _fill(record) {
+      const { model, contours, loading } = record;
+      const { rows, columns } = model.grid.planes[0];
+      const fills = DVSegmentationContours.fillsOf(contours); // eslint-disable-line no-undef
+      for (let from = 0; from < fills.length; from += FILL_LINES) {
+        const some = fills.slice(from, from + FILL_LINES);
+        const crops = await this.source.wsRequest("studies.shape", { name: "fillContours", args: [some.map(({ points, offsets }) => ({ points, offsets })), columns, rows] });
+        if (this.closed || record.model !== model) return;
+        crops.forEach((crop, i) => model.addFrame(some[i].slot, some[i].plane, crop));
+        if (this._bytes() > MAX_BYTES) {
+          record.isPartial = true;
+          this.setStatus(t("{title} is too large to show whole", { title: record.title }));
+          break;
+        }
+      }
+      loading.running = 0;
+      this._tell([{ segmentation: record.id, what: "properties", by: "code" }]);
+    }
+
     _take(record, d) {
-      const isOurs = record.title === OUR_SERIES && d.contentDescription; // the series is of all that the viewer saves
-      const name = (isOurs ? d.contentDescription : record.title) || d.seriesDescription || d.contentDescription || d.contentLabel || t("Segmentation");
+      const name = this._nameOf(record, d, d.contentDescription);
       const { model, frames, values } = M.fromDescription(d, { id: record.id, title: name });
       const byPlane = new Map();
       for (const frame of frames) {
@@ -567,6 +678,7 @@
     /** Where the middle of a segment, or of the segmentation, is: the plane, once enough is read to know it. */
     async _middleOf(record, segment) {
       const { model, loading } = record;
+      if (record.contours) await this.whole(record);
       if (this.isWhole(record)) {
         const slots = segment ? [segment.slot] : model.segments.map((s) => s.slot);
         const best = slots.map((slot) => model.measure(slot)).sort((a, b) => b.pixels - a.pixels)[0];
@@ -726,7 +838,10 @@
     }
   }
 
-  Object.assign(DV, { SEGMENTATION_MAX_BYTES: MAX_BYTES, SegmentationStore, segmentationImageOf: imageOf, segmentationDate: dateOf, SEGMENTATION_STYLE: DEFAULT_STYLE });
+  /** The kind of object that a record is saved as (StoredObjectKind). */
+  const kindOf = (record) => (record.model && record.model.encoding === "rtstruct" ? "rtstruct" : "seg");
+
+  Object.assign(DV, { segmentationKindOf: kindOf, SEGMENTATION_MAX_BYTES: MAX_BYTES, SegmentationStore, segmentationImageOf: imageOf, segmentationDate: dateOf, SEGMENTATION_STYLE: DEFAULT_STYLE });
   if (DV.studyViews) {
     DV.studyViews.register({
       name: "the segmentations",

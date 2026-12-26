@@ -11,6 +11,7 @@
 //   studies.videoInfo          {frames, declaredFrames, frameRate, codec, incomplete, damagedFrames}  (this source's own)
 //   studies.segmentation       what a SEG or label map says of itself (dcmnorm-wasm's SegmentationDescription), from its header
 //   studies.segmentationFrames {frames: [{index, crop}]} of the asked `frames` (segmentation-ops.js)
+//   studies.structureSet       an RT Structure Set: {description, points, offsets} (dcmnorm-wasm's readStructureSet)
 //   studies.register           {mode, engine, type, matrix, ...}  (registration-match.js: one series registered to another, in a
 //                              worker of its own, registration-worker.js; offered when the source can start one)
 //   studies.cancel, ping       no-ops (cancel drops the named requests)
@@ -102,6 +103,7 @@ const DEFAULT_PRIORITY = Object.freeze({
   "studies.wsiTile": "texture",
   "studies.segmentation": "texture",
   "studies.segmentationFrames": "texture",
+  "studies.structureSet": "texture",
   "studies.shape": "interactive",
 });
 
@@ -931,6 +933,7 @@ export class WasmStudySource {
       "studies.wsiTile": this._wsiTile,
       "studies.segmentation": this._segmentation,
       "studies.segmentationFrames": this._segmentationFrames,
+      "studies.structureSet": this._structureSet,
       "studies.shape": this._shape,
       "studies.register": this._registrar && this._register,
     }[action];
@@ -1492,6 +1495,10 @@ export class WasmStudySource {
   async _segmentationFrames(entry, payload) {
     const frames = (Array.isArray(payload.frames) ? payload.frames : []).map(Number).filter((k) => Number.isInteger(k) && k >= 0);
     return this._job(entry, "segmentationFrames", { file: this._segmentationFile(payload), frames });
+  }
+
+  async _structureSet(entry, payload) {
+    return this._job(entry, "structureSet", { file: this._segmentationFile(payload) });
   }
 
   // Work on masks and outlines (shape-ops.js), off the page's thread.

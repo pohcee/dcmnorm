@@ -476,7 +476,7 @@ or `window.DV_AUTOSTART = false` before `page.js` runs.
 
 ```ts
 interface StoredObject {
-  kind: "gsps" | "kos" | "reg" | "sr" | "sc" | "pdf" | "seg";
+  kind: "gsps" | "kos" | "reg" | "sr" | "sc" | "pdf" | "seg" | "rtstruct";
   sopInstanceUid: string; studyUid: string; seriesUid: string;
   bytes: Uint8Array;        // a DICOM Part 10 file, built in the browser
   suggestedPath: string;    // "dcmnorm-viewer/<SeriesInstanceUID>/<SOPInstanceUID>.dcm"; "" for an unsafe UID
@@ -529,7 +529,7 @@ interface StudySink {
     failed while the viewer was closed is offered again the next time.
 - `capabilities` is a set, tested with `sink.capabilities.has("kos")`. A kind the sink lacks hides its UI: no `kos`, no
   key images; no `sc`, no Save as DICOM; no `reg`, no "Save registration to study" (unless the host has a
-  `registrationStore`); no `sr`, no Report tab; no `pdf`, no "Also save a PDF". Without `seg` segments can still be drawn: they count as
+  `registrationStore`); no `sr`, no Report tab; no `pdf`, no "Also save a PDF". Without `seg` (`rtstruct` for contours) segments can still be drawn: they count as
   unsaved, and the Segments tab offers them as a download.
 - `otherStudies: true` says that `store()` takes an object of another study of the patient than the open one, by its `studyUid`.
   Only an image (`sc`) is ever that ([which study it goes to](#saving)). Without it every object is of the open study, and
@@ -1231,7 +1231,7 @@ config: {
     and codes as `{ value, scheme, meaning }`. They pick one and can't rename or recolor it. Without a list the names are free. Segments that are
     there already, or that a file has, stay as they are.
   - `overlap`: `"replace"` (the default; what is drawn takes the pixels from the other segments of that segmentation) or `"allow"`. The reader can change it.
-  - `encoding` of new segmentations: `"binary"` (the default), `"labelmap"` or `"fractional"`.
+  - `encoding` of new segmentations: `"binary"` (the default), `"labelmap"`, `"fractional"` or `"rtstruct"` (contours).
 - **`notice`** is the line in the top bar, before that of `branding`; `null` is none.
 - **`allow`**, each true unless it is set to false. It hides the feature; it is no access control, which is the host's,
   behind its sink and stores.
@@ -1899,6 +1899,7 @@ re-opens it as editable work.
 | The Report tab | Comprehensive SR (TID 2000) | 9902 "Report" |
 | "Also save a PDF" | Encapsulated PDF of the report | 9906 "Report PDF" |
 | Segments | Segmentation (SEG, binary or fractional) or Label Map Segmentation; one for each segmentation that changed | 9910 "Segmentations" |
+| Segments saved as contours | RT Structure Set | 9911 "Structure Sets" |
 
 A picture that is saved (Save as DICOM, Save Image, Save Movie) is of the images as they are when it is stored. Over a host's
 storage one of them can be replaced, withdrawn or corrected while you give your name or the picture is made, or before
@@ -2624,8 +2625,8 @@ Error codes: `LOCAL_UNSUPPORTED_VIDEO` (with `reason` where there is one to give
 
 ## Segmentations
 
-A DICOM Segmentation (SEG: binary, or fractional with probabilities) or Label Map Segmentation of the study is drawn over the
-images it was made from, whatever they are: CT, MR and PET stacks, X-rays and mammograms without a frame of reference, single
+A DICOM Segmentation (SEG: binary, or fractional with probabilities), Label Map Segmentation or [RT Structure Set](#contours-rt-structure-sets) of
+the study is drawn over the images it was made from, whatever they are: CT, MR and PET stacks, X-rays and mammograms without a frame of reference, single
 frames of an ultrasound loop. `dcmnorm-wasm` reads it in the decode workers.
 
 - **On which image.** By the source image (and frame) that the object names; else, in the same frame of reference, on the parallel slice
@@ -2649,7 +2650,24 @@ frames of an ultrasound loop. `dcmnorm-wasm` reads it in the decode workers.
 - The header is read first and then the frames, those of the image on the screen before the others, so a file of 100 MB shows its first slice
   at once. Up to 512 MB of masks are held; what is beyond isn't drawn, and the tab says so.
 - `panels.hide: ["segments"]` takes the tab away. A `source` of the host's own shows segmentations when it has the capability `segmentations`
-  (`studies.segmentation` and `studies.segmentationFrames`, see `viewer/src/viewer/study-source.js`); the package's own do.
+  (`studies.segmentation` and `studies.segmentationFrames`; `studies.structureSet` for contours; see `viewer/src/viewer/study-source.js`); the package's own do.
+
+### Contours (RT Structure Sets)
+
+An RT Structure Set of the study is in the Segments tab too, each region of interest as a segment with its name and color. The code is
+`viewer/src/viewer/segmentation-contours.js`.
+
+- **Over its images** the lines go through the points that the file has, not along pixels, on the image that lies in the contour's plane: within half the
+  distance of two slices. Images are found by the frame of reference and the place, so a series of the same frame of reference that the file doesn't name has them
+  too. A contour with no image there isn't shown, and the tab says how many there are. Open lines and single points are drawn as such; they have no area.
+- **For MPR, 3D, volumes and the fill** the closed contours are filled: a pixel is in when its center is inside. A contour inside another of the same region
+  and slice is a hole, as is one joined to the outer line by a keyhole, whose seam isn't drawn.
+- **"Edit a copy"** makes pixels of the closed contours, to draw on with every tool. "Saved as" is contours then, and can be a segmentation. Open lines and
+  points aren't in a copy.
+- **Saving as contours**: any segmentation on images with a place in the patient (not a single X-ray) can be "Contours (RT Structure Set)". The lines run along the edges
+  of the pixels, so filling them again gives the same pixels. Probabilities are cut at one half. Contours are only on slices that were drawn on; nothing
+  is made up between them.
+- A structure set that comes before its images says that they aren't here, and is placed when they come.
 
 ### Drawing segments
 
@@ -2674,8 +2692,8 @@ stack) and `segmentation-values.js`.
 - **Copy to next image** and **previous**: the segment as it is on this image, and the image after it is shown.
 - **Fill between slices** draws the empty slices between those that have the segment, by the shapes on both sides. **Keep the largest piece**, **Fill holes**
   (those closed on all sides) and **Smooth** work on the whole segment, or "Only on this image". What they add never takes a pixel from another segment.
-- **Saved as**, in the Segments tab: yes or no for each pixel (a binary segmentation), a label map (one segment for a pixel; not while two overlap), or
-  probabilities (fractional). Probabilities give the brush a **Soft edge**: less and less from half its radius on. Back to yes or no, a pixel is in from one half.
+- **Saved as**, in the Segments tab: yes or no for each pixel (a binary segmentation), a label map (one segment for a pixel; not while two overlap),
+  [contours](#contours-rt-structure-sets), or probabilities (fractional). Probabilities give the brush a **Soft edge**: less and less from half its radius on. Back to yes or no, a pixel is in from one half.
 - **Undo** (Ctrl+Z) and Redo go through the last 100 changes, or 128 MB of them, whoever made them: the reader's, those in the tab, and a call from code each count as one.
 - **What a file has can't be changed.** "Edit a copy" in the tab takes the place of it, and the original is hidden, not lost. One that you saved yourself has "Edit":
   your next save replaces it.
@@ -2703,7 +2721,7 @@ one that is drawn there. **Ball** paints in all directions. In a slab the stroke
 | `remove({ segmentation, segment? })` | The segment, or all of it |
 | `mask(ref, { frames?, encoding?, order? })` | The segment's mask at the image's own size, only of frames that have some: `"bytes"`, `"bits"`, `"rle"` or `"fraction"` |
 | `setActive(ref \| null)` | What the reader draws next. With `tools.mouse.left: "segment-brush"` a page can open with the brush in hand |
-| `importObject(bytes)` | A DICOM SEG or Label Map Segmentation as a file, from a model for example. Read-only; the reader can edit a copy |
+| `importObject(bytes)` | A DICOM SEG, Label Map Segmentation or RT Structure Set as a file, from a model for example. Read-only; the reader can edit a copy |
 
 Each call is one step of the undo. One that is refused has changed nothing, and its error has a `code`: `DV_SEG_GRID`, `DV_SEG_ENCODING`, `DV_SEG_LABEL`,
 `DV_SEG_LOCKED` or `DV_SEG_LIMIT`. An extension, and the page, changes only what it made itself. The reader can change it too: `edited` of the segment is true

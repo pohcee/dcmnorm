@@ -183,6 +183,7 @@
       case "bad_frame": return t("no such frame");
       case "no_seg_sink": return t("this storage takes no segmentations");
       case "seg_overlap": return t("segments overlap, which a label map can't have");
+      case "seg_no_place": return t("contours need images with a place in the patient");
       case "seg_slide": return t("on a slide");
       case "still_loading": return t("still being read");
       case "no_sr_sink": return t("on a slide: this storage takes no SR");

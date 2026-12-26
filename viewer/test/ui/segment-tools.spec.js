@@ -3,23 +3,10 @@
 // from the images' places and values, pixel by pixel.
 const fs = require("node:fs");
 const { test, expect } = require("./fixtures");
-const { addBall, c, open, openBall, pane, read, settle, view } = require("./segment-helpers");
-const { openFiles } = require("./write-helpers");
+const { addBall, c, masks, open, openBall, openFresh, pane, saveAs, settle, view } = require("./segment-helpers");
 
 test.beforeEach(() => test.slow());
 
-// Every pixel that a segment has: "<slice>/<x>/<y>", by its name.
-const masks = (page) => page.evaluate(async () => {
-  const api = DV.viewerExtensions.segmentations;
-  const out = {};
-  for (const one of api.list()) {
-    for (const s of one.segments) {
-      const { size: [, columns], planes } = await api.mask({ segmentation: one.id, segment: s.uid });
-      out[s.name] = planes.flatMap((p) => [...p.data].flatMap((v, i) => (v ? [`${Number(p.on.sop.split(".").pop()) - 1 + p.on.frame}/${i % columns}/${Math.floor(i / columns)}`] : []))).sort();
-    }
-  }
-  return out;
-});
 const every = (S, isIn, isEven = false) => {
   const out = [];
   for (let k = 0; k < S.BALL.z.length; k++) for (let y = 0; y < S.BALL.rows; y++) for (let x = 0; x < S.BALL.columns; x++) if (isIn(S.ballPoint(k, x, y, isEven), k, x, y)) out.push(`${k}/${x}/${y}`);
@@ -344,14 +331,6 @@ test("saved as a label map and as probabilities, and read back; overlapping segm
   const both = await masks(page);
   await format.selectOption("fractional");
   expect(await masks(page)).toEqual(both);
-  const files = [];
-  const save = async () => {
-    const [download] = await Promise.all([page.waitForEvent("download"), page.locator("#dv-btn-save").click()]);
-    const file = testInfo.outputPath(`saved${files.length}.dcm`);
-    await download.saveAs(file);
-    await expect.poll(() => page.evaluate(() => DVStudySave.state().dirty.segmentations)).toBe(0);
-    files.push(file);
-  };
   // A soft brush, and what is less than half isn't in the outline.
   await page.locator("#btn-tool-segment-toggle").click();
   await panel.getByLabel("Soft edge").check();
@@ -364,7 +343,7 @@ test("saved as a label map and as probabilities, and read back; overlapping segm
   });
   expect(parts).toBeGreaterThan(3);
   const soft = await masks(page);
-  await save();
+  const files = [await saveAs(page, testInfo, "saved0.dcm")];
   await page.keyboard.press("Control+z"); // the soft stroke
   await page.keyboard.press("Control+z"); // the format
   await expect(format).toHaveValue("binary");
@@ -376,20 +355,8 @@ test("saved as a label map and as probabilities, and read back; overlapping segm
   await stroke([[0, -0.1], [0, 0.1]]);
   const flat = await masks(page);
   expect(Object.values(flat).flat().length).toBe(new Set(Object.values(flat).flat()).size);
-  await save();
-  // In a browser that has no draft of it.
-  const reopen = async (file) => {
-    const context = await page.context().browser().newContext();
-    const other = await context.newPage();
-    const sources = fs.readdirSync(testInfo.outputDir).filter((f) => /^ct\d+\.dcm$/.test(f)).map((f) => testInfo.outputPath(f));
-    await other.goto(`${process.env.DV_UITEST_WEB}/${process.env.DV_UITEST_PAGE}`);
-    await openFiles(other, [...sources, file]);
-    await expect(pane(other)).toHaveAttribute("data-picture", /./, { timeout: 30000 });
-    await read(other);
-    const there = { kinds: await other.evaluate(() => DV.segmentations.all().map((r) => r.kind)), masks: await masks(other) };
-    await context.close();
-    return there;
-  };
-  expect(await reopen(files[0])).toEqual({ kinds: ["fractional"], masks: soft });
-  expect(await reopen(files[1])).toEqual({ kinds: ["labelmap"], masks: flat });
+  files.push(await saveAs(page, testInfo, "saved1.dcm"));
+  const sources = fs.readdirSync(testInfo.outputDir).filter((f) => /^ct\d+\.dcm$/.test(f)).map((f) => testInfo.outputPath(f));
+  expect(await openFresh(page, [...sources, files[0]])).toEqual({ kinds: ["fractional"], masks: soft });
+  expect(await openFresh(page, [...sources, files[1]])).toEqual({ kinds: ["labelmap"], masks: flat });
 });

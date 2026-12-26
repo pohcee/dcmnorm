@@ -109,7 +109,7 @@
     const own = () => (store() ? store().all().filter(isWork) : []);
     const deleted = () => (store() ? [...store().deleted].filter(isWork) : []);
     const changed = () => [...own(), ...deleted()].filter((r) => store().needsSave(r));
-    const reasonOf = (r) => (r.studyUid !== studyUid ? "other_study" : host.can("seg") ? "" : "no_seg_sink");
+    const reasonOf = (r) => (r.studyUid !== studyUid ? "other_study" : host.can(DV.segmentationKindOf(r)) ? "" : "no_seg_sink");
     const byId = (id) => [...own(), ...deleted()].find((r) => r.id === id) || null;
     const signature = () => changed().map((r) => `${r.id}:${r.model.version}`).join();
 
@@ -287,7 +287,7 @@
         const skipped = [];
         const kept = {};
         const made = new Map(); // sop -> {record, version, sum, isEmpty}
-        let series = null;
+        const series = {}; // by kind
         for (const record of changed()) {
           if (record.studyUid !== studyUid) {
             skipped.push({ id: record.id, reason: "other_study" });
@@ -300,12 +300,13 @@
           const base = store().baseOf(record);
           const sent = host.sentSet(c.user, `seg:${record.id}`).map((item) => item.sop);
           try {
-            const built = O.buildSegmentation({
+            const kind = DV.segmentationKindOf(record);
+            const built = O[kind === "rtstruct" ? "buildStructureSet" : "buildSegmentation"]({
               facts: c.facts, metadata: c.metadata, model: record.model, title: record.title, headerOf, by: c.by, user: c.user, now: c.now, empty: isEmpty, sum: token,
               supersedes: host.withHidden([...(base ? [base] : []), ...sent]), number: objects.length, copyOf: record.copyOf || null,
-              ...(series ? { seriesInstanceUid: series } : {}),
+              ...(series[kind] ? { seriesInstanceUid: series[kind] } : {}),
             });
-            series = built.seriesInstanceUid;
+            series[kind] = built.seriesInstanceUid;
             objects.push(built);
             kept[built.sopInstanceUid] = { sum: token };
             made.set(built.sopInstanceUid, { record, version: record.model.version, sum, isEmpty });

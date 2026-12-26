@@ -176,6 +176,20 @@
 
   // ---- drawing ----
 
+  function clipTo(ctx, { clip, image, toScreen }) {
+    if (clip) {
+      ctx.beginPath();
+      ctx.rect(clip.x, clip.y, clip.w, clip.h);
+      ctx.clip();
+    }
+    // Not beyond the image, where a grid of its own can reach.
+    const edge = new Path2D();
+    edge.rect(0, 0, image.columns, image.rows);
+    const inside = new Path2D();
+    inside.addPath(edge, { a: toScreen[0], b: toScreen[1], c: toScreen[2], d: toScreen[3], e: toScreen[4], f: toScreen[5] });
+    ctx.clip(inside);
+  }
+
   const multiply = (m, n) => [
     m[0] * n[0] + m[2] * n[1], m[1] * n[0] + m[3] * n[1],
     m[0] * n[2] + m[2] * n[3], m[1] * n[2] + m[3] * n[3],
@@ -188,6 +202,66 @@
     const u = project([1, 0]);
     const v = project([0, 1]);
     return [u[0] - o[0], u[1] - o[1], v[0] - o[0], v[1] - o[1], o[0], o[1]];
+  }
+
+  const allSeams = new WeakMap(); // line -> its seams
+  function seamsOf(line) {
+    if (!allSeams.has(line)) allSeams.set(line, DVSegmentationContours.seamsOf(line)); // eslint-disable-line no-undef
+    return allSeams.get(line);
+  }
+  function closedPath(points, place) {
+    const path = new Path2D();
+    for (let i = 0; i < points.length; i += 2) path[i ? "lineTo" : "moveTo"](...M.apply(place, [points[i], points[i + 1]]));
+    path.closePath();
+    return path;
+  }
+
+  // The contours of a structure set on a plane, from their own points. Lines of one region inside each other leave a hole.
+  function drawContours(ctx, { contours, model }, plane, place, style) {
+    let any = false;
+    for (const segment of model.segments) {
+      const lines = segment.visible && segment.opacity > 0 ? (contours.get(plane) || []).filter((l) => l.slot === segment.slot) : [];
+      if (!lines.length) continue;
+      const [closed, edges, open, dots] = [new Path2D(), new Path2D(), new Path2D(), new Path2D()];
+      for (const line of lines) {
+        const { points } = line;
+        const isClosed = DVSegmentationContours.isClosed(line); // eslint-disable-line no-undef
+        for (let i = 0; i < points.length; i += 2) {
+          const [x, y] = M.apply(place, [points[i], points[i + 1]]);
+          if (line.type === "POINT" || points.length === 2) {
+            dots.moveTo(x + style.width + 1, y);
+            dots.arc(x, y, style.width + 1, 0, 2 * Math.PI);
+          } else (isClosed ? closed : open)[i ? "lineTo" : "moveTo"](x, y);
+        }
+        if (!isClosed) continue;
+        closed.closePath();
+        const seams = seamsOf(line);
+        if (!seams.size) edges.addPath(closedPath(points, place));
+        else for (let i = 0; i < points.length / 2; i += 1) {
+          if (seams.has(i)) continue;
+          const j = 2 * ((i + 1) % (points.length / 2));
+          edges.moveTo(...M.apply(place, [points[2 * i], points[2 * i + 1]]));
+          edges.lineTo(...M.apply(place, [points[j], points[j + 1]]));
+        }
+      }
+      ctx.save();
+      ctx.strokeStyle = ctx.fillStyle = `rgb(${segment.color.join()})`;
+      ctx.lineWidth = style.width;
+      ctx.lineJoin = ctx.lineCap = "round";
+      ctx.globalAlpha *= segment.opacity;
+      const { globalAlpha } = ctx;
+      if (style.mode !== "outline") {
+        ctx.globalAlpha = globalAlpha * style.opacity;
+        ctx.fill(closed, "evenodd");
+        ctx.globalAlpha = globalAlpha;
+      }
+      if (style.mode !== "fill") ctx.stroke(edges);
+      ctx.stroke(open); // these have no inside
+      ctx.fill(dots);
+      ctx.restore();
+      any = true;
+    }
+    return any;
   }
 
   /**
@@ -203,21 +277,18 @@
       const place = multiply(toScreen, M.invert(matrix)); // from the segmentation's grid
       const total = multiply(unit, place);
       const isLarger = Math.min(Math.hypot(total[0], total[1]), Math.hypot(total[2], total[3])) >= 1;
+      if (record.contours) {
+        ctx.save();
+        clipTo(ctx, { clip, image, toScreen });
+        any = drawContours(ctx, record, plane, place, style) || any;
+        ctx.restore();
+        continue;
+      }
       for (const layer of model.layers) {
         const tiles = layer.planes.get(plane);
         if (!tiles) continue;
         ctx.save();
-        if (clip) {
-          ctx.beginPath();
-          ctx.rect(clip.x, clip.y, clip.w, clip.h);
-          ctx.clip();
-        }
-        // Not beyond the image, where a grid of its own can reach.
-        const edge = new Path2D();
-        edge.rect(0, 0, image.columns, image.rows);
-        const inside = new Path2D();
-        inside.addPath(edge, { a: toScreen[0], b: toScreen[1], c: toScreen[2], d: toScreen[3], e: toScreen[4], f: toScreen[5] });
-        ctx.clip(inside);
+        clipTo(ctx, { clip, image, toScreen });
         if (style.mode !== "outline" && style.opacity > 0) {
           const picture = pictureOf(model, layer, plane);
           ctx.save();

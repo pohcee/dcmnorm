@@ -103,3 +103,42 @@ export function ballImages(wasm, { series = BALL.series, frame = `${BALL_ROOT}.3
     return { name: `${name}${String(k).padStart(2, "0")}.dcm`, sop, bytes };
   });
 }
+
+/**
+ * The ball as an RT Structure Set on the images of ballImages: "Ball", the circle that it is on each slice, and "Core", a ring (a hole of its own on each slice) as
+ * two lines; and on slice 15 an open line and a point. The lines are where the ball is, not where pixels are. -> {bytes, circle(k): {middle, radius}, lines}
+ */
+export function ballStructures(wasm, { series = BALL.series, frame = `${BALL_ROOT}.3`, sop = `${BALL_ROOT}.20.1`, more = {} } = {}) {
+  const { row, column, z, centre, radius, rows, columns } = BALL;
+  const normal = [row[1] * column[2] - row[2] * column[1], row[2] * column[0] - row[0] * column[2], row[0] * column[1] - row[1] * column[0]];
+  const dot = (a, b) => a.reduce((n, v, i) => n + v * b[i], 0);
+  const circle = (k) => {
+    const away = dot(centre.map((v, i) => v - ballPoint(k, 0, 0)[i]), normal);
+    return Math.abs(away) < radius ? { middle: centre.map((v, i) => v - away * normal[i]), radius: Math.sqrt(radius ** 2 - away ** 2) } : null;
+  };
+  const lines = [];
+  const round = (k, number, r, n = 180) => {
+    const { middle } = circle(k);
+    lines.push({ k, number, type: "CLOSED_PLANAR", points: Array.from({ length: n }, (_, i) => middle.map((v, j) => v + r * (Math.cos((2 * Math.PI * i) / n) * row[j] + Math.sin((2 * Math.PI * i) / n) * column[j]))) });
+  };
+  z.forEach((_, k) => {
+    const at = circle(k);
+    if (!at) return;
+    round(k, 1, at.radius);
+    if (at.radius < 14) return;
+    round(k, 4, 12);
+    round(k, 4, 6);
+  });
+  lines.push({ k: 15, number: 7, type: "OPEN_PLANAR", points: [ballPoint(15, 5, 5), ballPoint(15, 20, 5), ballPoint(15, 20, 12)] });
+  lines.push({ k: 15, number: 7, type: "POINT", points: [ballPoint(15, 8, 60)] });
+  const offsets = new Uint32Array(lines.length + 1);
+  lines.forEach((l, i) => (offsets[i + 1] = offsets[i] + l.points.length));
+  const flat = Float64Array.from(lines.flatMap((l) => l.points.flat()));
+  const sources = z.map((_, k) => ({ SOPClassUID: "1.2.840.10008.5.1.4.1.1.2", SOPInstanceUID: `${series}.${k + 1}`, StudyInstanceUID: BALL.study, SeriesInstanceUID: series, Rows: rows, Columns: columns, PatientID: "SYN-BALL", PatientName: "SYNTHETIC^BALL" }));
+  const bytes = wasm.writeStructureSet({
+    sopInstanceUid: sop, seriesInstanceUid: `${BALL_ROOT}.20`, studyInstanceUid: BALL.study, seriesNumber: 3, seriesDescription: "Plan contours", contentCreator: "PLANNER^PAT", contentDate: "20261203", frameOfReferenceUid: frame,
+    rois: [{ number: 1, label: "Ball", color: "#ff0000", interpretedType: "GTV" }, { number: 4, label: "Ring", color: "#0000ff", algorithmType: "AUTOMATIC", algorithmName: "Ringer" }, { number: 7, label: "Marks", color: "#00ff00" }],
+    contours: { roi: lines.map((l) => l.number), type: lines.map((l) => l.type), source: lines.map((l) => l.k) }, ...more,
+  }, sources, flat, offsets);
+  return { bytes, circle, lines };
+}

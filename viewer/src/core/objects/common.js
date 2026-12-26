@@ -13,6 +13,7 @@ export const SOP_CLASS = Object.freeze({
   REG: "1.2.840.10008.5.1.4.1.1.66.1",
   SEG: "1.2.840.10008.5.1.4.1.1.66.4",
   LABELMAP: "1.2.840.10008.5.1.4.1.1.66.7",
+  RTSTRUCT: "1.2.840.10008.5.1.4.1.1.481.3",
 });
 
 // One series per object kind of the viewer's own objects.
@@ -25,6 +26,7 @@ export const SERIES = Object.freeze({
   reg: Object.freeze({ number: 9908, description: "Registration", modality: "REG" }),
   slideSr: Object.freeze({ number: 9909, description: "Slide Measurements", modality: "SR" }),
   seg: Object.freeze({ number: 9910, description: "Segmentations", modality: "SEG" }),
+  rtstruct: Object.freeze({ number: 9911, description: "Structure Sets", modality: "RTSTRUCT" }),
 });
 
 // The private block: creator at (0099,0020), so records at (0099,2010) and the supersede marker at (0099,2011).
@@ -475,10 +477,11 @@ export function replacedOwn(metadata, user) {
   return scan.memo.get(key);
 }
 
-/** The SeriesInstanceUID of an instance whose marker set is of `kind` ("gsps" is "measurements"), or null. */
-export function seriesUidFor(metadata, kind) {
+/** The SeriesInstanceUID of an instance whose marker set is of `kind` ("gsps" is "measurements"), or null. `sopClasses`: only of one of these, where a kind has several. */
+export function seriesUidFor(metadata, kind, ...sopClasses) {
   const want = kindOfSet(kind);
-  for (const { series, marker } of scanOf(metadata).marked) if (kindOfSet(marker.set) === want) return series || null;
+  const isOne = ({ SOPClassUID: of } = {}) => !sopClasses.length || sopClasses.includes(Array.isArray(of) ? of[0] : of);
+  for (const { series, marker, instance } of scanOf(metadata).marked) if (kindOfSet(marker.set) === want && isOne(instance)) return series || null;
   return null;
 }
 

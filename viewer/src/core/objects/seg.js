@@ -17,7 +17,7 @@
 import { SOP_CLASS, SERIES, el, seq, code, sopRefItem, baseDataset, privateMarker, randomUid, seriesUidFor, nextInstanceNumber, daOf, tmOf, lo, pn, isUid, EQUIPMENT_DEFAULT } from "./common.js";
 
 const first = (v) => (Array.isArray(v) ? v[0] : v);
-const refuse = (code) => {
+export const refuse = (code) => {
   throw Object.assign(new Error(code), { code });
 };
 const codeOf = (c) => (c && c.value && c.scheme ? { codeValue: String(c.value), codingSchemeDesignator: String(c.scheme), codeMeaning: lo(c.meaning) || String(c.value) } : undefined);
@@ -35,7 +35,7 @@ function algorithmOf({ source, edited }) {
   };
 }
 
-const segmentOf = (segment, number) => ({
+export const segmentOf = (segment, number) => ({
   number,
   label: lo(segment.name) || lo(segment.type && segment.type.meaning) || `Segment ${number}`,
   ...(segment.description ? { description: String(segment.description) } : {}),
@@ -49,7 +49,7 @@ const segmentOf = (segment, number) => ({
 });
 
 // The images that the planes lie on -> {sources: their headers, indexOf(sop)}
-function imagesOf(planes, headerOf, facts) {
+export function imagesOf(planes, headerOf, facts) {
   const at = new Map();
   const sources = [];
   for (const { sources: [source] } of planes) {
@@ -84,6 +84,20 @@ function labelsOf(model, plane, numbers) {
   return new Uint8Array(out.buffer);
 }
 
+// What an object of either kind has beside its own: when it was made, which of the reader's segmentations it is, and what it is a copy of.
+export function markOf(dataset, { facts, model, user, by, supersedes = [], empty = false, sum = "", copyOf = null, when }) {
+  for (const tag of ["00020001", "00020002", "00020003"]) delete dataset[tag]; // the writer's
+  dataset["00080023"] = el("DA", daOf(when, facts)); // ContentDate
+  dataset["00080033"] = el("TM", tmOf(when, facts));
+  privateMarker(dataset, {
+    user: String(user || by || ""), set: `seg:${model.id}`, supersedes: [...new Set(supersedes.filter(isUid))], savedAt: when.toISOString(), empty, sum,
+  });
+  if (copyOf && isUid(copyOf.sop) && isUid(copyOf.sopClass)) {
+    // The one that it is a copy of, which stays as it is.
+    dataset["0008114A"] = seq({ ...sopRefItem(copyOf), "0040A170": seq(code("121322", "DCM", "Source image for image processing operation")) });
+  }
+}
+
 export function buildSegmentation({ facts, metadata, model, title, headerOf, by, user, supersedes = [], now, seriesInstanceUid: series, number = 0, empty = false, sum = "", copyOf = null }) {
   if (!facts || !facts.studyUid) throw new Error("source has no StudyInstanceUID");
   const when = now instanceof Date && !Number.isNaN(now.getTime()) ? now : new Date();
@@ -106,20 +120,11 @@ export function buildSegmentation({ facts, metadata, model, title, headerOf, by,
   const frames = isLabels || empty ? used.map((plane) => ({ plane })) : found.map(([n, slot, plane]) => ({ segment: n, slot, plane }));
 
   const sopInstanceUid = randomUid();
-  const seriesInstanceUid = series || seriesUidFor(metadata, "seg") || randomUid();
+  const seriesInstanceUid = series || seriesUidFor(metadata, "seg", SOP_CLASS.SEG, SOP_CLASS.LABELMAP) || randomUid();
   const sopClass = isLabels ? SOP_CLASS.LABELMAP : SOP_CLASS.SEG;
   const instanceNumber = nextInstanceNumber(metadata, seriesInstanceUid) + number;
   const dataset = baseDataset({ facts, sopClass, sopInstanceUid, seriesInstanceUid, series: SERIES.seg, instanceNumber, now: when });
-  for (const tag of ["00020001", "00020002", "00020003"]) delete dataset[tag]; // the writer's
-  dataset["00080023"] = el("DA", daOf(when, facts)); // ContentDate
-  dataset["00080033"] = el("TM", tmOf(when, facts));
-  privateMarker(dataset, {
-    user: String(user || by || ""), set: `seg:${model.id}`, supersedes: [...new Set(supersedes.filter(isUid))], savedAt: when.toISOString(), empty, sum,
-  });
-  if (copyOf && isUid(copyOf.sop) && isUid(copyOf.sopClass)) {
-    // The one that it is a copy of, which stays as it is.
-    dataset["0008114A"] = seq({ ...sopRefItem(copyOf), "0040A170": seq(code("121322", "DCM", "Source image for image processing operation")) });
-  }
+  markOf(dataset, { facts, model, user, by, supersedes, empty, sum, copyOf, when });
   const spec = {
     type, layout: grid.kind, sopInstanceUid, seriesInstanceUid, studyInstanceUid: facts.studyUid,
     seriesNumber: SERIES.seg.number, seriesDescription: SERIES.seg.description, instanceNumber,
@@ -147,7 +152,7 @@ export function buildSegmentation({ facts, metadata, model, title, headerOf, by,
   return { kind: "seg", dataset, spec, sources, data, sopInstanceUid, seriesInstanceUid };
 }
 
-function planesWith(model, slot) {
+export function planesWith(model, slot) {
   const layer = model.layerOf(slot);
   if (!layer) return [];
   const planes = layer.fraction ? [...layer.planes.keys()].filter((plane) => model.maskOf(slot, plane, { fraction: true })) : [...model.pixelsByPlane(slot).keys()];

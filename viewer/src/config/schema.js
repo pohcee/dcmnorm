@@ -380,7 +380,7 @@ export function readSegmentLabel(label, where, say) {
   return out;
 }
 
-const SEGMENTATION = { overlap: ["replace", "allow"], encoding: ["binary", "labelmap", "fractional"] };
+const SEGMENTATION = { overlap: ["replace", "allow"], encoding: ["binary", "labelmap", "fractional", "rtstruct"] };
 
 const READERS = {
   tools: (value, say) =>

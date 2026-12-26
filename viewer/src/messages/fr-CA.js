@@ -1515,6 +1515,11 @@ globalThis.DVI18n.add("fr-CA", {
   "{title} is shown on its images": "{title} est affichée sur ses images",
   "This kind of segmentation can't be shown yet": "Ce type de segmentation ne peut pas encore être affiché",
   // segmentations, drawing
+  "Contours need images with a place in the patient": "Les contours demandent des images situées dans le patient",
+  "contours need images with a place in the patient": "les contours demandent des images situées dans le patient",
+  "Contours (RT Structure Set)": "Contours (RT Structure Set)",
+  "contours": "contours",
+  "{n} contour is on none of the images": {"one": "{n} contour n'est sur aucune des images", "many": "{n} contours ne sont sur aucune des images", "other": "{n} contours ne sont sur aucune des images"},
   "The values of the images are being read: try again in a moment": "Lecture des valeurs des images en cours\u00a0: réessayez dans un instant",
   "Growing the region...": "Expansion de la région...",
   "Grown by values from {from} to {to} {unit}": "Région étendue aux valeurs de {from} à {to} {unit}",

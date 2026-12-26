@@ -33,11 +33,13 @@ const settle = (page) => page.evaluate(() => new Promise((resolve) => requestAni
 
 const PET = "1.2.826.0.1.3680043.10.1561.90.7";
 
-async function openBall(page, testInfo, { pet = null } = {}) {
+// structures: true, or options of ballStructures: with the ball as an RT Structure Set. -> the fixtures, with what ballStructures gives as `structures`
+async function openBall(page, testInfo, { pet = null, structures = null } = {}) {
   const S = await load();
   const wasm = await (await import(path.join(__dirname, "../fixtures.mjs"))).loadWasm();
   const given = [...S.ballImages(wasm, { isEven: !!pet }), ...(pet ? S.ballImages(wasm, { series: PET, name: "pet", every: 2, modality: "PT", isEven: true, ...pet }) : [])];
-  const files = given.map(({ name, bytes }) => {
+  const made = structures ? S.ballStructures(wasm, structures === true ? {} : structures) : null;
+  const files = [...given, ...(made ? [{ name: "structures.dcm", bytes: made.bytes }] : [])].map(({ name, bytes }) => {
     const file = testInfo.outputPath(name);
     fs.writeFileSync(file, bytes);
     return file;
@@ -45,7 +47,7 @@ async function openBall(page, testInfo, { pet = null } = {}) {
   await page.goto(`${process.env.DV_UITEST_WEB}/${process.env.DV_UITEST_PAGE}`);
   await openFiles(page, files);
   await expect(pane(page)).toHaveAttribute("data-picture", /./, { timeout: 30000 });
-  return S;
+  return made ? { ...S, structures: made } : S;
 }
 
 // The ball as a segment on the images of `series`, by code. `parts`: also the half of it with x < its middle, as another one.
@@ -89,4 +91,39 @@ async function view(page, name) {
   await settle(page);
 }
 
-module.exports = { PET, addBall, c, open, openBall, pane, load, read, settle, view };
+// Every pixel that a segment has: {name: ["<slice>/<x>/<y>"]}.
+const masks = (page) => page.evaluate(async () => {
+  const api = DV.viewerExtensions.segmentations;
+  const out = {};
+  for (const one of api.list()) {
+    for (const s of one.segments) {
+      const { size: [, columns], planes } = await api.mask({ segmentation: one.id, segment: s.uid });
+      out[s.name] = planes.flatMap((p) => [...p.data].flatMap((v, i) => (v ? [`${Number(p.on.sop.split(".").pop()) - 1 + p.on.frame}/${i % columns}/${Math.floor(i / columns)}`] : []))).sort();
+    }
+  }
+  return out;
+});
+
+// The unsaved segmentations as files of the test's folder.
+async function saveAs(page, testInfo, name) {
+  const [download] = await Promise.all([page.waitForEvent("download"), page.locator("#dv-btn-save").click()]);
+  const file = testInfo.outputPath(name);
+  await download.saveAs(file);
+  await expect.poll(() => page.evaluate(() => DVStudySave.state().dirty.segmentations)).toBe(0);
+  return file;
+}
+
+// Files in a browser that has no draft of them -> what there is of segmentations.
+async function openFresh(page, files) {
+  const context = await page.context().browser().newContext();
+  const other = await context.newPage();
+  await other.goto(`${process.env.DV_UITEST_WEB}/${process.env.DV_UITEST_PAGE}`);
+  await openFiles(other, files);
+  await expect(pane(other)).toHaveAttribute("data-picture", /./, { timeout: 30000 });
+  await read(other);
+  const there = { kinds: await other.evaluate(() => DV.segmentations.all().map((r) => r.kind)), masks: await masks(other) };
+  await context.close();
+  return there;
+}
+
+module.exports = { masks, openFresh, saveAs,  PET, addBall, c, open, openBall, pane, load, read, settle, view };

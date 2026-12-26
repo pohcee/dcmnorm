@@ -70,6 +70,8 @@
     return { kind: "image", isOfImages: true, frameOfReference: null, matrix: null, stepMm: null, planes: images.map((image) => plane(image, null)) };
   }
 
+  const hasPlace = (grid) => grid.kind === "planes" && !!grid.frameOfReference;
+
   // Pixels that are wholly there, in a segment of fractions.
   const full = (crop) => ({ ...crop, data: crop.data.map((v) => (v ? 255 : 0)) });
 
@@ -132,7 +134,7 @@
       this._note({ segmentation: record.id, ...(segment ? { segment: segment.uid } : {}), what });
     }
 
-    /** What the record is saved as: "binary", "labelmap" or "fractional". */
+    /** What the record is saved as: "binary", "labelmap", "fractional" or "rtstruct". */
     convert(record, encoding) {
       const { model } = record;
       let other = model.converted(encoding);
@@ -540,11 +542,17 @@
       return { grid: whole, on };
     }
 
+    // What a new one is saved as: contours only where a place in the patient is known.
+    _encodingOn(grid) {
+      const wanted = this.config.encoding || "binary";
+      return wanted === "rtstruct" && !hasPlace(grid) ? "binary" : wanted;
+    }
+
     /** The record of a new segmentation, not in the store yet. */
     newRecord(studyUid, { grid, on, title = "", readOnly = false, extension = null, id = newUid() }) {
       const own = this.store.all().filter((r) => r.isOwn).length;
       const name = title || (own ? t("Segmentation {number}", { number: own + 1 }) : t("Segmentation"));
-      const model = new M.Segmentation({ id, title: name, grid, on, readOnly, extension, encoding: this.config.encoding || "binary" });
+      const model = new M.Segmentation({ id, title: name, grid, on, readOnly, extension, encoding: this._encodingOn(grid) });
       return {
         id, studyUid, seriesUid: "", sop: null, sopClass: null, seriesNumber: null, title: name, state: "ready", visible: true, model, isOwn: true,
         problem: "", loading: null, kind: model.encoding, warnings: [], patientId: "", savedVersion: null, savedAs: "", savedIsEmpty: false, from: "",
@@ -908,6 +916,7 @@
 
     /** Why a segmentation can't be saved as `encoding`; "" when it can. */
     whyNotAs(record, encoding) {
+      if (encoding === "rtstruct" && !hasPlace(record.model.grid)) return t("Contours need images with a place in the patient");
       return encoding === "labelmap" && record.model.hasOverlap ? t("In a label map a pixel can be of one segment only, and here some are of two") : "";
     }
 
@@ -987,7 +996,7 @@
       const mine = store.mine.get(record.sop);
       const own = isSame ? { grid, planeOf: places.map((p) => (p ? p.plane : -1)) } : M.extendGrid(from.grid, grid);
       const copy = this.newRecord(record.studyUid, { grid: own.grid, on, title: record.title, extension, ...(mine && !store.record(mine) ? { id: mine } : {}) });
-      copy.model.encoding = copy.kind = mine || record.kind === "fractional" ? record.kind : this.config.encoding || "binary";
+      copy.model.encoding = copy.kind = mine || ["fractional", "rtstruct"].includes(record.kind) ? record.kind : this._encodingOn(own.grid);
       copy.model.copyFrom(from, own.planeOf);
       if (copy.model.encoding === "labelmap" && copy.model.hasOverlap) copy.model.encoding = copy.kind = "binary";
       if (mine) Object.assign(copy, { from: record.sop, savedVersion: copy.model.version });

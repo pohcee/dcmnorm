@@ -9,6 +9,7 @@ import { buildKos, resolveKosReferences } from "./kos.js";
 import { buildSecondaryCapture } from "./sc.js";
 import { buildRegistration, regSetOf } from "./reg.js";
 import { buildSegmentation } from "./seg.js";
+import { buildStructureSet } from "./rtstruct.js";
 import { buildReportSr } from "./sr.js";
 import { buildSlideSr, slideMeasurementSkip, countsIn, regionContains, SLIDE_SET } from "./slide-sr.js";
 import { buildHangingProtocol, parseHangingProtocol } from "./hanging-protocol.js";
@@ -17,7 +18,7 @@ import { renderReportPdf, buildEncapsulatedPdf } from "./pdf.js";
 globalThis.DVObjects = {
   initObjects, encodeObject, readDataset, studyFacts, latestOwn, ownInForce, ownObjects, replacedOwn, forgetScan, markerOf,
   recordsOf, seriesUidFor, nextInstanceNumber, planMeasurementGsps, measurementGspsSkip, measurementShapes,
-  measurementText, buildKos, resolveKosReferences, buildSecondaryCapture, buildRegistration, regSetOf, buildSegmentation, buildReportSr, renderReportPdf,
+  measurementText, buildKos, resolveKosReferences, buildSecondaryCapture, buildRegistration, regSetOf, buildSegmentation, buildStructureSet, buildReportSr, renderReportPdf,
   buildEncapsulatedPdf, buildSlideSr, slideMeasurementSkip, countsIn, regionContains, SLIDE_SET,
   buildHangingProtocol, parseHangingProtocol,
 };
@@ -25,7 +26,7 @@ globalThis.DVObjects = {
 export {
   initObjects, encodeObject, readDataset, studyFacts, latestOwn, ownInForce, ownObjects, replacedOwn, forgetScan, markerOf,
   recordsOf, seriesUidFor, nextInstanceNumber, planMeasurementGsps, measurementGspsSkip, measurementShapes,
-  measurementText, buildKos, resolveKosReferences, buildSecondaryCapture, buildRegistration, regSetOf, buildSegmentation, buildReportSr, renderReportPdf,
+  measurementText, buildKos, resolveKosReferences, buildSecondaryCapture, buildRegistration, regSetOf, buildSegmentation, buildStructureSet, buildReportSr, renderReportPdf,
   buildEncapsulatedPdf, buildSlideSr, slideMeasurementSkip, countsIn, regionContains, SLIDE_SET,
   buildHangingProtocol, parseHangingProtocol,
 };
