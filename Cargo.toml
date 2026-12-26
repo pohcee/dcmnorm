@@ -198,3 +198,9 @@ cc = "1.2"
 # interval bug that caused periodic banding on mammography lossless JPEG - common in Hologic
 # C-View/tomosynthesis DICOM) and has since been fully absorbed as crates/dcmnorm-jpeg - see
 # that crate's README. No crates.io jpeg-decoder dependency or patch remains.
+
+# Temporary patch until upstream publishes j2k 0.15.1: 0.15.0 rejects codestreams with more than
+# 32 quality layers. The version requirements stay on crates.io releases, so packaging works;
+# workspace builds (CLI, Node, Python, Java, WASM) pick up the patched revision.
+[patch.crates-io]
+j2k = { git = "https://github.com/frames-sg/j2k", rev = "ec4d095f6ba130008915a2825f773d2f739965b7" }
