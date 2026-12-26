@@ -6,7 +6,9 @@
  *
  * Global `DVStudySave` (classic script, after measurement-save.js, key-images.js and findings-panel.js; module.exports in
  * node):
- *   init({studyUid, studyStore, grid, source, sink, identity?, setStatus?, deps?}) -> boolean   false without a sink
+ *   init({studyUid, studyStore, grid, source, sink, identity?, studies?, setStatus?, deps?}) -> boolean   false without a sink
+ *     studies() -> [{studyInstanceUID, studyDate, studyTime?, studyDescription, modalities, refusal?}]: the patient's studies as
+ *     the series panel lists them, the open one too; refusal: why no pane may show that one, or "".
  *   ready() -> Promise       the draft restored and the first hydration started (tests wait for it)
  *   state() -> {dirty: {measurements: number, keyImages: boolean, report: boolean, objects?: number}, unsavable, saving,
  *               queued, queuedParts, failures, discardable, lastError: {kind, error} | null, downloadFallback, downloaded, status, statusSeq}
@@ -41,7 +43,11 @@
  *     added to the source and the metadata reloaded, like a save.
  *   saveImage(controller) -> Promise<{stored, failed, skipped}>   the controller's shown image (controller.captureRgb) as a
  *     Secondary Capture through storeObjects; refused (empty result) when the sink has no "sc", and while a save runs (the
- *     status line says so).
+ *     status line says so). It goes to the study that imageStudies() has as chosen.
+ *   imageStudies(controller) -> [{studyUid, label, chosen}]   the studies that an image of the pane can be saved to, newest
+ *     first; [] where there is no choice (one study, or a sink without `otherStudies`): the open study. Chosen without a word of
+ *     the reader: the open study when it has the modality of the pane's series, else the latest that has it.
+ *   chooseImageStudy(controller, studyUid)   the reader's choice, for images of the study that the pane shows, while this one is open
  *   storeRegistration(record, {fixedInstances, movingInstances}) -> Promise<boolean>   a frame pair's stored registration
  *     (registration-controller.js: {fixed, moving: {studyUid, seriesUid, forUid}, matrix, source}) as a Spatial Registration
  *     (DVObjects.buildRegistration: registrationType "manual" for a manual or captured one, "auto" for a rigid or automatic
@@ -272,16 +278,84 @@
     return e && e.metadata ? e.metadata : null;
   }
 
-  // The patient and study facts every object copies: from the study's first instance.
-  function factsOf(metadata) {
+  // The patient and study facts every object copies: from the first instance of the study it is for (the open one).
+  function factsOf(metadata, studyUid = ctx.studyUid) {
     for (const series of (metadata && metadata.series) || []) {
       for (const inst of series.instances || []) {
         if (!inst) continue;
         const { instances, ...seriesFields } = series; // eslint-disable-line no-unused-vars
-        return objectsApi().studyFacts({ StudyInstanceUID: ctx.studyUid, ...seriesFields, ...inst });
+        return objectsApi().studyFacts({ StudyInstanceUID: studyUid, ...seriesFields, ...inst });
       }
     }
-    return objectsApi().studyFacts({ StudyInstanceUID: ctx.studyUid });
+    return objectsApi().studyFacts({ StudyInstanceUID: studyUid });
+  }
+
+  // ---- which study a saved image goes to ----
+
+  // What the viewer or another workstation made of images: it says nothing of the kind of exam.
+  const MADE_OF_IMAGES = new Set(["", "OT", "SC", "PR", "KO", "SR", "SEG", "REG", "DOC"]);
+  const modalityOf = (value) => String((Array.isArray(value) ? value[0] : value) || "").trim().toUpperCase();
+  const shownStudyOf = (controller) => String((controller && controller.studyEntry && controller.studyEntry.studyInstanceUID) || "");
+
+  // The patient's studies that can be shown, newest first; [] when the sink takes only the open study's objects.
+  function patientStudies(c) {
+    if (c.sink.otherStudies !== true || typeof c.studies !== "function") return [];
+    const when = (s) => `${s.studyDate || ""}${s.studyTime || ""}`;
+    return (c.studies() || []).filter((s) => s && s.studyInstanceUID && !s.refusal).sort((a, b) => when(b).localeCompare(when(a)));
+  }
+
+  function hasModality(c, study, modality) {
+    if ((study.modalities || []).some((m) => modalityOf(m) === modality)) return true;
+    // What the list says of the open study may be from before all of it was here.
+    return study.studyInstanceUID === c.studyUid && ((currentMetadata() || {}).series || []).some((s) => modalityOf(s.Modality) === modality);
+  }
+
+  function imageStudyOf(c, controller, studies = patientStudies(c)) {
+    const has = (uid) => studies.some((s) => s.studyInstanceUID === uid);
+    const shown = shownStudyOf(controller);
+    if (studies.length < 2 || !has(shown)) return c.studyUid;
+    const chosen = c.imageStudy.get(shown);
+    if (chosen && has(chosen)) return chosen;
+    const modality = modalityOf(controller.selectedSeries && controller.selectedSeries.modality);
+    if (MADE_OF_IMAGES.has(modality)) return shown;
+    const same = studies.filter((s) => hasModality(c, s, modality)).map((s) => s.studyInstanceUID);
+    return same.includes(c.studyUid) ? c.studyUid : same[0] || shown;
+  }
+
+  function studyLabel(study) {
+    const date = String(study.studyDate || "");
+    const said = [date && root.DVDateFormat ? root.DVDateFormat.format(date) : date, String(study.studyDescription || "").trim()].filter(Boolean);
+    return said.join(" ") || (study.modalities || []).join(", ") || study.studyInstanceUID;
+  }
+
+  function imageStudies(controller) {
+    const c = ctx;
+    if (!c || !controller) return [];
+    const studies = patientStudies(c);
+    if (studies.length < 2 || !studies.some((s) => s.studyInstanceUID === shownStudyOf(controller))) return [];
+    const target = imageStudyOf(c, controller, studies);
+    return studies.map((s) => ({ studyUid: s.studyInstanceUID, label: studyLabel(s), chosen: s.studyInstanceUID === target }));
+  }
+
+  function chooseImageStudy(controller, studyUid) {
+    if (!imageStudies(controller).some((s) => s.studyUid === studyUid)) return;
+    ctx.imageStudy.set(shownStudyOf(controller), studyUid);
+    notify();
+  }
+
+  // The loaded metadata of the study an image goes to.
+  async function metadataFor(c, studyUid) {
+    if (studyUid === c.studyUid) {
+      const e = entry();
+      if (e && e.loadPromise) await unlessClosed(c, e.loadPromise);
+      return currentMetadata();
+    }
+    const loaded = await unlessClosed(c, c.studyStore.getOrLoadStudy(studyUid));
+    if (ctx !== c) return null;
+    // Whose it is may be known only now that its header is read.
+    const { refusal } = (c.studies() || []).find((s) => s.studyInstanceUID === studyUid) || {};
+    if (refusal) throw new Error(refusal);
+    return loaded && loaded.metadata;
   }
 
   function newSaveId(now) {
@@ -1842,7 +1916,14 @@
 
   // ---- storing ----
 
-  // Adds what was stored to the open study and re-reads its metadata. -> a note for the status line, or "". Once the
+  // The studies of `objects` ({studyUid}) whose metadata this page has: the open one, and another that an image went to.
+  function studiesOf(c, objects) {
+    if (!c.studyStore || typeof c.studyStore.reloadStudyMetadata !== "function") return [];
+    const uids = [...new Set(objects.map((o) => o.studyUid || c.studyUid))];
+    return uids.filter((uid) => uid === c.studyUid || c.studyStore.getEntry(uid));
+  }
+
+  // Adds what was stored to its study and re-reads that one's metadata. -> a note for the status line, or "". Once the
   // study is closed its source answers no more (session-source.js): the save ends then, not waiting for it.
   async function joinStudy(c, stored) {
     let note = "";
@@ -1864,9 +1945,7 @@
       }
     }
     try {
-      if (c.studyStore && typeof c.studyStore.reloadStudyMetadata === "function") {
-        await unlessClosed(c, c.studyStore.reloadStudyMetadata(c.studyUid));
-      }
+      for (const uid of studiesOf(c, stored)) await unlessClosed(c, c.studyStore.reloadStudyMetadata(uid));
     } catch (error) {
       note = `; ${t("not shown in the study yet")}`;
     }
@@ -2251,16 +2330,17 @@
     if (!c || c.saving || c.sending.size) return 0;
     const items = discardable(c);
     if (!items.length) return 0;
-    const shown = items.filter((item) => !listedThere(c, item)).map((item) => item.sop);
+    const shown = items.filter((item) => !listedThere(c, item));
     for (const item of items) {
       for (const [set, sop] of [...c.regStored]) if (sop === item.sop) c.regStored.delete(set);
       doneWith(c, item.sop);
     }
     if (shown.length && c.source && typeof c.source.dropObjects === "function") {
-      c.source.dropObjects(c.studyUid, shown);
+      const studyOf = (item) => item.study || c.studyUid;
+      for (const uid of new Set(shown.map(studyOf))) c.source.dropObjects(uid, shown.filter((item) => studyOf(item) === uid).map((item) => item.sop));
       // A source that says what changes in its studies says this too.
-      if (typeof c.source.studyState !== "function" && c.studyStore && typeof c.studyStore.reloadStudyMetadata === "function") {
-        Promise.resolve(c.studyStore.reloadStudyMetadata(c.studyUid)).catch(() => {});
+      if (typeof c.source.studyState !== "function") {
+        for (const uid of studiesOf(c, shown.map((item) => ({ studyUid: item.study })))) Promise.resolve(c.studyStore.reloadStudyMetadata(uid)).catch(() => {});
       }
     }
     setStatus(c, tn("Discarded {n} object that could not be stored", "Discarded {n} objects that could not be stored", items.length));
@@ -2490,13 +2570,12 @@
     }
     // A source that takes the viewer's objects lists those too, so its list says nothing of this session's.
     if (!item.unseen && src && typeof src.can === "function" && src.can("addObjects")) return false;
-    return inStudy(item.sop);
+    const isOther = !!item.study && item.study !== c.studyUid;
+    return instanceOf(item.sop, isOther ? (c.studyStore.getEntry(item.study) || {}).metadata : currentMetadata()) !== null;
   }
 
-  const inStudy = (sop) => instanceOf(sop) !== null;
-
-  function instanceOf(sop) {
-    for (const series of (currentMetadata() || {}).series || []) for (const inst of series.instances || []) if (inst && inst.SOPInstanceUID === sop) return inst;
+  function instanceOf(sop, metadata = currentMetadata()) {
+    for (const series of (metadata || {}).series || []) for (const inst of series.instances || []) if (inst && inst.SOPInstanceUID === sop) return inst;
     return null;
   }
 
@@ -2528,17 +2607,25 @@
 
   // What is found out here is no word of anybody's: what another tab was told counts more (Outbox.beats).
   async function checkSentNow(c) {
-    const unseen = [...c.out.values()].filter((item) => item.unseen && item.user === c.me && !c.sending.has(item.sop));
-    if (!unseen.length || !currentMetadata()) return;
+    const mine = () => [...c.out.values()].filter((item) => item.unseen && item.user === c.me && !c.sending.has(item.sop));
+    if (!mine().length || !currentMetadata()) return;
+    // An image that went to another study of the patient: that one's list is asked. One that can't be loaded lists nothing.
+    const others = new Set(mine().map((item) => item.study).filter((uid) => uid && uid !== c.studyUid && !c.studyStore.getEntry(uid)));
+    for (const uid of others) await unlessClosed(c, c.studyStore.getOrLoadStudy(uid)).catch(() => null);
+    if (ctx !== c || !currentMetadata()) return;
+    const unseen = mine();
     const replaced = replacedIn(currentMetadata(), c.me);
-    const studyState = c.source && typeof c.source.studyState === "function" ? c.source.studyState(c.studyUid) : null;
-    const complete = !studyState || studyState.listing === "complete";
+    const isComplete = (item) => {
+      const studyState = c.source && typeof c.source.studyState === "function" ? c.source.studyState(item.study || c.studyUid) : null;
+      return !studyState || studyState.listing === "complete";
+    };
     const now = Date.now();
     let changed = false;
     let lost = false;
     for (const item of unseen) {
       const known = item.state === "failed" && !item.unsure;
       const listed = listedThere(c, item);
+      const complete = isComplete(item);
       if (replaced.has(item.sop) || (listed && !known && (item.state === "stored" || !c.offStatus))) {
         doneWith(c, item.sop);
         changed = true;
@@ -2569,8 +2656,7 @@
       else renewLine(c);
       if (canDraft(c)) writeDraft(c);
     }
-    if (!complete) return;
-    const missing = unseen.filter((item) => c.out.has(item.sop) && !item.shown && !item.listedAt && item.state !== "stored" && !atStorage(c, item));
+    const missing = unseen.filter((item) => isComplete(item) && c.out.has(item.sop) && !item.shown && !item.listedAt && item.state !== "stored" && !atStorage(c, item));
     if (!missing.length) return;
     for (const item of missing) item.shown = true;
     const objects = missing.map((item) => item.object).filter(Boolean);
@@ -3200,10 +3286,11 @@
     return no("unsavable", result.skipped.length ? {} : { skipped: all().filter((p) => dirtyOf(p).unsavable).map((p) => notSaved(p, "unknown", "")) });
   }
 
-  const storeObjects = (objects, { supersedes, picture = null } = {}) => storeOneOffs(objects, supersedes, undefined, picture);
+  const storeObjects = (objects, { supersedes, picture = null } = {}) => storeOneOffs(objects, supersedes, { picture });
 
   // what: as storeThrough's. picture: watchPicture()'s, of the picture that is stored: asked right before the sink gets it.
-  async function storeOneOffs(objects, supersedes, what, picture = null) {
+  // where: the study it goes to, for the status line ("": there is only one).
+  async function storeOneOffs(objects, supersedes, { what, picture = null, where = "" } = {}) {
     const c = ctx;
     if (!c) return { stored: [], failed: [] };
     const list = Array.from(objects || []);
@@ -3240,7 +3327,8 @@
     noteFailures(c, encoded, failed, sup, [], picture);
     sayDone(c, () => {
       const now = sinceAnswered(c, res.queued, { stored: res.stored, failed, skipped: [] });
-      return [describe(c, now, verbOf(c.sink)) + note + (looseNote(c) || noCopyNote(c)), now.queued.length > 0];
+      const isKept = now.stored.length || now.queued.length;
+      return [describe(c, now, verbOf(c.sink)) + (where && isKept ? ` (${where})` : "") + note + (looseNote(c) || noCopyNote(c)), now.queued.length > 0];
     });
     if (hasFailed(c, res.queued)) sayFailed(c);
     await finishDraft(c); // the objects themselves are kept until they are at the server
@@ -3280,6 +3368,8 @@
     // study or series in it by then (maybe since this one may not be shown any more) nothing is saved.
     const series = () => (typeof controller.shownContent === "function" ? controller.shownContent().series : "");
     const asked = series();
+    const target = imageStudyOf(c, controller); // of the click, as the picture
+    const { label: where = "" } = imageStudies(controller).find((s) => s.studyUid === target) || {};
     const shot = await controller.captureRgb();
     if (ctx !== c) return emptyResult();
     const moved = () => {
@@ -3308,17 +3398,15 @@
     await becomeUser(c, who.key);
     if (ctx !== c) return emptyResult();
     await objectsReady(c);
-    const e = entry();
-    if (e && e.loadPromise) await unlessClosed(c, e.loadPromise);
-    const metadata = currentMetadata();
+    const metadata = await metadataFor(c, target);
     if (ctx !== c) return emptyResult();
     if (!metadata) throw new Error("the study is not loaded yet");
     if ((await isOutdated(c, picture)) || moved()) return emptyResult();
     const built = objectsApi().buildSecondaryCapture({
-      facts: factsOf(metadata), metadata, rgb: shot.rgb, width: shot.width, height: shot.height, source: shot.ref || undefined,
+      facts: factsOf(metadata, target), metadata, rgb: shot.rgb, width: shot.width, height: shot.height, source: shot.ref || undefined,
       by: who.name, user: who.key, now: new Date(),
     });
-    const res = await storeOneOffs([built], [], undefined, picture);
+    const res = await storeOneOffs([built], [], { picture, where });
     if (res.stored.length) await finishDraft(c); // a download is kept in the draft: the files are not in the study folder yet
     return { stored: res.stored, ...(res.queued ? { queued: res.queued } : {}), failed: res.failed, skipped: [] };
   }
@@ -3386,7 +3474,7 @@
       facts: factsOf(metadata), metadata, record, fixedInstances: fixedInstances || [], movingInstances: movingInstances || [],
       by: who.name, user: who.key, supersedes, now: new Date(),
     });
-    const res = await storeOneOffs([built], supersedes, REGISTRATIONS);
+    const res = await storeOneOffs([built], supersedes, { what: REGISTRATIONS });
     const kept = [...res.stored, ...(res.queued || [])].includes(built.sopInstanceUid);
     if (kept) c.regStored.set(`${who.key}\n${set}`, built.sopInstanceUid);
     if (res.stored.length) await finishDraft(c); // a download is kept in the draft: the files are not in the study folder yet
@@ -3543,6 +3631,43 @@
       const image = get("btn-save-image-dicom");
       return !!group.closest(".dv-chrome-end") && !!image && image.style.display !== "none" && !image.hasAttribute("data-dv-off");
     };
+    // "Save images to": a line for each of the patient's studies, painted as the menu opens (it is of the active pane).
+    const studiesHead = get("dv-save-studies");
+    const studiesEnd = get("dv-save-studies-end");
+    const activePane = () => (c.grid && c.grid.activeController) || null;
+    function studyRow({ studyUid, label, chosen }) {
+      const row = doc.createElement("li");
+      row.setAttribute("role", "presentation");
+      row.setAttribute("data-dv-save-study", studyUid);
+      const link = doc.createElement("a");
+      link.href = "#";
+      link.setAttribute("role", "menuitemradio");
+      link.setAttribute("aria-checked", String(chosen));
+      const mark = doc.createElement("span");
+      mark.className = "glyphicon glyphicon-ok";
+      mark.setAttribute("aria-hidden", "true");
+      if (!chosen) mark.style.visibility = "hidden";
+      const text = doc.createElement("span");
+      text.dir = "auto";
+      text.textContent = label;
+      link.append(mark, " ", text);
+      link.addEventListener("click", (event) => {
+        event.preventDefault();
+        chooseImageStudy(activePane(), studyUid);
+      });
+      row.append(link);
+      return row;
+    }
+    function paintStudies() {
+      if (!studiesHead) return;
+      const image = get("btn-save-image-dicom");
+      const isOffered = !!image && image.style.display !== "none" && !image.hasAttribute("data-dv-off");
+      const studies = isOffered ? imageStudies(activePane()) : [];
+      studiesHead.hidden = !studies.length;
+      if (studiesEnd) studiesEnd.hidden = !studies.length;
+      for (const row of studiesHead.parentNode.querySelectorAll("[data-dv-save-study]")) row.remove();
+      studiesHead.after(...studies.map(studyRow));
+    }
     let token = 0;
     const setHidden = (el, hidden) => {
       if (el) el.hidden = !!hidden;
@@ -3650,7 +3775,10 @@
       const ask = c.saving ? "" : discardQuestion(c);
       if (ask && typeof root.confirm === "function" && root.confirm(ask)) discardFailed();
     });
-    listen(get("dv-save-toggle"), () => refresh());
+    listen(get("dv-save-toggle"), () => {
+      refresh();
+      paintStudies();
+    });
     return {
       refresh,
       off() {
@@ -3662,7 +3790,7 @@
 
   // ---- lifecycle ----
 
-  function init({ studyUid, studyStore, grid, source, sink, identity, setStatus: status, deps } = {}) {
+  function init({ studyUid, studyStore, grid, source, sink, identity, studies, setStatus: status, deps } = {}) {
     if (ctx) return true;
     if (!studyUid || !studyStore || !sink || typeof sink.store !== "function") return false;
     const d = isObj(deps) ? deps : {};
@@ -3672,6 +3800,8 @@
       grid,
       source,
       sink,
+      studies,
+      imageStudy: new Map(), // the study of the images -> the study the reader wants them saved to (chooseImageStudy)
       deps: d,
       identity: null,
       setStatus: typeof status === "function" ? status : defaultSetStatus,
@@ -3767,7 +3897,11 @@
     if (doc && typeof doc.addEventListener === "function") {
       const c = ctx;
       const onChanged = (event) => {
-        if (ctx !== c || !event || !event.detail || event.detail.studyInstanceUID !== c.studyUid) return;
+        if (ctx !== c || !event || !event.detail) return;
+        if (event.detail.studyInstanceUID !== c.studyUid) {
+          if (c.started) reviewSent(c); // an image may have gone there
+          return;
+        }
         // The study changed: its cached marker scan (DVObjects) is read again.
         const O = objectsApi();
         if (O && typeof O.forgetScan === "function") O.forgetScan(currentMetadata());
@@ -3876,6 +4010,8 @@
     notOpen,
     storeObjects,
     saveImage,
+    imageStudies,
+    chooseImageStudy,
     storeRegistration,
     user: () => (ctx ? ctx.me : ""),
     can,

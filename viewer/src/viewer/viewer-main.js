@@ -371,6 +371,7 @@ function initStudyTools({ say }) {
         source: studySource,
         sink,
         identity: window.DVIdentity ? DVIdentity.forSession() : null,
+        studies: listedStudies(seriesPanel),
         setStatus: say,
       });
     }
@@ -385,6 +386,14 @@ function initStudyTools({ say }) {
     console.error("Error initializing the report tab:", error);
   }
   if (DV.viewerConfig) DV.viewerConfig.paint();
+}
+
+// What the series panel lists, for the study a saved image goes to: with why a study may not be shown.
+function listedStudies(panel) {
+  return () => panel.studies.map((summary) => {
+    const entry = studyStore && studyStore.getEntry(summary.studyInstanceUID);
+    return { ...summary, refusal: entry && entry.metadata ? panel.refusalOf(entry) : "" };
+  });
 }
 
 // The host changed its config (session.configure), or its preferences came: what is on screen is drawn by it again.

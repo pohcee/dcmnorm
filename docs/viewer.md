@@ -482,6 +482,7 @@ interface StoredObject {
 interface StudySink {
   kind: string;             // "directory" | "download" | the host's own
   capabilities: ReadonlySet<StoredObject["kind"] | "draft">;
+  readonly otherStudies?: boolean;   // true: it takes objects of the patient's other studies (studyUid)
   store(objects: StoredObject[], opts?: { supersedes?: string[]; signal?: AbortSignal; sameSave?: boolean })
     : Promise<{ stored: string[]; queued?: string[]; failed: { sopInstanceUid: string; error: string }[] }>;
   onStatus?(listener: (s: { sopInstanceUid: string; state: "stored" | "failed"; error?: string }) => void): () => void;
@@ -525,6 +526,9 @@ interface StudySink {
 - `capabilities` is a set, tested with `sink.capabilities.has("kos")`. A kind the sink lacks hides its UI: no `kos`, no
   key images; no `sc`, no Save as DICOM; no `reg`, no "Save registration to study" (unless the host has a
   `registrationStore`); no `sr`, no Report tab; no `pdf`, no "Also save a PDF".
+- `otherStudies: true` says that `store()` takes an object of another study of the patient than the open one, by its `studyUid`.
+  Only an image (`sc`) is ever that ([which study it goes to](#saving)). Without it every object is of the open study, and
+  the Save menu has no "Save images to". The built-in sinks have it.
 - `supersedes` is the union of the supersede lists in the markers of every object in that one call. A sink that acts on it
   (hides or retires the old objects) must apply it only for the objects it actually stored: a failed object supersedes
   nothing. The built-in sinks ignore it, since the markers inside the objects carry it.
@@ -1759,6 +1763,17 @@ storage one of them can be replaced, withdrawn or corrected while you give your 
 what the pane shows now. The same when the host has told of a change in the study and doesn't say within 5 s what it is:
 "Not saved: the storage told of a change in this study and hasn't said yet what changed". Try again in a moment; once the host
 answers, saving works again. Details that only the file has, read after the host's header, are no correction.
+
+**Which study a saved image goes to.** With one study of the patient, that one. With several, Save as DICOM goes by the modality
+of the series in the pane:
+- the open study, when it has that modality (a prior CT beside the CT that is read: the one that is read);
+- else the patient's latest study that has it (a CT beside a newer pathology study: the CT's);
+- the shown study itself for a picture of what was made of images already (a saved image, modality OT, or SC, for example).
+
+The Save menu lists the studies under "Save images to", with the one that the active pane's image goes to checked. Another choice
+holds for the images of the study that the pane shows, until the open study is closed. The status line names the study
+after a save. Measurements, key images, registrations and the report always go to the open study. A host's sink takes part with
+[`otherStudies`](#sinks).
 
 **Where the files go.**
 - **DirectorySink** (Chromium, a folder opened through the folder picker or dropped as a folder): each object is written to

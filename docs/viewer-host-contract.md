@@ -918,6 +918,9 @@ store(objects, opts): Promise<{ stored: string[]; queued: string[]; failed: { so
 onStatus?(listener: (s: { sopInstanceUid: string; state: "stored" | "failed"; error?: string }) => void): () => void;
 ```
 
+- **`otherStudies: true` on the sink: `store()` takes a saved image (`sc`) of another study of the patient**, one that `related()`
+  named, by the object's `studyUid`. The image then goes to the study with its modality, or the one the reader chooses in the
+  Save menu ([docs/viewer.md](viewer.md#saving)). A sink without it is given objects of the open study only.
 - **`queued`: safe on this computer, not at the server yet.** The viewer shows "Saving...", also when the study is opened again, treats the work as kept (it doesn't offer
   to save it again), and settles on `onStatus`. Without this a lost connection means lost or doubtful work.
 - Saved and queued objects appear in the study at once through `addObjects`. When storage later reports the same SOP Instance UID,

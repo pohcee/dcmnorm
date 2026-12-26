@@ -33,6 +33,7 @@ class SeriesPanel {
     this.$container = $(containerEl);
     this.currentStudyUid = null;
     this.panels = new Map(); // studyUid -> {$panel, $body, built}
+    this.studies = []; // the summaries of the studies it lists
     // Last list passed to setActiveThumbnails - re-applied whenever a study's thumbnail grid
     // (re)builds (see _onExpand's own tail), since ViewportGrid can highlight a series before
     // its study's thumbnails exist in the DOM yet (e.g. the very first series loaded on page
@@ -58,6 +59,7 @@ class SeriesPanel {
 
   render(currentStudyUid, relatedStudies) {
     this.currentStudyUid = currentStudyUid;
+    this.studies = relatedStudies;
     this.$container.empty();
     this.panels.clear();
 
@@ -76,6 +78,7 @@ class SeriesPanel {
   // Studies that were found after render(): each gets its panel, in the order of `relatedStudies`; the panels that are there
   // stay as the reader has them.
   addStudies(relatedStudies) {
+    this.studies = relatedStudies;
     let next = null;
     for (const summary of [...relatedStudies].reverse()) {
       const uid = summary.studyInstanceUID;

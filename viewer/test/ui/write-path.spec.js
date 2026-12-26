@@ -417,6 +417,69 @@ test.describe("write path: Save", () => {
 });
 
 test.describe("write path: save image as DICOM", () => {
+  // An ultrasound clip is the patient's latest study, so it opens; the CTs are of two earlier ones.
+  test("a CT's picture goes to the latest study with CT, not into the ultrasound; Save images to changes that", async ({ page, consoleErrors }) => {
+    const F = await import(path.join(TEST_DIR, "fixtures.mjs"));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dv-save-study-"));
+    try {
+      const wasm = await F.loadWasm();
+      for (const f of [...F.makeViewerFixtures(wasm, { patient: "A" }), F.colourClip(wasm)]) {
+        const out = path.join(dir, f.path);
+        fs.mkdirSync(path.dirname(out), { recursive: true });
+        fs.writeFileSync(out, f.bytes);
+      }
+      consoleErrors.allow(/LOCAL_UNSUPPORTED_VIDEO|video \(1\.2\.840\.10008\.1\.2\.4\.100\)/);
+      await page.setViewportSize({ width: 1900, height: 900 }); // the clip's toolbar too on one row
+      await initPage(page);
+      await page.goto(`${WEB()}/${process.env.DV_UITEST_PAGE}`);
+      await opfsStudy(page, "several", dir);
+      await startOnOpfs(page, "several");
+      const rows = page.locator("#dv-save-menu [data-dv-save-study]");
+      const chosen = page.locator('#dv-save-menu [aria-checked="true"]');
+      const show = (study, series) => page.evaluate(async (given) => {
+        const { viewportGrid } = window.DV;
+        const entry = await viewportGrid.studyStore.getOrLoadStudy(given.study);
+        await viewportGrid.activateSeriesInPane(0, given.study, entry.seriesList.findIndex((one) => one.seriesInstanceUID === given.series));
+      }, { study, series });
+      const save = async () => {
+        const before = await opfsFiles(page, "several");
+        await page.locator("#btn-save-image-dicom").click();
+        await expect.poll(async () => (await opfsFiles(page, "several")).length).toBe(before.length + 1);
+        await expect(page.locator("#btn-save-image-dicom")).toHaveAttribute("aria-disabled", "false");
+        const [file] = (await opfsFiles(page, "several")).filter((name) => !before.includes(name));
+        return (await readStored(page, "several", file))["0020000D"].Value[0];
+      };
+      expect(await page.evaluate(() => window.DV.viewportGrid.currentStudyUid)).toBe(F.STUDY_CLIP);
+
+      await show(F.STUDY_A2, `${F.STUDY_A2}.1`);
+      await page.locator("#dv-save-toggle").click();
+      await expect(page.locator("#dv-save-studies")).toHaveText("Save images to");
+      await expect(rows).toHaveCount(3);
+      await expect(chosen).toHaveText(/2026-11-01 CT CHEST SYNTHETIC/);
+      if (process.env.DV_UITEST_SHOT) await page.screenshot({ path: process.env.DV_UITEST_SHOT });
+      await page.keyboard.press("Escape");
+      expect(await save()).toBe(F.STUDY_A1);
+      await expect(page.locator("#status-text")).toHaveText("Saved 1 object (2026-11-01 CT CHEST SYNTHETIC)");
+
+      await page.locator("#dv-save-toggle").click();
+      await rows.filter({ hasText: "CT CHEST PRIOR SYNTHETIC" }).locator("a").click();
+      await expect(page.locator("#dv-save-menu")).toBeHidden();
+      expect(await save()).toBe(F.STUDY_A2);
+      await page.locator("#dv-save-toggle").click();
+      await expect(chosen).toHaveText(/CT CHEST PRIOR SYNTHETIC/);
+      await page.keyboard.press("Escape");
+      const kept = (uid) => page.evaluate((study) => window.DV.viewportGrid.studyStore.getEntry(study).seriesList.filter((one) => /Saved Images/.test(one.seriesDescription || "")).length, uid);
+      await expect.poll(() => kept(F.STUDY_A1)).toBe(1);
+      await expect.poll(() => kept(F.STUDY_A2)).toBe(1);
+
+      // The ultrasound's own picture stays with it.
+      await show(F.STUDY_CLIP, `${F.STUDY_CLIP}.1`);
+      expect(await save()).toBe(F.STUDY_CLIP);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   const thumbs = (page) => page.locator(".thumb-item");
   const savedImages = (page) => page.locator(".thumb-item", { hasText: "Saved Images" });
   const dicomButton = (page) => page.locator("#btn-save-image-dicom");

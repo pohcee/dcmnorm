@@ -793,6 +793,11 @@ export interface DraftHint {
 export interface StudySink {
   kind: string;
   capabilities: ReadonlySet<StoredObjectKind | "draft">;
+  /**
+   * `true`: `store()` takes objects of the patient's other studies too (`StoredObject.studyUid`), so that a saved image can go to
+   * the study it belongs with. Left out: every object is of the open study.
+   */
+  readonly otherStudies?: boolean;
   /** Never rejects. The objects are in the draft before it is called; `bytes` are copies, the sink's to keep or transfer. */
   store(
     objects: StoredObject[],

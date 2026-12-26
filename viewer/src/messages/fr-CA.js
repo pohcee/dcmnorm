@@ -31,6 +31,7 @@ globalThis.DVI18n.add("fr-CA", {
   "Save your work to the study": "Enregistrer votre travail dans l'examen",
   "Save options": "Options d'enregistrement",
   "Save this image to the study": "Enregistrer cette image dans l'examen",
+  "Save images to": "Enregistrer les images dans",
   "Set your name…": "Indiquer votre nom…",
   "Download instead": "Télécharger plutôt",
   "Discard what could not be stored…": "Abandonner ce qui n'a pas pu être stocké…",
