@@ -17,13 +17,14 @@ public final class EditTagsOptions {
         return this;
     }
 
-    /** {@code {tagKeyOrKeyword: value}} attributes to set. */
+    /** Attributes to set: keyword, tag or path into sequences ({@code Seq.Keyword} for every item,
+     * {@code Seq[0].Keyword} for one) to value. */
     public EditTagsOptions set(Map<String, String> set) {
         this.set = set;
         return this;
     }
 
-    /** Tag keys/keywords to remove. */
+    /** Attributes to remove: keywords, tags or paths into sequences. */
     public EditTagsOptions remove(List<String> remove) {
         this.remove = remove;
         return this;

@@ -409,7 +409,8 @@ export interface EchoScuOptions {
 
 /**
  * Sets/removes DICOM attributes, optionally stripping private tags. Mirrors
- * `dcmnorm --set KEY=VALUE --remove KEY --remove-private-tags`. Writes back
+ * `dcmnorm --set KEY=VALUE --remove KEY --remove-private-tags`. Keys are keywords, tags or paths
+ * into sequences (`Seq.Keyword`, `Seq[0].Keyword`). Writes back
  * to `file_path` in place unless `options.output_path` is given.
  */
 export declare function editTags(filePath: string, options?: EditTagsOptions | undefined | null): Promise<unknown>
@@ -420,6 +421,12 @@ export interface EditTagsOptions {
   remove?: Array<string>
   removePrivateTags?: boolean
 }
+
+/**
+ * Internal (see `dcmnorm.js` `editWsi`): `dcmnorm wsi edit`, with the options as JSON text.
+ * Resolves to `{ files: [{ input, output, kind, dropped, ... }] }`.
+ */
+export declare function editWsiNative(filePaths: Array<string>, outputDir: string, optionsJson: string): Promise<unknown>
 
 /**
  * A fast moving -> fixed translation: the S-I shift from cross-correlating per-height profiles

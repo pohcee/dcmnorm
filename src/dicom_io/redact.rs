@@ -135,6 +135,15 @@ impl FrameBoxes {
             return Ok(Self::Same(Vec::new()));
         }
         check_number_of_frames(object)?;
+        Self::placed(object, boxes)
+    }
+
+    /// [`Self::of`] from the header alone: that there are pixels for all frames is for the caller
+    /// to check.
+    pub(super) fn placed(
+        object: &DefaultDicomObject,
+        boxes: &[BoundingBox],
+    ) -> Result<Self, RenderError> {
         let Some(wsi::TilePlaces {
             matrix,
             tile,

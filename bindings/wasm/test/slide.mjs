@@ -156,4 +156,29 @@ assert.equal(index.method, "eot");
 assert.equal(index.spans.length, 2 * 6);
 assert.match(wasm.readJson(level0), /ExtendedOffsetTable/);
 assert.throws(() => wasm.convertSlide(readAt, file.length, "slide.svs", "", { begin() {} }), /sink.write/);
+
+// editWsi: the converted slide again, without its label and with a region painted over on both levels
+const edited = wasm.editWsi(files, {
+  redact: [{ x: 40, y: 8, width: 8, height: 8 }],
+  redactColor: "#00C828",
+  drop: ["LABEL"],
+  set: { ContainerIdentifier: "C1", "SpecimenDescriptionSequence.SpecimenIdentifier": "S1" },
+  remove: ["AccessionNumber"],
+});
+assert.deepEqual(edited.map((f) => [f.kind, f.dropped, f.tilesRedacted]), [["LEVEL", false, 1], ["LEVEL", false, 1], ["LABEL", true, 0]]);
+assert.equal(edited[2].bytes, null);
+const cleaned = edited.slice(0, 2).map((f) => f.bytes);
+assert.ok(cleaned.every((bytes) => bytes instanceof Uint8Array));
+assert.match(wasm.readJson(cleaned[0]), /"C1"/);
+assert.match(wasm.readJson(cleaned[0]), /"S1"/);
+assert.doesNotMatch(wasm.readJson(cleaned[0]), /"A1"/);
+for (const [level, scale] of [[0, 1], [1, 2]]) {
+  const image = wasm.renderWsi(cleaned, { format: "raw", level });
+  const at = (x, y) => [...image.data.subarray((y * image.width + x) * 3, (y * image.width + x) * 3 + 3)];
+  assert.deepEqual(at(44 / scale, 12 / scale), [0, 200, 40]);
+  assert.deepEqual(at(80 / scale, 12 / scale), rgb(80, 12));
+}
+assert.match(wasm.readJson(files[0]), /"A1"/, "the inputs stay as they are");
+assert.throws(() => wasm.editWsi(files, { redact: [{ x: 5000, y: 0, width: 1, height: 1 }] }), /covers no pixel/);
+assert.throws(() => wasm.editWsi(files, { redactBoxes: [] }), /unknown slide edit option/);
 console.log(`slide: ok (${reads} reads)`);

@@ -36,7 +36,7 @@ are saved as a DICOM SR (TID 1500). Not for diagnostic use. See [docs/viewer.md]
 [labeling demo](https://pohcee.com/dcmnorm/labeling/), which has made-up images and a stand-in for a model. You describe
 the task (instructions, steps, labels, questions), and the viewer shows only what the task needs and hands your page the
 result as JSON. A model of yours can suggest labels: it gets small copies of many images with your instructions, and a
-person accepts, changes or rejects each suggestion. The same interface can ask a model about a study, for a finding or the
+person accepts, changes or rejects each suggestion. What several people labeled can be compared side by side. The same interface can ask a model about a study, for a finding or the
 text of a draft report. See [Labeling](docs/viewer.md#labeling) and [Asking a model](docs/viewer.md#asking-a-model).
 
 ## Install
@@ -98,6 +98,7 @@ dcmnorm cine.dcm cine.mp4                                          # multi-frame
 dcmnorm --mpr coronal series/*.dcm coronal.png                     # multiplanar reformat
 dcmnorm --register current/ prior/ prior-to-current.dcm           # rigid registration → DICOM REG
 dcmnorm wsi convert slide.svs -o slide/                           # vendor slide → DICOM WSI
+dcmnorm wsi edit slide/*.dcm -o edited/ --drop label --redact-box 0,0,4000,900  # redact every level
 dcmtalk echoscu somepacs.example.com:11112                         # verify a PACS connection
 ```
 
@@ -175,7 +176,7 @@ common workflow to its dcm4che idiom.
 ## Why dcmnorm
 
 - **Fast:** faster than dcmtk and dcm4che in every parse, render, and transcode benchmark; DICOM → JSON takes ~3 ms whether the file is 90 KB or 29 MB ([benchmarks](docs/benchmarks.md#benchmarks))
-- **Broad:** renders most DICOM imaging SOP classes, including WSI, with modality/VOI LUTs, windowing, and overlays; reads vendor whole slide files (Aperio SVS, tiled pyramidal TIFF, OME-TIFF, Philips TIFF, Leica SCN, Ventana BIF, Hamamatsu NDPI) and converts them to DICOM WSI without recompressing tiles ([`dcmnorm wsi convert`](docs/cli.md#vendor-slide-files-svs-tiff-ome-tiff-scn-bif-ndpi)); cine → MP4; MPR reformats (gantry tilt, Enhanced multi-frame); NIfTI/NRRD volume export; rigid CT/MR/PT registration and DICOM Spatial Registration objects
+- **Broad:** renders most DICOM imaging SOP classes, including WSI, with modality/VOI LUTs, windowing, and overlays; reads vendor whole slide files (Aperio SVS, tiled pyramidal TIFF, OME-TIFF, Philips TIFF, Leica SCN, Ventana BIF, Hamamatsu NDPI) and converts them to DICOM WSI without recompressing tiles ([`dcmnorm wsi convert`](docs/cli.md#vendor-slide-files-svs-tiff-ome-tiff-scn-bif-ndpi)); redacts regions on every magnification level of a slide ([`dcmnorm wsi edit`](docs/cli.md#edit-a-slide-with-wsi-edit)); cine → MP4; MPR reformats (gantry tilt, Enhanced multi-frame); NIfTI/NRRD volume export; rigid CT/MR/PT registration and DICOM Spatial Registration objects
 - **Networked:** `dcmtalk` covers C-ECHO/C-STORE/C-FIND/C-MOVE plus a storage SCP, with no dcmtk dependency
 - **Embeddable:** in-process Node.js, Python, Java, and WebAssembly bindings, plus a Rust library crate
 - **Agent-ready:** ships with a skill for popular AI coding assistants

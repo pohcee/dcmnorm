@@ -1258,16 +1258,133 @@ struct WsiConvertCli {
     no_extras: bool,
 }
 
+/// `dcmnorm wsi edit FILES... -o DIR`, dispatched as [`WsiConvertCli`].
+#[derive(Parser, Debug)]
+#[command(name = "dcmnorm wsi edit", bin_name = "dcmnorm wsi edit")]
+#[command(
+    about = "Redact regions of a DICOM whole slide image on every magnification level, leave out images by kind, and edit attributes"
+)]
+#[command(
+    long_about = "Reads the DICOM files of one slide (its magnification levels, label, overview and thumbnail) and writes them to DIR under the same names, with the changes asked for. A region given with --redact-box, in pixels of the base level, is painted on every level that shows it. Only the tiles it touches are decoded and encoded again: the others are copied as they are (allTilesEncoded in the output says where a file's format needed all of them encoded). Files already in DIR are not replaced: one of the same name is an error. --drop leaves out images by the third value of their Image Type. --set, --remove and --remove-private-tags change attributes of every file, nested ones such as SpecimenDescriptionSequence.SpecimenIdentifier included. What to redact, drop and change is up to you: nothing is found or decided here, and file names are kept, so check those too. The input files are never changed. Prints what was done as JSON."
+)]
+struct WsiEditCli {
+    #[arg(
+        value_name = "FILES",
+        required = true,
+        num_args = 1..,
+        help = "The DICOM files of one slide; with --redact-box all levels, the base level included"
+    )]
+    inputs: Vec<PathBuf>,
+
+    #[arg(
+        short = 'o',
+        long = "output",
+        value_name = "DIR",
+        help = "Directory to write the files to (created if missing); not that of an input"
+    )]
+    output: PathBuf,
+
+    #[arg(
+        long = "redact-box",
+        value_name = "X,Y,W,H",
+        allow_hyphen_values = true,
+        help = "Paint over this region, in pixels of the base level, on every level (repeatable). Negative X or Y counts from the right or bottom; W and H may be percentages like 25%"
+    )]
+    redact_boxes: Vec<String>,
+
+    #[arg(
+        long,
+        value_name = "#RRGGBB|R,G,B",
+        help = "Color of the paint (default black)"
+    )]
+    redact_color: Option<String>,
+
+    #[arg(
+        long,
+        value_name = "KIND",
+        value_delimiter = ',',
+        help = "Leave out images of these kinds: label, overview, thumbnail (separated by commas, or repeated)"
+    )]
+    drop: Vec<String>,
+
+    #[arg(
+        long = "set",
+        value_name = "KEY=VALUE",
+        help = "Set an attribute by keyword, tag or path into sequences; KEY= empties it, a sequence too (repeatable)"
+    )]
+    set: Vec<String>,
+
+    #[arg(
+        long = "remove",
+        value_name = "KEY",
+        help = "Remove an attribute by keyword, tag or path into sequences (repeatable)"
+    )]
+    remove: Vec<String>,
+
+    #[arg(long, action = ArgAction::SetTrue, help = "Remove all private attributes at the top level")]
+    remove_private_tags: bool,
+}
+
+fn run_wsi_edit(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn std::error::Error>> {
+    use dcmnorm::dicom_io::{edit_wsi_files, wsi_edit_report_json, WsiEditOptions};
+
+    let cli = WsiEditCli::parse_from(args);
+    let split = |assignment: &String| {
+        let (key, value) = assignment.split_once('=').ok_or_else(|| {
+            io::Error::new(
+                ErrorKind::InvalidInput,
+                format!("invalid --set value '{assignment}'; expected KEY=VALUE"),
+            )
+        })?;
+        Ok::<_, io::Error>((key.to_owned(), value.to_owned()))
+    };
+    let options = WsiEditOptions {
+        redact: cli
+            .redact_boxes
+            .iter()
+            .map(|text| parse_redact_box(text))
+            .collect::<Result<_, _>>()?,
+        redact_color: match &cli.redact_color {
+            Some(color) => parse_redact_color(color)?,
+            None => [0, 0, 0],
+        },
+        drop: cli
+            .drop
+            .iter()
+            .map(|kind| WsiEditOptions::kind_to_drop(kind))
+            .collect::<Result<_, _>>()?,
+        set: cli.set.iter().map(split).collect::<Result<_, _>>()?,
+        remove: cli.remove,
+        remove_private_tags: cli.remove_private_tags,
+    };
+    let reports = edit_wsi_files(&cli.inputs, &cli.output, &options)?;
+    for report in &reports {
+        for note in &report.notes {
+            eprintln!("note: {}: {note}", report.input.as_deref().unwrap_or(""));
+        }
+    }
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&wsi_edit_report_json(&reports))?
+    );
+    Ok(())
+}
+
 fn run_wsi_command(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn std::error::Error>> {
     use dcmnorm::slide::{
         convert::attributes_from_json, convert_slide, open_slide_file, DirectorySink,
         RawTileEncoding, SlideConvertOptions,
     };
-    let usage = "usage: dcmnorm wsi convert SLIDE -o DIR [--attrs ATTRS_JSON] [--raw-encoding native|jpeg2000|htj2k] [--no-extras]";
+    let usage = "usage: dcmnorm wsi convert SLIDE -o DIR [--attrs ATTRS_JSON] [--raw-encoding native|jpeg2000|htj2k] [--no-extras]\n       dcmnorm wsi edit FILES... -o DIR [--redact-box X,Y,W,H]... [--drop label,overview,thumbnail] [--set KEY=VALUE]... [--remove KEY]...";
     match args.get(1).and_then(|a| a.to_str()) {
         Some("convert") => {}
+        Some("edit") => {
+            let mut parse_args = vec![std::ffi::OsString::from("dcmnorm wsi edit")];
+            parse_args.extend(args.into_iter().skip(2));
+            return run_wsi_edit(parse_args);
+        }
         Some("-h") | Some("--help") | None => {
-            println!("{usage}\n\nRun `dcmnorm wsi convert --help` for details. `dcmnorm --wsi-layout SLIDE` prints a slide file's layout.");
+            println!("{usage}\n\nRun `dcmnorm wsi convert --help` or `dcmnorm wsi edit --help` for details. `dcmnorm --wsi-layout SLIDE` prints a slide file's layout.");
             return Ok(());
         }
         Some(other) => {

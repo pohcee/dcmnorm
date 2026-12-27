@@ -183,6 +183,51 @@ export interface Labeling {
 }
 
 export function labeling(options: LabelingOptions): Labeling;
+/** What several labelers did, for a reviewer who changes nothing. */
+export interface ReviewingOptions {
+  /** The labelers' task. */
+  task: LabelingTask;
+  load(asked: { studyUid: string }): ReaderResult[] | Promise<ReaderResult[]>;
+  /** From which part of what two areas cover together they are one finding: above 0, at most 1. Default 0.5. */
+  overlap?: number;
+}
+export interface ReaderResult {
+  /** Shown, and different for each. */
+  reader: string;
+  result: LabelingResult;
+}
+export interface Reviewing {
+  readonly task: ReadTask;
+  readonly extension: ViewerExtension;
+  options(more?: MountOptions): MountOptions;
+  /** null: no study is open, or its results are being loaded. */
+  comparison(): Comparison | null;
+  goTo(key: string): Promise<boolean>;
+}
+export function reviewing(options: ReviewingOptions): Reviewing;
+
+/** Lists of one for each reader are in the order of `readers`. Only items that two readers or more have done are compared. */
+export interface Comparison {
+  readers: string[];
+  items: ComparedItem[];
+  /** How many items were compared, and how many of them differ. */
+  compared: number;
+  differing: number;
+}
+export interface ComparedItem {
+  key: string;
+  series: string | null;
+  sop: string | null;
+  frame: number | null;
+  statuses: ("todo" | "done" | "skipped")[];
+  /** null: not compared. */
+  differs: boolean | null;
+  /** Findings: the marks that are of the same thing, of each reader at most one; null where a reader has none. */
+  labels: { label: string; agreed: boolean | null; marks: (Label | null)[] }[];
+  answers: { question: string; agreed: boolean | null; values: (AnswerValue | null)[] }[];
+}
+/** The same without a viewer. Throws when the results aren't of the task, or of different studies. */
+export function compareResults(task: ReadTask, results: ReaderResult[], options?: { overlap?: number }): Comparison;
 /** Checks a task: throws a TypeError that says what is wrong with it. */
 export function readTask(task: LabelingTask): ReadTask;
 /** What a model is asked for a task, and what is made of its answer: for a run of the host's own, runModel(...). */

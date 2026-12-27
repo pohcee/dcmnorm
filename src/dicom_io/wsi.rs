@@ -677,7 +677,7 @@ fn read_header(path: &std::path::Path) -> Result<DefaultDicomObject, RenderError
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn read_headers<P: AsRef<std::path::Path>>(
+pub(super) fn read_headers<P: AsRef<std::path::Path>>(
     paths: &[P],
 ) -> Result<Vec<DefaultDicomObject>, RenderError> {
     paths
@@ -690,7 +690,7 @@ fn wsi_error(message: impl Into<String>) -> RenderError {
     RenderError::WholeSlide(message.into())
 }
 
-fn text(object: &InMemDicomObject, tag: dcmnorm_core::Tag) -> Option<String> {
+pub(super) fn text(object: &InMemDicomObject, tag: dcmnorm_core::Tag) -> Option<String> {
     object
         .get(tag)
         .and_then(|element| element.to_str().ok())
@@ -709,7 +709,7 @@ fn uint(object: &InMemDicomObject, tag: dcmnorm_core::Tag) -> Option<u64> {
     })
 }
 
-fn float(object: &InMemDicomObject, tag: dcmnorm_core::Tag) -> Option<f64> {
+pub(super) fn float(object: &InMemDicomObject, tag: dcmnorm_core::Tag) -> Option<f64> {
     object.get(tag).and_then(|element| {
         element.to_float64().ok().or_else(|| {
             element
@@ -720,7 +720,10 @@ fn float(object: &InMemDicomObject, tag: dcmnorm_core::Tag) -> Option<f64> {
     })
 }
 
-fn first_item(object: &InMemDicomObject, tag: dcmnorm_core::Tag) -> Option<&InMemDicomObject> {
+pub(super) fn first_item(
+    object: &InMemDicomObject,
+    tag: dcmnorm_core::Tag,
+) -> Option<&InMemDicomObject> {
     object.get(tag)?.value().items()?.first()
 }
 
@@ -943,7 +946,7 @@ fn level_info(
 
 /// The extra image kind ImageType value 3 names (trimmed, any case), or `None` for a level.
 /// The one rule for both [`describe_wsi`] and [`describe_wsi_layout`].
-fn extra_kind(value3: Option<&str>) -> Option<WsiExtraKind> {
+pub(super) fn extra_kind(value3: Option<&str>) -> Option<WsiExtraKind> {
     match value3?.trim().to_ascii_uppercase().as_str() {
         "LABEL" => Some(WsiExtraKind::Label),
         "OVERVIEW" => Some(WsiExtraKind::Overview),
@@ -972,7 +975,7 @@ fn build_pyramid(objects: &[&DefaultDicomObject]) -> Result<Vec<WsiLevelInfo>, R
     Ok(pyramid_from(levels))
 }
 
-fn check_one_series(levels: &[WsiLevelInfo]) -> Result<(), RenderError> {
+pub(super) fn check_one_series(levels: &[WsiLevelInfo]) -> Result<(), RenderError> {
     let Some(first) = levels.first() else {
         return Ok(());
     };
@@ -1030,7 +1033,7 @@ fn skip_reason(error: RenderError) -> String {
 /// [`level_info`] for a layout level candidate, which must also be a whole slide image and,
 /// when it has more than one frame, declare its total pixel matrix (a multi-frame instance
 /// without one can't be tiled; a single-frame one is its own one-tile matrix, as for render).
-fn layout_level_info(
+pub(super) fn layout_level_info(
     object: &DefaultDicomObject,
     input_index: usize,
 ) -> Result<WsiLevelInfo, String> {

@@ -39,7 +39,7 @@ pub enum RenderOutputFormat {
     Jpeg,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum BoxLength {
     Pixels(u32),
     Percent(f64),
@@ -54,7 +54,7 @@ impl Default for BoxLength {
 /// A filled rectangle drawn on a rendered image for redaction purposes.
 ///
 /// Coordinates are in output-image pixels (after any resizing).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct BoundingBox {
     /// X offset for the left edge. Negative values are measured from the right edge.
     pub x: i32,
@@ -784,7 +784,7 @@ fn render_all_frames(
 /// Paints `boxes` over the stored samples of one native frame of `width` by `height` pixels.
 ///
 /// A layout it does not know is an error, never a frame that only looks redacted.
-fn paint_boxes_on_stored_frame(
+pub(super) fn paint_boxes_on_stored_frame(
     frame: &mut [u8],
     (width, height): (u16, u16),
     metadata: &RenderMetadata,
@@ -895,7 +895,7 @@ fn stored_box_color(metadata: &RenderMetadata, color: [u8; 3]) -> Vec<u16> {
 }
 
 /// The inverse of [`ybr_to_rgb`].
-fn rgb_to_ybr(color: [u8; 3]) -> [u8; 3] {
+pub(super) fn rgb_to_ybr(color: [u8; 3]) -> [u8; 3] {
     let [r, g, b] = color.map(f64::from);
     [
         0.299 * r + 0.587 * g + 0.114 * b,

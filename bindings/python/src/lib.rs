@@ -21,9 +21,9 @@ use ::dcmnorm::dicom_io::{
     normalized_scu_response_json as dcm_normalized_scu_response_json,
     pack_dicom_frame_stack_texture as dcm_pack_dicom_frame_stack_texture,
     pack_dicom_frame_texture as dcm_pack_dicom_frame_texture,
-    pack_volume_texture as dcm_pack_volume_texture, parse_filter_requests, parse_tag_key,
+    pack_volume_texture as dcm_pack_volume_texture, parse_filter_requests,
     probe_dicom_file_for_sop_class_uid, read_dcmnorm_object_for_filter, read_dicom_file,
-    read_dicom_json_with_options, reformat_plane as dcm_reformat_plane, remove_attribute,
+    read_dicom_json_with_options, reformat_plane as dcm_reformat_plane, remove_attribute_path,
     remove_private_tags_inplace, render_dicom_frame as dcm_render_dicom_frame,
     set_attributes_from_map, start_scp as dcm_start_scp, store_scu as dcm_store_scu,
     transcode_dicom_file, video_conversion_note as dcm_video_conversion_note,
@@ -375,7 +375,8 @@ fn write_json(
 
 /// Sets/removes DICOM attributes, optionally stripping private tags. Mirrors `dcmnorm --set
 /// KEY=VALUE --remove KEY --remove-private-tags`. Writes back to `file_path` in place unless
-/// `output_path` is given. `set` is a dict of `{tag_key: value}`.
+/// `output_path` is given. `set` is a dict of `{key: value}`; a key is a keyword, a tag or a path
+/// into sequences (`Seq.Keyword`, `Seq[0].Keyword`).
 #[pyfunction]
 #[pyo3(signature = (file_path, output_path=None, set=None, remove=None, remove_private_tags=None))]
 fn edit_tags(
@@ -398,8 +399,7 @@ fn edit_tags(
             set_attributes_from_map(&mut object, &sets).map_err(to_py_err)?;
 
             for key in &removes {
-                let tag = parse_tag_key(key).map_err(to_py_err)?;
-                remove_attribute(&mut object, tag);
+                remove_attribute_path(&mut object, key).map_err(to_py_err)?;
             }
 
             if remove_private_tags {
@@ -1694,6 +1694,49 @@ fn describe_slide_file(py: Python<'_>, path: String) -> PyResult<PyObject> {
     Ok(py.import("json")?.call_method1("loads", (json,))?.unbind())
 }
 
+/// Writes the DICOM files of one slide (its levels, label, overview, thumbnail) to `output_dir`,
+/// under the same names, with the changes asked for; `dcmnorm wsi edit`. `redact` is a list of
+/// `{"x", "y", "width", "height"}` in pixels of the base level (negative x / y count from the right
+/// / bottom, width / height may be text like "25%"), painted with `redact_color` ("#RRGGBB",
+/// "R,G,B" or a list) on every magnification level that shows them: give all the levels then. Only
+/// the tiles they touch are encoded again. `drop` leaves out images of the kinds "LABEL",
+/// "OVERVIEW" and "THUMBNAIL". `set` is a dict of keyword, tag or path into sequences to value ("" empties it,
+/// a sequence too), `remove` a list of them. The inputs are never changed, and on an error nothing
+/// is written. Returns `{"files": [{"input", "output", "kind", "dropped", "tilesRedacted", ...}]}`.
+#[pyfunction]
+#[pyo3(signature = (file_paths, output_dir, redact=None, redact_color=None, drop=None, set=None, remove=None, remove_private_tags=false))]
+#[allow(clippy::too_many_arguments)]
+fn edit_wsi(
+    py: Python<'_>,
+    file_paths: Vec<String>,
+    output_dir: String,
+    redact: Option<&Bound<'_, PyAny>>,
+    redact_color: Option<&Bound<'_, PyAny>>,
+    drop: Option<&Bound<'_, PyAny>>,
+    set: Option<&Bound<'_, PyAny>>,
+    remove: Option<&Bound<'_, PyAny>>,
+    remove_private_tags: bool,
+) -> PyResult<PyObject> {
+    let json_module = py.import("json")?;
+    let options = PyDict::new(py);
+    options.set_item("redact", redact)?;
+    options.set_item("redactColor", redact_color)?;
+    options.set_item("drop", drop)?;
+    options.set_item("set", set)?;
+    options.set_item("remove", remove)?;
+    options.set_item("removePrivateTags", remove_private_tags)?;
+    let options: String = json_module.call_method1("dumps", (options,))?.extract()?;
+    let json = py.allow_threads(|| {
+        guarded(|| {
+            use ::dcmnorm::dicom_io::{edit_wsi_files, wsi_edit_report_json, WsiEditOptions};
+            let options = WsiEditOptions::from_json(&options).map_err(to_py_err)?;
+            let reports = edit_wsi_files(&file_paths, &output_dir, &options).map_err(to_py_err)?;
+            Ok(wsi_edit_report_json(&reports).to_string())
+        })
+    })?;
+    Ok(json_module.call_method1("loads", (json,))?.unbind())
+}
+
 /// Converts a vendor slide file to DICOM VL Whole Slide Microscopy Image files in `output_dir`
 /// (level-0.dcm ..., label.dcm, overview.dcm, thumbnail.dcm), copying JPEG / JPEG 2000 tiles
 /// without recompressing them. `attrs` is a dict (or JSON text) of DICOM attributes for every
@@ -2941,6 +2984,7 @@ fn dcmnorm(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(describe_wsi_layout, module)?)?;
     module.add_function(wrap_pyfunction!(describe_slide_file, module)?)?;
     module.add_function(wrap_pyfunction!(convert_slide_file, module)?)?;
+    module.add_function(wrap_pyfunction!(edit_wsi, module)?)?;
     module.add_function(wrap_pyfunction!(render_wsi, module)?)?;
     module.add_class::<WsiLevel>()?;
     module.add_class::<RenderedWsi>()?;

@@ -396,21 +396,31 @@ impl OpenFileOptions {
         self,
         path: impl AsRef<Path>,
     ) -> Result<Option<(DefaultDicomObject, crate::mem::DeferredPixelData, File)>, ReadError> {
-        use std::io::Seek;
-
         let mut file = File::open(path.as_ref()).map_err(|source| ReadError::Io {
             source,
             context: "opening file",
         })?;
-        let file_len = file
-            .metadata()
+        let read = self.from_reader_deferring_pixel_data(&mut file)?;
+        Ok(read.map(|(object, pixel_data)| (object, pixel_data, file)))
+    }
+
+    /// [`Self::open_file_deferring_pixel_data`] over any seekable Part 10 source that starts with
+    /// its preamble. The offsets are counted from the start of `source`.
+    pub fn from_reader_deferring_pixel_data<R: Read + std::io::Seek>(
+        self,
+        mut source: R,
+    ) -> Result<Option<(DefaultDicomObject, crate::mem::DeferredPixelData)>, ReadError> {
+        use std::io::{Seek, SeekFrom};
+
+        let len = source
+            .seek(SeekFrom::End(0))
+            .and_then(|len| source.seek(SeekFrom::Start(0)).map(|_| len))
             .map_err(|source| ReadError::Io {
                 source,
-                context: "reading file metadata",
-            })?
-            .len();
+                context: "reading the length of the source",
+            })?;
         let (mut meta, object, mut pixel_data, is_encapsulated_ts) = {
-            let mut source = BufReader::new(&mut file);
+            let mut source = BufReader::new(&mut source);
             let meta = self.read_meta(&mut source)?;
             let ts =
                 meta.transfer_syntax_ts()
@@ -432,7 +442,7 @@ impl OpenFileOptions {
                 .map_err(|source| ReadError::Dataset { source })?;
             let (object, pixel_data) =
                 crate::mem::build_dataset_deferring_pixel_data(&mut reader, base_offset)?;
-            if pixel_data.max_end() > file_len {
+            if pixel_data.max_end() > len {
                 return Err(ReadError::Io {
                     source: std::io::Error::new(
                         std::io::ErrorKind::UnexpectedEof,
@@ -445,17 +455,15 @@ impl OpenFileOptions {
         };
         if is_encapsulated_ts {
             if let crate::mem::DeferredPixelData::Native { offset, length, .. } = pixel_data {
-                if let Some(encapsulated) = try_parse_defined_length_encapsulated_file(
-                    &mut file,
-                    offset,
-                    u64::from(length),
-                )? {
+                if let Some(encapsulated) =
+                    try_parse_defined_length_encapsulated(&mut source, offset, u64::from(length))?
+                {
                     pixel_data = encapsulated;
                 }
             }
         }
         backfill_media_storage_uids(&mut meta, &object);
-        Ok(Some((FileDicomObject { meta, object }, pixel_data, file)))
+        Ok(Some((FileDicomObject { meta, object }, pixel_data)))
     }
 
     fn read_meta(&self, mut source: impl Read) -> Result<FileMetaTable, ReadError> {
@@ -663,13 +671,11 @@ fn parse_defined_length_encapsulated_bytes(bytes: &[u8]) -> Option<(Vec<u32>, Ve
     Some((offset_table, fragments))
 }
 
-fn try_parse_defined_length_encapsulated_file(
-    file: &mut File,
+fn try_parse_defined_length_encapsulated<R: Read + std::io::Seek>(
+    file: &mut R,
     offset: u64,
     length: u64,
 ) -> Result<Option<crate::mem::DeferredPixelData>, ReadError> {
-    use std::io::Seek;
-
     const ITEM_TAG: [u8; 4] = [0xFE, 0xFF, 0x00, 0xE0];
     const SEQ_DELIM_TAG: [u8; 4] = [0xFE, 0xFF, 0xDD, 0xE0];
 

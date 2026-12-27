@@ -97,6 +97,32 @@ fs.writeFileSync(slidePath, file);
     assert.strictEqual(noExtras.instances.length, 2);
     await assert.rejects(d.convertSlideFile(slidePath, out, "{", {}));
     await assert.rejects(d.describeSlideFile(path.join(dir, "missing.svs")));
+
+    // editWsi: the synthetic pyramid with its smallest level as a label
+    const synth = path.join(__dirname, "..", "..", "..", "test", "files", "wsi_synth");
+    const levels = ["pyramid_l0_jpeg.dcm", "pyramid_l1_jpeg.dcm"].map((name) => path.join(synth, name));
+    const label = path.join(dir, "label.dcm");
+    await d.editTags(path.join(synth, "pyramid_l2_native.dcm"), { outputPath: label, set: { ImageType: "ORIGINAL\\PRIMARY\\LABEL\\NONE" } });
+    const edited = await d.editWsi([...levels, label], path.join(dir, "edited"), {
+      redact: [{ x: 480, y: 480, width: 64, height: 64 }, { x: -10, y: 0, width: "1%", height: 10 }],
+      redactColor: [0, 200, 40],
+      drop: ["LABEL"],
+      set: { ContainerIdentifier: "C1", IssuerOfTheContainerIdentifierSequence: null },
+      remove: ["BarcodeValue"],
+    });
+    assert.deepStrictEqual(edited.files.map((file) => file.tilesRedacted), [5, 4, 0]);
+    assert.deepStrictEqual(edited.files.map((file) => file.dropped), [false, false, true]);
+    assert.strictEqual(edited.files[2].output, null);
+    assert.deepStrictEqual(fs.readdirSync(path.join(dir, "edited")).sort(), ["pyramid_l0_jpeg.dcm", "pyramid_l1_jpeg.dcm"]);
+    assert.match(await d.readJson(edited.files[1].output), /"C1"/);
+    const refused = path.join(dir, "refused");
+    await assert.rejects(d.editWsi(levels, refused, { redact: [{ x: 5000, y: 0, width: 1, height: 1 }] }), /covers no pixel/);
+    await assert.rejects(d.editWsi(levels, refused, { redactBoxes: [] }), /unknown slide edit option/);
+    // editTags takes a path into a sequence to remove
+    const nested = path.join(dir, "nested.dcm");
+    await d.editTags(levels[0], { outputPath: nested, remove: ["SpecimenDescriptionSequence.SpecimenIdentifier"] });
+    assert.match(await d.readJson(levels[0]), /SYNTH-SPECIMEN-1/);
+    assert.doesNotMatch(await d.readJson(nested), /SYNTH-SPECIMEN-1/);
     console.log("slide tests passed");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

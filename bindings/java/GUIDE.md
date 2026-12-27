@@ -209,7 +209,8 @@ image) and scaled (`outputSize(w, h)`, `outputWidth(w)`, `outputHeight(h)`). Out
 Whole slide images (VL Whole Slide Microscopy, one tile per frame) are stitched with
 `Dcmnorm.renderWsi(levelFiles, new RenderWsiOptions().region(x, y, w, h).scaleMaxSize(1024))`:
 it picks the pyramid level matching the output size and decodes only the tiles the region
-touches - see the README's "Whole slide images" section.
+touches - see the README's "Whole slide images" section. `Dcmnorm.editWsi` paints regions on every
+level of a slide, leaves out its label or overview and changes attributes in one pass.
 
 Pixel aspect ratio is not corrected: for non-square pixels (`ds.pixelAspectRatio() != 1`),
 scale the output height by `1 / ratio` (`outputSize`).

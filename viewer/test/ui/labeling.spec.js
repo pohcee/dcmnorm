@@ -368,4 +368,41 @@ test.describe("a host's own task", () => {
     }
     await expect.poll(() => page.evaluate(() => window.__calls.at(-1)?.items[0].labels.length)).toBe(2);
   });
+
+  test("several labelers' results: each in a colour, what differs is said and gone to, and no mark can be moved", async ({ page }) => {
+    await hostPage(page);
+    await page.evaluate(async ([task, studyUid]) => {
+      const { labeling, reviewing } = await import(window.__host.module.replace("index.js", "labeling/index.js"));
+      // Two readers' work, made in the viewer.
+      const results = [];
+      for (const [reader, box, q] of [["Ada", [10, 10, 20, 20], "yes"], ["Ben", [11, 11, 21, 21], "no"]]) {
+        const work = labeling({ task });
+        await window.__host.open(work.options({ studyUid }));
+        while (!work.result()) await new Promise((r) => setTimeout(r, 50));
+        const { sop } = work.result().items[0];
+        work.apply([{ sop, labels: [{ label: "a", box }, ...(reader === "Ada" ? [{ label: "a", box: [2, 2, 8, 8] }] : [])], answers: { q } }], { accept: true });
+        const result = work.result();
+        result.items[0].status = "done";
+        results.push({ reader, result });
+        await window.__host.session.close({ ask: false });
+      }
+      window.__review = reviewing({ task, load: () => results });
+      await window.__host.open(window.__review.options({ studyUid }));
+    }, [{ ...TASK, images: { modalities: ["CT"] } }, STUDY]);
+    const panel = page.getByRole("list", { name: "Labels on this image" });
+    await expect(page.getByText("The readers differ in 1 of the 1 that two or more have finished")).toBeVisible({ timeout: 30000 });
+    const key = await page.evaluate(() => window.__review.comparison().items.find((item) => item.differs).key);
+    await page.evaluate((k) => window.__review.goTo(k), key);
+    await expect(panel.getByRole("listitem")).toHaveCount(2);
+    await expect(panel).toContainText("not by Ben");
+    await expect(page.getByRole("group", { name: /Good\?/ })).toContainText("Adayes");
+    const marks = () => page.evaluate(() => DV.viewportGrid.activeController.measureOverlay.store().list().map(({ id, points, readOnly, label }) => ({ id, points, readOnly, name: label.name })));
+    const before = await marks();
+    expect(before.map(({ name, readOnly }) => [name, readOnly]).sort()).toEqual([["Alpha, Ada", true], ["Alpha, Ada", true], ["Alpha, Ben", true]]);
+    await panel.getByRole("button").first().click();
+    await page.keyboard.press("Delete");
+    expect(await marks()).toEqual(before);
+    await page.getByRole("checkbox", { name: /^Ben/ }).uncheck();
+    expect((await marks()).map(({ name }) => name)).toEqual(["Alpha, Ada", "Alpha, Ada"]);
+  });
 });

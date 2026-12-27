@@ -6,12 +6,14 @@
 //
 // It is an extension like any other (docs/viewer.md "Extensions"): work.extension alone can go into a viewer that is
 // configured in another way.
+import { createReviewer, REVIEW_ID } from "./reviewer.js";
 import { createLabeler, EXTENSION_ID } from "./labeler.js";
 import { presetFor } from "./preset.js";
 import { readTask } from "./task.js";
 
 export { FEATURES } from "../features.js";
 export { readTask } from "./task.js";
+export { compareResults } from "./compare.js";
 export { askFor, readLabels } from "./suggest.js";
 
 /**
@@ -48,5 +50,29 @@ export function labeling(given) {
     goTo: labeler.goTo,
     /** "changed", "submitted": listener(result). -> ends it */
     on: labeler.on,
+  });
+}
+
+/**
+ * What several labelers did on the same study, for a reviewer, who looks and changes nothing.
+ *
+ * task                     the labelers' task
+ * load({ studyUid })       -> [{ reader: "a name", result }]
+ * overlap                  from which part of what two areas cover together they are one finding: 0.5
+ */
+export function reviewing(given) {
+  const { task: written, load, overlap = 0.5 } = given || {};
+  const task = readTask(written);
+  if (typeof load !== "function") throw new TypeError("reviewing: load must be a function");
+  if (!(overlap > 0 && overlap <= 1)) throw new TypeError("reviewing: overlap must be above 0 and at most 1");
+  const reviewer = createReviewer({ task, load, overlap });
+  const extension = Object.freeze({ id: REVIEW_ID, activate: reviewer.activate });
+  return Object.freeze({
+    task,
+    extension,
+    options: (more) => presetFor({ ...task, labels: [] }, extension, more),
+    /** What compareResults gives for the open study, or null. */
+    comparison: reviewer.comparison,
+    goTo: reviewer.goTo,
   });
 }

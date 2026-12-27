@@ -34,15 +34,16 @@ use dcmnorm::dicom_io::{
     pack_dicom_frame_texture as dcm_pack_dicom_frame_texture,
     pack_dicom_rgb_frame_stack_texture as dcm_pack_dicom_rgb_frame_stack_texture,
     pack_dicom_rgb_frame_texture as dcm_pack_dicom_rgb_frame_texture,
-    pack_volume_texture as dcm_pack_volume_texture, parse_filter_requests, parse_tag_key,
+    pack_volume_texture as dcm_pack_volume_texture, parse_filter_requests,
     plane_params_for_region as dcm_plane_params_for_region, probe_dicom_file_for_sop_class_uid,
     read_dcmnorm_object_for_filter, read_dicom_file, read_dicom_file_for_frame,
     read_dicom_json_with_options, read_segmentation as dcm_read_segmentation,
     read_spatial_registration as dcm_read_spatial_registration,
-    reformat_plane as dcm_reformat_plane, register_rigid as dcm_register_rigid, remove_attribute,
-    remove_private_tags_inplace, render_dicom_frame as dcm_render_dicom_frame,
-    render_wsi_files as dcm_render_wsi_files, set_attributes_from_map, start_scp as dcm_start_scp,
-    store_scu as dcm_store_scu, transcode_dicom_file,
+    reformat_plane as dcm_reformat_plane, register_rigid as dcm_register_rigid,
+    remove_attribute_path, remove_private_tags_inplace,
+    render_dicom_frame as dcm_render_dicom_frame, render_wsi_files as dcm_render_wsi_files,
+    set_attributes_from_map, start_scp as dcm_start_scp, store_scu as dcm_store_scu,
+    transcode_dicom_file,
     try_extract_passthrough_jpeg_frame as dcm_try_extract_passthrough_jpeg_frame,
     video_conversion_note as dcm_video_conversion_note,
     video_frame_count_note as dcm_video_frame_count_note,
@@ -388,8 +389,7 @@ impl Task for EditTagsTask {
             set_attributes_from_map(&mut object, &self.sets).map_err(to_napi_err)?;
 
             for key in &self.removes {
-                let tag = parse_tag_key(key).map_err(to_napi_err)?;
-                remove_attribute(&mut object, tag);
+                remove_attribute_path(&mut object, key).map_err(to_napi_err)?;
             }
 
             if self.remove_private_tags {
@@ -406,7 +406,8 @@ impl Task for EditTagsTask {
 }
 
 /// Sets/removes DICOM attributes, optionally stripping private tags. Mirrors
-/// `dcmnorm --set KEY=VALUE --remove KEY --remove-private-tags`. Writes back
+/// `dcmnorm --set KEY=VALUE --remove KEY --remove-private-tags`. Keys are keywords, tags or paths
+/// into sequences (`Seq.Keyword`, `Seq[0].Keyword`). Writes back
 /// to `file_path` in place unless `options.output_path` is given.
 #[napi]
 pub fn edit_tags(file_path: String, options: Option<EditTagsOptions>) -> AsyncTask<EditTagsTask> {
@@ -2470,6 +2471,46 @@ pub fn convert_slide_file_native(
         attrs_json,
         raw_encoding,
         include_extras: include_extras.unwrap_or(true),
+    })
+}
+
+pub struct EditWsiTask {
+    file_paths: Vec<String>,
+    output_dir: PathBuf,
+    options_json: String,
+}
+
+impl Task for EditWsiTask {
+    type Output = String;
+    type JsValue = ParsedJson;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        guarded(|| {
+            use dcmnorm::dicom_io::{edit_wsi_files, wsi_edit_report_json, WsiEditOptions};
+            let options = WsiEditOptions::from_json(&self.options_json).map_err(to_napi_err)?;
+            let reports = edit_wsi_files(&self.file_paths, &self.output_dir, &options)
+                .map_err(to_napi_err)?;
+            Ok(wsi_edit_report_json(&reports).to_string())
+        })
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(ParsedJson(output))
+    }
+}
+
+/// Internal (see `dcmnorm.js` `editWsi`): `dcmnorm wsi edit`, with the options as JSON text.
+/// Resolves to `{ files: [{ input, output, kind, dropped, ... }] }`.
+#[napi(js_name = "editWsiNative")]
+pub fn edit_wsi_native(
+    file_paths: Vec<String>,
+    output_dir: String,
+    options_json: String,
+) -> AsyncTask<EditWsiTask> {
+    AsyncTask::new(EditWsiTask {
+        file_paths,
+        output_dir: PathBuf::from(output_dir),
+        options_json,
     })
 }
 

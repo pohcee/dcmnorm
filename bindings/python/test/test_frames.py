@@ -533,6 +533,45 @@ def test_structure_sets():
             raise AssertionError("expected DcmnormError")
 
 
+def test_edit_wsi():
+    folder = os.path.join(os.path.dirname(__file__), "..", "..", "..", "test", "files", "wsi_synth")
+    names = ["pyramid_l0_jpeg.dcm", "pyramid_l1_jpeg.dcm", "pyramid_l2_native.dcm"]
+    paths = [os.path.join(folder, name) for name in names]
+    with tempfile.TemporaryDirectory() as tmp:
+        label = os.path.join(tmp, "label.dcm")
+        dcmnorm.edit_tags(paths[2], label, set={"ImageType": "ORIGINAL\\PRIMARY\\LABEL\\NONE"})
+        out = os.path.join(tmp, "out")
+        result = dcmnorm.edit_wsi(
+            paths[:2] + [label],
+            out,
+            redact=[{"x": 480, "y": 480, "width": 64, "height": 64}],
+            redact_color=[0, 200, 40],
+            drop=["LABEL"],
+            set={"ContainerIdentifier": "C1", "IssuerOfTheContainerIdentifierSequence": ""},
+            remove=["BarcodeValue"],
+        )
+        files = result["files"]
+        assert [file["tilesRedacted"] for file in files] == [4, 4, 0], files
+        assert files[2]["dropped"] and files[2]["output"] is None, files
+        assert sorted(os.listdir(out)) == names[:2]
+        tags = dcmnorm.read_tags(files[1]["output"], ["ContainerIdentifier"])
+        assert "C1" in str(tags), tags
+        # a path into a sequence, which edit_tags takes too
+        nested = os.path.join(tmp, "nested.dcm")
+        path = "SpecimenDescriptionSequence.SpecimenIdentifier"
+        dcmnorm.edit_tags(paths[1], nested, remove=[path])
+        before = dcmnorm.read_json(paths[1])
+        assert "SYNTH-SPECIMEN-1" in str(before)
+        after = str(dcmnorm.read_json(nested))
+        assert "SYNTH-SPECIMEN-1" not in after
+        try:
+            dcmnorm.edit_wsi(paths, os.path.join(tmp, "no"), redact=[{"x": 5000, "y": 0, "width": 1, "height": 1}])
+        except dcmnorm.DcmnormError as error:
+            assert "covers no pixel" in str(error), error
+        else:
+            raise AssertionError("expected DcmnormError")
+
+
 def main():
     for name, test in sorted(globals().items()):
         if name.startswith("test_") and callable(test):

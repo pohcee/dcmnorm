@@ -9,6 +9,7 @@ const load = async () => ({
   ...(await import("../src/labeling/work.js")),
   ...(await import("../src/labeling/suggest.js")),
   ...(await import("../src/labeling/preset.js")),
+  ...(await import("../src/labeling/compare.js")),
 });
 const TASK = {
   id: "t",
@@ -252,4 +253,40 @@ test("a place of which nothing is on the picture is refused; one over its edge i
   const [{ labels, refused }] = readLabels({ images: [{ id: "image-1", labels: [{ label: "a", box: [-2, -2, -1, -1] }, { label: "a", box: [-2, 10, -1, 30] }, { label: "a", box: [-2, 10, 20, 30] }] }] }, [sent], task);
   assert.equal(refused, 2);
   assert.deepEqual(labels.map((l) => l.points), [[[0, 10], [20, 30]]]);
+});
+
+test("several results: marks in one place are one finding, and what only some readers have done isn't compared", async () => {
+  const { readTask, createWork, compareResults } = await load();
+  const task = readTask({ ...TASK, labels: [...TASK.labels, { id: "l", shape: "length" }] });
+  const result = (marks, answers = { q: "yes" }, status = "done") => {
+    const work = createWork(task, "S");
+    work.setImages([image(1), image(2)]);
+    const [item] = work.items;
+    marks.forEach((points, i) => work.addLabel(item, mark(`m${i}`, 1, points.length === 2 && typeof points[0][0] === "number" ? { points } : points)));
+    for (const [id, value] of Object.entries(answers)) work.answer(item, id, value);
+    item.status = status;
+    return work.toJson();
+  };
+  const line = (points) => ({ label: "l", type: "length", points, length: 0 });
+  const readers = [
+    { reader: "R1", result: result([[[10, 10], [30, 30]], [[100, 100], [120, 120]], line([[0, 0], [50, 50]])]) },
+    { reader: "R2", result: result([[[12, 11], [31, 31]], line([[51, 50], [1, 0]])]) },
+    { reader: "R3", result: result([[[11, 10], [31, 30]]], {}, "todo") },
+  ];
+  const { items, compared, differing, readers: names } = compareResults(task, readers);
+  assert.deepEqual([names, compared, differing], [["R1", "R2", "R3"], 1, 1]);
+  const [first, second] = items;
+  assert.deepEqual(first.labels.map(({ label, agreed, marks }) => [label, agreed, marks.map((m) => !!m)]), [
+    ["a", true, [true, true, true]], ["a", false, [true, false, false]], ["l", true, [true, true, false]],
+  ]);
+  assert.deepEqual(first.answers, [{ question: "q", agreed: true, values: ["yes", "yes", null] }]);
+  assert.deepEqual([first.statuses, first.differs, second.differs], [["done", "done", "todo"], true, null]);
+  // Stricter: the first two are two findings.
+  assert.equal(compareResults(task, readers, { overlap: 0.95 }).items[0].labels.filter(({ label }) => label === "a").length, 4);
+  // Another answer, or none, differs too.
+  const other = compareResults(task, [readers[0], { reader: "R2", result: result([], { q: "no", why: "dark" }) }]).items[0];
+  assert.deepEqual(other.answers.map(({ question, agreed }) => [question, agreed]), [["q", false], ["why", false]]);
+  assert.throws(() => compareResults(task, [readers[0], readers[0]]), /a name of their own/);
+  assert.throws(() => compareResults(task, [readers[0], { reader: "X", result: { ...readers[1].result, study: "T" } }]), /another study/);
+  assert.throws(() => compareResults(readTask({ ...TASK, id: "u" }), readers), /another task/);
 });

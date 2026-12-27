@@ -32,9 +32,9 @@ use dcmnorm::dicom_io::{
     find_scu as dcm_find_scu, find_scu_dataset as dcm_find_scu_dataset, move_scu as dcm_move_scu,
     pack_dicom_frame_stack_texture as dcm_pack_dicom_frame_stack_texture,
     pack_dicom_frame_texture as dcm_pack_dicom_frame_texture,
-    pack_volume_texture as dcm_pack_volume_texture, parse_filter_requests, parse_tag_key,
+    pack_volume_texture as dcm_pack_volume_texture, parse_filter_requests,
     probe_dicom_file_for_sop_class_uid, read_dcmnorm_object_for_filter, read_dicom_file,
-    read_dicom_json_with_options, reformat_plane as dcm_reformat_plane, remove_attribute,
+    read_dicom_json_with_options, reformat_plane as dcm_reformat_plane, remove_attribute_path,
     remove_private_tags_inplace, render_dicom_frame as dcm_render_dicom_frame,
     set_attributes_from_map, store_scu as dcm_store_scu,
     video_conversion_note as dcm_video_conversion_note,
@@ -700,8 +700,7 @@ pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeEditTags<'local>(
         set_attributes_from_map(&mut object, &sets).map_err(|error| error.to_string())?;
 
         for key in &removes {
-            let tag = parse_tag_key(key).map_err(|error| error.to_string())?;
-            remove_attribute(&mut object, tag);
+            remove_attribute_path(&mut object, key).map_err(|error| error.to_string())?;
         }
 
         if remove_private_tags {
@@ -2176,6 +2175,42 @@ pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeDescribeWsiLayout<'
             .map_err(|error| ApiError::invalid_argument(format!("invalid file paths: {error}")))?;
         let layout = dcm_describe_wsi_layout_files(&paths)?;
         Ok(dcm_wsi_layout_json(&layout).to_string())
+    });
+
+    match result {
+        Ok(json) => match env.new_string(json) {
+            Ok(value) => value.into_raw(),
+            Err(error) => throw(&mut env, error.to_string()),
+        },
+        Err(error) => throw_api_error(&mut env, &error),
+    }
+}
+
+/// `dcmnorm wsi edit`: the files of a slide written to a folder with the changes of
+/// `options_json`, as the JSON string of `wsi_edit_report_json`.
+#[no_mangle]
+pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeEditWsi<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    file_paths_json: JString<'local>,
+    output_dir: JString<'local>,
+    options_json: JString<'local>,
+) -> jstring {
+    let mut arguments = Vec::with_capacity(3);
+    for argument in [&file_paths_json, &output_dir, &options_json] {
+        match get_string(&mut env, argument) {
+            Ok(value) => arguments.push(value),
+            Err(message) => return throw(&mut env, message),
+        }
+    }
+
+    let result = catch_api_panic(|| {
+        use dcmnorm::dicom_io::{edit_wsi_files, wsi_edit_report_json, WsiEditOptions};
+        let paths: Vec<String> = serde_json::from_str(&arguments[0])
+            .map_err(|error| ApiError::invalid_argument(format!("invalid file paths: {error}")))?;
+        let options = WsiEditOptions::from_json(&arguments[2])?;
+        let reports = edit_wsi_files(&paths, &arguments[1], &options)?;
+        Ok(wsi_edit_report_json(&reports).to_string())
     });
 
     match result {

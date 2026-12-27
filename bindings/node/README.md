@@ -132,6 +132,7 @@ const newHeader = await writeHeader(header.toBuilder().set(Tag.PatientID, VR.LO,
   fit, or a nested path (`"Seq[0].Attribute"`) to an item that does not exist, is an error and nothing is
   written. A path without an index (`"Seq.Attribute"`) sets every item; when there is none, nothing is
   set for it and nothing reports that (the CLI warns).
+  `remove` takes the same paths. An empty value empties the attribute, a sequence too.
 - `transcode(filePath, outputPath, transferSyntaxUid): Promise<void>`.
   Converting a video corrects NumberOfFrames to the frames that are there, without a warning;
   ask `videoFrameCountNote` about the file first if you need to know about missing frames.
@@ -219,6 +220,24 @@ const newHeader = await writeHeader(header.toBuilder().set(Tag.PatientID, VR.LO,
   `"jpeg2000"` / `"htj2k"`, lossless JPEG 2000. `attrs` (object or JSON text: keyword, tag or path
   to value) is set on every instance. Each instance is `{ path, sopInstanceUid, kind, levelIndex,
   extraIndex, transferSyntaxUid, numberOfFrames, bytesWritten }`.
+- `editWsi(filePaths: string[], outputDir: string, options?: EditWsiOptions):
+  Promise<{ files: EditedWsiFile[] }>` — writes the DICOM files of one slide to `outputDir` under the
+  same names, with the changes you ask for, as `dcmnorm wsi edit` does
+  ([docs/cli.md](../../docs/cli.md#edit-a-slide-with-wsi-edit)). `redact` (`[{ x, y, width, height }]`
+  in **base level** pixels) is painted with `redactColor` on every magnification level, encoding only
+  the tiles it touches again; `drop` (`["LABEL", "OVERVIEW", "THUMBNAIL"]`) leaves images out; `set`,
+  `remove` and `removePrivateTags` change attributes of every file, by keyword, tag or path. Pass all
+  the levels when you redact. Each file is `{ input, output, kind, dropped, tiles, tilesRedacted,
+  allTilesEncoded, specimenLabelInImage, notes }`. Inputs are never changed.
+
+  ```js
+  await editWsi(files, "edited", {
+    redact: [{ x: 52000, y: 1200, width: 8000, height: 3000 }],
+    drop: ["LABEL", "OVERVIEW"],
+    set: { PatientID: "ANON-1", "SpecimenDescriptionSequence.SpecimenIdentifier": "ANON-1-A" },
+    remove: ["BarcodeValue", "LabelText"],
+  });
+  ```
 - `describeWsiLayout(filePaths: string[]): Promise<WsiSlideLayout>` — the slide's tile layout
   from any of its files (levels, LABEL, OVERVIEW; headers only): `{ levels: [{ level, tiles }],
   extras, skipped, opticalPaths }`, where `tiles` is `{ kind: "full", tilesAcross, tilesDown,

@@ -123,6 +123,7 @@ unless it's caught at the FFI boundary.
   fit, or a nested path (`"Seq[0].Attribute"`) to an item that does not exist, is an error and nothing is
   written. A path without an index (`"Seq.Attribute"`) sets every item; when there is none, nothing is
   set for it and nothing reports that (the CLI warns).
+  `remove` takes the same paths. An empty value empties the attribute, a sequence too.
 - `transcode(file_path, output_path, transfer_syntax_uid) -> None`.
   Converting a video corrects NumberOfFrames to the frames that are there, without a warning;
   ask `video_frame_count_note` about the file first if you need to know about missing frames.
@@ -222,6 +223,17 @@ of instances at decreasing resolution in one series. These stitch the tiles back
   uncompressed / LZW / deflate tiles. `attrs` sets DICOM attributes on every instance (keyword
   or tag to value). Returns `{"format", "instances": [{"path", "sopInstanceUid", "kind",
   "levelIndex", "extraIndex", "transferSyntaxUid", "numberOfFrames", "bytesWritten"}]}`.
+- `edit_wsi(file_paths: list[str], output_dir: str, redact: list[dict] | None = None,
+  redact_color=None, drop: list[str] | None = None, set: dict | None = None,
+  remove: list[str] | None = None, remove_private_tags: bool = False) -> dict` - writes the DICOM
+  files of one slide to `output_dir` under the same names, with the changes you ask for, as
+  `dcmnorm wsi edit` does ([docs/cli.md](../../docs/cli.md#edit-a-slide-with-wsi-edit)). `redact`
+  (`[{"x", "y", "width", "height"}]` in **base level** pixels) is painted on every magnification
+  level, encoding only the tiles it touches again; `drop` (`["LABEL", "OVERVIEW", "THUMBNAIL"]`)
+  leaves images out; `set`, `remove` and `remove_private_tags` change attributes of every file, by
+  keyword, tag or path. Pass all the levels when you redact. Returns `{"files": [{"input", "output",
+  "inputIndex", "kind", "dropped", "tiles", "tilesRedacted", "allTilesEncoded",
+  "specimenLabelInImage", "notes"}]}`. Inputs are never changed.
 - `describe_wsi(file_paths: list[str]) -> list[WsiLevel]` - the pyramid formed by `file_paths`
   (one file per level; only headers are read), sorted base (largest) level first. `WsiLevel` is
   `{index, input_index, total_columns, total_rows, tile_columns, tile_rows, number_of_frames,
