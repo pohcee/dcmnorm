@@ -138,6 +138,26 @@ test("what is drawn on a copy of a 4D scan's segments stays on the moment that i
   expect(await shown(page)).toEqual(smooth);
 });
 
+test("in MPR nothing is drawn on a series of several moments", async ({ page }, testInfo) => {
+  await openBall(page, testInfo, { moments: {} });
+  await view(page, "coronal");
+  const box = await pane(page).boundingBox();
+  const drawn = await c(page, async (c, [clientX, clientY]) => {
+    const middle = c.measureOverlay._local({ clientX, clientY });
+    const ctx = c.segmentTool._context(middle);
+    const e = DV.segmentationEditor;
+    const p = c.segmentTool._point(ctx, middle);
+    const at = c.segmentTool._on(ctx);
+    const stroke = e.beginStroke(at, {});
+    if (stroke) {
+      stroke.line(p, p, { radius: 6, ball: false });
+      stroke.end();
+    }
+    return { isBegun: !!stroke, records: DV.segmentations.all().filter((r) => r.isOwn).length, planes: DV.segmentations.all().filter((r) => r.isOwn).map((r) => [r.model.grid.kind, r.model.layers.map((l) => l.planes.size)]) };
+  }, [box.x + box.width / 2, box.y + box.height / 2]);
+  expect(drawn).toEqual({ isBegun: false, records: 0, planes: [] });
+});
+
 test("a segment on the second moment alone isn't on the first one's images", async ({ page }, testInfo) => {
   const S = await openBall(page, testInfo, { moments: { moments: [1] } });
   await read(page);

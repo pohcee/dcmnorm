@@ -837,6 +837,7 @@
       }
       if (erase && !target.segment) throw segError("DV_SEG_LOCKED", t("There is no segment of yours on this image to erase"));
       if (target.segment && target.segment.locked) throw segError("DV_SEG_LOCKED", t("{name} is locked", { name: target.segment.name }));
+      if (view && !target.record && !M.isVolume(this.gridFor(at.entry, at).grid)) throw segError("DV_SEG_GRID", t("These images are not slices of one volume"));
       return { record: target.record, segment: target.segment };
     }
 
