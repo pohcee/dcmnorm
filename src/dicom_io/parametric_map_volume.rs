@@ -10,6 +10,7 @@ use serde_json::{json, Value as Json};
 use super::derived_object::ObjectBuildEnv;
 use super::parametric_map::{ParametricMap, ParametricMapError};
 use super::parametric_map_write::build_parametric_map;
+use super::placed_frames_write::name_sources_by_references;
 use super::spatial_registration::Item;
 use super::volume_export::VolumeGeometry;
 use super::volume_file::*;
@@ -85,7 +86,7 @@ impl ParametricMap {
 #[derive(Clone, Debug, PartialEq)]
 pub enum ValueSamples {
     Float(Vec<f32>),
-    /// Of a file whose numbers don't fit in 32 bits with all their digits.
+    /// Of a file whose numbers, as it stores or as it scales them, may not fit in 32 bits.
     Double(Vec<f64>),
 }
 
@@ -120,7 +121,7 @@ impl From<VolumeFileError> for ParametricMapError {
 pub fn read_value_volume(path: impl AsRef<Path>) -> Result<ValueVolume, ParametricMapError> {
     let take = |source: &mut dyn Read, numbers: Numbers| {
         // Not at once: a file may say that it is far larger than it is.
-        if numbers.stored.fits_f32() {
+        if numbers.fit_f32() {
             let mut values = Vec::new();
             numbers.each(source, |value| values.push(value as f32))?;
             Ok(ValueSamples::Float(values))
@@ -155,6 +156,11 @@ pub fn build_parametric_map_from_volume(
         dims: volume.dims,
         to_patient: volume.to_patient,
     };
+    let samples = match &volume.samples {
+        ValueSamples::Float(values) => values.len(),
+        ValueSamples::Double(values) => values.len(),
+    };
+    grid.check(samples, "map").map_err(invalid)?;
     // Around the images other programs have 0 as well as nothing.
     let holds = |at: usize| {
         let value = volume.value(at);
@@ -196,6 +202,7 @@ pub fn build_parametric_map_from_volume(
         .map(|(source, frame, _)| json!({ "source": source, "sourceFrame": frame }))
         .collect();
     spec["frames"] = json!({ "plane": (0..slices.len()).collect::<Vec<_>>() });
+    name_sources_by_references(&mut spec, sources).map_err(invalid)?;
     build_parametric_map(&spec, sources, env, |at| {
         Ok(voxels_of(slices[at].2, placed.size)
             .map(|at| volume.value(at))

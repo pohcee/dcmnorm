@@ -102,7 +102,8 @@ fn write_parametric_map(
 ) -> PyResult<WrittenObject> {
     let view = py.import("builtins")?.call_method1("memoryview", (values,));
     let format = view.and_then(|view| view.getattr("format")?.extract::<String>());
-    let single = format.is_ok_and(|format| format == "f");
+    // Also with the bytes in the other order: ">f".
+    let single = format.is_ok_and(|format| format.trim_start_matches(['<', '>', '=', '@']) == "f");
     let numbers = numbers_of(values, if single { "f" } else { "d" })?;
     write_object(py, spec, source_paths, output_path, |spec, sources| {
         let env = ObjectBuildEnv::system();
@@ -140,6 +141,12 @@ fn numbers_of(values: &Bound<'_, PyAny>, typecode: &str) -> PyResult<PyBackedByt
         if view.getattr("format")?.extract::<String>()? == typecode {
             return view.call_method0("tobytes")?.extract();
         }
+    }
+    // A numpy array of other numbers, of more dimensions, or with its bytes in the other order. Whole
+    // numbers go one by one below, where one that doesn't fit is refused.
+    if typecode != "I" && values.hasattr("astype")? {
+        let own = values.call_method1("astype", (typecode,))?;
+        return own.call_method0("tobytes")?.extract();
     }
     let array = py.import("array")?.call_method1("array", (typecode,))?;
     array.call_method1("extend", (values.try_iter()?,))?;

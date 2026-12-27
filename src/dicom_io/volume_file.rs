@@ -9,7 +9,7 @@ use dcmnorm_dictionary::tags;
 use flate2::read::MultiGzDecoder;
 
 use super::placed_frames::{dot, halves, number_of};
-use super::placed_frames_write::SourceGeometry;
+use super::placed_frames_write::{frame_counts, SourceGeometry};
 use super::spatial_registration::{text_of, Item};
 use super::types::ReadError;
 
@@ -56,14 +56,6 @@ impl Stored {
         }
     }
 
-    /// Whether 32 bit floats have all of its numbers.
-    pub fn fits_f32(self) -> bool {
-        matches!(
-            self,
-            Self::U8 | Self::I8 | Self::U16 | Self::I16 | Self::F32
-        )
-    }
-
     fn value(self, bytes: &[u8], big: bool) -> f64 {
         macro_rules! read {
             ($type:ty) => {{
@@ -94,12 +86,23 @@ impl Stored {
 /// The numbers of a file, which are read next.
 pub(super) struct Numbers {
     pub count: usize,
-    pub stored: Stored,
+    stored: Stored,
     big: bool,
     scale: Option<(f64, f64)>,
 }
 
 impl Numbers {
+    /// Whether 32 bit floats have all of the numbers, or scaled ones to within their digits.
+    pub fn fit_f32(&self) -> bool {
+        let largest = match self.stored {
+            Stored::U8 | Stored::I8 | Stored::U16 | Stored::I16 => 65535.0,
+            Stored::F32 => f64::from(f32::MAX),
+            _ => return false,
+        };
+        let (slope, intercept) = self.scale.unwrap_or((1.0, 0.0));
+        largest * slope.abs() + intercept.abs() <= f64::from(f32::MAX)
+    }
+
     /// Reads them, the first axis first.
     pub fn each(
         self,
@@ -444,6 +447,18 @@ fn invert(m: &[[f64; 4]; 3]) -> Option<[[f64; 4]; 3]> {
 }
 
 impl Grid {
+    /// Whether `samples` are its voxels: a volume that a caller made can say anything.
+    pub fn check(&self, samples: usize, what: &str) -> Result<(), String> {
+        let [x, y, z] = self.dims;
+        let voxels = x.checked_mul(y).and_then(|n| n.checked_mul(z));
+        if voxels.filter(|&n| n > 0) != Some(samples) {
+            return Err(format!(
+                "the {what} is {x} x {y} x {z}, but has {samples} voxels"
+            ));
+        }
+        Ok(())
+    }
+
     /// Finds the frame in the volume, a `what`. `Ok(None)`: it lies outside. An error when the pixels of
     /// the two don't coincide: a volume is never resampled here.
     fn slice_of(
@@ -548,12 +563,11 @@ pub(super) fn place_images(
     // Every frame of every image, and where it is in the mask.
     let mut slices: Vec<(u32, u32, Slice)> = Vec::new();
     let mut frames_of_all = Vec::new();
-    for (at, source) in sources.iter().enumerate() {
-        if size_of(source) != Some(size) {
-            return Err("the images aren't all of one size".to_owned());
-        }
-        let frames = number_of::<u32>(source, tags::NUMBER_OF_FRAMES).unwrap_or(1);
-        frames_of_all.extend((0..frames.max(1)).map(|frame| (at as u32, frame)));
+    if sources.iter().any(|source| size_of(source) != Some(size)) {
+        return Err("the images aren't all of one size".to_owned());
+    }
+    for (at, frames) in frame_counts(sources)?.into_iter().enumerate() {
+        frames_of_all.extend((0..frames).map(|frame| (at as u32, frame)));
     }
     let geometry = |&(at, frame): &(u32, u32)| {
         let geometry = SourceGeometry::of(&sources[at as usize], frame as usize);
@@ -595,21 +609,18 @@ pub(super) fn place_images(
                 "several images lie on one slice of the {what}: give the images of one series"
             ));
         }
-        let voxels = grid.dims.iter().product::<usize>();
-        if slices.len() * columns * rows != voxels {
-            // Something would be lost without a word if that part held anything.
-            let mut seen = vec![false; voxels];
-            for (_, _, slice) in &slices {
-                for at in voxels_of(*slice, size) {
-                    seen[at] = true;
-                }
+        // Something would be lost without a word if a part without an image held anything. As many pixels
+        // as voxels are no proof that there is none: images can cross.
+        let mut seen = vec![false; grid.dims.iter().product()];
+        for (_, _, slice) in &slices {
+            for at in voxels_of(*slice, size) {
+                seen[at] = true;
             }
-            let lost = (0..voxels).any(|at| !seen[at] && holds(at));
-            if lost {
-                return Err(format!(
-                    "the {what} has {content} where there is no image: are all images of the series given?"
-                ));
-            }
+        }
+        if seen.iter().enumerate().any(|(at, seen)| !seen && holds(at)) {
+            return Err(format!(
+                "the {what} has {content} where there is no image: are all images of the series given?"
+            ));
         }
     } else {
         if grid.dims != [columns, rows, frames_of_all.len()] {

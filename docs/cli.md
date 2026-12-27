@@ -968,7 +968,11 @@ description has the members above and those that say where the frames lie, as fo
 }
 ```
 
-- Each frame is of one map, and with several maps each says its `frames`. Maps of one quantity are told apart by
+- `planes[].source` and `frames.source` are places in `references` when it is given, else among the images.
+- Each frame is of one map, and with several maps each says its `frames`. In a file that was read, two maps can
+  have the same frame, when its pixels have several mappings. That isn't written: it is refused with "which is
+  there twice". Give every map frames of its own then: name the frame's plane once more in `frames.plane` for
+  each, and give the values that `readParametricMapFrames` has of it in that map. Maps of one quantity are told apart by
   their `label`, or by `distinction`, `[{ "name": "Time", "value": "30 s" }]`.
 - The values are stored as they are, with a slope of 1. Whole numbers of a file that was read become 32-bit ones.
 

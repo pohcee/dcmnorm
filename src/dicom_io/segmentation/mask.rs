@@ -7,6 +7,7 @@ use serde_json::{json, Value as Json};
 
 use super::*;
 use crate::dicom_io::derived_object::ObjectBuildEnv;
+use crate::dicom_io::placed_frames_write::name_sources_by_references;
 use crate::dicom_io::volume_file::*;
 
 /// The voxels of a mask, the first axis first.
@@ -93,6 +94,11 @@ pub fn build_segmentation_from_mask(
         dims: mask.dims,
         to_patient: mask.to_patient,
     };
+    let samples = match &mask.samples {
+        MaskSamples::Labels(labels) => labels.len(),
+        MaskSamples::Shares(shares) => shares.len(),
+    };
+    grid.check(samples, "mask").map_err(invalid)?;
     let holds = |at: usize| mask.value(at) != 0.0;
     let placed = place_images(&grid, sources, ["mask", "segments"], holds).map_err(invalid)?;
     let (slices, size) = (&placed.slices, placed.size);
@@ -192,6 +198,7 @@ pub fn build_segmentation_from_mask(
         "segment": wanted.iter().map(|&(_, number)| new_number(number)).collect::<Vec<_>>(),
         "plane": wanted.iter().map(|&(at, _)| at).collect::<Vec<_>>(),
     });
+    name_sources_by_references(&mut spec, sources).map_err(invalid)?;
     let wide = labels && numbers.iter().any(|&number| number > 255);
     if labels {
         spec["bytesPerPixel"] = json!(if wide { 2 } else { 1 });

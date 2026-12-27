@@ -4,6 +4,7 @@
 use std::io::Cursor;
 use std::path::PathBuf;
 
+use dcmnorm_core::VR;
 use dcmnorm_dictionary::tags;
 use dcmnorm_object::{DefaultDicomObject, InMemDicomObject};
 use serde_json::{json, Value as Json};
@@ -12,8 +13,11 @@ use super::segmentation::{
     build_segmentation, build_segmentation_from_mask, convert_segmentation, read_mask_volume,
     read_segmentation, MaskSamples, MaskVolume, Segmentation, SegmentationError, SegmentationKind,
 };
-use super::spatial_registration::{items_of, text_of};
-use super::{read_dicom_bytes, source_header_from_json, write_dicom_bytes, ObjectBuildEnv};
+use super::spatial_registration::{items_of, put_str, text_of};
+use super::{
+    read_dicom_bytes, read_structure_set, segmentation_from_structure_set, source_header_from_json,
+    structure_set_from_segmentation, write_dicom_bytes, ObjectBuildEnv,
+};
 
 const ROWS: usize = 33;
 const COLUMNS: usize = 35;
@@ -653,6 +657,85 @@ fn a_mask_of_another_program_lies_on_its_images() {
         .all(|&v| v == 0 || v == 128));
     let problem = from_mask(&shares, &ct(true), Binary, json!({})).unwrap_err();
     assert!(problem.contains("fractional"), "{problem}");
+}
+
+/// The image that each frame names, and where it lies.
+fn images_of(bytes: &[u8]) -> Vec<(String, f64)> {
+    let told = read(bytes).to_json();
+    let index = |json: &Json| json.as_u64().unwrap() as usize;
+    let count = told["frames"]["plane"].as_array().unwrap().len();
+    let frame = |at: usize| {
+        let source = index(&told["frames"]["source"][at]);
+        let plane = index(&told["frames"]["plane"][at]);
+        let uid = told["references"][source]["sopInstanceUid"].as_str();
+        let z = told["planes"][plane]["position"][2].as_f64();
+        (uid.unwrap().to_owned(), z.unwrap())
+    };
+    (0..count).map(frame).collect()
+}
+
+#[test]
+fn frames_stay_with_their_images_in_any_order_of_the_references() {
+    use SegmentationKind::{Binary, Fractional, LabelMap};
+    let mask = mask_of(&nifti_mask([0, 1, 2], [false; 3], f32::from)).unwrap();
+    let list = |order: &[usize]| {
+        let named = |i: &usize| json!({ "sopInstanceUid": format!("1.2.3.{i}"), "sopClassUid": "1.2.840.10008.5.1.4.1.1.2" });
+        json!({ "sopInstanceUid": "1.9.1", "seriesInstanceUid": "1.9.2",
+            "references": order.iter().map(named).collect::<Vec<_>>() })
+    };
+    let own = json!({ "sopInstanceUid": "1.9.1", "seriesInstanceUid": "1.9.2" });
+    let turned = list(&[5, 4, 3, 2, 1]);
+    let plain = from_mask(&mask, &ct(true), Binary, json!({})).unwrap();
+    let wanted = images_of(&plain);
+    assert_eq!(wanted[0], ("1.2.3.2".to_owned(), 102.5));
+    let written = from_mask(&mask, &ct(true), Binary, turned.clone()).unwrap();
+    assert_eq!(images_of(&written), wanted);
+    assert_eq!(frames(&written), frames(&plain));
+    let error = from_mask(&mask, &ct(true), Binary, list(&[1, 2, 3])).unwrap_err();
+    assert!(error.contains("lacks the image 1.2.3.4"), "{error}");
+
+    let header = read_dicom_bytes(&plain).unwrap();
+    for kind in [Fractional, LabelMap] {
+        let convert = |changes: &Json| {
+            let mut file = Cursor::new(&plain);
+            let from = read(&plain);
+            let made = convert_segmentation(&from, &mut file, kind, changes, &header, &env());
+            write_dicom_bytes(&mut made.unwrap()).unwrap()
+        };
+        let (as_is, other) = (convert(&own), convert(&turned));
+        assert_eq!(images_of(&other), images_of(&as_is), "{kind:?}");
+        assert_eq!(frames(&other), frames(&as_is));
+    }
+
+    let from = read(&plain);
+    let set = |changes: &Json| {
+        let mut file = Cursor::new(&plain);
+        structure_set_from_segmentation(&from, &mut file, changes, &header, &env()).unwrap()
+    };
+    let images = |changes: &Json| {
+        let told = read_structure_set(&set(changes)).unwrap().description;
+        let sources = told["contours"]["source"].as_array().unwrap().iter();
+        let named =
+            |at: &Json| told["references"][at.as_u64().unwrap() as usize]["sopInstanceUid"].clone();
+        sources.map(named).collect::<Vec<_>>()
+    };
+    assert_eq!(images(&turned), images(&own));
+    let regions = read_structure_set(&set(&own)).unwrap();
+    let back = |changes: &Json| {
+        let made = segmentation_from_structure_set(&regions, &ct(true), changes, &env());
+        images_of(&write_dicom_bytes(&mut made.unwrap().0).unwrap())
+    };
+    assert_eq!(back(&turned), back(&own));
+    let mut many = ct(true);
+    put_str(&mut many[0], tags::NUMBER_OF_FRAMES, VR::IS, "2147483647");
+    let made = segmentation_from_structure_set(&regions, &many, &own, &env());
+    assert!(made.unwrap_err().to_string().contains("at most"));
+    let error = from_mask(&mask, &many, Binary, json!({})).unwrap_err();
+    assert!(error.contains("at most"), "{error}");
+    let mut short = mask.clone();
+    short.dims[2] = 6;
+    let error = from_mask(&short, &ct(true), Binary, json!({})).unwrap_err();
+    assert!(error.contains("voxels"), "{error}");
 }
 
 #[test]

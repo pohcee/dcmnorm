@@ -751,6 +751,9 @@ pub fn convert_segmentation<R: Read + Seek + ?Sized>(
             spec[key.as_str()] = value.clone();
         }
     }
+    let of_references = |spec: &mut Json| {
+        name_by_references(spec, &segmentation.images()).map_err(SegmentationError::Invalid)
+    };
     // The images it was made of aren't at hand: its own header stands for the patient and the study.
     let mut own = Item::new_empty();
     copy_patient_and_study(&mut own, header);
@@ -772,6 +775,7 @@ pub fn convert_segmentation<R: Read + Seek + ?Sized>(
     if from_labels == to_labels {
         let half = segmentation.max_fractional_value.unwrap_or(1).div_ceil(2);
         let narrow = kind == SegmentationKind::Binary;
+        of_references(&mut spec)?;
         return build_segmentation(&spec, &sources, env, |at| {
             let mut frame = segmentation
                 .read_frame(source, at)
@@ -821,6 +825,7 @@ pub fn convert_segmentation<R: Read + Seek + ?Sized>(
         }
         spec["frames"] = frames;
         spec["bytesPerPixel"] = json!(if wide { 2 } else { 1 });
+        of_references(&mut spec)?;
         return build_segmentation(&spec, &sources, env, |at| {
             let mut labels = vec![0u16; segmentation.pixels()];
             for &from in &at_place[at].1 {
@@ -893,6 +898,7 @@ pub fn convert_segmentation<R: Read + Seek + ?Sized>(
         }
     }
     spec["segments"] = Json::Array(segments);
+    of_references(&mut spec)?;
     build_segmentation(&spec, &sources, env, |i| {
         let (new, at) = wanted[i];
         let frame = read(source, at).map_err(|e| e.to_string())?;

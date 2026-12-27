@@ -47,6 +47,12 @@ const out = path.join(os.tmpdir(), `dcmnorm-pm-${process.pid}.dcm`);
   const two = path.join(files, "pm", "two.dcm");
   await assert.rejects(d.readParametricMapFrames(two, 2, [0]), /no map 2/);
   await assert.rejects(d.readParametricMapFrames(two, 0, [99]), /no frame 99/);
+  // Not frame 0, nor map 0: numbers aren't cut to 32 bits.
+  for (const wrong of [2 ** 32, -1, 0.5, NaN]) {
+    await assert.rejects(d.readParametricMapFrames(two, 0, [wrong]), /no frame/);
+    await assert.rejects(d.readParametricMapFrames(two, wrong, [0]), /no map/);
+    await assert.rejects(d.readSegmentationFrames(path.join(files, "seg", "binary.dcm"), [wrong]), /no frame/);
+  }
   console.log("parametric map tests passed");
 })().catch((error) => {
   console.error(error);

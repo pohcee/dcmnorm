@@ -3,11 +3,14 @@
 use std::io::Cursor;
 use std::path::PathBuf;
 
+use dcmnorm_core::VR;
+use dcmnorm_dictionary::tags;
 use serde_json::{json, Value as Json};
 
+use super::derived_object::put_us;
 use super::parametric_map_volume::*;
 use super::parametric_map_write_tests::{env, headers, read, slices, write};
-use super::spatial_registration::Item;
+use super::spatial_registration::{put_str, Item};
 use super::volume_export::{write_nifti_samples, write_nrrd_samples, VolumeSamples};
 use super::write_dicom_bytes;
 
@@ -159,4 +162,131 @@ fn what_does_not_fit_is_refused() {
     let bytes = std::fs::read(path).unwrap();
     let error = read(&bytes).read_volume(&mut Cursor::new(&bytes), 0);
     assert!(error.is_err());
+}
+
+/// 2 x 2 x 2 voxels of 1 mm in the patient, and images of 2 x 2 pixels of it.
+fn crossing(images: &[(&str, &str)]) -> (ValueVolume, Vec<Item>) {
+    let volume = ValueVolume {
+        dims: [2; 3],
+        to_patient: Some([
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+        ]),
+        samples: ValueSamples::Float((1..=8).map(|v| v as f32).collect()),
+    };
+    let sources = headers(images.len()).into_iter().zip(images);
+    let sources = sources.map(|(mut source, (position, orientation))| {
+        for (tag, value) in [
+            (tags::IMAGE_POSITION_PATIENT, *position),
+            (tags::IMAGE_ORIENTATION_PATIENT, *orientation),
+            (tags::PIXEL_SPACING, "1\\1"),
+        ] {
+            put_str(&mut source, tag, VR::DS, value);
+        }
+        put_us(&mut source, tags::ROWS, 2);
+        put_us(&mut source, tags::COLUMNS, 2);
+        source
+    });
+    (volume, sources.collect())
+}
+
+#[test]
+fn values_beside_crossing_images_are_not_lost_silently() {
+    // As many pixels as voxels, but the two share a line, and two voxels are in none.
+    let (volume, sources) = crossing(&[
+        ("0\\0\\0", "1\\0\\0\\0\\1\\0"),
+        ("1\\0\\0", "0\\1\\0\\0\\0\\1"),
+    ]);
+    let error = build(&volume, &sources, json!({})).unwrap_err();
+    assert!(error.contains("where there is no image"), "{error}");
+}
+
+#[test]
+fn a_volume_that_contradicts_itself_or_its_images_is_refused() {
+    let flat = "1\\0\\0\\0\\1\\0";
+    let (volume, sources) = crossing(&[("0\\0\\0", flat), ("0\\0\\1", flat)]);
+    assert!(build(&volume, &sources, json!({})).is_ok());
+    for (dims, samples) in [
+        ([2, 2, 2], 7),
+        ([2, 2, 2], 0),
+        ([0, 2, 2], 0),
+        ([usize::MAX, 2, 2], 8),
+    ] {
+        let mut wrong = volume.clone();
+        wrong.dims = dims;
+        wrong.samples = ValueSamples::Float(vec![1.0; samples]);
+        let error = build(&wrong, &sources, json!({})).unwrap_err();
+        assert!(error.contains("voxels"), "{error}");
+    }
+    let mut many = sources;
+    put_str(&mut many[0], tags::NUMBER_OF_FRAMES, VR::IS, "2147483647");
+    let error = build(&volume, &many, json!({})).unwrap_err();
+    assert!(error.contains("at most"), "{error}");
+}
+
+#[test]
+fn values_stay_with_their_images_in_any_order_of_the_references() {
+    let bytes = write(&slices(3), &headers(3), &[values(0), values(1), values(2)]).unwrap();
+    let volume = read(&bytes)
+        .read_volume(&mut Cursor::new(&bytes), 0)
+        .unwrap();
+    let file = as_file("e.nrrd", |path| {
+        let samples = VolumeSamples::F32(&volume.samples);
+        write_nrrd_samples(samples, volume.dims, &volume.geometry, path).unwrap()
+    })
+    .unwrap();
+    let list = |order: &[usize]| {
+        let named = |z: &usize| json!({ "sopInstanceUid": format!("1.2.9.{z}") });
+        json!({ "references": order.iter().map(named).collect::<Vec<_>>() })
+    };
+    let written = build(&file, &headers(3), list(&[2, 1, 0])).unwrap();
+    let map = read(&written);
+    let back = map.read_volume(&mut Cursor::new(&written), 0).unwrap();
+    assert!(same(&back.samples, &volume.samples));
+    assert_eq!(back.geometry.origin, volume.geometry.origin);
+    let told = map.to_json();
+    for at in 0..3 {
+        let plane = &told["planes"][told["frames"]["plane"][at].as_u64().unwrap() as usize];
+        let z = plane["position"][2].as_f64().unwrap() / 2.0;
+        let source = told["frames"]["source"][at].as_u64().unwrap() as usize;
+        assert_eq!(
+            told["references"][source]["sopInstanceUid"],
+            format!("1.2.9.{z}")
+        );
+    }
+    let error = build(&file, &headers(3), list(&[2, 1])).unwrap_err();
+    assert!(error.contains("lacks the image 1.2.9.0"), "{error}");
+}
+
+#[test]
+fn scaled_numbers_that_leave_32_bits_are_kept() {
+    let file = |kind: i16, slope: f32, data: &[u8]| {
+        let mut bytes = vec![0; 352];
+        bytes[..4].copy_from_slice(&348i32.to_le_bytes());
+        for (at, value) in [(40, 1i16), (42, 2), (70, kind)] {
+            bytes[at..at + 2].copy_from_slice(&value.to_le_bytes());
+        }
+        for (at, value) in [(108, 352f32), (112, slope)] {
+            bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        bytes[344..348].copy_from_slice(b"n+1\0");
+        bytes.extend_from_slice(data);
+        as_file(&format!("{kind}-{slope}.nii"), |path| {
+            std::fs::write(path, &bytes).unwrap()
+        })
+        .unwrap()
+        .samples
+    };
+    let floats = [1e30f32, -2.0].map(f32::to_le_bytes).concat();
+    let slope = f64::from(1e30f32);
+    let wanted = ValueSamples::Double(vec![slope * slope, -2.0 * slope]);
+    assert_eq!(file(16, 1e30, &floats), wanted);
+    let wanted = ValueSamples::Float(vec![1e30, -2.0]);
+    assert_eq!(file(16, 1.0, &floats), wanted);
+    let shorts = [3i16, -4].map(i16::to_le_bytes).concat();
+    let wanted = ValueSamples::Float(vec![1.5, -2.0]);
+    assert_eq!(file(4, 0.5, &shorts), wanted);
+    let wanted = ValueSamples::Double(vec![3.0 * f64::from(1e35f32), -4.0 * f64::from(1e35f32)]);
+    assert_eq!(file(4, 1e35, &shorts), wanted);
 }

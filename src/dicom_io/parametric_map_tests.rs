@@ -300,10 +300,16 @@ fn one_line_for_low_and_one_for_high_values_is_one_map() {
                 put(&mut high, tags::REAL_WORLD_VALUE_INTERCEPT, VR::FD, 0.0f64);
                 items.push(high);
             });
+            let mut window = Item::new_empty();
+            put(&mut window, tags::WINDOW_CENTER, VR::DS, "50");
+            put(&mut window, tags::WINDOW_WIDTH, VR::DS, "100");
+            put_sequence(group, tags::FRAME_VOILUT_SEQUENCE, vec![window]);
         });
     });
     let map = read(&bytes);
     assert_eq!(map.maps.len(), 1);
+    // The window, 0 to 100, goes over both.
+    assert_eq!(map.maps[0].range.map(|[_, high]| high), Some(300.0));
     assert_eq!(map.maps[0].frames, [0, 1, 2, 3, 4]);
     let values = map.read_frame(&mut Cursor::new(&bytes), 0, LOWEST).unwrap();
     assert_eq!(values[9], 9.0 - 1.5);
@@ -365,6 +371,12 @@ fn moments_in_one_place_are_several_maps() {
         .map(|(time, frame)| (vec![["Time".to_owned(), time.to_owned()]], vec![frame]))
         .to_vec();
     assert_eq!(found, wanted);
+
+    // Another moment's frame has the same mapping, but it isn't of this map.
+    let bytes = in_one_place(true);
+    assert!(map.read_frame(&mut Cursor::new(&bytes), 0, 4).is_ok());
+    let error = map.read_frame(&mut Cursor::new(&bytes), 0, 0).unwrap_err();
+    assert!(error.to_string().contains("isn't of map 0"), "{error}");
 
     let unsaid = read(&in_one_place(false));
     assert_eq!(unsaid.maps.len(), 5);

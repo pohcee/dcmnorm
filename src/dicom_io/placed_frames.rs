@@ -783,6 +783,12 @@ impl PlacedFrames {
     }
 
     /// The bytes that hold frame `frame`: `(offset, length)`.
+    /// The SOP Instance UIDs of its `references`.
+    pub(super) fn images(&self) -> Vec<Option<String>> {
+        let uid = |image: &NamedImage| Some(image.sop_instance_uid.clone());
+        self.references.iter().map(uid).collect()
+    }
+
     pub(super) fn span_of(&self, frame: usize) -> Result<(u64, u64), FrameError> {
         self.check_frame(frame)?;
         let fail = |reason: &str| FrameError::Frame {

@@ -22,7 +22,9 @@ use crate::dicom_io::derived_object::{
     ImageReference, NewObject, ObjectBuildEnv, ObjectKind, PointObjectError, References, Spec,
     SpecResult,
 };
-use crate::dicom_io::placed_frames_write::SourceGeometry;
+use crate::dicom_io::placed_frames_write::{
+    frame_counts, name_by_references, name_sources_by_references, SourceGeometry,
+};
 use crate::dicom_io::spatial_registration::{
     copy_patient_and_study, ds_value, put_sequence, put_str, put_type2,
 };
@@ -312,12 +314,12 @@ struct ImagePlanes {
 }
 
 impl ImagePlanes {
-    fn of(sources: &[Item]) -> Self {
+    fn of(sources: &[Item]) -> SpecResult<Self> {
         let mut planes = Vec::new();
         let mut thickness = None;
-        for (source, header) in sources.iter().enumerate() {
-            let frames = number_of::<u32>(header, tags::NUMBER_OF_FRAMES).unwrap_or(1);
-            for frame in 0..frames.max(1) {
+        let counts = frame_counts(sources)?;
+        for ((source, header), frames) in sources.iter().enumerate().zip(counts) {
+            for frame in 0..frames {
                 let geometry = SourceGeometry::of(header, frame as usize);
                 thickness = thickness.or(geometry.thickness);
                 let (Some(position), Some(orientation)) = (geometry.position, geometry.orientation)
@@ -347,10 +349,10 @@ impl ImagePlanes {
         heights.sort_by(f64::total_cmp);
         let gaps = heights.windows(2).map(|pair| pair[1] - pair[0]);
         let gap = gaps.filter(|gap| *gap > 1e-3).min_by(f64::total_cmp);
-        ImagePlanes {
+        Ok(ImagePlanes {
             planes,
             reach: gap.or(thickness).unwrap_or(1.0) * 0.5001,
-        }
+        })
     }
 
     /// The nearest plane that the points lie on, and how far it is.
@@ -473,7 +475,10 @@ fn contours_of(
         };
         sources.iter().map(find).collect()
     };
-    let planes = given.is_none().then(|| ImagePlanes::of(sources));
+    let planes = match given {
+        None => Some(ImagePlanes::of(sources)?),
+        Some(_) => None,
+    };
     let mut all = Vec::with_capacity(count);
     let mut kinds_of: Vec<HashSet<&str>> = vec![HashSet::new(); numbers.len()];
     for at in 0..count {
@@ -1026,6 +1031,9 @@ pub fn structure_set_from_segmentation<R: Read + Seek + ?Sized>(
             .collect();
     }
     spec["contours"] = json!({ "roi": of_roi, "source": of_source, "sourceFrame": of_frame });
+    spec["planes"] = Json::Null;
+    spec["frames"] = Json::Null;
+    name_by_references(&mut spec, &segmentation.images()).map_err(invalid)?;
     build_structure_set(&spec, &[patient_of(header)], env, &points, &offsets)
         .map_err(|error| invalid(error.to_string()))
 }
@@ -1048,7 +1056,7 @@ pub fn segmentation_from_structure_set(
         .zip(number_of::<usize>(first, tags::ROWS))
         .filter(|&(columns, rows)| columns > 0 && rows > 0)
         .ok_or_else(|| invalid("the first image has no size: is it one?".to_owned()))?;
-    let planes = ImagePlanes::of(sources);
+    let planes = ImagePlanes::of(sources).map_err(invalid)?;
     if planes.planes.is_empty() {
         return Err(invalid(
             "the images don't say where they lie in the patient".to_owned(),
@@ -1198,6 +1206,7 @@ pub fn segmentation_from_structure_set(
         "plane": masks.iter().map(|(_, plane, _)| place(plane)).collect::<Vec<_>>(),
     });
     put_changes(&mut spec, changes);
+    name_sources_by_references(&mut spec, sources).map_err(invalid)?;
     let object = build_segmentation(&spec, sources, env, |at| {
         Ok(std::mem::take(&mut masks[at].2))
     })?;

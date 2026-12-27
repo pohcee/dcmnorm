@@ -53,13 +53,71 @@ impl SourceGeometry {
     }
 }
 
+/// The most frames that all images of an object are taken to have. A header alone is no proof of them.
+const MAX_SOURCE_FRAMES: u64 = 1 << 20;
+
+/// How many frames each of the images has.
+pub(super) fn frame_counts(sources: &[Item]) -> SpecResult<Vec<u32>> {
+    let count = |source| number_of::<u32>(source, tags::NUMBER_OF_FRAMES).unwrap_or(1);
+    let counts: Vec<u32> = sources.iter().map(|source| count(source).max(1)).collect();
+    let all: u64 = counts.iter().map(|&count| u64::from(count)).sum();
+    if all > MAX_SOURCE_FRAMES {
+        return Err(format!(
+            "the images say that they have {all} frames, and at most {MAX_SOURCE_FRAMES} are taken"
+        ));
+    }
+    Ok(counts)
+}
+
+/// Lets a description, in which images are named by their place among `images` (SOP Instance UIDs), name
+/// them by their place in its own `references`, if it has them.
+pub(super) fn name_by_references(spec: &mut Json, images: &[Option<String>]) -> SpecResult<()> {
+    let Some(references) = spec.get("references").and_then(Json::as_array) else {
+        return Ok(());
+    };
+    let mut at_uid = HashMap::new();
+    for (at, reference) in references.iter().enumerate() {
+        if let Some(uid) = reference.get("sopInstanceUid").and_then(Json::as_str) {
+            at_uid.entry(uid.to_owned()).or_insert(at);
+        }
+    }
+    let rename = |source: &mut Json| -> SpecResult<()> {
+        // -1 and nothing: of no image.
+        let Some(at) = source.as_u64() else {
+            return Ok(());
+        };
+        let uid = images.get(at as usize).and_then(Option::as_ref);
+        let found = uid.and_then(|uid| at_uid.get(uid));
+        *source = Json::from(*found.ok_or_else(|| {
+            let uid = uid.map_or("without a SOP Instance UID", String::as_str);
+            format!("references lacks the image {uid}, on which a frame lies")
+        })?);
+        Ok(())
+    };
+    let planes = spec.get_mut("planes").and_then(Json::as_array_mut);
+    let mut of_planes = planes.into_iter().flatten();
+    of_planes.try_for_each(|plane| plane.get_mut("source").map_or(Ok(()), rename))?;
+    for list in ["/frames/source", "/contours/source"] {
+        let list = spec.pointer_mut(list).and_then(Json::as_array_mut);
+        list.into_iter().flatten().try_for_each(rename)?;
+    }
+    Ok(())
+}
+
+/// [`name_by_references`], of the headers of the images.
+pub(super) fn name_sources_by_references(spec: &mut Json, sources: &[Item]) -> SpecResult<()> {
+    let uid = |source| text_of(source, tags::SOP_INSTANCE_UID);
+    name_by_references(spec, &sources.iter().map(uid).collect::<Vec<_>>())
+}
+
 /// The step between the planes of all sources, when they are parallel and evenly spaced.
 fn step_of(sources: &[Item]) -> Option<f64> {
     let mut heights = Vec::new();
     let mut normal = None;
-    for source in sources {
-        let frames = number_of::<usize>(source, tags::NUMBER_OF_FRAMES).unwrap_or(1);
-        for frame in 0..frames {
+    // The step needn't be said: with more frames than are taken it isn't.
+    let counts = frame_counts(sources).ok()?;
+    for (source, frames) in sources.iter().zip(counts) {
+        for frame in 0..frames as usize {
             let geometry = SourceGeometry::of(source, frame);
             let own = normal_of(geometry.orientation?)?;
             let first = *normal.get_or_insert(own);
@@ -173,7 +231,7 @@ impl Places {
         for plane in spec.parts("planes")? {
             let source = index_of(&plane, "source", count, "references")?;
             // The images of a slide are its level.
-            let level = layout == FrameLayout::Slide && !sources.is_empty();
+            let level = layout == FrameLayout::Slide && !sources.is_empty() && count > 0;
             let source = source.or(level.then_some(0));
             let frame = plane.whole("sourceFrame", u32::MAX)?.unwrap_or(0);
             let of_plane = source.map(|source| (source, frame));
@@ -423,7 +481,8 @@ pub(super) fn frames_of(
                 let value = of(values, at).ok_or_else(|| list.missing(name))?;
                 u32::try_from(value)
                     .ok()
-                    .filter(|&value| value < size)
+                    // SL, from 1.
+                    .filter(|&value| value < size && value < i32::MAX as u32)
                     .ok_or_else(|| format!("frames.{name}[{at}] lies outside the slide"))
             };
             let (column, row) = match slide {
@@ -701,7 +760,7 @@ fn slide_place(slide: &SlideMatrix, spacing: [f64; 2], frame: &NewFrame, z: f64)
         ),
         (tags::ROW_POSITION_IN_TOTAL_IMAGE_PIXEL_MATRIX, frame.row),
     ] {
-        // SL, from 1.
+        // SL, from 1: frames_of has seen to it that it fits.
         let value = PrimitiveValue::I32(vec![value as i32 + 1].into());
         place.put(DataElement::new(tag, VR::SL, value));
     }

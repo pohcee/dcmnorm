@@ -5430,23 +5430,52 @@ fn validate_frame_and_registration_modes(cli: &Cli) -> Result<(), Box<dyn std::e
     validate_parametric_map_flags(cli)
 }
 
-/// Refuses an OUTPUT that is the INPUT (under any spelling), which writing would destroy.
+/// Whether two names are of one file: also by a symbolic or a hard link.
+fn is_same_file(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let (Ok(a), Ok(b)) = (fs::metadata(a), fs::metadata(b)) {
+            return a.dev() == b.dev() && a.ino() == b.ino();
+        }
+    }
+    matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
+}
+
+/// The options that change an object's attributes: these modes would leave them aside without a word.
+fn refuse_editing_flags(cli: &Cli, modes: &str) -> Result<(), Box<dyn std::error::Error>> {
+    for (flag, present) in [
+        ("--set", !cli.set.is_empty()),
+        ("--remove", !cli.remove.is_empty()),
+        ("--remove-private-tags", cli.remove_private_tags),
+        ("--transfer-syntax", cli.transfer_syntax.is_some()),
+    ] {
+        if present {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                format!("{flag} is not valid with {modes}"),
+            )
+            .into());
+        }
+    }
+    Ok(())
+}
+
+/// Refuses an OUTPUT that is the INPUT (under any name), which writing would destroy.
 fn refuse_output_over_input(
     input: &Path,
     output: &Path,
     flag: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    if let (Ok(a), Ok(b)) = (fs::canonicalize(input), fs::canonicalize(output)) {
-        if a == b {
-            return Err(io::Error::new(
-                ErrorKind::InvalidInput,
-                format!(
-                    "{flag}: OUTPUT {} is the input; give another file",
-                    output.display()
-                ),
-            )
-            .into());
-        }
+    if is_same_file(input, output) {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            format!(
+                "{flag}: OUTPUT {} is the input; give another file",
+                output.display()
+            ),
+        )
+        .into());
     }
     Ok(())
 }
@@ -5595,6 +5624,10 @@ fn validate_segmentation_flags(cli: &Cli) -> Result<(), Box<dyn std::error::Erro
             "--output-type is not valid with --seg-info (always JSON), --seg-export (the format is that of OUTPUT's extension), --seg-create or --seg-convert (always DICOM)",
         );
     }
+    refuse_editing_flags(
+        cli,
+        "--seg-info, --seg-export, --seg-create and --seg-convert",
+    )?;
     if cli.seg_info && (cli.stdin_paths || !(1..=2).contains(&cli.paths.len())) {
         return invalid("--seg-info takes INPUT [OUTPUT]");
     }
@@ -5656,6 +5689,7 @@ fn validate_parametric_map_flags(cli: &Cli) -> Result<(), Box<dyn std::error::Er
             "--output-type is not valid with --pm-info (always JSON), --pm-export (the format is that of OUTPUT's extension) or --pm-create (always DICOM)",
         );
     }
+    refuse_editing_flags(cli, "--pm-info, --pm-export and --pm-create")?;
     if cli.pm_info && (cli.stdin_paths || !(1..=2).contains(&cli.paths.len())) {
         return invalid("--pm-info takes INPUT [OUTPUT]");
     }
@@ -9150,6 +9184,8 @@ mod tests {
             &["--seg-convert", "a", "--seg-type", "labelmap"],
             &["--seg-type", "labelmap", "a"],
             &["--seg-info", "a", "--seg-description", "b.json"],
+            &["--seg-create", "a", "b", "c", "--set", "PatientID=1"],
+            &["--seg-info", "a", "--remove", "PatientID"],
         ] {
             assert!(check(args).is_err(), "{args:?}");
         }
@@ -9243,6 +9279,11 @@ mod tests {
             &["--pm-info", "--wsi-layout", "a"],
             &["--pm-export", "a", "b.png"],
             &["--pm-create", "a.nii", "b.dcm"],
+            &["--pm-info", "a", "--set", "PatientID=1"],
+            &["--pm-export", "a", "b.nii", "--remove", "PatientID"],
+            &["--pm-create", "a", "b", "c", "--set", "PatientID=1"],
+            &["--pm-create", "a", "b", "c", "--remove-private-tags"],
+            &["--pm-create", "a", "b", "c", "--transfer-syntax", "rle"],
         ] {
             assert!(check(args).is_err(), "{args:?}");
         }
@@ -9320,6 +9361,16 @@ mod tests {
         );
         let onto_itself = ["--pm-create", "@values.nrrd", "@series", "@series/1.dcm"];
         assert!(run(&onto_itself).is_err());
+        // Nor onto a second name of one of its files.
+        for (file, link) in [("two.dcm", "link.json"), ("series/1.dcm", "link.dcm")] {
+            fs::hard_link(dir.join(file), dir.join(link)).unwrap();
+        }
+        if cfg!(unix) {
+            let error = run(&["--pm-info", "@two.dcm", "@link.json"]).unwrap_err();
+            assert!(error.contains("is the input"), "{error}");
+            let onto_an_image = ["--pm-create", "@values.nrrd", "@series", "@link.dcm"];
+            assert!(run(&onto_an_image).is_err());
+        }
         fs::remove_dir_all(&dir).ok();
     }
 

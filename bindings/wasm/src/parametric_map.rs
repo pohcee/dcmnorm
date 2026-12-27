@@ -15,7 +15,7 @@ use serde::Serialize;
 use wasm_bindgen::prelude::*;
 
 use crate::dataset::{Failure, JsDatasetSource, SourceInput};
-use crate::frames::{coded, message_of};
+use crate::frames::{coded, message_of, number_from_0};
 use crate::objects::{build_env, file_of, json_of, sources_of};
 use crate::segmentation::{JsFrameRange, JsSourceHeaders};
 
@@ -138,10 +138,11 @@ impl JsParametricMap {
     /// when no bytes are needed, because the file is deflated as a whole and was read at once: then give
     /// `decodeFrame` an empty array.
     #[wasm_bindgen(js_name = frameRange)]
-    pub fn frame_range(&self, frame: u32) -> Result<JsFrameRange, JsValue> {
+    pub fn frame_range(&self, frame: f64) -> Result<JsFrameRange, JsValue> {
+        let frame = number_from_0(frame, "frame", "DV_PM_FRAME")?;
         let range = self
             .map
-            .frame_range(frame as usize)
+            .frame_range(frame)
             .map_err(|error| parametric_map_error(&error))?;
         let range = range.map_or(JsValue::NULL, |(offset, length)| {
             js_sys::Array::of2(&(offset as f64).into(), &(length as f64).into()).into()
@@ -152,9 +153,11 @@ impl JsParametricMap {
     /// The values of frame `frame` in map `map` (its number in `maps`), row by row, from the bytes of the
     /// frame's `frameRange`, in the map's unit. NaN where there is no value.
     #[wasm_bindgen(js_name = decodeFrame)]
-    pub fn decode_frame(&self, map: u32, frame: u32, bytes: &[u8]) -> Result<Vec<f32>, JsValue> {
+    pub fn decode_frame(&self, map: f64, frame: f64, bytes: &[u8]) -> Result<Vec<f32>, JsValue> {
+        let map = number_from_0(map, "map", "DV_PM_FRAME")?;
+        let frame = number_from_0(frame, "frame", "DV_PM_FRAME")?;
         self.map
-            .decode_frame(map as usize, frame as usize, bytes)
+            .decode_frame(map, frame, bytes)
             .map_err(|error| parametric_map_error(&error))
     }
 }
