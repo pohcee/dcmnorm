@@ -505,6 +505,7 @@
       this._shown = null; // {inst, frame}: the image whose segments are drawn
       this._off = null;
       this._queued = false;
+      this.maps = new DV.PaneMaps(controller); // parametric maps, under the segments
     }
 
     get store() {
@@ -515,6 +516,7 @@
       if (this._off) this._off();
       this._off = null;
       if (this.tip) this.tip.destroy();
+      this.maps.destroy();
       if (this.canvas) this.canvas.remove();
       this.canvas = null;
     }
@@ -523,10 +525,12 @@
     _listen() {
       const { store } = this;
       if (this._off || !store) return;
-      this._off = store.on(() => {
+      const changed = () => {
         this.render();
         DV.redrawSegmentsInVolume(this.c);
-      });
+      };
+      const offs = [store, DV.parametricMaps].filter(Boolean).map((of) => of.on(changed));
+      this._off = () => offs.forEach((off) => off());
     }
 
     _area() {
@@ -547,7 +551,7 @@
       const contexts = tiles ? overlay._cellContexts(tiles).filter((ctx) => tiles.showsImage(ctx.sopUid, ctx.frameIndex)) : [this._context2d(overlay)];
       return contexts.filter(Boolean).map((ctx) => {
         const image = DV.segmentationImageOf(ctx.sopUid, ctx.frameIndex, ctx.metadata);
-        return { items: store.shownFor(ctx.studyUid, image), image, clip: ctx.cell || null, toScreen: affineOf(ctx.projection.toScreen) };
+        return { items: store.shownFor(ctx.studyUid, image), maps: DV.parametricMaps ? DV.parametricMaps.shownFor(ctx.studyUid, image) : [], image, clip: ctx.cell || null, toScreen: affineOf(ctx.projection.toScreen) };
       });
     }
 
@@ -561,8 +565,9 @@
       const { camera } = viewport;
       const view = DVSlideModel.viewRect(camera, size.width, size.height); // eslint-disable-line no-undef
       const dpr = (c.win && c.win.devicePixelRatio) || 1;
+      const [study, shown] = [c.studyEntry.studyInstanceUID, { view, scale: camera.scale * dpr }];
       return {
-        items: store.onSlide(c.studyEntry.studyInstanceUID, slide, { view, scale: camera.scale * dpr }), size: slide.base, area: size,
+        items: store.onSlide(study, slide, shown), maps: DV.parametricMaps ? DV.parametricMaps.onSlide(study, slide, shown) : [], size: slide.base, image: slide.base, area: size,
         toScreen: affineOf((p) => DVSlideModel.baseToScreen(camera, p, size.width, size.height)), // eslint-disable-line no-undef
       };
     }
@@ -598,8 +603,8 @@
       if (c.destroyed || (typeof c._paneWindowGone === "function" && c._paneWindowGone())) return;
       if (fromView && c.tileMode && c.tileMode.active) return;
       const onSlide = this._onSlide();
-      const parts = onSlide ? [] : this._parts().filter((p) => p.items.length);
-      if (onSlide && onSlide.items.length) parts.push(onSlide);
+      const parts = (onSlide ? [onSlide] : this._parts()).filter((p) => p.items.length || p.maps.length);
+      this.maps.update(parts);
       const shapes = onSlide ? onSlide.items.filter((i) => i.shapes) : [];
       if (shapes.length && !this.tip) this.tip = new DV.ShapeTip(c);
       if (this.tip) this.tip.update(shapes, onSlide && onSlide.toScreen);
@@ -621,7 +626,10 @@
       ctx.clearRect(0, 0, width, height);
       ctx.setTransform(width / area.clientWidth, 0, 0, height / area.clientHeight, 0, 0);
       let any = false;
-      for (const part of parts) any = (part === onSlide ? drawOnSlide : drawSegments)(ctx, part.items, { ...part, style: this.store.style }) || any;
+      for (const part of parts) {
+        any = DV.drawMaps(ctx, part.maps, part) || any;
+        any = (part === onSlide ? drawOnSlide : drawSegments)(ctx, part.items, { ...part, style: this.store.style }) || any;
+      }
       this.isEmpty = !any;
       canvas.style.display = any ? "" : "none";
     }
@@ -630,11 +638,12 @@
     drawToCanvas(ctx) {
       if (!this.store) return;
       for (const part of this._parts()) {
+        DV.drawMaps(ctx, part.maps, part);
         if (part.items.length) drawSegments(ctx, part.items, { ...part, style: this.store.style });
       }
     }
   }
 
-  Object.assign(DV, { SegmentationLayer, drawSegments, segmentationSlideOf: slideOf, segmentationSlideOfSeries: slideOfSeries });
+  Object.assign(DV, { SegmentationLayer, drawSegments, clipToImage: clipTo, segmentationSlideOf: slideOf, segmentationSlideOfSeries: slideOfSeries });
   if (typeof module !== "undefined" && module.exports) module.exports = { SegmentationLayer, drawSegments, edgesOf, affineOf };
 })((globalThis.DV = globalThis.DV || {}));

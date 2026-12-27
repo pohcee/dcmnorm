@@ -39,9 +39,9 @@ export function cropOf(values, columns, rows) {
   return { x: left, y: top, w, h, data };
 }
 
-/** env: {wasm, syncSource} of createDecodeHandler. */
-export function createSegmentationOps({ wasm, syncSource }) {
-  const open = new Map(); // file id -> {size, handle, columns, rows, bytesPerPixel}, oldest first
+/** The files whose headers are read, each with its wasm handle: of(file) -> {entry: {handle, description}, source}. read(source) -> handle. */
+export function openFiles({ syncSource, read }) {
+  const open = new Map(); // file id -> {size, handle, description}, oldest first
   const free = (entry) => {
     try {
       entry.handle.free();
@@ -49,32 +49,42 @@ export function createSegmentationOps({ wasm, syncSource }) {
       // already freed
     }
   };
-  function handleOf(file) {
-    const source = syncSource(file.readable);
-    let entry = open.get(file.id);
-    if (entry) open.delete(file.id);
-    if (entry && entry.size !== source.size) {
-      free(entry);
-      entry = null;
-    }
-    if (!entry) {
-      const handle = wasm.readSegmentation(source);
-      const description = handle.describe();
-      entry = { size: source.size, handle, description, columns: description.columns, rows: description.rows, wide: description.bytesPerPixel === 2 };
-    }
-    open.set(file.id, entry);
-    while (open.size > OPEN_MAX) {
-      const [oldest, old] = open.entries().next().value;
-      open.delete(oldest);
-      free(old);
-    }
-    return { entry, source };
-  }
+  return {
+    of(file) {
+      const source = syncSource(file.readable);
+      let entry = open.get(file.id);
+      if (entry) open.delete(file.id);
+      if (entry && entry.size !== source.size) {
+        free(entry);
+        entry = null;
+      }
+      if (!entry) {
+        const handle = read(source);
+        entry = { size: source.size, handle, description: handle.describe() };
+      }
+      open.set(file.id, entry);
+      while (open.size > OPEN_MAX) {
+        const [oldest, old] = open.entries().next().value;
+        open.delete(oldest);
+        free(old);
+      }
+      return { entry, source };
+    },
+    dispose() {
+      for (const entry of open.values()) free(entry);
+      open.clear();
+    },
+  };
+}
+
+/** env: {wasm, syncSource} of createDecodeHandler. */
+export function createSegmentationOps({ wasm, syncSource }) {
+  const open = openFiles({ syncSource, read: (source) => wasm.readSegmentation(source) });
   const nothing = new Uint8Array(0);
   return {
     ops: {
       segmentation(msg) {
-        return { result: handleOf(msg.file).entry.description };
+        return { result: open.of(msg.file).entry.description };
       },
       structureSet(msg) {
         const { description, points, offsets } = wasm.readStructureSet(syncSource(msg.file.readable));
@@ -89,8 +99,9 @@ export function createSegmentationOps({ wasm, syncSource }) {
         return { result: { description, points, triangles }, transfer: [points.buffer, triangles.buffer] };
       },
       segmentationFrames(msg) {
-        const { entry, source } = handleOf(msg.file);
-        const { handle, columns, rows, wide } = entry;
+        const { entry, source } = open.of(msg.file);
+        const { handle, description: { columns, rows, bytesPerPixel } } = entry;
+        const wide = bytesPerPixel === 2;
         const transfer = [];
         const frames = msg.frames.map((index) => {
           const range = handle.frameRange(index);
@@ -104,9 +115,6 @@ export function createSegmentationOps({ wasm, syncSource }) {
         return { result: { frames }, transfer };
       },
     },
-    dispose() {
-      for (const entry of open.values()) free(entry);
-      open.clear();
-    },
+    dispose: () => open.dispose(),
   };
 }

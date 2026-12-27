@@ -365,6 +365,11 @@ function initStudyTools({ say }) {
   } catch (error) {
     console.error("Error initializing the segments panel:", error);
   }
+  try {
+    if (DV.parametricMapPanel) DV.parametricMapPanel.init({ store: DV.parametricMaps, studyUid: getStudyUid(), studyStore, grid: viewportGrid });
+  } catch (error) {
+    console.error("Error initializing the panel of the parametric maps:", error);
+  }
   // Measurements as working copies: every change goes to the save hook (src/viewer/hooks.js).
   try {
     if (window.DVMeasurementSave && clientConfig) DVMeasurementSave.init({ studyUid: getStudyUid(), grid: viewportGrid, studyStore, source: studySource });
@@ -506,6 +511,7 @@ function startViewer(source, studyUid, { station = null, events = null, askedAt 
       source: studySource, studyStore, grid: viewportGrid, setStatus: (text) => mine.say(text),
       storage: () => (DV.viewerConfig ? DV.viewerConfig.storage() : window.localStorage),
     });
+    DV.parametricMaps = new DV.ParametricMapStore({ source: studySource, studyStore, grid: viewportGrid, setStatus: (text) => mine.say(text) });
     const source = studySource;
     const ask = (action, payload) => source.wsRequest(action, payload);
     DV.segmentationEditor = new DV.SegmentationEditor({
@@ -695,6 +701,8 @@ function startViewer(source, studyUid, { station = null, events = null, askedAt 
       () => DV.segmentationPanel && DV.segmentationPanel.close(),
       () => DV.segmentationEditor && DV.segmentationEditor.close(),
       () => DV.segmentations && DV.segmentations.close(),
+      () => DV.parametricMapPanel && DV.parametricMapPanel.close(),
+      () => DV.parametricMaps && DV.parametricMaps.close(),
       () => DV.plainSegmentations && DV.plainSegmentations.clear(),
       () => DV.KeyImages && DV.KeyImages.close(),
       () => window.DVMeasurementSave && DVMeasurementSave.close(),
@@ -728,7 +736,7 @@ function startViewer(source, studyUid, { station = null, events = null, askedAt 
     openStudyUid = "";
     studySource = studyStore = seriesPanel = viewportGrid = surfaceManager = hangingController = layoutState = studyArrival = null;
     loadEvents = revealGate = null;
-    DV.toolbarOverflow = DV.diagnostics = DV.segmentations = DV.segmentationEditor = null;
+    DV.toolbarOverflow = DV.diagnostics = DV.segmentations = DV.segmentationEditor = DV.parametricMaps = null;
     return windows;
   }
 }

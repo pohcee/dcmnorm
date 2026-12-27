@@ -995,11 +995,8 @@
   const codeOf = (c) => (c && c.codeValue ? { value: c.codeValue, scheme: c.codingSchemeDesignator || "", meaning: c.codeMeaning || "" } : null);
   const SOURCE_KINDS = { MANUAL: "manual", SEMIAUTOMATIC: "semiautomatic", AUTOMATIC: "automatic" };
 
-  /**
-   * The empty model of a file's description (dcmnorm-wasm readSegmentation().describe()), and what its frames are:
-   * {model, frames: [{index, plane, slot | null (a label map), x, y (where it goes on a slide)}], values: Map(value -> slot) | null}.
-   */
-  function fromDescription(d, { id, title }) {
+  /** The grid of a file's description: of a segmentation, or of a parametric map, whose frames lie in the same ways. */
+  function gridOf(d) {
     const refs = d.references || [];
     const sourcesOf = new Map(); // plane -> [{sop, frame}]
     const { frames } = d;
@@ -1023,10 +1020,20 @@
       if (d.layout === "image" && refs[p.source]) plane.sources = [{ sop: refs[p.source].sopInstanceUid, frame: p.sourceFrame }];
       return plane;
     });
-    const grid = {
+    return {
       kind: d.layout, planes, frameOfReference: d.frameOfReferenceUid || null, matrix: matrix || null,
       stepMm: d.layout === "planes" ? stepOf(planes, d.spacingBetweenSlices || 0) || d.sliceThickness || null : null,
     };
+  }
+
+  /**
+   * The empty model of a file's description (dcmnorm-wasm readSegmentation().describe()), and what its frames are:
+   * {model, frames: [{index, plane, slot | null (a label map), x, y (where it goes on a slide)}], values: Map(value -> slot) | null}.
+   */
+  function fromDescription(d, { id, title }) {
+    const refs = d.references || [];
+    const { frames } = d;
+    const grid = gridOf(d);
     const series = refs.find((r) => r.seriesInstanceUid);
     const model = new Segmentation({
       id, title, grid, readOnly: true, encoding: d.type,
@@ -1080,5 +1087,5 @@
     return best && { plane: best.plane, matrix: best.matrix };
   }
 
-  return { TILE, HALF, COLORS, Segmentation, Edit, extendGrid, fromDescription, planeFor, toGrid, invert, apply, patientPoint, imagePoint, stepOf, thicknessOf, hexToRgb, rgbToHex };
+  return { TILE, HALF, COLORS, Segmentation, Edit, extendGrid, gridOf, fromDescription, planeFor, toGrid, invert, apply, patientPoint, imagePoint, stepOf, thicknessOf, hexToRgb, rgbToHex };
 });

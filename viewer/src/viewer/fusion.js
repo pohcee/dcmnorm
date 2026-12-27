@@ -1348,5 +1348,5 @@ if (typeof module !== "undefined" && module.exports) {
 }
 
 // What other files use.
-Object.assign(DV, { PaneFusion });
+Object.assign(DV, { PaneFusion, fsnDragWindow });
 })((globalThis.DV = globalThis.DV || {}));

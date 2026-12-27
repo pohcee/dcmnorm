@@ -26,6 +26,8 @@ export interface ParametricMapInfo {
   unit: SegmentationCode | null;
   /** What tells it from the other maps of the same place, such as a time. A name can be empty. */
   distinction: { name: string; value: string }[];
+  /** Its values come from a table, not from a slope and an intercept. */
+  isTable: boolean;
   /** The values that the file wants its colours, or else its window, to span. */
   range: [number, number] | null;
   /** The object's frames that are of it. */

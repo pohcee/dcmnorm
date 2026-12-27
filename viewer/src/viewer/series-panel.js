@@ -481,6 +481,7 @@ class SeriesPanel {
     else if (kind === "kos") glyph = "glyphicon-star";
     else if (kind === "pr") glyph = "glyphicon-adjust";
     else if (kind === "segmentation") glyph = "glyphicon-tint";
+    else if (kind === "map") glyph = "glyphicon-fire";
     mediaElem.find("span.series-thumb-icon").remove();
     $(`<span class='glyphicon ${glyph} series-thumb-icon'></span>`).appendTo(mediaElem);
   }

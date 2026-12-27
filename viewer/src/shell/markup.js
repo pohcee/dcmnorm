@@ -411,6 +411,8 @@ export const MARKUP = `
       </div>
       <!-- Segmentations and their segments (src/viewer/segmentation-panel.js): there once the study has one. -->
       <div class="sidebar-pane segments-panel" id="sidebar-pane-segments" role="tabpanel" aria-labelledby="sidebar-tab-segments" hidden>
+        <!-- Parametric maps (src/viewer/parametric-map-panel.js). -->
+        <div id="maps-list"></div>
         <div id="segments-list"></div>
       </div>
       <!-- Report (src/viewer/report-tab.js): shown when the session can save an SR and the host has no reporting of its own. -->

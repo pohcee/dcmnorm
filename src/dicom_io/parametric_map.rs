@@ -130,6 +130,8 @@ pub struct MapInfo {
     pub unit: Option<Json>,
     /// What tells it from the other maps in the same place, as the file says it: `[name, value]`.
     pub distinction: Vec<[String; 2]>,
+    /// Its values come from a table, not from a slope and an intercept.
+    pub is_table: bool,
     /// The values that the file wants its colours, or else its window, to span.
     pub range: Option<[f64; 2]>,
     /// The object's frames that are of this map, in ascending order.
@@ -771,6 +773,11 @@ impl ParametricMap {
                     quantity: of.map_or(Json::Null, |m| m.quantity.clone()),
                     unit: of.map(|m| m.unit.clone()),
                     distinction: distinction.clone(),
+                    is_table: measure.is_some_and(|measure| {
+                        let of_measure = |m: &&Mapping| m.measure == measure;
+                        let mut its = self.mappings.iter().filter(of_measure);
+                        its.any(|m| matches!(m.curve, Curve::Table(_)))
+                    }),
                     range: None,
                     frames,
                     measure,
@@ -969,6 +976,7 @@ impl ParametricMap {
                 "distinction": map.distinction.iter()
                     .map(|[name, value]| json!({ "name": name, "value": value }))
                     .collect::<Vec<_>>(),
+                "isTable": map.is_table,
                 "range": map.range,
                 "frames": map.frames,
             })

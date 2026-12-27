@@ -22,6 +22,8 @@ const MADE_BY_SCRIPTS = {
   "measurements.js": [1, "the panes"],
   "key-images.js": [1, "the key images"],
   "movie-save.js": [3, "Save Movie"],
+  "parametric-map-layer.js": [1, "the parametric maps"],
+  "parametric-map-store.js": [1, "the parametric maps"], // a slice's colours, which the panes' canvas has then
   "pdf-document.js": [1, "the panes"], // and the documents window, which draws itself again
   "pictures.js": [1, null], // small ones for an extension, on no screen; of a replaced image it gives none
   "segmentation-layer.js": [4, "the segmentations"],
@@ -181,10 +183,10 @@ test("whatever shows anything of a study is registered for its changes", async (
     };
   }, { exempt: Object.keys(NOTHING_OF_A_STUDY), words: OLD_WORDS, levels: OLD_LEVELS });
   expect({ loose: got.loose, pixels: got.pixels }).toEqual({ loose: [], pixels: [] });
-  expect(got.gone).toEqual([".fusion-colorbar", ".viewer-seg-canvas", ".viewer-shape-tip"]); // nothing is fused here, and there are no segments (test/ui/segment-shapes.spec.js, segment-surfaces.spec.js)
+  expect(got.gone).toEqual([".fusion-colorbar", ".viewer-seg-canvas", ".viewer-shape-tip", ".viewer-map-bar"]); // nothing is fused here, and there are no segments and maps (test/ui/segment-shapes.spec.js, segment-surfaces.spec.js)
   // Nothing is fused, and no segmentation is there (test/ui/segmentation.spec.js); a window of its own; a line that another window needs only where its toolbar is cut off; lines in the
   // panes, also the one on whose study it is (test/ui/storage-reader.spec.js), and in the series panel.
-  expect(Object.entries(got.needed).filter(([, needed]) => !needed).map(([name]) => name).sort()).toEqual(["fusion", "the documents window", "the segmentations", "the windows on other screens", "what extensions say of a study", "which study a pane shows"]);
+  expect(Object.entries(got.needed).filter(([, needed]) => !needed).map(([name]) => name).sort()).toEqual(["fusion", "the documents window", "the parametric maps", "the segmentations", "the windows on other screens", "what extensions say of a study", "which study a pane shows"]);
 
   const made = {};
   const src = path.join(__dirname, "../../src");

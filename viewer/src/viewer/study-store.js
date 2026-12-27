@@ -56,10 +56,13 @@ const SEGMENTATION_SOP_CLASS_UIDS = new Set([
   "1.2.840.10008.5.1.4.1.1.91.1", // Microscopy Bulk Simple Annotations Storage
 ]);
 const plainSegmentations = new Set(); // SOP Instance UIDs
+// A number for each pixel of the images it is of: shown over them too (parametric-map-store.js).
+const PARAMETRIC_MAP_SOP_CLASS_UID = "1.2.840.10008.5.1.4.1.1.30";
 
 function classifyInstanceKind(instance) {
   const sopClassUID = String(instance.SOPClassUID || "").trim();
   if (SEGMENTATION_SOP_CLASS_UIDS.has(sopClassUID) && !plainSegmentations.has(String(instance.SOPInstanceUID || "").trim())) return "segmentation";
+  if (sopClassUID === PARAMETRIC_MAP_SOP_CLASS_UID && !plainSegmentations.has(String(instance.SOPInstanceUID || "").trim())) return "map";
   if (isPdfSopClassUid(sopClassUID) || !!instance.EncapsulatedDocument) return "pdf";
   if (isKeyObjectSelectionSopClassUid(sopClassUID)) return "kos";
   if (isStructuredReportSopClassUid(sopClassUID)) return "sr";
@@ -158,7 +161,7 @@ function getSeriesKosInstances(seriesInfo) {
   return (seriesInfo.instances || []).filter((inst) => inst.kind === "kos");
 }
 function getSeriesOtherInstances(seriesInfo) {
-  return (seriesInfo.instances || []).filter((inst) => inst.kind === "other" || inst.kind === "segmentation");
+  return (seriesInfo.instances || []).filter((inst) => ["other", "segmentation", "map"].includes(inst.kind));
 }
 function getSeriesPrInstances(seriesInfo) {
   return (seriesInfo.instances || []).filter((inst) => inst.kind === "pr");
@@ -818,6 +821,12 @@ function buildSeriesEntry(metadata, series, sIndex, partInstances, allImageCount
 function buildSeriesList(metadata) {
   const out = [];
   const superseded = supersededSopUids(metadata);
+  // Without an image to lie over, a map of whole numbers is shown as the images that it has.
+  const hasImages = (metadata.series || []).some((series) => (series.instances || []).some((inst) => classifyInstanceKind({ ...series, ...inst }) === "image"));
+  const kindOf = (instance) => {
+    const kind = classifyInstanceKind(instance);
+    return kind === "map" && !hasImages && Number(instance.BitsAllocated) > 0 && Number(instance.BitsAllocated) <= 16 ? "image" : kind;
+  };
   const seriesLabelByUid = new Map();
   (metadata.series || []).forEach((series, sIndex) => {
     if (series.SeriesInstanceUID) seriesLabelByUid.set(series.SeriesInstanceUID, series.SeriesDescription || t("Series {number}", { number: series.SeriesNumber || sIndex + 1 }));
@@ -828,7 +837,7 @@ function buildSeriesList(metadata) {
     if (!shown.length && (series.instances || []).length) return;
     const instances = shown
       .map((inst, iIndex) => {
-        const kind = classifyInstanceKind({ ...series, ...inst });
+        const kind = kindOf({ ...series, ...inst });
         return {
           studyInstanceUID: metadata.StudyInstanceUID,
           seriesInstanceUID: series.SeriesInstanceUID,
@@ -4027,7 +4036,7 @@ if (isModule) globalThis.DVStudyStoreApi = api;
 // What other files use.
 else Object.assign(DV, { classifyGpuRenderer, instanceOrderValue, headerFrameRate, getFrameCountForInstance, slideOwnsSop,
   findSlideSeriesForSop, getSeriesImageInstances, getSeriesPdfInstances, getSeriesSrInstances, getSeriesKosInstances,
-  getSeriesOtherInstances, getSeriesPrInstances, plainSegmentations, STACK_UNSUPPORTED_CODES, studySourceDrawsStoredImage,
+  getSeriesOtherInstances, getSeriesPrInstances, plainSegmentations, classifyInstanceKind, STACK_UNSUPPORTED_CODES, studySourceDrawsStoredImage,
   gpuMaxStackBytes, lowerGpuMaxStackBytes, stackSlabRange, supersededSopUids, getSeriesDisplayLabel,
   findSeriesIndexForInstance, splitDicomMultiValue, collectSrImageReferences,
   getDisplayablePresentationStateInstances, resolvePresentationStateForSeries, escapeHtml, getFrameCacheKey,

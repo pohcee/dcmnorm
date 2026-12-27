@@ -149,16 +149,20 @@
     };
   }
 
-  // Draws the segments that are shown over a frame of the image: (ctx, frame) -> whether there are any; ready(frame): once they are read.
+  // Draws the parametric maps and the segments that are shown over a frame of the image: (ctx, frame) -> whether there are any; ready(frame): once they are read.
   function segmentsOver(selected, metadata, size) {
     const store = DV.segmentations;
-    const itemsOf = (frame) => (store ? store.shownFor(selected.studyInstanceUID, DV.segmentationImageOf(selected.sopInstanceUID, frame, metadata)) : []);
+    const maps = DV.parametricMaps;
+    const imageOf = (frame) => DV.segmentationImageOf(selected.sopInstanceUID, frame, metadata);
+    const itemsOf = (of, frame) => (of ? of.shownFor(selected.studyInstanceUID, imageOf(frame)) : []);
     const over = (ctx, frame) => {
-      const items = itemsOf(frame);
-      return items.length > 0 && DV.drawSegments(ctx, items, { toScreen: [1, 0, 0, 1, 0, 0], image: { columns: size.width, rows: size.height }, style: store.style });
+      const [under, items] = [itemsOf(maps, frame), itemsOf(store, frame)];
+      const where = { toScreen: [1, 0, 0, 1, 0, 0], image: { columns: size.width, rows: size.height } };
+      const hasMaps = under.length > 0 && DV.drawMaps(ctx, under, where);
+      return (items.length > 0 && DV.drawSegments(ctx, items, { ...where, style: store.style })) || hasMaps;
     };
     over.ready = async (frame) => {
-      if (store) await store.readyFor(selected.studyInstanceUID, DV.segmentationImageOf(selected.sopInstanceUID, frame, metadata));
+      for (const of of [maps, store]) if (of) await of.readyFor(selected.studyInstanceUID, imageOf(frame));
     };
     return over;
   }

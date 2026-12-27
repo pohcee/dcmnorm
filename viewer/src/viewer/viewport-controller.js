@@ -1823,27 +1823,27 @@ class ViewportController {
 
   _updatePixelProbe(clientX, clientY) {
     // Tile mode: the probe reads the 1x1 view's texture, which is not what is under the pointer.
-    if (!this.isImageSelectionActive() || (this.tileMode && this.tileMode.active)) {
+    const isOfImage = this.isImageSelectionActive() && !(this.tileMode && this.tileMode.active);
+    const selected = isOfImage ? this.getSelectedImageInstance() : null;
+    const metadata = selected && this.findInstanceMetadataBySop(selected.seriesInstanceUID, selected.sopInstanceUID);
+    const modality = (selected && selected.modality) || (metadata && metadata.Modality) || "";
+    const baseText = isOfImage ? DV.pxpProbeAtScreenPoint(this, clientX, clientY, modality, metadata) : null;
+    // A fused overlay's value too: "40 HU · PT SUVbw 3.21".
+    const overlayText = isOfImage && this._fusion ? this._fusion.probeSuffix(clientX, clientY).slice(3) : "";
+    // And a parametric map's, also in a tile and on a slide.
+    const mapText = this.segmentationLayer ? this.segmentationLayer.maps.textAt(clientX, clientY) : "";
+    const text = [baseText, overlayText, mapText].filter(Boolean).join(" · ");
+    if (!text) {
       this._hidePixelProbe();
       return;
     }
-    const selected = this.getSelectedImageInstance();
-    const metadata = selected && this.findInstanceMetadataBySop(selected.seriesInstanceUID, selected.sopInstanceUID);
-    const modality = (selected && selected.modality) || (metadata && metadata.Modality) || "";
-    const baseText = DV.pxpProbeAtScreenPoint(this, clientX, clientY, modality, metadata);
-    // A fused overlay's value too: "40 HU · PT SUVbw 3.21".
-    const overlayText = this._fusion ? this._fusion.probeSuffix(clientX, clientY) : "";
-    const text = baseText == null && !overlayText ? null : `${baseText == null ? "" : baseText}${baseText == null ? overlayText.slice(3) : overlayText}`;
     const el = this.$root.find(".viewport-probe-value");
-    if (text == null) {
-      el.hide();
-      return;
-    }
     const at = DV.ownPoint({ clientX, clientY }, this.doc);
     el.text(text).css({ left: `${at.x}px`, top: `${at.y}px` }).show();
   }
 
   _hidePixelProbe() {
+    if (this.segmentationLayer) this.segmentationLayer.maps.leave();
     this.$root.find(".viewport-probe-value").hide();
   }
 
@@ -6671,7 +6671,7 @@ class ViewportController {
     this._hidePdfDocument();
     this.$root.find(".viewer-sr").hide().empty();
     this.$root.find(".viewer-placeholder")
-      .text((DV.segmentations && DV.segmentations.reasonOf(seriesInfo)) || t("Metadata-only DICOM instance selected. Use Metadata to inspect details."))
+      .text((DV.segmentations && DV.segmentations.reasonOf(seriesInfo)) || (DV.parametricMaps && DV.parametricMaps.reasonOf(seriesInfo)) || t("Metadata-only DICOM instance selected. Use Metadata to inspect details."))
       .show();
 
     const label = DV.getSeriesDisplayLabel(seriesInfo);

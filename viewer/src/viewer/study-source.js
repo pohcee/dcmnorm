@@ -105,6 +105,12 @@
  *   studies.shape { name, args } -> what dcmnorm-wasm's removeIslands, fillHoles, smoothMask and interpolateSlices give for `args`, and
  *          fillContours (src/core/decode/shape-ops.js):
  *          masks as one byte a pixel, row by row, slice by slice, with their size [columns, rows, slices] (segmentation-work.js)
+ * `parametricMaps`: Parametric Map objects drawn on their images (parametric-map-store.js):
+ *   studies.parametricMap { studyInstanceUID, seriesInstanceUID, sopInstanceUID }
+ *       -> what dcmnorm says of the object (readParametricMap in any of its bindings, `dcmnorm --pm-info`), from its header
+ *   studies.parametricMapFrames { ..., map: number in `maps`, frames: [index from 0...], shrink }
+ *       -> { frames: [{ index, values, width, height }] }: Float32Array in the map's unit, NaN where there is no value; shrink k: the mean of
+ *          each 2^k x 2^k pixels in place of them
  * `wsi`: the slide viewport's two actions (the slide viewport and tile layer read them only when can("wsi")):
  *   studies.wsiLayout { studyInstanceUID, seriesInstanceUID }
  *       -> { layout, sopByInputIndex }: layout is dcmnorm-wasm's describeWsiLayout (levels with their tile layouts, LABEL/OVERVIEW

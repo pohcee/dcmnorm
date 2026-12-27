@@ -11,6 +11,8 @@
 //   studies.videoInfo          {frames, declaredFrames, frameRate, codec, incomplete, damagedFrames}  (this source's own)
 //   studies.segmentation       what a SEG or label map says of itself (dcmnorm-wasm's SegmentationDescription), from its header
 //   studies.segmentationFrames {frames: [{index, crop}]} of the asked `frames` (segmentation-ops.js)
+//   studies.parametricMap      what a parametric map says of itself (dcmnorm-wasm's ParametricMapDescription), from its header
+//   studies.parametricMapFrames {frames: [{index, values, width, height}]} of the asked `map` and `frames` (parametric-map-ops.js)
 //   studies.annotations        slide annotations: {description, points, offsets} (dcmnorm-wasm's readAnnotations)
 //   studies.surfaces           a surface segmentation: {description, points, triangles} (dcmnorm-wasm's readSurfaceSegmentation)
 //   studies.structureSet       an RT Structure Set: {description, points, offsets} (dcmnorm-wasm's readStructureSet)
@@ -87,7 +89,7 @@ const VC = viewerCore;
 
 // textureFirst: the files are here, so the viewer draws each stored image from its texture first and only (no
 // lossy render before it, no lossy prefetch); a remote source never has it (study-source.js DV_LOCAL_ONLY_CAPABILITIES).
-export const LOCAL_CAPABILITIES = Object.freeze(["metadata", "render", "imageTexture", "imageStackTexture", "mprVolumeTexture", "pdf", "histogram", "textureFirst", "addObjects", "wsi", "register", "segmentations"]);
+export const LOCAL_CAPABILITIES = Object.freeze(["metadata", "render", "imageTexture", "imageStackTexture", "mprVolumeTexture", "pdf", "histogram", "textureFirst", "addObjects", "wsi", "register", "segmentations", "parametricMaps"]);
 
 // The actions that a reader waits for, unless the request says another priority.
 const INTERACTIVE_ACTIONS = Object.freeze(["studies.render", "studies.pdf", "studies.histogram", "studies.mprReformat"]);
@@ -105,6 +107,8 @@ const DEFAULT_PRIORITY = Object.freeze({
   "studies.wsiTile": "texture",
   "studies.segmentation": "texture",
   "studies.segmentationFrames": "texture",
+  "studies.parametricMap": "texture",
+  "studies.parametricMapFrames": "texture",
   "studies.structureSet": "texture",
   "studies.annotations": "texture",
   "studies.surfaces": "texture",
@@ -937,6 +941,8 @@ export class WasmStudySource {
       "studies.wsiTile": this._wsiTile,
       "studies.segmentation": this._segmentation,
       "studies.segmentationFrames": this._segmentationFrames,
+      "studies.parametricMap": this._parametricMap,
+      "studies.parametricMapFrames": this._parametricMapFrames,
       "studies.structureSet": this._structureSet,
       "studies.annotations": this._annotations,
       "studies.surfaces": this._surfaces,
@@ -1501,6 +1507,17 @@ export class WasmStudySource {
   async _segmentationFrames(entry, payload) {
     const frames = (Array.isArray(payload.frames) ? payload.frames : []).map(Number).filter((k) => Number.isInteger(k) && k >= 0);
     return this._job(entry, "segmentationFrames", { file: this._segmentationFile(payload), frames });
+  }
+
+  async _parametricMap(entry, payload) {
+    return this._job(entry, "parametricMap", { file: this._segmentationFile(payload) });
+  }
+
+  async _parametricMapFrames(entry, payload) {
+    const { map, frames, shrink } = payload;
+    const isIndex = (v) => Number.isInteger(v) && v >= 0;
+    if (!isIndex(map) || !Array.isArray(frames)) throw coded("LOCAL_FRAME_OUT_OF_RANGE", "a map and its frames are asked for by their numbers");
+    return this._job(entry, "parametricMapFrames", { file: this._segmentationFile(payload), map, frames: frames.filter(isIndex), shrink: isIndex(shrink) ? Math.min(shrink, 12) : 0 });
   }
 
   async _structureSet(entry, payload) {

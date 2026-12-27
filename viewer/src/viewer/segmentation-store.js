@@ -108,6 +108,17 @@
       this._studies.clear();
     }
 
+    /** The kind of instance (study-store.js classifyInstanceKind) that this is the store of. parametric-map-store.js has another. */
+    get kind() {
+      return "segmentation";
+    }
+
+    // Also one that is shown as the plain frames that it has.
+    _isMine(inst) {
+      const isPlain = DV.plainSegmentations && DV.plainSegmentations.has(inst.sopInstanceUID);
+      return inst.kind === this.kind || (isPlain && DV.classifyInstanceKind({ SOPClassUID: inst.sopClassUID }) === this.kind);
+    }
+
     get canRead() {
       return !!this.source && (typeof this.source.can !== "function" || this.source.can("segmentations"));
     }
@@ -217,8 +228,7 @@
       const replaced = this._replaced();
       for (const series of (entry && entry.seriesList) || []) {
         for (const inst of series.instances || []) {
-          const isPlain = DV.plainSegmentations && DV.plainSegmentations.has(inst.sopInstanceUID);
-          if (inst.kind !== "segmentation" && !isPlain) continue;
+          if (!this._isMine(inst)) continue;
           const id = inst.sopInstanceUID;
           if (replaced.has(id) || this._joined.has(id)) continue;
           list.push(known.get(id) || this._newRecord(studyUid, series, inst));
@@ -1233,7 +1243,7 @@
      */
     async openSeries(controller, entry, seriesIndex) {
       const series = entry.seriesList[seriesIndex];
-      if (!series || !series.representative || series.representative.kind !== "segmentation") return false;
+      if (!series || !series.representative || series.representative.kind !== this.kind) return false;
       const own = this.records(entry.studyInstanceUID).filter((r) => (series.instances || []).some((inst) => inst.sopInstanceUID === r.sop));
       const attempt = controller._readerAttempt;
       for (const record of own) {
@@ -1252,7 +1262,7 @@
 
     /** Why a segmentation series shows nothing, for the pane; "" for another series. */
     reasonOf(series) {
-      if (!series || !series.representative || series.representative.kind !== "segmentation") return "";
+      if (!series || !series.representative || series.representative.kind !== this.kind) return "";
       const own = this.all().filter((r) => (series.instances || []).some((inst) => inst.sopInstanceUID === r.sop));
       return own.map((r) => r.problem).find(Boolean) || t("The images it belongs to are not in this study");
     }
