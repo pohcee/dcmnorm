@@ -747,7 +747,11 @@ pub fn convert_segmentation<R: Read + Seek + ?Sized>(
             .all(
                 |item| text_of(item, tags::SPATIAL_LOCATIONS_PRESERVED).as_deref() == Some("YES")
             ));
-    let known = segmentation.known_geometry();
+    let mut known = segmentation.known_geometry();
+    if kind == SegmentationKind::Fractional {
+        // The pixels are taken as they are.
+        known["maxFractionalValue"] = spec["maxFractionalValue"].clone();
+    }
     put_changes(&mut spec, changes, &known).map_err(SegmentationError::Invalid)?;
     spec["type"] = json!(kind.name());
     let given = |list: &&str| changes.get(list).is_some_and(|list| !list.is_null());
@@ -890,14 +894,24 @@ pub fn convert_segmentation<R: Read + Seek + ?Sized>(
         add(new as i64 + 1, &segmentation.frames[at]);
     }
     spec["frames"] = frames;
+    // `changes` may name them in another order.
     let mut segments = Vec::new();
     for segment in spec["segments"].as_array().into_iter().flatten() {
-        if segment["number"] != json!(background) {
-            let mut segment = segment.clone();
-            segment["number"] = json!(segments.len() + 1);
-            segments.push(segment);
+        let number = &segment["number"];
+        if *number == json!(background) {
+            continue;
         }
+        let Some(new) = numbers.iter().position(|&own| *number == json!(own)) else {
+            return refuse(format!(
+                "segments describes {number}, which the label map doesn't have"
+            ));
+        };
+        let mut segment = segment.clone();
+        segment["number"] = json!(new + 1);
+        segments.push((new, segment));
     }
+    segments.sort_by_key(|(new, _)| *new);
+    let segments = segments.into_iter().map(|(_, segment)| segment).collect();
     spec["segments"] = Json::Array(segments);
     of_references(&mut spec, &["planes"])?;
     build_segmentation(&spec, &sources, env, |i| {

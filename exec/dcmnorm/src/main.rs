@@ -9362,7 +9362,7 @@ mod tests {
                 }
                 let with = |value: Option<&str>| {
                     let value = value.map(str::to_owned);
-                    accepts(&[&mode[..], &[flag.clone()], value.as_slice()].concat())
+                    accepts(&[&mode[..], std::slice::from_ref(&flag), value.as_slice()].concat())
                 };
                 let takes_value = option.get_action().takes_values();
                 let results: Vec<bool> = if takes_value {

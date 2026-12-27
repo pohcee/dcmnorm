@@ -757,15 +757,10 @@ fn places_among_the_references_of_a_change_are_taken_as_they_are() {
     let sources = told["frames"]["source"].as_array().unwrap();
     frames["source"] = sources.iter().map(place).collect();
     // The planes are images 2 to 5, which are 3 to 0 here.
-    let planes: Vec<Json> = told["planes"].as_array().unwrap().iter().cloned().collect();
-    let planes: Vec<Json> = planes
-        .into_iter()
-        .enumerate()
-        .map(|(at, mut plane)| {
-            plane["source"] = json!(3 - at);
-            plane
-        })
-        .collect();
+    let mut planes = told["planes"].as_array().unwrap().to_vec();
+    for (at, plane) in planes.iter_mut().enumerate() {
+        plane["source"] = json!(3 - at);
+    }
     for (kind, explicit) in [
         (Fractional, json!({ "frames": frames })),
         (Fractional, json!({ "planes": planes })),
@@ -860,6 +855,46 @@ fn a_description_cannot_move_the_pixels() {
         "sopInstanceUid": format!("1.2.3.{i}"), "seriesInstanceUid": "1.2.77" })).collect::<Vec<_>>() });
     let error = from_mask(&mask, &ct(true), Binary, of_another).unwrap_err();
     assert!(error.contains("references[0].seriesInstanceUid"), "{error}");
+}
+
+#[test]
+fn changes_of_a_conversion_keep_what_the_pixels_mean() {
+    use SegmentationKind::{Binary, Fractional, LabelMap};
+    let mask = mask_of(&nifti_mask([0, 1, 2], [false; 3], f32::from)).unwrap();
+    let labels = from_mask(&mask, &ct(true), LabelMap, json!({})).unwrap();
+    let convert = |bytes: &[u8], kind, more: Json| {
+        let mut changes = json!({ "sopInstanceUid": "1.9.1", "seriesInstanceUid": "1.9.2" });
+        for (key, value) in more.as_object().unwrap() {
+            changes[key] = value.clone();
+        }
+        let header = read_dicom_bytes(bytes).unwrap();
+        let file = &mut Cursor::new(bytes);
+        let made = convert_segmentation(&read(bytes), file, kind, &changes, &header, &env());
+        Ok::<_, String>(write_dicom_bytes(&mut made.map_err(|e| e.to_string())?).unwrap())
+    };
+    let named = |numbers: &[u16]| {
+        let name = |n: &u16| json!({ "number": n, "label": format!("Organ {n}") });
+        json!({ "segments": numbers.iter().map(name).collect::<Vec<_>>() })
+    };
+    // Segments go by their numbers, in whatever order they are described.
+    let one = convert(&labels, Binary, named(&[7, 300])).unwrap();
+    let other = convert(&labels, Binary, named(&[300, 0, 7])).unwrap();
+    assert_eq!(
+        read(&other).to_json()["segments"],
+        read(&one).to_json()["segments"]
+    );
+    assert_eq!(read(&other).segments[0].label.as_deref(), Some("Organ 7"));
+    assert_eq!(frames(&other), frames(&one));
+    let error = convert(&labels, Binary, named(&[7, 300, 8])).unwrap_err();
+    assert!(error.contains("describes 8"), "{error}");
+    assert!(convert(&labels, Binary, named(&[7])).is_err());
+
+    // 1 is all of a pixel, and stays it.
+    let error = convert(&one, Fractional, json!({ "maxFractionalValue": 255 })).unwrap_err();
+    assert!(error.contains("maxFractionalValue is 255"), "{error}");
+    let shares = convert(&one, Fractional, json!({ "maxFractionalValue": 1 })).unwrap();
+    assert!(convert(&shares, Fractional, json!({ "maxFractionalValue": 2 })).is_err());
+    convert(&shares, Binary, json!({ "maxFractionalValue": 255 })).unwrap();
 }
 
 #[test]

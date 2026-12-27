@@ -437,7 +437,7 @@ fn a_value_that_32_bits_cannot_hold_is_not_read_as_infinity() {
     let mut spec = slices(1);
     spec["stored"] = json!("double");
     let values = vec![1.0, -1e300, 3.0, f64::NAN, 5.0, 6.0];
-    let bytes = write(&spec, &headers(1), &[values.clone()]).unwrap();
+    let bytes = write(&spec, &headers(1), std::slice::from_ref(&values)).unwrap();
     let map = read(&bytes);
     let file = || Cursor::new(&bytes);
     for error in [
