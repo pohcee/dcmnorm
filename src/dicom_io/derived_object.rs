@@ -695,9 +695,14 @@ impl NewObject {
             tags::SERIES_INSTANCE_UID,
             tags::MODALITY,
         ];
+        // The Common Instance Reference, of the images that were checked.
+        const REFERENCES: [Tag; 2] = [
+            tags::REFERENCED_SERIES_SEQUENCE,
+            tags::STUDIES_CONTAINING_OTHER_REFERENCED_INSTANCES_SEQUENCE,
+        ];
         for element in attributes.iter() {
             let tag = element.tag();
-            if own.contains(&tag) {
+            if own.contains(&tag) || REFERENCES.contains(&tag) {
                 return Err(format!("attributes can't hold {tag}: it is made here"));
             }
             if tag == tags::SPECIFIC_CHARACTER_SET {

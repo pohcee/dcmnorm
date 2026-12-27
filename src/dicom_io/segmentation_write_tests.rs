@@ -370,6 +370,8 @@ fn attributes_are_added_and_checked() {
         ("00080018", "UI", json!("1.2.99")),
         ("00280010", "US", json!(7)),
         ("52009230", "SQ", json!({})),
+        ("00081115", "SQ", json!({})),
+        ("00081200", "SQ", json!({})),
     ] {
         spec["attributes"] = json!({ tag: { "vr": vr, "Value": [value] } });
         let problem = problem_of(&spec, &ct(false), &pixels);
@@ -1366,4 +1368,17 @@ fn a_contour_is_on_the_image_that_it_names() {
     let problem = named(json!([-1]), &moments()).unwrap_err().to_string();
     assert!(problem.contains("those of one moment"), "{problem}");
     assert_eq!(named(json!([-1]), &ct(true)).unwrap(), "1.2.3.2");
+}
+
+#[test]
+fn the_step_between_slices_is_that_of_the_images_positions() {
+    let mut sources = ct(true);
+    for source in &mut sources {
+        put_str(source, tags::SPACING_BETWEEN_SLICES, VR::DS, "1");
+    }
+    let mask = mask_of(&nifti_mask([0, 1, 2], [false; 3], f32::from)).unwrap();
+    let written = from_mask(&mask, &sources, SegmentationKind::Binary, json!({})).unwrap();
+    assert_eq!(read(&written).to_json()["spacingBetweenSlices"], 2.5);
+    let written = write(&small(), &sources, &[square(4), square(9)]).unwrap();
+    assert_eq!(read(&written).to_json()["spacingBetweenSlices"], 2.5);
 }

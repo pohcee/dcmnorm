@@ -988,6 +988,8 @@ description has the members above and those that say where the frames lie, as fo
   there twice". Give every map frames of its own then: name the frame's plane once more in `frames.plane` for
   each, and give the values that `readParametricMapFrames` has of it in that map. Maps of one quantity are told apart by
   their `label`, or by `distinction`, `[{ "name": "Time", "value": "30 s" }]`.
+- NaN stands for no value. Infinity is refused: `decodeFrame` gives it for a number that 32 bits have no room for,
+  and `decodeFrameF64` has the number.
 - The values are stored as they are, with a slope of 1. Whole numbers of a file that was read become 32-bit ones.
 
 ### Vendor slide files (SVS, TIFF, OME-TIFF, SCN, BIF, NDPI)

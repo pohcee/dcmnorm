@@ -132,8 +132,16 @@ for (const name of Object.keys(expected)) {
   assert.deepEqual([...values], [1e300, -2, NaN]);
   assert.deepEqual([...map.decodeFrame(0, 0, bytes)], [Infinity, -2, NaN]);
   coded(() => map.decodeFrameF64(1, 0, bytes), "DV_PM_FRAME");
-  const again = readParametricMap(writeParametricMap(spec, [image], values));
-  assert.deepEqual([...again.decodeFrameF64(0, 0, bytes)], [1e300, -2, NaN]);
+  const rewritten = writeParametricMap(spec, [image], values);
+  const again = readParametricMap(rewritten);
+  const [from, size] = again.frameRange(0);
+  assert.deepEqual([...again.decodeFrameF64(0, 0, rewritten.subarray(from, from + size))], [1e300, -2, NaN]);
+  // What decodeFrame has no room for isn't written as no value.
+  assert.throws(() => writeParametricMap(spec, [image], map.decodeFrame(0, 0, bytes)), (e) => {
+    assert.equal(e.code, "DV_PM_FRAME");
+    assert.match(e.message, /decodeFrameF64/);
+    return true;
+  });
   map.free();
   again.free();
 }

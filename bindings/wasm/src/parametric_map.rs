@@ -209,7 +209,7 @@ fn values_in(array: &JsValue, part: Option<(u32, u32)>) -> Option<Vec<f64>> {
 /// Writes a parametric map and returns the file. `spec` says what it is in the words of `describe()`;
 /// `sources` are the headers of the images that it is of, for the patient, the study and the geometry.
 /// `data` is the real values, in the units that `spec` says, one frame after the other and each row by row,
-/// or a function that gives those of one frame. NaN stands for no value. A wrong `spec` or `sources` is
+/// or a function that gives those of one frame. NaN stands for no value; infinity is refused. A wrong `spec` or `sources` is
 /// `DV_PM_INVALID`, wrong values are `DV_PM_FRAME`.
 #[wasm_bindgen(js_name = writeParametricMap)]
 pub fn write_parametric_map_js(

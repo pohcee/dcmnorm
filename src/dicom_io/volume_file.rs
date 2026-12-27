@@ -92,7 +92,8 @@ pub(super) struct Numbers {
 }
 
 impl Numbers {
-    /// Whether 32 bit floats have all of the numbers, or scaled ones to within their digits.
+    /// Whether 32 bit floats have all of the numbers, or scaled ones to within their digits. None may
+    /// become infinity, and none that isn't 0 may become 0.
     pub fn fit_f32(&self) -> bool {
         let largest = match self.stored {
             Stored::U8 | Stored::I8 | Stored::U16 | Stored::I16 => 65535.0,
@@ -100,7 +101,13 @@ impl Numbers {
             _ => return false,
         };
         let (slope, intercept) = self.scale.unwrap_or((1.0, 0.0));
-        largest * slope.abs() + intercept.abs() <= f64::from(f32::MAX)
+        let least = f64::from(f32::MIN_POSITIVE);
+        // Of integers, the smallest beside 0 is 1; a float can be as small as there are any.
+        let keeps_small = match self.stored {
+            Stored::F32 => slope.abs() >= 1.0,
+            _ => slope.abs() >= least,
+        } && (intercept == 0.0 || intercept.abs() >= least);
+        keeps_small && largest * slope.abs() + intercept.abs() <= f64::from(f32::MAX)
     }
 
     /// Reads them, the first axis first.
@@ -412,9 +419,16 @@ fn nrrd_geometry<'a>(
         .filter(|part| part.contains('('))
         .map(vector)
         .collect::<Option<_>>()?;
-    if directions.len() != axes || axes != 3 {
-        return None;
-    }
+    let directions = match directions[..] {
+        [x, y, z] if axes == 3 => [x, y, z],
+        // One slice: any step along its normal will do.
+        [x, y] if axes == 2 => {
+            let normal = cross(x, y);
+            let length = dot(normal, normal).sqrt();
+            [x, y, normal.map(|v| v / length)]
+        }
+        _ => return None,
+    };
     Some([0, 1, 2].map(|i| {
         [
             directions[0][i],
@@ -517,7 +531,14 @@ impl Grid {
             far.max((start[i] - start[i].round()).abs())
         });
         let one_axis = |v: [f64; 3]| v.iter().filter(|v| **v != 0.0).count() == 1;
-        if !one_axis(whole_column) || !one_axis(whole_row) || off.iter().any(|&off| off > 0.1) {
+        // Of an image of one column or row, no pixel shows that the step leads out of the volume.
+        let too_far = |v: [f64; 3]| (0..3).any(|i| v[i].abs() > self.dims[i] as f64);
+        if !one_axis(whole_column)
+            || !one_axis(whole_row)
+            || too_far(whole_column)
+            || too_far(whole_row)
+            || off.iter().any(|&off| off > 0.1)
+        {
             return Err(format!(
                 "the {what}'s voxels aren't the images' pixels: it has another spacing, direction or place"
             ));

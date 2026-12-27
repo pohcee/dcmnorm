@@ -307,6 +307,11 @@ impl Pixels {
         let mut see = |value: f64| {
             *extent = Some(extent.map_or([value; 2], |[a, b]| [a.min(value), b.max(value)]));
         };
+        if let Some(value) = values.iter().find(|value| value.is_infinite()) {
+            return Err(format!(
+                "{value} is no value: give NaN where there is none. Of a map of 64 bits, decodeFrameF64 gives the numbers that 32 bits have no room for"
+            ));
+        }
         match &mut self.values {
             PixelValues::Float(all) => {
                 for &value in values {
@@ -319,7 +324,7 @@ impl Pixels {
                     if short.is_finite() {
                         see(f64::from(short));
                     }
-                    all.push(if short.is_finite() { short } else { f32::NAN });
+                    all.push(short);
                 }
             }
             PixelValues::Double(all) => {
@@ -327,7 +332,7 @@ impl Pixels {
                     if value.is_finite() {
                         see(value);
                     }
-                    all.push(if value.is_finite() { value } else { f64::NAN });
+                    all.push(value);
                 }
             }
         }
