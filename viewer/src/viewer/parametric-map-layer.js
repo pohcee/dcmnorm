@@ -8,6 +8,8 @@
  *     update(parts)            what is shown now: [{maps, toScreen, image, clip}] (in an MPR [{maps, valuesAt}], valuesAt([x, y]) of the pane -> the maps, each
  *                              with its `value` there; in 3D [{maps}]); the bars follow it
  *     textAt(clientX, clientY)   " ADC 1.24 µm²/ms" of each map there, "" outside of them all
+ *     linesOf(ctx, record)     the numbers of each map in a region (a record of measurements.js, ctx: its MeasurementOverlay.context()): of the map's own pixels
+ *                              whose centres are in it; in an MPR of points half a pixel apart
  *     key(event)               H, [ and ]: hides and shows, or steps the opacity -> whether it was one of these
  *
  * A pixel of a map is one block of one colour, at every zoom, unless "Smooth" is on: what is between two values isn't measured. The bar is the scale:
@@ -19,6 +21,18 @@
   const { t } = typeof DVI18n !== "undefined" ? DVI18n : require("./i18n.js");
   const M = typeof DVSegmentationModel !== "undefined" ? DVSegmentationModel : require("./segmentation-model.js");
   const CLICK = 4; // px: less than this is no drag
+
+  const REGIONS = 200; // whose numbers are kept
+  const REGION_PIXELS = 2 ** 24; // of a map in a region's rectangle: 64 MB
+  const PLANE_POINTS = 20000; // that are looked up in an MPR for one region
+
+  // The corners of the rectangle around a region, clockwise.
+  function cornersOf({ type, points }) {
+    const all = type === "rect" || type === "ellipse" ? points.slice(0, 2) : points;
+    const [xs, ys] = [0, 1].map((i) => all.map((p) => p[i]));
+    const [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+    return [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+  }
 
   const multiply = (m, n) => [
     m[0] * n[0] + m[2] * n[1], m[1] * n[0] + m[3] * n[1],
@@ -110,6 +124,7 @@
       this.bars = new Map(); // record id -> the bar
       this.pointer = null;
       this.hidden = []; // by H, to be shown again
+      this.regions = new Map(); // the numbers of regions, by what they are of
     }
 
     get store() {
@@ -141,10 +156,14 @@
       }
       let n = 0;
       for (const [id, item] of shown) this._bar(id, item, n++);
-      if (this.isWaiting && this.pointer) {
-        this.isWaiting = false;
-        this.c._updatePixelProbe(...this.pointer);
-      }
+      const { measureOverlay } = this.c;
+      const now = [...shown.values()].map(({ record, style }) => [record.id, record.at, style.high - style.low].join()).join("|");
+      const isOther = now !== this.said; // what the labels of regions say of the maps
+      this.said = now;
+      const wasWaiting = this.isWaiting;
+      this.isWaiting = false;
+      if (wasWaiting && this.pointer) this.c._updatePixelProbe(...this.pointer);
+      if ((wasWaiting || isOther) && measureOverlay && measureOverlay.groups.length) measureOverlay.render();
     }
 
     // ---- the bars ----
@@ -268,6 +287,69 @@
       return said.join(" · ");
     }
 
+    linesOf(ctx, region) {
+      return !this.store ? [] : this.parts.flatMap((part) => (ctx.mode === "mpr" ? !!part.valuesAt : !!part.image && part.image.sop === ctx.sopUid && (part.image.frame || 0) === (ctx.frameIndex || 0)) ? part.maps.flatMap((item) => (item.style ? this._regionOf(ctx, region, item) : [])) : []);
+    }
+
+    _regionOf(ctx, region, item) {
+      const { record, map, style } = item;
+      const { slabThicknessMm: slab } = (ctx.mode === "mpr" && this.c.mprController) || {};
+      const key = [region.id, region.type, record.id, record.at, item.plane, slab, region.points.join()].join("|");
+      if (!this.regions.has(key)) {
+        const values = ctx.mode === "mpr" ? this._valuesInPlane(ctx, region, item, slab) : this._valuesInImage(region, item);
+        if (values === undefined) {
+          this.isWaiting = true;
+          return [`${DV.mapName(record, map)} …`];
+        }
+        if (this.regions.size > REGIONS) this.regions.clear();
+        this.regions.set(key, values && { ...DVMeasurements.computeStats(values), n: values.length }); // eslint-disable-line no-undef
+      }
+      const s = this.regions.get(key);
+      const name = DV.mapName(record, map);
+      if (s === null) return [t("{name}: the region is too large for its numbers", { name })];
+      if (!s.n) return [t("{name}: no value", { name })];
+      const [mean, sd, min, max] = [s.mean, s.sd, s.min, s.max].map((v) => DV.mapValueText(v, style.high - style.low));
+      const unit = DV.mapUnitText(map);
+      return [
+        `${ctx.mode === "mpr" ? "≈" : ""}${t("{name}: mean {mean} {unit}, SD {sd}", { name, mean, unit, sd })}`,
+        ctx.mode === "mpr" ? t("Min {min}  Max {max}", { min, max }) : t("Min {min}  Max {max}  Pixels {n}", { min, max, n: s.n }),
+      ];
+    }
+
+    // -> the values there are, undefined: they are being read, or null: too many.
+    _valuesInImage(region, { record, plane, matrix }) {
+      const contains = DVMeasurements.roiContains(region.type, region.points); // eslint-disable-line no-undef
+      const back = M.invert(matrix);
+      const corners = cornersOf(region).map((p) => M.apply(matrix, p));
+      const { rows, columns } = record.model.grid.planes[plane];
+      const span = (i, size) => [Math.max(0, Math.floor(Math.min(...corners.map((p) => p[i])))), Math.min(size, Math.ceil(Math.max(...corners.map((p) => p[i]))))];
+      const [[x0, x1], [y0, y1]] = [span(0, columns), span(1, rows)];
+      if ((x1 - x0) * (y1 - y0) > REGION_PIXELS) return null;
+      return this.store.valuesOf(record, plane, { x0, y0, x1, y1 }, (x, y) => contains(...M.apply(back, [x, y])));
+    }
+
+    _valuesInPlane(ctx, region, item, slab) {
+      const at = region.points.map(ctx.toImage);
+      const contains = DVMeasurements.roiContains(region.type, at); // eslint-disable-line no-undef
+      const corners = cornersOf({ ...region, points: at });
+      const [[x0, y0], , [x1, y1]] = corners;
+      const [origin, across, down] = [[0, 0], [1, 0], [0, 1]].map(ctx.fromImage);
+      const [row, column] = [across, down].map((p) => p.map((v, i) => v - origin[i]));
+      const normal = DV.normalize3([1, 2, 0].map((a, i) => row[a] * column[(i + 2) % 3] - row[(i + 2) % 3] * column[a]));
+      const spacing = Math.min(...item.record.model.grid.planes[0].geometry.spacing) / 2 / Math.hypot(...row);
+      const step = Math.max(spacing, Math.sqrt(((x1 - x0) * (y1 - y0)) / PLANE_POINTS));
+      const values = [];
+      for (let y = y0 + step / 2; y < y1; y += step) {
+        for (let x = x0 + step / 2; x < x1; x += step) {
+          if (!contains(x, y)) continue;
+          const value = DV.mapValueInPlane(item, { point: ctx.fromImage([x, y]), normal, slab });
+          if (value === undefined) return undefined;
+          if (value !== null) values.push(value);
+        }
+      }
+      return values;
+    }
+
     say(record, map, style, value) {
       const name = DV.mapName(record, map);
       if (value === undefined) {
@@ -280,7 +362,6 @@
 
     leave() {
       this.pointer = null;
-      this.isWaiting = false;
     }
   }
 

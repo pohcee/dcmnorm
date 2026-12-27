@@ -1586,13 +1586,15 @@
       if (ctx.mode === "slide" && this.c.slideHud && typeof this.c.slideHud.updateCount === "function") this.c.slideHud.updateCount();
     }
 
-    // The lines a label gets besides its value: of a measurement in several versions, which one; of a region on a slide, the
-    // count points inside it (countLines). null: none.
+    // The lines a label gets besides its value: of a measurement in several versions, which one; of a region, the numbers of the parametric maps that are
+    // shown there (PaneMaps.linesOf), and on a slide the count points inside it (countLines). null: none.
     _notesOf(ctx, records) {
       const versions = this._versionNotes();
       const points = ctx && ctx.mode === "slide" ? records.filter((r) => r.type === "count") : [];
-      if (!points.length) return versions;
-      return (r) => [...(versions ? [versions(r)] : []), ...(isRoi(r.type) ? countLines(r, points) : [])];
+      const { maps } = this.c.segmentationLayer || {};
+      const hasMaps = !!ctx && !!maps && maps.parts.length > 0;
+      if (!points.length && !hasMaps) return versions;
+      return (r) => [...(versions ? [versions(r)] : []), ...(isRoi(r.type) && hasMaps ? maps.linesOf(ctx, r) : []), ...(isRoi(r.type) && points.length ? countLines(r, points) : [])];
     }
 
     // record.outdated: its image was replaced or withdrawn since (viewer-main.js). On the one that is there now the reader

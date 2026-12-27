@@ -4,7 +4,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { test, expect } = require("./fixtures");
 const { openFolder, writeSlideFiles } = require("./write-helpers");
-const { load, pane, settle } = require("./segment-helpers");
+const { load, pane, region, settle } = require("./segment-helpers");
 
 let F, S, wasm, tmp, slide;
 test.beforeAll(async () => {
@@ -98,6 +98,11 @@ for (const [name, given, pixel] of [
     expect(Math.abs(Number(said[1]) - S.slideValueAt(2003, 1507))).toBeLessThan(0.002 + (pixel * 3) / 1000);
     await show(page, { centerX: 3000, centerY: 2200, scale: 3, rotation: 0, flipH: false });
     await expectInPlace(page, { pixel });
+    // A region has the numbers of the map's pixels, however far the slide is zoomed out: here its values rise evenly, so their mean is that in the middle.
+    await show(page, { centerX: 2050, centerY: 1535, scale: 0.15 });
+    const [mean, spread] = (await region(page, "rect", [[1500, 1500], [2100, 1900]])).slice(-2);
+    expect(Math.abs(Number(/^Attention: mean ([\d.]+) no unit, SD /.exec(mean)[1]) - S.slideValueAt(1800, 1700))).toBeLessThan(0.002 + (pixel * 1.5) / 1000);
+    expect(Math.abs(Number(/Pixels (\d+)$/.exec(spread)[1]) / ((600 * 400) / pixel ** 2) - 1)).toBeLessThan(0.05);
     await show(page, { centerX: 500, centerY: 480, scale: 1 });
     expect(await probe(page, 300, 300)).toMatch(/Attention: no value$/);
   });

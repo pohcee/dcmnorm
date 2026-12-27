@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { test, expect } = require("./fixtures");
 const { openFiles } = require("./write-helpers");
-const { pane, load, settle } = require("./segment-helpers");
+const { pane, load, region, regionLines, settle } = require("./segment-helpers");
 
 const ramp = (x, y, z) => x + 40 * y + 1400 * z;
 const pmFile = (name) => path.join(__dirname, "../../../test/files/pm", `${name}.dcm`);
@@ -159,6 +159,36 @@ test("an image's own map with two mappings, and a table: which one is shown is s
   expect(said).toMatch(new RegExp(`${((stored - 5) ** 2 / 8).toFixed(1)}\\d* no unit$`));
   await expect(pane(page).locator(".viewer-map-bar")).toHaveCount(1);
   await expect(pane(page).locator(".viewer-map-bar .fusion-colorbar-unit")).toHaveText("no unit");
+});
+
+// Mean, sample standard deviation, lowest, highest and count.
+function numbers(values) {
+  const mean = values.reduce((a, b) => a + b, 0) / values.length;
+  return [mean, Math.sqrt(values.reduce((a, b) => a + (b - mean) ** 2, 0) / (values.length - 1)), Math.min(...values), Math.max(...values), values.length];
+}
+
+test("a region has the numbers of the map's own pixels beside those of the image", async ({ page }, testInfo) => {
+  await open(page, testInfo, ["two"]);
+  await show(page, 2);
+  const isIn = { rect: (x, y) => x >= 6 && x < 17 && y >= 8 && y < 21, ellipse: (x, y) => ((x + 0.5 - 11.5) / 5.5) ** 2 + ((y + 0.5 - 14.5) / 6.5) ** 2 <= 1 };
+  for (const type of ["rect", "ellipse"]) {
+    const values = [];
+    for (let y = 0; y < 35; y++) for (let x = 0; x < 40; x++) if (isIn[type](x, y)) values.push(ramp(x, y, 2) / 1000);
+    const [mean, sd, min, max, n] = numbers(values);
+    const lines = await region(page, type, [[6, 8], [17, 21]]);
+    expect(lines.some((l) => /^Mean /.test(l)), "the image's own").toBe(true);
+    expect(lines.slice(-2)).toEqual([`Ktrans: mean ${mean.toFixed(3)} 1/min, SD ${sd.toFixed(3)}`, `Min ${min.toFixed(3)}  Max ${max.toFixed(3)}  Pixels ${n}`]);
+  }
+  // Pixels without a value aren't counted.
+  await show(page, 0);
+  expect((await region(page, "rect", [[0, 0], [2, 2]])).slice(-1)[0]).toMatch(/Pixels 2$/);
+  // Of what is shown: the other map of the file, another slice's own, none without the map.
+  await page.evaluate(() => DV.parametricMaps.setMap(DV.parametricMaps.all()[0].id, 1));
+  await drawn(page);
+  expect((await regionLines(page)).slice(-2)[0]).toMatch(/^T1 Map: mean .* ms, SD /);
+  await page.evaluate(() => DV.parametricMaps.setVisible(DV.parametricMaps.all()[0].id, false));
+  await settle(page);
+  expect((await regionLines(page)).join()).not.toContain("T1 Map");
 });
 
 test("the tab and the keys: range, colours, opacity, and back", async ({ page }, testInfo) => {

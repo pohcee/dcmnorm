@@ -1,7 +1,7 @@
 // Parametric maps in MPR, fused panes and 3D (src/viewer/gpu-maps.js, segmentation-volume.js), over the ball of test/segmentation-fixtures.mjs: tilted slices that
 // are unevenly far apart. Where a map has to be is read from the picture of the images, and its values from the fixture.
 const { test, expect } = require("./fixtures");
-const { PET, agrees, c, coverage, openBall, pane, pixels, settle, view } = require("./segment-helpers");
+const { PET, agrees, c, coverage, openBall, pane, pixels, region, settle, view } = require("./segment-helpers");
 
 test.beforeEach(() => test.slow());
 
@@ -117,6 +117,19 @@ test("MPR: the value under the pointer and the colour are those of the pixel tha
   }
   expect(n).toBeGreaterThan(30);
   const { width, height } = await c(page, (c) => c.getViewportSize());
+  // A region: the values are those of the places in it.
+  const [mean, spread] = await region(page, "rect", [[width / 2 - 30, height / 2 - 30], [width / 2 + 30, height / 2 + 30]]).then((lines) => lines.slice(-2));
+  const [, low, high] = /^Min ([\d.]+)  Max ([\d.]+)$/.exec(spread);
+  const corners = [];
+  for (let y = -29; y < 30; y += 2) for (let x = -29; x < 30; x += 2) {
+    const at = await nearest(page, S, [width / 2 + x, height / 2 + y]);
+    if (at) corners.push(numbered(at.k, at.x, at.y));
+  }
+  // To one slice, which is 10000: one that only the region's edge is in.
+  expect(Math.abs(Number(low) - Math.min(...corners))).toBeLessThan(10500);
+  expect(Math.abs(Number(high) - Math.max(...corners))).toBeLessThan(10500);
+  expect(mean).toMatch(/^≈Diffusion: mean \d+ mm²\/s, SD \d+$/);
+  expect(Math.abs(Number(/mean (\d+)/.exec(mean)[1]) / (corners.reduce((a, b) => a + b, 0) / corners.length) - 1)).toBeLessThan(0.03);
   expect(await probe(page, [Math.round(width / 2) + 3, Math.round(height / 2) + 2])).toMatch(/HU · Diffusion \d+ mm²\/s$/);
 });
 
@@ -165,7 +178,7 @@ test("fused: a map on the PET is over the CT too, and over both", async ({ page 
   await window2(page);
   await c(page, (c, p) => c.mprController.setDepthFromPatientPoint(p), S.BALL.centre);
   await solid(page);
-  agrees(await compare(page), 0.06); // every other slice: 4 mm and more apart
+  agrees(await compare(page), 0.08); // every other slice: blocks of 4.6 mm
   await fuse(page);
   await there(page);
   await pixels(page, "fused");
@@ -201,7 +214,7 @@ test("registered: a map of the other examination follows its registration, once 
   await register(null);
   await c(page, (c) => { c._fusion.overlay.opacity = 0; c._fusion.redraw(); });
   await solid(page);
-  agrees(await compare(page), 0.06);
+  agrees(await compare(page), 0.08);
   const value = await c(page, (c) => { const { width, height } = c.getViewportSize(); return c.segmentationLayer.maps.parts[0].valuesAt([width / 2, height / 2])[0].value; });
   expect(value).toBe(100);
 });

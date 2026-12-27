@@ -7,6 +7,7 @@
  *                                   read yet is asked for; on() tells when it has come
  *       tiles: [{values, width, height, step, x, y}]: step x step pixels of the map are one value; x, y: where in the map's own pixels it begins
  *   valueAt(record, plane, [x, y])  the map's own value in its unit; null: none there; undefined: it is being read
+ *   valuesOf(record, plane, box, isIn)   those of a region
  *   setVisible(id, visible), setMap(id, index), setStyle(id, change), goTo({parametricMap: id}), list(studyUid)
  *
  * record {id, studyUid, seriesUid, sop, title, state, problem, visible, maps, at, stored, model: {grid, on}}
@@ -549,6 +550,34 @@
       }
       const v = one.values[Math.floor(y - frame.y) * columns + Math.floor(x - frame.x)];
       return v === v ? v : null;
+    }
+
+    /**
+     * The values of the pixels of a plane in a box {x0, y0, x1, y1} whose centre `isIn(x, y)`, without those that have none. undefined: they are being read;
+     * null: they don't fit.
+     */
+    valuesOf(record, plane, { x0, y0, x1, y1 }, isIn) {
+      const { rows, columns } = record.size;
+      const frames = (record.frames[record.at].get(plane) || []).filter((f) => f.x < x1 && f.y < y1 && f.x + columns > x0 && f.y + rows > y0);
+      if (frames.length * rows * columns * 4 > MAX_BYTES / 4) return null;
+      const here = frames.map((f) => ({ f, one: this._held(record, record.at, f.index, 0) }));
+      const missing = here.filter(({ one }) => !one).map(({ f }) => f.index);
+      if (missing.length) {
+        const { at } = record;
+        const asked = missing.filter((index) => !this.asked.has(this._key(record, at, index, 0)));
+        if (asked.length) this._ask(record, at, asked, 0).then(() => this._tell(), () => {});
+        return undefined;
+      }
+      const out = [];
+      for (const { f, one } of here) {
+        for (let y = Math.max(y0, f.y); y < Math.min(y1, f.y + rows); y++) {
+          for (let x = Math.max(x0, f.x); x < Math.min(x1, f.x + columns); x++) {
+            const v = one.values[(y - f.y) * columns + x - f.x];
+            if (v === v && isIn(x + 0.5, y + 0.5)) out.push(v);
+          }
+        }
+      }
+      return out;
     }
 
     // ---- the reader's and the host's ----

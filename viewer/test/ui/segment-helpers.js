@@ -129,6 +129,24 @@ const agrees = ({ ball, missing, extra }, share = 0.02) => {
   expect((missing + extra) / ball, JSON.stringify({ ball, missing, extra })).toBeLessThan(share);
 };
 
+// A region of the reader's on what the active pane shows, in the pixels of its image (of an MPR those of the pane). -> the lines of its label
+async function region(page, type, points) {
+  await page.evaluate(([type, points]) => {
+    const c = DV.viewportGrid.activeController;
+    const { measureOverlay } = c;
+    const store = DV.studyStore.getMeasurementStore();
+    for (const { id } of store.list()) store.remove(id);
+    store.add(measureOverlay._newRecord(measureOverlay.context(), type, points));
+    c._renderMeasurements();
+  }, [type, points]);
+  return regionLines(page);
+}
+async function regionLines(page) {
+  const read = () => page.evaluate(() => DV.viewportGrid.activeController.measureOverlay.groups.flatMap((g) => (g.label ? g.label.lines : [])));
+  await expect.poll(async () => (await read()).join()).not.toContain("…");
+  return read();
+}
+
 // Every pixel that a segment has: {name: ["<slice>/<x>/<y>"]}.
 const masks = (page) => page.evaluate(async () => {
   const api = DV.viewerExtensions.segmentations;
@@ -164,4 +182,4 @@ async function openFresh(page, files) {
   return there;
 }
 
-module.exports = { masks, openFresh, saveAs, PET, addBall, agrees, c, coverage, pixels, open, openBall, pane, load, read, settle, view };
+module.exports = { masks, openFresh, saveAs, PET, addBall, agrees, c, coverage, pixels, region, regionLines, open, openBall, pane, load, read, settle, view };
