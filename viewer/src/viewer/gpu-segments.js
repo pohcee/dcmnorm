@@ -28,7 +28,7 @@
   const PARALLEL = 0.99995; // of one group of planes: under 0.6 degrees apart
   const MAX_BINS = 4096;
   const MAX_SAMPLES = 128;
-  const MAX_STEPS = 32768; // along a ray of 3D, of 0.05 mm at least: 1.6 m, more than anybody
+  const MAX_STEPS = 32768; // along a ray of 3D: a longer one has longer steps
   const POOL = 512; // a layer of the pool has four tiles
   const MAX_LINE = 6; // device pixels to each side of an edge
 
@@ -397,23 +397,24 @@ void main() {
   if (!rayAt(uBoxMin, uBoxMax, start, dir, tNear, tFar)) discard;
 
   uint slot = 0u;
-  float t = tNear + uStepMm * 0.01;
+  float stepMm = max(uStepMm, (tFar - tNear) / ${MAX_STEPS - 1}.0);
+  float t = tNear + stepMm * 0.01;
   for (int i = 0; i < ${MAX_STEPS}; i++) {
     if (t > tFar) break;
     slot = nearestAt(start + dir * t);
     if (slot != 0u) break;
-    t += uStepMm;
+    t += stepMm;
   }
   if (slot == 0u) discard;
 
   // To the surface between the pixels: a little back, and on to where the share passes one half.
-  float back = max(tNear, t - 2.0 * uStepMm);
+  float back = max(tNear, t - 2.0 * stepMm);
   float last = back;
   float hit = t;
   if (shareAt(start + dir * back, slot) >= 0.5) hit = back;
   else {
     for (int i = 1; i <= 12; i++) {
-      float at = min(tFar, back + uStepMm * 0.5 * float(i));
+      float at = min(tFar, back + stepMm * 0.5 * float(i));
       if (shareAt(start + dir * at, slot) >= 0.5) {
         float low = last;
         float high = at;

@@ -8,7 +8,11 @@ test.beforeEach(() => test.slow());
 const TOP = [140, 0, 26]; // of "Blue, white, red"
 const PET_FRAME = "1.2.826.0.1.3680043.10.1561.90.8";
 const window2 = (page) => c(page, (c) => c.mprController.setWindowLevel(400, 1200));
-const setStyle = (page, change, i = 0) => page.evaluate(([s, i]) => DV.parametricMaps.setStyle(DV.parametricMaps.all()[i].id, s), [change, i]);
+// Of the first map, once it is read: before, there is no style to change.
+async function setStyle(page, change) {
+  await page.waitForFunction(() => { const [map] = DV.parametricMaps.all(); return !!map && !!DV.parametricMaps.styleOf(map); });
+  expect(await page.evaluate((s) => DV.parametricMaps.setStyle(DV.parametricMaps.all()[0].id, s), change)).toBe(true);
+}
 const show = (page, on) => page.evaluate((v) => DV.parametricMaps.all().forEach((r) => DV.parametricMaps.setVisible(r.id, v)), on);
 const ball = (S) => (k, x, y, p) => (S.inBall(p) ? 100 : NaN);
 // A value that says which pixel it is of.
@@ -102,6 +106,32 @@ const covered = async (page) => {
   }, TOP);
 };
 
+// For openBall's `before`: what is read of maps and segments of the files waits, from the first question on ("all") or for the pixels ("frames"), until letThrough(page).
+const holdReading = (what) => (page) => page.evaluate((what) => {
+  const go = new Promise((resolve) => { window.__letThrough = resolve; });
+  window.__asked = 0;
+  const isHeld = (name) => (what === "frames" ? /^studies\.(parametricMapFrames|segmentationFrames|surfaces|structureSet)$/ : /^studies\.(parametricMap|segmentation|surfaces|structureSet)/).test(name);
+  for (const name of ["parametricMaps", "segmentations"]) {
+    let store = null;
+    Object.defineProperty(DV, name, { configurable: true, enumerable: true, get: () => store, set: (v) => {
+      store = v;
+      if (!v || !v.source) return;
+      const ask = v.source.wsRequest.bind(v.source);
+      v.source = Object.assign(Object.create(v.source), { wsRequest: async (of, ...rest) => {
+        if (isHeld(of)) {
+          window.__asked += 1;
+          await go;
+        }
+        return ask(of, ...rest);
+      } });
+    } });
+  }
+}, what);
+const letThrough = async (page) => {
+  await expect.poll(() => page.evaluate(() => window.__asked)).toBeGreaterThan(0);
+  await page.evaluate(() => window.__letThrough());
+};
+
 for (const plane of ["axial", "coronal"]) {
   test(`MPR: the first ${plane} plane, there before the volume is whole, keeps the scale and the values`, async ({ page }, testInfo) => {
     await openBall(page, testInfo, { before: holdUpload, maps: (S, wasm) => [S.ballMap(wasm, numbered)] });
@@ -141,7 +171,8 @@ test("fused: an overlay that is ready before the volume is whole comes with its 
 });
 
 test("MPR: a map that was there before the MPR goes from it when it is hidden, with its scale", async ({ page }, testInfo) => {
-  await openBall(page, testInfo, { maps: (S, wasm) => [S.ballMap(wasm, numbered)] });
+  await openBall(page, testInfo, { before: holdReading("all"), maps: (S, wasm) => [S.ballMap(wasm, numbered)] });
+  await letThrough(page);
   await setStyle(page, { colormap: "blue-white-red", low: -1, high: 1, opacity: 1 });
   await view(page, "coronal");
   await there(page);
@@ -458,17 +489,23 @@ test("a map that code made is in MPR and in 3D also where the source can read no
   }
 });
 
-test("3D: a finely sampled map is there to the far end of a long ray", async ({ page }, testInfo) => {
-  // 400 mm in steps of a tenth of a pixel's width: values only near one end of the rows.
-  await openBall(page, testInfo, { across: 5, maps: (S, wasm) => [S.ballMap(wasm, (k, x) => (x > 3850 && x < 3950 ? 100 : NaN), { size: { rows: 8, columns: 4000, spacing: [13.5, 0.1] } })] });
-  await view(page, "3d");
-  await solid(page);
-  for (const side of ["left", "right"]) {
-    await c(page, (c, s) => c.setVolumeCameraSide(s), side);
-    await c(page, (c) => c.mprController.settleVolume());
-    expect(await covered(page), side).toBeGreaterThan(0.9);
-  }
-});
+for (const [far, across, size, at] of [
+  ["a tenth of a millimetre over 400 mm", 5, { rows: 8, columns: 4000, spacing: [13.5, 0.1] }, [3850, 3950]],
+  // More steps of 0.05 mm than a ray has: longer ones.
+  ["a twentieth of a millimetre over 2 m", 25, { rows: 2000, columns: 200, spacing: [0.05, 10] }, [190, 199]],
+]) {
+  test(`3D: a finely sampled map is there to the far end of a long ray: ${far}`, async ({ page }, testInfo) => {
+    // Values only near one end of the rows.
+    await openBall(page, testInfo, { across, maps: (S, wasm) => [S.ballMap(wasm, (k, x) => (x > at[0] && x < at[1] ? 100 : NaN), { size })] });
+    await view(page, "3d");
+    await solid(page);
+    for (const side of ["left", "right"]) {
+      await c(page, (c, s) => c.setVolumeCameraSide(s), side);
+      await c(page, (c) => c.mprController.settleVolume());
+      expect(await covered(page), side).toBeGreaterThan(0.9);
+    }
+  });
+}
 
 test("going to a map stays with the series that the reader has chosen meanwhile, and is no failure", async ({ page }, testInfo) => {
   await openBall(page, testInfo, { pet: {}, maps: (S, wasm) => [S.ballMap(wasm, numbered, { series: PET, every: 2, isEven: true })] });
@@ -501,3 +538,42 @@ test("going to a map stays with the series that the reader has chosen meanwhile,
   }, PET);
   expect(got).toEqual({ isMovedOn: true, after: "CT", api: false, now: "CT" });
 });
+
+// ---- what is read only after the pane was drawn for the last time ----
+
+const LATE = {
+  "a map": { maps: (S, wasm) => [S.ballMap(wasm, numbered)] },
+  segments: { part: {} },
+  contours: { structures: true },
+  surfaces: { surfaces: true },
+};
+for (const [what, options] of Object.entries(LATE)) {
+  for (const [where, name, isFused, slab] of [["MPR", "coronal"], ["a slab", "coronal", false, 20], ["a fused pane", "coronal", true], ["3D", "3d"]]) {
+    for (const held of ["all", "frames"]) {
+      test(`${what} in ${where}, asked ${held === "all" ? "about" : "for its pixels"} before and answered after the last picture was drawn`, async ({ page }, testInfo) => {
+        await openBall(page, testInfo, { ...options, pet: isFused ? {} : null, before: holdReading(held) });
+        await view(page, name);
+        if (slab) await c(page, (c, mm) => c.setMprSlabThickness(mm), slab);
+        if (isFused) await fuse(page);
+        await c(page, (c) => c.mprController.settleVolume && c.mprController.settleVolume());
+        await page.waitForTimeout(300); // nothing of its own is drawn any more
+        await pixels(page, "bare");
+        await letThrough(page);
+        const changed = async (a, b) => page.evaluate(([a, b]) => {
+          const [one, two] = [window.__p[a].data, window.__p[b].data];
+          let n = 0;
+          for (let i = 0; i < one.length; i += 4) n += [0, 1, 2].some((k) => Math.abs(one[i + k] - two[i + k]) > 2);
+          return n;
+        }, [a, b]);
+        await expect.poll(async () => { await pixels(page, "late"); return changed("bare", "late"); }, { timeout: 20000 }).toBeGreaterThan(500);
+        // As it is when it is drawn anew with all that there is.
+        await expect.poll(async () => {
+          await pixels(page, "late");
+          await c(page, (c) => (c.mprController.isVolumeRendering() ? c.mprController._drawGpuVolume("full") : c.mprController._drawGpuPlane()));
+          await pixels(page, "anew");
+          return changed("late", "anew");
+        }).toBe(0);
+      });
+    }
+  }
+}

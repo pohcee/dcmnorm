@@ -123,7 +123,8 @@ void main() {
   if (!rayAt(uBoxMin, uBoxMax, start, dir, tNear, tFar)) discard;
   float best = 0.0;
   float most = -3.3e38;
-  float t = tNear + uStepMm * 0.01;
+  float stepMm = max(uStepMm, (tFar - tNear) / ${MAX_STEPS - 1}.0);
+  float t = tNear + stepMm * 0.01;
   for (int i = 0; i < ${MAX_STEPS}; i++) {
     if (t > tFar) break;
     float value;
@@ -131,7 +132,7 @@ void main() {
       float size = uIsSigned ? abs(value) : value;
       if (size > most) { most = size; best = value; }
     }
-    t += uStepMm;
+    t += stepMm;
   }
   if (!isValue(most)) discard;
   float share = uIsSigned ? abs(best) / max(abs(uRange.x), abs(uRange.y)) : (best - uRange.x) / (uRange.y - uRange.x);
