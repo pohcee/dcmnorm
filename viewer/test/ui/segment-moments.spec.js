@@ -130,6 +130,7 @@ test("what is drawn on a copy of a 4D scan's segments stays on the moment that i
     for (const pixel of pixels) expect(before[image] && before[image].includes(pixel) || image === on, `${image}: ${pixel}`).toBe(true);
   }
   await page.evaluate(() => DV.viewportGrid.activeController.setViewerToolMode("segment-brush"));
+  await expect(page.locator('[data-seg-encoding] option[value="rtstruct"]')).toHaveAttribute("disabled", "");
   await page.locator("#btn-tool-segment-toggle").click();
   await expect(page.locator('[data-segment-act="between"]')).toBeDisabled();
   await expect(page.locator('[data-segment-set="ball"]')).toBeDisabled();

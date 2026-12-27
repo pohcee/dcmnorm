@@ -613,7 +613,8 @@ Cut short, for a segmentation of a CT series:
   palette) and how many `frames` it has (null in a label map).
 - `layout` says where the frames lie, and with it what `planes` holds:
   - `planes`: slices in the patient, each with `position` (the first pixel's centre, mm) and
-    `orientation`. Sorted along the normal when they are parallel.
+    `orientation`. Sorted along the normal when they are parallel. In a 4D scan the images of several moments
+    lie in one place: each image that the file names has a plane of its own then.
   - `image`: frames of an image without a position in the patient (an X-ray, an ultrasound cine), each
     with the `source` image and its `sourceFrame`.
   - `slide`: tiles of a whole slide image, placed by `frames.column` / `frames.row` in the
@@ -622,7 +623,8 @@ Cut short, for a segmentation of a CT series:
 - `frames` has one list per property with an entry per frame: the `segment`'s number, the index in
   `planes`, and the index in `references` of the image it was made from, with that image's frame. -1 is
   none. Everything counts from 0, except the segments' numbers, which are the file's.
-- `warnings`: what is wrong in a file that can still be read, e.g. a frame of a segment that isn't listed.
+- `warnings`: what is wrong in a file that can still be read, e.g. a frame of a segment that isn't listed, or
+  frames in one place of which nothing says which moment each is of.
 
 The bindings give the same description: `readSegmentation` (Node, Java, WebAssembly) and
 `read_segmentation` (Python), with the frames' pixels from `readSegmentationFrames` /
@@ -647,7 +649,7 @@ dcmnorm --seg-export organs.dcm two.nii.gz --segment 1,4
   leaves out are empty; empty slices of the images beyond them aren't there, since the segmentation
   doesn't tell of them.
 - Only slices that are parallel, evenly spaced and straight above each other make a volume. Anything
-  else is refused with the reason: segmentations of X-rays, cines and slides too.
+  else is refused with the reason: segmentations of X-rays, cines, slides and several moments of a 4D scan too.
 
 ### Write a segmentation with `--seg-create`
 
@@ -663,10 +665,14 @@ dcmnorm --seg-create organs.nrrd ct-series/ organs.dcm --seg-description organs.
 - `MASK` is a NIfTI-1 (`.nii`, `.nii.gz`) or NRRD file with one volume whose voxels are the numbers of
   segments, 0 for none. With `--seg-type fractional` they can also be shares from 0 to 1 of one segment.
 - `IMAGES` are the files or the folder of one DICOM series. The patient, the study, the frame of
-  reference and the positions come from them. Other files in a folder are left aside.
+  reference and the positions come from them. Other files in a folder are left aside. Images of another
+  patient, study, frame of reference, size or pixel spacing than the first are refused.
 - The mask has to lie on the images pixel for pixel, with its axes in any order and direction. It is
   never resampled: another grid is refused, and so is a mask with segments where no image is given.
-  Images without a position (an X-ray, a cine) take a mask of their columns, rows and frames.
+  Images without a position (an X-ray, a cine) take a mask of their columns, rows and frames; several of
+  them are taken by their Instance Number, and refused when two have the same or one has none. When only
+  some of the images have a position, or a frame of reference, they are refused too.
+- Of an NRRD file with `line skip` or `byte skip`, what they say is skipped; a `byte skip` of -1 is refused.
 - Slices without a segment aren't written. A binary or fractional segmentation has a frame for each segment
   and slice, and its segments are numbered 1, 2, 3 in the order of the description.
 
@@ -696,13 +702,14 @@ dcmnorm --seg-create organs.nrrd ct-series/ organs.dcm --seg-description organs.
   `frameOfReferenceUid`, `spacingBetweenSlices` or size that is another is refused.
 - `maxFractionalValue` (255) and `fractionalType` (`PROBABILITY`, the default, or `OCCUPANCY`) of a fractional one.
 - `attributes`: more attributes of the data set as standard DICOM JSON, such as private ones. They can't
-  change what the object is made of.
+  change what the object is made of, nor whose it is.
 
 `dcmnorm --seg-convert INPUT OUTPUT --seg-type KIND` writes a segmentation as another kind: a label map for
 a viewer that wants one, or a binary one for the many that don't know label maps yet. It is a new object
 with UIDs of its own, and says the rest that the first one said; `--seg-description` changes it. A label
-map can't hold segments that overlap, so those are refused. Of a fractional segment, what is in it by half
-or more is taken.
+map can't hold segments that overlap, so those are refused, and so are frames in one place of which nothing
+says which moment of a 4D scan each is of. Of a fractional segment, what is in it by half or more is taken. A
+value of a label map that it describes no segment for becomes a segment too, "Value 9".
 
 ```bash
 dcmnorm --seg-convert organs-labels.dcm organs.dcm --seg-type binary

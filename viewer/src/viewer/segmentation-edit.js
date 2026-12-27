@@ -701,7 +701,7 @@
     // What a new one is saved as: contours only where a place in the patient is known.
     _encodingOn(grid) {
       const wanted = this.config.encoding || "binary";
-      return wanted === "rtstruct" && !hasPlace(grid) ? "binary" : wanted;
+      return wanted === "rtstruct" && !(hasPlace(grid) && M.isVolume(grid)) ? "binary" : wanted;
     }
 
     /** The record of a new segmentation, not in the store yet. */
@@ -1176,6 +1176,8 @@
     /** Why a segmentation can't be saved as `encoding`; "" when it can. */
     whyNotAs(record, encoding) {
       if (encoding === "rtstruct" && !hasPlace(record.model.grid)) return t("Contours need images with a place in the patient");
+      // A contour lies in the patient: over images at one place nothing would tell whose it is.
+      if (encoding === "rtstruct" && !M.isVolume(record.model.grid)) return t("These images are not slices of one volume");
       return encoding === "labelmap" && record.model.hasOverlap ? t("In a label map a pixel can be of one segment only, and here some are of two") : "";
     }
 
