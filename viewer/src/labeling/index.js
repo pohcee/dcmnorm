@@ -42,7 +42,7 @@ export function labeling(given) {
     /** The result of the open study as it is now, or null. */
     result: labeler.result,
     progress: labeler.progress,
-    /** Asks the model: "all" that is still to do, "current", or a list of items' keys. -> { labels, answers, refused, failed, skipped, cancelled } or null */
+    /** Asks the model: "all" that is still to do, "current", a list of items' keys, or of a slide the "view" or { region }. -> { labels, answers, refused, failed, skipped, cancelled } or null */
     suggest: labeler.suggest,
     stop: labeler.stop,
     /** Suggestions from elsewhere: [{ sop, frame?, labels: [{ label, points, confidence?, note? }], answers? }], points in pixels of the image. */

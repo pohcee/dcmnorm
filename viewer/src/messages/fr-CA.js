@@ -1724,6 +1724,8 @@ globalThis.DVI18n.add("fr-CA", {
   "Asking...": "Demande en cours...",
   "Suggest for {n} left": {"one": "Suggérer pour {n} restant", "other": "Suggérer pour les {n} restants"},
   "Only this one": "Seulement celui-ci",
+  "Suggest for this view": "Suggérer pour cette vue",
+  "What the pane shows of the slide is sent": "Ce que le panneau montre de la lame est envoyé",
   "Accept {n} here": {"one": "Accepter {n} ici", "other": "Accepter les {n} ici"},
   "Submitted": "Envoyé",
   "Not saved: {problem}": "Non enregistré : {problem}",

@@ -1724,6 +1724,8 @@ globalThis.DVI18n.add("es-419", {
   "Asking...": "Consultando...",
   "Suggest for {n} left": {"one": "Sugerir para {n} pendiente", "other": "Sugerir para los {n} pendientes"},
   "Only this one": "Solo este",
+  "Suggest for this view": "Sugerir para esta vista",
+  "What the pane shows of the slide is sent": "Se envía lo que el panel muestra de la lámina",
   "Accept {n} here": {"one": "Aceptar {n} aquí", "other": "Aceptar los {n} aquí"},
   "Submitted": "Enviado",
   "Not saved: {problem}": "No guardado: {problem}",

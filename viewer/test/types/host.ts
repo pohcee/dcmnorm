@@ -358,6 +358,10 @@ export async function label(el: HTMLElement, keep: (result: LabelingResult) => P
   });
   await mount(el, work.options({ studyUid: "1.2.3", onOpen: null }));
   work.apply([{ sop: "1.2", labels: [{ label: "a", box: [1, 2, 3, 4] }], answers: { q: "yes" } }], { by: "a model" });
+  void work.suggest("view");
+  void work.suggest({ region: [0, 0, 512, 512] });
+  // @ts-expect-error a region has four numbers
+  void work.suggest({ region: [0, 0, 512] });
   // @ts-expect-error there is no such shape
   labeling({ task: { id: "t", labels: [{ id: "a", shape: "blob" }] } });
 }
@@ -369,6 +373,11 @@ export async function review(el: HTMLElement, results: LabelingResult[]) {
 }
 export const report = (session: ExtensionSession, send: (request: object) => Promise<string>) =>
   runModel<{ text: string }>({ session, send, kind: "report", images: [framesOf(session.images.list())], read: (answer) => ({ text: String(answer) }) });
+export const part = async (session: ExtensionSession) => {
+  const { sop = "", region } = session.view.state() ?? {};
+  const picture = region && (await session.images.render({ sop: sop ?? "", region }, { maxSize: 256 }));
+  return picture ? picture.micronsPerPixel?.toFixed(2) : null;
+};
 export function own(session: ExtensionSession) {
   const id = session.annotations.add({ type: "rect", sop: "1.2", points: [[0, 0], [4, 4]], label: { name: "A", color: "#ff0000" } });
   if (id) session.annotations.update(id, { points: [[1, 1], [4, 4]] });

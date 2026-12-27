@@ -27,6 +27,7 @@ const MADE_BY_SCRIPTS = {
   "segmentation-layer.js": [4, "the segmentations"],
   "segmentation-shapes-draw.js": [1, "the segmentations"], // small shapes are put together in it, on no screen; the panes' canvas has them then
   "segmentation-tools.js": [2, "the segmentations"], // the brush's ring and the outline being drawn
+  "slide-region.js": [1, null], // the same of a part of a slide
   "series-panel.js": [1, "the series panel"],
   "slide-hud.js": [2, "the panes"],
   "slide-tray.js": [1, "the panes"], // the tray's thumbnails

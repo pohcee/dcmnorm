@@ -15,6 +15,7 @@ import { createAnnotations } from "./annotation-values.js";
 import { createSegmentations } from "./segmentations.js";
 import { createOwnAnnotations } from "./own-annotations.js";
 import { createPictures } from "./pictures.js";
+import { cutToSlide } from "./slide-region.js";
 import { inOrder, lacking, lackingSlide, missesVolume, placeName, readView, saveView, volumesOf } from "./saved-view.js";
 
 const isCount = (value) => Number.isInteger(value) && value >= 1;
@@ -124,7 +125,15 @@ export function createView({ DV, placeOf, live }) {
       window: seen ? window : null,
       layout: grid.layout,
       view: place ? viewOf(controller, place) : null,
+      ...(place ? regionOf(controller) : {}),
     };
+  }
+
+  // Of a slide: which part of it is in the pane, in pixels of its largest level.
+  function regionOf({ slideViewport: slides }) {
+    const rect = slides && slides.active ? slides.seenRect() : null;
+    const region = rect && cutToSlide(rect, slides.slide.base);
+    return region ? { region } : {};
   }
 
   // The series of `entry` the reference names: its index, or -1. `wanted` has a series, an instance or neither.

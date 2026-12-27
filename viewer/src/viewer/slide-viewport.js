@@ -41,6 +41,7 @@
  *   getSlideView() / applySlideView(view)
  *       view = { centerX, centerY, scale, level: "auto" | index, focalPlane, opticalPath, rotation (degrees, clockwise),
  *                flipH, flipV }
+ *   seenRect()                       the box round what the pane shows: [x, y, width, height] in base-level pixels, or null
  *   screenToBase([sx, sy]) / baseToScreen([x, y])   CSS px of the canvas <-> base-level pixels
  *   render()                         one draw on the next animation frame
  *   relayout()                       the pane changed size: the tiles the new view needs are requested, then a draw
@@ -678,6 +679,14 @@
         flipH: !!c.flipH,
         flipV: !!c.flipV,
       };
+    }
+
+    /** What the pane shows of the slide's plane, [x, y, width, height] in base-level pixels: also beside the slide. */
+    seenRect() {
+      const { width, height } = this._cssSize();
+      if (!this._active || !(width > 0 && height > 0)) return null;
+      const { x, y, w, h } = model().viewRect(this._camera, width, height);
+      return [x, y, w, h];
     }
 
     applySlideView(view) {

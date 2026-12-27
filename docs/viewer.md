@@ -1451,7 +1451,7 @@ and open `examples/extension/`.
 | `panels.add({ id, title, side, mount(el), unmount(), resizable? })` | A place at the `"left"`, `"right"` or `"top"` of the images, which get smaller by it. |
 | `badges.add({ target, text(ref) })` | A short text at a `"series"` (`{ study, series }`) or a `"study"` (`{ study }`) of the series list, or at a `"pane"`. `null`: none. |
 | `overlay.add({ corner, text(pane) })` | Text in a corner of every pane (`"tl"`, `"tr"`, `"bl"`, `"br"`), past the viewer's own there; `\n` starts another line. |
-| `view.state(pane?)` | What a pane shows, the active one or the one that is named as for `view.capture`, `null` when there is no such pane or it shows something else now: `{ pane, study, series, sop, frame, window, layout, view }`. `view` is how it shows it, to keep ([below](#extensions-keep-a-view)). |
+| `view.state(pane?)` | What a pane shows, the active one or the one that is named as for `view.capture`, `null` when there is no such pane or it shows something else now: `{ pane, study, series, sop, frame, window, layout, view, region? }`. `region` is the part of a slide that is in the pane, `[x, y, width, height]` in pixels of its largest level. `view` is how it shows it, to keep ([below](#extensions-keep-a-view)). |
 | `view.open(reference, { onMissing? })` | Shows it again in the active pane: any of `study`, `series`, `sop`, `frame`, `window`, a `view` that was kept, or a `measurement` by its id. Resolves with whether it is shown. |
 | `view.capture(pane?)` | What a pane shows, as a PNG `Blob`, without the text in its corners: the active one, the one with that number, or a place as `view.state()` or `text` gave it. `null` without an image, when the pane doesn't show that image any more, and when the image or the patient's details were replaced, corrected or withdrawn before the picture was made, or may have been (the host told of a change and didn't say within 5 s what it is). |
 | `annotations.list()`, `keyImages.list()` | The measurements, with their [values](#measurements-as-values), and the key images of the opened study. |
@@ -1461,6 +1461,7 @@ and open `examples/extension/`.
 | `tools.use("segment-brush", { label?, keep? })` | The same with a tool that draws [segments](#drawing-segments), by its ID in `config.tools`. What is painted goes to the extension's segment with that `label` (as in [`add`](#segments-from-code)), a new one if there is none, and the reader can go on to the eraser or another of these tools with the same label. Without a `label` it is the reader's own work. `keep: false`: as with `create`. |
 | `images.list()` | The images of the opened study: `{ study, series, sop, frames, columns, rows, modality, description, number, burnedIn, here, slide?, version? }`. `burnedIn` is what the header says about text in the pixels, `null` when it says nothing. |
 | `images.render({ sop, frame? }, { maxSize?, format?, window?, signal? })` | A frame as a small picture, `{ blob, width, height, columns, rows, burnedIn }`, whether a pane shows it or not, after everything that a pane waits for. Its longer side is `maxSize` (64 to 4096, default 1024) or the image's own. `null` when the image isn't here, for a slide, and while `allow.exportImage` is false. |
+| `images.render({ sop, region, focalPlane?, opticalPath? }, …)` | A part of a slide. `region` is `[x, y, width, height]` in pixels of its largest level, whose instance `sop` is. It is drawn from the smallest level that has the detail, at most from 1024 tiles. The picture also has `region`, the part that was drawn (cut to the slide), and `micronsPerPixel` when the slide's spacing is known. |
 | `on(event, listener)` | Calls `listener({ changes })` after `"segmentations-changed"`, `listener({ segmentation, segment } \| null)` after `"active-segment-changed"`, `listener()` after `"annotations-changed"`, `"key-images-changed"`, `"tool-changed"` or `"view-changed"` (another active pane, image or plane, or another look of it), and `listener({ studyUid })` after `"study-opened"`. Gives the function that ends it. |
 | `before("close" \| "change-study", answer)` | Asked before the viewer closes, and before `session.openStudy` or "Open..." leaves the study. `answer()` gives true, or `false` or a reason (or a promise of it): then the reader is asked, and can stay. |
 
@@ -1733,7 +1734,7 @@ the first one, the image's size, whether the reader or a model made it (`source`
   when that fails. A page that is closed suddenly loses at most what was done in the last moment.
 
 **`work`** also has `extension` (for a viewer you configure yourself; `work.options(more)` is only a preset, and `more`, with its `config`, goes over it), `progress()`,
-`goTo(key)`, `suggest("all" | "current" | keys)`, `stop()` and `apply(labels, { by, accept })`, which puts in labels that were made elsewhere, as a batch job's:
+`goTo(key)`, `suggest("all" | "current" | "view" | keys | { region })`, `stop()` and `apply(labels, { by, accept })`, which puts in labels that were made elsewhere, as a batch job's:
 
 ```js
 work.apply([{ sop, labels: [{ label: "nodule", box: [120, 80, 160, 118], confidence: 0.8 }] }], { by: "nightly run 12" });
@@ -1756,6 +1757,10 @@ A `box` is `[left, top, right, bottom]`, other shapes are `points`, and masks ar
 What doesn't fit (an unknown label, a place outside the picture, too few points) is left out, and the reader is told how many. Suggestions are dashed
 until the reader decides, and an item isn't done before that.
 
+**Of a slide** a part is sent, since the whole of it says little when it is small. "Suggest for this view" sends what the pane shows; `work.suggest("view")` does the same, and `work.suggest({ region: [x, y, width, height] })`
+asks about any part, in pixels of the largest level. The model gets the picture with `micronsPerPixel`, the viewer puts its labels in their place on the slide, and suggestions that were still open in that part make room for them. Only the labels are
+asked for: the questions are about the whole slide. Slides aren't in "Suggest for all" and `auto`.
+
 <a id="masks-in-a-task"></a>**Masks in a task.** A label with `shape: "mask"` is painted, pixel by pixel:
 
 ```js
@@ -1776,7 +1781,7 @@ labels: [{ id: "liver", name: "Liver", shape: "mask", min: 1, color: "#81c784", 
   an image already, a model's isn't taken.
 - They are the host's, as all labels: they are saved by the page as JSON, not as DICOM. To have a DICOM SEG, give the `mask` as a plane to `segmentations.add`.
 
-**Limits.** A whole slide image can be labeled by hand, but isn't sent to a model, and `apply` takes no masks for it. Masks are painted on images, not on MPR planes, which the labeling mode hides. The patient bar always has the
+**Limits.** Masks are painted on images, not on MPR planes, which the labeling mode hides. The patient bar always has the
 patient's name, so give labelers de-identified studies. The build for a page opened from disk doesn't have it.
 
 ### Several labelers
@@ -1831,7 +1836,7 @@ const drafts = {
 | Option | |
 | --- | --- |
 | `session` | An extension's `ctx.session`. |
-| `images` | Of `session.images.list()`, with a `frame` for one of several (`framesOf(images)` gives all). Lists of images are one request each. Left out: the whole study. |
+| `images` | Of `session.images.list()`, with a `frame` for one of several (`framesOf(images)` gives all). Of a slide with a `region` (and `focalPlane`, `opticalPath`), as for `images.render`. Lists of images are one request each. Left out: the whole study. |
 | `send(request, { signal })` | Asks the model; gives its answer, or a promise of it. An error is tried again, unless it has `retry: false`. |
 | `kind`, `instructions`, `input`, `schema` | Go to the model as they are. |
 | `read(answer, request)` | Makes of an answer what you want. Default: JSON, from text too. |
@@ -1842,14 +1847,16 @@ const drafts = {
 | `allowBurnedIn` `false` | Also send images whose header says that text is in the pixels. |
 | `signal` | Stops it. |
 
-A request is `{ version: 1, id, kind, instructions, input, output, images: [{ id: "image-1", mime, blob, width, height, modality?, frame?, frames? }] }`.
+A request is `{ version: 1, id, kind, instructions, input, output, images: [{ id: "image-1", mime, blob, width, height, modality?, frame?, frames?, micronsPerPixel? }] }`.
 `httpModel({ url, headers?, credentials? })` posts it as JSON, each image with `data` (base64) in place of `blob`, and reads JSON.
 
 - **Keep the model's key on your server.** Anything in the page can be read by whoever opens it. Let `httpModel` ask your server, and that the model.
-- **What is sent.** No UID, name, date or other text of the header but the modality. The picture is the whole image: not cropped, padded or turned. Text that is burned into
+- **What is sent.** No UID, name, date or other text of the header but the modality. The picture is the whole image, or the `region` of a slide that you gave: not cropped, padded or turned. Text that is burned into
   it is sent with it. Images whose header says so (Burned In Annotation: YES) are skipped, but many files with such text don't say it: check yours before you send them anywhere.
-- `skipped` says which images weren't used and why: `"burned-in"`, `"slide"`, `"not-here"` (still arriving), `"replaced"` (the host replaced the image while the model was asked, so
+- `skipped` says which images weren't used and why: `"burned-in"`, `"slide"` (without a `region`), `"not-here"` (still arriving), `"replaced"` (the host replaced the image while the model was asked, so
   the answer is of the old one, and it isn't used for the others of that request either, unless `partial: true` says that the answer tells what is of which picture). `failed` has the images of a request that failed, with the error. `runModel` doesn't reject for either.
+- For a run over many studies without a viewer, the [command line](cli.md#whole-slide-images-wsi) makes the same pictures: `dcmnorm --wsi slide/*.dcm part.jpg --region X,Y,W,H --scale-max-size 1024`, with `X,Y,W,H` as in `region`. Labels
+  made from them go in with `work.apply`.
 - What a model says is a suggestion. The viewer is not for diagnostic use, and that goes for answers shown in it.
 
 ## Hanging protocols and saved states

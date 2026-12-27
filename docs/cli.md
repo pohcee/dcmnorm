@@ -1140,6 +1140,9 @@ output resolution is chosen (only that file is read in full) and the region is m
 the ratio of the levels' total pixel matrix sizes. `--wsi-level N` forces a level (0 = base).
 LABEL and OVERVIEW images in the input are ignored.
 
+The viewer names the parts of a slide in the same pixels: labels made from such a picture can be shown on the slide in the
+[labeling mode](viewer.md#labeling), after a place `x, y` on the picture is turned into `X + x * W / width, Y + y * H / height`.
+
 ```bash
 dcmnorm --wsi slide/*.dcm thumb.png --scale-max-size 1024
 dcmnorm --wsi slide/*.dcm roi.jpg --region 30000,12000,8000,6000 --output-width 1000 --verbose
