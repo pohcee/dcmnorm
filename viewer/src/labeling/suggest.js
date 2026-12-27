@@ -147,7 +147,6 @@ function answersOf(given, task) {
 
 // A mask on the image, or null: there is none, or it doesn't fit.
 function maskOf(one, sent) {
-  if (sent.image.slide) return null; // pictures are sent of images, not of slides
   try {
     return readMask(one, sent);
   } catch {

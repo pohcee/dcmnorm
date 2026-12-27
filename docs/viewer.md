@@ -1768,17 +1768,18 @@ labels: [{ id: "liver", name: "Liver", shape: "mask", min: 1, color: "#81c784", 
 ```
 
 - `type`, `category`, `anatomicRegion` and `laterality` are optional, as in `config.segmentation.labels`. `min` is 0 or 1 and there is no `max`: all that is painted of a label on an image, or a frame, is
-  one mask, whatever its parts.
+  one mask, whatever its parts; a slide can have several.
 - Under the label that is chosen are the brush (D), the eraser (E), the freehand and the polygon fill, and Grow region. The size of the brush and its range of values are in the
   toolbar, under Segment. Undo is Ctrl+Z. The labels are independent: painting one takes nothing from another, unless `config.segmentation.overlap` is `"replace"`.
 - **In the result** the label has `type: "mask"` and a `mask` in place of `points`: `{ size: [rows, columns], encoding: "rle", order: "rows", counts }`, runs as in [Masks from code](#masks-from-code),
   always at the image's own size. In a study or a series there is one for each image that has some. On a slide it is of one level, `size`, and has `tiles` with
-  `{ row, column, rows, columns, encoding, order, counts }`. The reader paints at the level that fits the view; at another one, that is another label.
+  `{ row, column, rows, columns, encoding, order, counts }`, and a slide can have several of a label: one for each part that a model was asked about, and one for each level that the reader painted at ("Paints at"
+  in the tool's settings). A model's is of that level too. Choose one in the list to go on with it.
 - **From a model** a mask is `"polygons": [[[x, y], ...], ...]`, the outlines of its parts, which is what the instructions ask for, or `"mask"`:
   `{ encoding: "rle", order, counts }`, `{ encoding: "png", size, data }` with the PNG in base64, or `{ encoding: "polygons", polygons }`. `size`, `[rows, columns]`, is the
-  picture's unless it says otherwise. All masks of a label on an image are put together. `work.apply` takes the same, but no PNG.
+  picture's unless it says otherwise. All masks of a label on a picture are put together. `work.apply` takes the same, but no PNG, and of a slide only a `mask` with `size` and `tiles`, as a result has it.
 - A mask that is suggested has a dashed outline. The reader accepts it, rejects it, or paints on it: then it is accepted and `edited`, and `by` still names the model. Where the reader has painted that label on
-  an image already, a model's isn't taken.
+  an image (not a slide) already, a model's isn't taken.
 - They are the host's, as all labels: they are saved by the page as JSON, not as DICOM. To have a DICOM SEG, give the `mask` as a plane to `segmentations.add`.
 
 **Limits.** Masks are painted on images, not on MPR planes, which the labeling mode hides. The patient bar always has the

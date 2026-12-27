@@ -174,7 +174,7 @@ export interface LabelingOptions {
 export interface GivenLabels {
   sop: string;
   frame?: number;
-  labels?: { label: string; points?: [number, number][]; box?: [number, number, number, number]; polygons?: [number, number][][]; mask?: GivenMask; confidence?: number; note?: string }[];
+  labels?: { label: string; points?: [number, number][]; box?: [number, number, number, number]; polygons?: [number, number][][]; mask?: GivenMask | LabelMask; confidence?: number; note?: string }[];
   answers?: Record<string, AnswerValue | { value: AnswerValue; confidence?: number }>;
 }
 type PlaneData<P> = P extends { on: unknown } ? Omit<P, "on" | "tile"> : never;

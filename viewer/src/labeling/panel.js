@@ -227,7 +227,7 @@ export function createPanel(el, task, actions) {
       const number = ({ label }) => (counts[label] = (counts[label] || 0) + 1);
       const painted = new Map();
       for (const label of marks.filter(({ type }) => type === MASK)) {
-        const key = `${label.label} ${label.state}`;
+        const key = label.mask.tiles ? label.id : `${label.label} ${label.state}`; // on a slide each by itself
         painted.set(key, [...(painted.get(key) || []), label]);
       }
       const rows = [

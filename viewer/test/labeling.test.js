@@ -363,7 +363,21 @@ test("a model's masks are brought to the image, those of a label put together, a
     { label: "m", mask: { encoding: "rle", order: "rows", counts: [1, 1] } }, { label: "m", mask: { size: [8, 4], encoding: "rle", order: "rows", counts: [0, 32] } }, { label: "m", mask: { size: [2, 4], encoding: "png", data: "AAAA" } }, { label: "a", mask: runs([0, 8]) },
   ];
   assert.deepEqual([read(wrong).labels.length, read(wrong).refused], [0, wrong.length]);
-  assert.equal(readLabels({ images: [{ id: "i", labels: [{ label: "m", polygons: [[[0, 0], [2, 0], [2, 2]]] }] }] }, [{ ...sent, image: { ...sent.image, slide: true } }], task)[0].refused, 1);
+  // Of a slide the part that was sent: 4 x 2 pixels of the picture are 16 x 8 of the base level from (512, 256), and 8 x 4 of the level from (256, 128).
+  const part = { ...sent, image: image(1, { slide: true }), columns: 2048, rows: 1024, region: [512, 256, 16, 8] };
+  const onSlide = (label, more = {}) => readLabels({ images: [{ id: "i", labels: [label] }] }, [{ ...part, ...more }], task)[0];
+  const { middleOf, isMask, joined } = await import("../src/labeling/mask.js");
+  const wanted = { size: [512, 1024], tiles: [{ row: 0, column: 256, rows: 256, columns: 256, encoding: "rle", order: "rows", counts: [128 * 256 + 2, 2, 254, 2, 127 * 256 - 4] }] };
+  for (const label of [{ label: "m", mask: runs([1, 1, 6]) }, { label: "m", polygons: [[[1, 0], [2, 0], [2, 1], [1, 1]]] }]) {
+    const [{ mask }] = onSlide(label, { level: [512, 1024] }).labels;
+    assert.deepEqual(mask, wanted);
+    assert.ok(isMask(mask));
+    assert.deepEqual(middleOf(mask, part), [518, 258]);
+  }
+  const beside = { size: [512, 1024], tiles: [{ ...wanted.tiles[0], counts: [0, 3, 256 * 256 - 3] }, { ...wanted.tiles[0], column: 512 }] };
+  assert.deepEqual(joined(wanted, beside).tiles.map(({ column, counts }) => [column, counts.slice(0, 2)]), [[256, [0, 3]], [512, [128 * 256 + 2, 2]]]);
+  assert.equal(onSlide({ label: "m", polygons: [[[0, 0], [2, 0], [2, 2]]] }).refused, 1); // no level
+  assert.deepEqual(onSlide({ label: "m", mask: wanted }, { region: undefined }).labels[0].mask, wanted); // what a result has
   // 2 rows of 4 grey pixels, 0 9 0 0 over 0 0 0 0, as other programs write it.
   const { deflateSync, crc32 } = require("node:zlib");
   const chunk = (name, data) => {

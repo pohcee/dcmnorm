@@ -7,6 +7,8 @@
 //     dash()              which of them wait for the reader is another
 //     erase(label)        a label's pixels go
 //     changed(changes)    of "segmentations-changed"
+//     refOf(id)           the segment of a label, or null
+//     levelOf(image)      -> Promise of the level of a slide that the reader would paint at now, [rows, columns]
 //     settled()           -> Promise: what was painted until now is in the work
 //     fresh()             -> Promise: segments of ours that an earlier opening left are gone
 //     onRead({ kind, image, frame, mask, label })     what the reader painted: the label there was or null, mask null: nothing is left
@@ -38,7 +40,8 @@ export async function putMasks(segmentations, { list, label, on, masks, title })
     one.on.series === on.series && (!on.study || one.on.study === on.study) && !one.readOnly && (!level || (!!one.level && one.level.totalRows === level[0] && one.level.totalColumns === level[1]));
 
   async function putInto(into, some) {
-    const segment = into.segments.find((each) => each.label && each.label.id === label.id);
+    // On a slide each is a segment by itself: they are parts of it that were looked at one after the other.
+    const segment = into.level ? null : into.segments.find((each) => each.label && each.label.id === label.id);
     const mask = bodyOf(into, some);
     const ref = { segmentation: into.id, segment: segment ? segment.uid : null };
     if (segment) await segmentations.update(ref, { mask, mode: "add" });
@@ -75,7 +78,10 @@ export async function putMasks(segmentations, { list, label, on, masks, title })
     const key = String(levelOf(one));
     byLevel.set(key, [...(byLevel.get(key) || []), one]);
   }
-  for (const some of byLevel.values()) await put(some);
+  for (const [level, some] of byLevel) {
+    if (level === "null") await put(some);
+    else for (const one of some) await put([one]);
+  }
   return went;
 }
 
@@ -211,8 +217,22 @@ export function createMasks({ session, task, work, owner, isOn, onRead, onAway, 
     return dirty.size ? later(readNow) : null;
   }
 
+  async function levelNow({ study, series }) {
+    const sizeOf = ({ level: { totalRows, totalColumns } }) => [totalRows, totalColumns];
+    const id = await segmentations.create({ on: { study, series }, title: task.title, keep: false });
+    const level = sizeOf(ours().find((one) => one.id === id));
+    await segmentations.remove({ segmentation: id });
+    return level;
+  }
+
   return {
     changed,
+    refOf: (id) => (drawn.has(id) && isThere(drawn.get(id).ref) ? drawn.get(id).ref : null),
+    async levelOf(image) {
+      let level = null;
+      await later(async () => (level = await levelNow(image)));
+      return level;
+    },
     draw: (isRetry = false) => later(() => drawNow(isRetry)),
     dash: () => later(dash),
     erase: (label) => later(() => eraseNow(label)),

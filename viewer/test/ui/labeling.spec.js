@@ -502,6 +502,33 @@ test.describe("a host's own task", () => {
     expect((await kept()).id).toBe(label.id);
   });
 
+  test("a mask of a part of a slide: in its place at the level that is painted at, each part by itself, and painted on", async ({ page }) => {
+    const F = await import("../fixtures.mjs");
+    const slide = F.syntheticSlide(await F.loadWasm(), { columns: 2048, rows: 1536, tile: 256, levels: [1, 4] });
+    const files = { S: slide.map((f) => ({ path: f.name, base64: Buffer.from(f.bytes).toString("base64") })) };
+    await start(page, { ...MASKS, unit: "image", images: {} }, () => ({
+      save: async (result) => void (window.__kept = result),
+      model: { name: "M", maxSize: 256, format: "png", pause: 1, send: async ({ images: [{ width, height }] }) => ({ images: [{ id: "image-1", labels: [{ label: "m", polygons: [[[0, 0], [width / 2, 0], [width / 2, height / 2], [0, height / 2]]] }] }] }) },
+    }), { files, patient: "S", studyUid: F.SLIDE_STUDY });
+    await page.evaluate(() => window.__work.suggest({ region: [768, 512, 256, 256] }));
+    await page.evaluate(() => window.__work.suggest({ region: [100, 100, 200, 200] }));
+    const labels = () => page.evaluate(() => window.__work.result().items[0].labels);
+    const [first, second] = await labels();
+    expect([first, second].map(({ mask, state }) => [mask.size, count(mask), state])).toEqual([[[384, 512], 32 * 32, "suggested"], [[384, 512], 25 * 25, "suggested"]]);
+    expect(first.mask.tiles.map(({ row, column, counts }) => [row, column, counts[0], counts[1]])).toEqual([[0, 0, 128 * 256 + 192, 32]]);
+    // Asked again about one part: its suggestion makes room, the other stays.
+    await page.evaluate(() => window.__work.suggest({ region: [88, 88, 224, 224] }));
+    await expect.poll(async () => (await labels()).map(({ mask }) => count(mask))).toEqual([32 * 32, 28 * 28]);
+    const pixels = () => page.evaluate(() => DV.segmentations.all().flatMap((r) => r.model.segments.map((s) => r.model.measure(s.slot)?.pixels || 0)).filter(Boolean).sort());
+    await expect.poll(pixels).toEqual([32 * 32, 28 * 28].sort());
+    await page.getByRole("button", { name: "Lesion 1 suggested" }).click();
+    await expect(page.getByRole("button", { name: "Brush", exact: true })).toHaveAttribute("aria-pressed", "true");
+    const at = await page.evaluate(() => DV.viewportGrid.activeController.slideViewport.baseToScreen([900, 660]));
+    await draw(page, at, [at[0] + 30, at[1] + 10]);
+    await expect.poll(async () => (await labels()).map(({ id, state, edited, by }) => [id, state, !!edited, by])).toEqual([[first.id, "accepted", true, "M"], [expect.any(String), "suggested", false, "M"]]);
+    expect(count((await labels())[0].mask)).toBeGreaterThan(32 * 32);
+  });
+
   test("two readers' masks: one finding where they share enough, each in the reader's colour", async ({ page }) => {
     await hostPage(page);
     await page.evaluate(async ([task, studyUid]) => {

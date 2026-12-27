@@ -6,7 +6,7 @@
 // goes the same way over segments: masks.js.
 import { framesOf, readJson, runModel } from "../model/index.js";
 import { createMasks, segmentLabel } from "./masks.js";
-import { decodePngs } from "./mask.js";
+import { decodePngs, middleOf } from "./mask.js";
 import { createPanel } from "./panel.js";
 import { askFor, readLabels, sample } from "./suggest.js";
 import { MASK } from "./task.js";
@@ -267,6 +267,13 @@ export function createLabeler({ task, load, save, submit, model }) {
     const label = labels.find((one) => one.sop === sop && one.frame === (frame || 1)) || labels[Math.floor(labels.length / 2)];
     const image = label && mine.work.imageOf(label.sop);
     if (!image) return;
+    if (label.mask.tiles) {
+      const ref = mine.masks.refOf(label.id);
+      if (!ref || !(await api.session.segmentations.goTo(ref)) || open !== mine || !isReady()) return;
+      take(kindOf(label.label));
+      if (mine.masks.refOf(label.id)) api.session.segmentations.setActive(ref); // it is this one that the brush goes on with
+      return;
+    }
     const shown = await api.session.view.open({ study: mine.study, series: image.series, sop: label.sop, ...(image.frames > 1 ? { frame: label.frame } : {}) });
     if (shown && open === mine && isReady()) take(kindOf(label.label));
   }
@@ -427,8 +434,8 @@ export function createLabeler({ task, load, save, submit, model }) {
     const took = { labels: 0, answers: 0 };
     for (const { label, points, mask, confidence, note: why } of labels) {
       const kind = kindOf(label);
-      // One mask of a label on an image: the reader's stands.
-      if (mask && item.labels.some((one) => one.label === label && one.state !== "rejected" && one.sop === sop && one.frame === frame)) continue;
+      // One mask of a label on an image: the reader's stands. A slide has one for each part that was looked at.
+      if (mask && !mask.tiles && item.labels.some((one) => one.label === label && one.state !== "rejected" && one.sop === sop && one.frame === frame)) continue;
       const id = newId();
       open.work.addLabel(item, {
         id, label, type: kind.shape, sop, frame, ...(mask ? { mask } : { points }), source: "model", state,
@@ -448,12 +455,14 @@ export function createLabeler({ task, load, save, submit, model }) {
   // What was suggested before and not looked at goes: there is a new answer.
   // Of a part of a slide only the labels whose middle is in it.
   function clearOpen(item, part = null) {
-    const isIn = ({ sop, points }) =>
-      sop === part.sop && [0, 1].every((i) => {
+    const isIn = ({ sop, points: given, mask }) => {
+      const points = mask ? [middleOf(mask, part)] : given;
+      return sop === part.sop && [0, 1].every((i) => {
         const all = points.map((p) => p[i]);
         const middle = (Math.min(...all) + Math.max(...all)) / 2;
         return middle >= part.region[i] && middle <= part.region[i] + part.region[i + 2];
       });
+    };
     const found = open.work.openOf(item);
     const labels = part ? found.labels.filter(isIn) : found.labels;
     const questions = part ? [] : found.questions;
@@ -509,6 +518,9 @@ export function createLabeler({ task, load, save, submit, model }) {
     const sum = { labels: 0, answers: 0, refused: 0 };
     const started = new Set();
     show();
+    // Masks on a slide are of the level that the reader would paint at.
+    const level = part && hasMasks ? await mine.masks.levelOf(part) : null;
+    if (open !== mine) return null;
     const { failed, skipped, cancelled } = await runModel({
       ...options,
       ...askFor(asked, { instructions }),
@@ -526,7 +538,7 @@ export function createLabeler({ task, load, save, submit, model }) {
       },
       onResult({ images: sent, value }) {
         if (open !== mine) return;
-        for (const read of readLabels(value.said, sent, asked)) {
+        for (const read of readLabels(value.said, level ? sent.map((one) => ({ ...one, level })) : sent, asked)) {
           const { series } = sent.find(({ image }) => image.sop === read.sop).image;
           const item = work.itemOf({ series, sop: read.sop, frame: read.frame });
           if (!item || item.status !== "todo") continue; // the reader was faster
