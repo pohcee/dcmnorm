@@ -255,3 +255,30 @@ test("a copy of another's is renamed and saved; from code it is read, and has no
   const { description: d } = wasm.readSurfaceSegmentation(fs.readFileSync(file));
   expect(d.segments.map((s) => [s.label, s.color, s.algorithmName || null])).toEqual([["Lesion", "#ff0000", "Marcher"], ["Core", "#0000ff", null], ["Marks", "#00ff00", null]]);
 });
+
+test("surfaces that are replaced are off the image in the event, and off the MPR with its next picture", async ({ page }, testInfo) => {
+  const S = await openSurfaces(page, testInfo);
+  await show(page, ["Ball"]);
+  await page.evaluate(() => { const [r] = DV.segmentations.all(); return DV.segmentations.goTo({ segmentation: r.id, segment: r.model.segments[0].uid }); });
+  await settle(page);
+  const replace = () => c(page, (c) => {
+    const any = () => { const canvas = c.$root.find(".viewer-seg-canvas")[0]; return canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height).data.some((v) => v); };
+    const before = any();
+    DV.studyViews.list().find((v) => v.name === "the segmentations").replaced({ studyUid: c.studyEntry.studyInstanceUID, sops: new Set([DV.segmentations.all()[0].sop]), grid: DV.viewportGrid, studyStore: DV.studyStore });
+    const after = any();
+    return [before, after];
+  });
+  expect(await replace()).toEqual([true, false]);
+  await page.evaluate(() => DV.segmentations.whole(DV.segmentations.all()[0]));
+  await expect.poll(() => page.evaluate(() => DV.segmentations.all()[0].state)).toBe("ready");
+  await view(page, "coronal");
+  await window2(page);
+  await c(page, (c, p) => c.mprController.setDepthFromPatientPoint(p), S.BALL.centre);
+  await show(page, ["Ball"]);
+  expect((await inVolume(page, S.BALL.centre)).red).toBeGreaterThan(50);
+  await page.evaluate(() => {
+    DV.segmentations.describe = async () => {}; // nothing new comes
+    DV.studyViews.list().find((v) => v.name === "the segmentations").replaced({ studyUid: DV.getStudyUid(), sops: new Set([DV.segmentations.all()[0].sop]), grid: DV.viewportGrid, studyStore: DV.studyStore });
+  });
+  expect((await inVolume(page, S.BALL.centre)).red).toBe(0);
+});

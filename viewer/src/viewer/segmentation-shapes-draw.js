@@ -132,6 +132,7 @@
         into.ctx.putImageData(into.image, 0, 0);
         ctx.setTransform(1, 0, 0, 1, 0, 0);
         ctx.drawImage(into.canvas, 0, 0);
+        into.ctx.clearRect(0, 0, width, height); // it is kept for the next picture, not what is in it
         ctx.setTransform(base);
       }
       if (lines) {
@@ -192,7 +193,9 @@
     hide() {
       if (this.queued) this.c.win.cancelAnimationFrame(this.queued);
       this.queued = 0;
-      if (this.el) this.el.hidden = true;
+      if (!this.el) return;
+      this.el.hidden = true;
+      this.el.replaceChildren(); // its study can be another before the next one is shown
     }
 
     _move(event) {

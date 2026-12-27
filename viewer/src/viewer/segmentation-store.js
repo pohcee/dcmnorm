@@ -1241,7 +1241,7 @@
   if (DV.studyViews) {
     DV.studyViews.register({
       name: "the segmentations",
-      shows: ["#segments-list"],
+      shows: ["#segments-list", ".viewer-seg-canvas", ".viewer-shape-tip"],
       replaced: ({ sops }) => DV.segmentations && DV.segmentations.replaced(sops),
       reread: ({ studyUid }) => DV.segmentations && DV.segmentations.refresh(studyUid),
     });

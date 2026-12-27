@@ -420,3 +420,49 @@ test("on a slide that is no DICOM file shapes are drawn, saved and found again",
   sameShape((await shapes(other))[0].all[0], drawn[0].all[0]);
   await context.close();
 });
+
+for (const what of ["replaced", "removed", "closed"]) {
+  test(`annotations that are ${what} are off the slide in the event, and so is what is said of one`, async ({ page }) => {
+    await openSlide(page, `gone-${what}`, [cells().bytes]);
+    await show(page, { centerX: 2750, centerY: 1850, scale: 1.4 });
+    const tip = page.locator(".viewer-shape-tip");
+    const { x, y } = await pane(page).locator(".viewport-area").boundingBox();
+    const at = await page.evaluate(() => {
+      const { slideViewport } = DV.viewportGrid.activeController;
+      const [r] = DV.segmentations.all();
+      const back = DVSegmentationModel.invert(DV.segmentations.placeOnSlide(r, DV.segmentationSlideOf(DV.viewportGrid.activeController)).matrix);
+      for (const s of r.model.segments) for (const id of r.model.groups.get(s.slot).ids()) {
+        const p = r.model.groups.get(s.slot).points(id);
+        const q = slideViewport.baseToScreen(DVSegmentationModel.apply(back, [p[0], p[1]]));
+        if (q[0] > 60 && q[1] > 60 && q[0] < slideViewport.area.clientWidth - 60 && q[1] < slideViewport.area.clientHeight - 60) return q;
+      }
+      return null;
+    });
+    await page.mouse.move(x + at[0], y + at[1]);
+    await expect(tip).toBeVisible();
+    const seen = () => page.evaluate(() => {
+      const canvas = document.querySelector(".viewer-seg-canvas");
+      const tip = document.querySelector(".viewer-shape-tip");
+      return { drawn: !!canvas && canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height).data.some((v) => v), said: tip ? tip.textContent : "" };
+    });
+    expect(await seen()).toEqual({ drawn: true, said: expect.stringMatching(/./) });
+    // Looked at in the event itself, before anything else runs.
+    const then = await page.evaluate(([what, seen]) => {
+      const grid = DV.viewportGrid;
+      const [record] = DV.segmentations.all();
+      const entry = grid.activeController.studyEntry;
+      const change = { studyUid: entry.studyInstanceUID, sops: new Set([record.sop]), grid, studyStore: DV.studyStore, entry, metadata: true };
+      if (what === "replaced") DV.studyViews.list().find((v) => v.name === "the segmentations").replaced(change);
+      else if (what === "removed") {
+        for (const series of entry.seriesList) series.instances = (series.instances || []).filter((i) => i.sopInstanceUID !== record.sop);
+        DV.segmentations.refresh(entry.studyInstanceUID);
+      } else grid.controllers.forEach((c) => c.segmentationLayer.destroy());
+      return new Function(`return (${seen})()`)();
+    }, [what, String(() => {
+      const canvas = document.querySelector(".viewer-seg-canvas");
+      const tip = document.querySelector(".viewer-shape-tip");
+      return { drawn: !!canvas && canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height).data.some((v) => v), said: tip ? tip.textContent : "" };
+    })]);
+    expect(then).toEqual({ drawn: false, said: "" });
+  });
+}

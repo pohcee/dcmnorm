@@ -25,6 +25,7 @@ const MADE_BY_SCRIPTS = {
   "pdf-document.js": [1, "the panes"], // and the documents window, which draws itself again
   "pictures.js": [1, null], // small ones for an extension, on no screen; of a replaced image it gives none
   "segmentation-layer.js": [4, "the segmentations"],
+  "segmentation-shapes-draw.js": [1, "the segmentations"], // small shapes are put together in it, on no screen; the panes' canvas has them then
   "segmentation-tools.js": [2, "the segmentations"], // the brush's ring and the outline being drawn
   "series-panel.js": [1, "the series panel"],
   "slide-hud.js": [2, "the panes"],
@@ -179,7 +180,7 @@ test("whatever shows anything of a study is registered for its changes", async (
     };
   }, { exempt: Object.keys(NOTHING_OF_A_STUDY), words: OLD_WORDS, levels: OLD_LEVELS });
   expect({ loose: got.loose, pixels: got.pixels }).toEqual({ loose: [], pixels: [] });
-  expect(got.gone).toEqual([".fusion-colorbar"]); // nothing is fused here
+  expect(got.gone).toEqual([".fusion-colorbar", ".viewer-seg-canvas", ".viewer-shape-tip"]); // nothing is fused here, and there are no segments (test/ui/segment-shapes.spec.js, segment-surfaces.spec.js)
   // Nothing is fused, and no segmentation is there (test/ui/segmentation.spec.js); a window of its own; a line that another window needs only where its toolbar is cut off; lines in the
   // panes, also the one on whose study it is (test/ui/storage-reader.spec.js), and in the series panel.
   expect(Object.entries(got.needed).filter(([, needed]) => !needed).map(([name]) => name).sort()).toEqual(["fusion", "the documents window", "the segmentations", "the windows on other screens", "what extensions say of a study", "which study a pane shows"]);
