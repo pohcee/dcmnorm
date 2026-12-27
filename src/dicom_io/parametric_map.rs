@@ -863,7 +863,7 @@ impl ParametricMap {
     }
 
     /// The values of frame `frame` in map `map`, row by row, from the bytes of its
-    /// [`Self::frame_range`]. NaN where there is no value.
+    /// [`Self::frame_range`]. NaN where there is no value, infinity where a value doesn't fit in 32 bits.
     pub fn decode_frame(
         &self,
         map: usize,
@@ -967,7 +967,8 @@ impl ParametricMap {
         })
     }
 
-    /// Reads and decodes frame `frame` of `source`, the one that the map was read from.
+    /// Reads and decodes frame `frame` of `source`, the one that the map was read from. A value that
+    /// doesn't fit in 32 bits is refused: as infinity it would pass for no value when it is written again.
     pub fn read_frame<R: Read + Seek + ?Sized>(
         &self,
         source: &mut R,
@@ -979,7 +980,21 @@ impl ParametricMap {
             Some(span) => read_span(source, frame, span)?,
             None => Vec::new(),
         };
-        self.decode_frame(map, frame, &bytes)
+        let too_large = std::cell::Cell::new(None);
+        let values = self.decode(map, frame, &bytes, |value| {
+            let short = value as f32;
+            if short.is_infinite() {
+                too_large.set(Some(value));
+            }
+            short
+        })?;
+        match too_large.get() {
+            None => Ok(values),
+            Some(value) => Err(ParametricMapError::Frame {
+                frame,
+                reason: format!("its value {value:e} doesn't fit in 32 bits"),
+            }),
+        }
     }
 
     /// Several frames as [`Self::read_frame`] gives them, one after the other in the order asked for.

@@ -390,6 +390,7 @@ fn a_window_can_be_said_of_any_values() {
         (1e300, 1e300),
         (-1e300, -1e300),
         (f64::MIN, f64::MAX),
+        (-1e308, 7.976931348623155e307),
         (f64::MAX, f64::MAX),
         (1e300, 1e300 * (1.0 + f64::EPSILON)),
         (0.0, 1e-30),
@@ -429,4 +430,25 @@ fn a_header_that_says_too_much_is_no_harm() {
     let error = slide(2147483649, 2147483647).unwrap_err().to_string();
     assert!(error.contains("outside the slide"), "{error}");
     assert!(slide(2147483649, 2147483646).is_ok());
+}
+
+#[test]
+fn a_value_that_32_bits_cannot_hold_is_not_read_as_infinity() {
+    let mut spec = slices(1);
+    spec["stored"] = json!("double");
+    let values = vec![1.0, -1e300, 3.0, f64::NAN, 5.0, 6.0];
+    let bytes = write(&spec, &headers(1), &[values.clone()]).unwrap();
+    let map = read(&bytes);
+    let file = || Cursor::new(&bytes);
+    for error in [
+        map.read_frame(&mut file(), 0, 0).unwrap_err(),
+        map.read_frames(&mut file(), 0, &[0]).unwrap_err(),
+        map.read_volume(&mut file(), 0).unwrap_err(),
+    ] {
+        assert!(error.to_string().contains("-1e300 doesn't fit"), "{error}");
+    }
+    let (offset, length) = map.frame_range(0).unwrap().unwrap();
+    let part = &bytes[offset as usize..][..length as usize];
+    assert!(same(&map.decode_frame_f64(0, 0, part).unwrap(), &values));
+    assert_eq!(map.decode_frame(0, 0, part).unwrap()[1], f32::NEG_INFINITY);
 }

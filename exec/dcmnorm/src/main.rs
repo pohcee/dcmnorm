@@ -5442,23 +5442,55 @@ fn is_same_file(a: &Path, b: &Path) -> bool {
     matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
 }
 
-/// The options that change an object's attributes: these modes would leave them aside without a word.
-fn refuse_editing_flags(cli: &Cli, modes: &str) -> Result<(), Box<dyn std::error::Error>> {
-    for (flag, present) in [
+/// Refuses the options that `modes`, which read and write segmentations and parametric maps, would leave
+/// aside without a word: those that edit, redact or draw an image, and those of other modes.
+fn refuse_options_of_other_modes(cli: &Cli, modes: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let given = [
         ("--set", !cli.set.is_empty()),
         ("--remove", !cli.remove.is_empty()),
         ("--remove-private-tags", cli.remove_private_tags),
         ("--transfer-syntax", cli.transfer_syntax.is_some()),
-    ] {
-        if present {
-            return Err(io::Error::new(
-                ErrorKind::InvalidInput,
-                format!("{flag} is not valid with {modes}"),
-            )
-            .into());
-        }
-    }
-    Ok(())
+        ("--overwrite", cli.overwrite),
+        ("--filter", !cli.filter.is_empty()),
+        ("--input-type", cli.input_type.is_some()),
+        ("--format", cli.format != JsonFormat::Flat),
+        ("--keys", cli.keys != KeyFormat::Name),
+        ("--bulk-data", cli.bulk_data != BulkDataMode::Uri),
+        ("--bulk-data-source", cli.bulk_data_source.is_some()),
+        ("--omit-keyword-vm", cli.omit_keyword_vm),
+        ("--redact-box", !cli.redact_box.is_empty()),
+        ("--redact-color", cli.redact_color.is_some()),
+        ("--mpr-origin", cli.mpr_origin.is_some()),
+        ("--mpr-depth", cli.mpr_depth.is_some()),
+        ("--mpr-spacing", cli.mpr_spacing.is_some()),
+        ("--mpr-thickness", cli.mpr_thickness.is_some()),
+        ("--mpr-projection", cli.mpr_projection.is_some()),
+        ("--texture-max-dim", cli.texture_max_dim.is_some()),
+        ("--texture-compression", cli.texture_compression.is_some()),
+        ("--wsi-level", cli.wsi_level.is_some()),
+        ("--wsi-focal-plane", cli.wsi_focal_plane.is_some()),
+        ("--wsi-optical-path", cli.wsi_optical_path.is_some()),
+        ("--wsi-background", cli.wsi_background.is_some()),
+        ("--no-wsi-stitch", cli.no_wsi_stitch),
+        ("--histogram-frame", cli.histogram_frame.is_some()),
+        ("--histogram-min", cli.histogram_min.is_some()),
+        ("--histogram-max", cli.histogram_max.is_some()),
+        ("--histogram-bins", cli.histogram_bins != 256),
+        ("--strict", cli.strict),
+    ];
+    let given = given.iter().filter(|(_, given)| *given);
+    let flags: Vec<_> = given
+        .map(|(flag, _)| *flag)
+        .chain(cli.vr_refinement_flags())
+        .collect();
+    let refused = if !flags.is_empty() {
+        format!("{} is not valid with {modes}", flags.join(", "))
+    } else if validate_no_render_or_redaction_flags(cli).is_err() {
+        format!("render options are not valid with {modes}")
+    } else {
+        return Ok(());
+    };
+    Err(io::Error::new(ErrorKind::InvalidInput, refused).into())
 }
 
 /// Refuses an OUTPUT that is the INPUT (under any name), which writing would destroy.
@@ -5624,7 +5656,7 @@ fn validate_segmentation_flags(cli: &Cli) -> Result<(), Box<dyn std::error::Erro
             "--output-type is not valid with --seg-info (always JSON), --seg-export (the format is that of OUTPUT's extension), --seg-create or --seg-convert (always DICOM)",
         );
     }
-    refuse_editing_flags(
+    refuse_options_of_other_modes(
         cli,
         "--seg-info, --seg-export, --seg-create and --seg-convert",
     )?;
@@ -5689,7 +5721,7 @@ fn validate_parametric_map_flags(cli: &Cli) -> Result<(), Box<dyn std::error::Er
             "--output-type is not valid with --pm-info (always JSON), --pm-export (the format is that of OUTPUT's extension) or --pm-create (always DICOM)",
         );
     }
-    refuse_editing_flags(cli, "--pm-info, --pm-export and --pm-create")?;
+    refuse_options_of_other_modes(cli, "--pm-info, --pm-export and --pm-create")?;
     if cli.pm_info && (cli.stdin_paths || !(1..=2).contains(&cli.paths.len())) {
         return invalid("--pm-info takes INPUT [OUTPUT]");
     }
@@ -5759,18 +5791,20 @@ fn write_description(
 }
 
 /// `--seg-description`, or an empty one.
-fn seg_description(cli: &Cli) -> Result<JsonValue, Box<dyn std::error::Error>> {
-    read_description("--seg-description", cli.seg_description.as_deref())
+fn seg_description(cli: &Cli, output: &Path) -> Result<JsonValue, Box<dyn std::error::Error>> {
+    read_description("--seg-description", cli.seg_description.as_deref(), output)
 }
 
-/// What the file of the option `flag` holds, or an empty object without one.
+/// What the file of the option `flag` holds, or an empty object without one. `output` can't be that file.
 fn read_description(
     flag: &str,
     path: Option<&Path>,
+    output: &Path,
 ) -> Result<JsonValue, Box<dyn std::error::Error>> {
     let Some(path) = path else {
         return Ok(serde_json::json!({}));
     };
+    refuse_output_over_input(path, output, flag)?;
     let refuse = |why: String| format!("{flag} {}: {why}", path.display());
     let text = fs::read_to_string(path).map_err(|e| refuse(e.to_string()))?;
     let json: JsonValue = serde_json::from_str(&text).map_err(|e| refuse(e.to_string()))?;
@@ -5831,7 +5865,7 @@ fn run_seg_create(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
     let (output, images) = (&rest[rest.len() - 1], &rest[..rest.len() - 1]);
     refuse_output_over_input(mask, output, "--seg-create")?;
     let sources = read_images_of("--seg-create", images, output)?;
-    let changes = seg_description(cli)?;
+    let changes = seg_description(cli, output)?;
     let wanted = cli.seg_type.unwrap_or(SegType::Binary);
     let env = ObjectBuildEnv::system();
     if has_dicm_prefix(mask) {
@@ -5944,7 +5978,7 @@ fn run_seg_convert(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
         &segmentation,
         &mut file,
         cli.seg_type.unwrap_or(SegType::Binary),
-        &seg_description(cli)?,
+        &seg_description(cli, output)?,
         &read_source_header(input)?,
     )?;
     write_new_object(object, output)
@@ -6053,7 +6087,7 @@ fn run_pm_create(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
     let (output, images) = (&rest[rest.len() - 1], &rest[..rest.len() - 1]);
     refuse_output_over_input(values, output, "--pm-create")?;
     let sources = read_images_of("--pm-create", images, output)?;
-    let changes = read_description("--pm-description", cli.pm_description.as_deref())?;
+    let changes = read_description("--pm-description", cli.pm_description.as_deref(), output)?;
     if changes["maps"][0]["unit"].is_null() {
         eprintln!(
             "Warning: written as values without a unit: say it in --pm-description as maps[0].unit"
@@ -9289,6 +9323,65 @@ mod tests {
         }
     }
 
+    /// Every option that there is, in every mode: taken into account, or refused.
+    #[test]
+    fn no_option_is_ignored_by_the_modes_of_segmentations_and_maps() {
+        let command = <Cli as clap::CommandFactory>::command();
+        // Of any mode, or what lists something else and ends.
+        let of_all = ["verbose", "jpeg2000-codec", "list-transfer-syntaxes"];
+        let modes: [(&[&str], &[&str]); 7] = [
+            (&["--seg-info", "a", "b"], &[]),
+            (&["--seg-export", "a", "b.nii"], &["segment"]),
+            (
+                &["--seg-create", "a", "b", "c"],
+                &["seg-type", "seg-description"],
+            ),
+            (
+                &["--seg-convert", "a", "b", "--seg-type", "binary"],
+                &["seg-type", "seg-description"],
+            ),
+            (&["--pm-info", "a", "b"], &[]),
+            (&["--pm-export", "a", "b.nii"], &["pm-map"]),
+            (&["--pm-create", "a", "b", "c"], &["pm-description"]),
+        ];
+        let accepts = |args: &[String]| {
+            let args = std::iter::once("dcmnorm".to_owned()).chain(args.iter().cloned());
+            let cli = Cli::try_parse_from(args).ok()?.finalize();
+            Some(super::validate_frame_and_registration_modes(&cli).is_ok())
+        };
+        for (mode, own) in modes {
+            let mode: Vec<String> = mode.iter().map(|arg| arg.to_string()).collect();
+            assert_eq!(accepts(&mode), Some(true), "{mode:?}");
+            for option in command.get_arguments() {
+                let Some(name) = option.get_long() else {
+                    continue;
+                };
+                let flag = format!("--{name}");
+                if of_all.contains(&name) || own.contains(&name) || mode.contains(&flag) {
+                    continue;
+                }
+                let with = |value: Option<&str>| {
+                    let value = value.map(str::to_owned);
+                    accepts(&[&mode[..], &[flag.clone()], value.as_slice()].concat())
+                };
+                let takes_value = option.get_action().takes_values();
+                let results: Vec<bool> = if takes_value {
+                    // Those of a list one by one: its default is as good as nothing.
+                    let possible = option.get_possible_values();
+                    let words = possible.iter().map(|value| value.get_name());
+                    let values = words.chain(["7", "0.5", "x"]);
+                    values.filter_map(|value| with(Some(value))).collect()
+                } else {
+                    with(None).into_iter().collect()
+                };
+                assert!(!results.is_empty(), "{flag} takes no value of this test");
+                let defaults = usize::from(!option.get_default_values().is_empty());
+                let accepted = results.iter().filter(|accepted| **accepted).count();
+                assert!(accepted <= defaults, "{} ignores {flag}", mode[0]);
+            }
+        }
+    }
+
     #[test]
     fn parametric_maps_go_out_and_come_back() {
         let dir = temp_output_path("pm");
@@ -9352,6 +9445,10 @@ mod tests {
         let map = dcmnorm::dicom_io::read_parametric_map(&mut file).unwrap();
         let found = map.read_frame(&mut file, 0, 0).unwrap();
         assert!((0..64 * 64).all(|at| found[at] == at as f32 / 8.0 - 3.0));
+        let onto_about = ["--pm-create", "@values.nrrd", "@series", "@about.json"];
+        let error = run(&[&onto_about[..], &["--pm-description", "@about.json"]].concat());
+        assert!(error.unwrap_err().contains("is the input"));
+        assert_eq!(fs::read_to_string(dir.join("about.json")).unwrap(), about);
         // Again, now with its own result in the folder, and without a word on it.
         fs::rename(dir.join("out.dcm"), dir.join("series/3.dcm")).unwrap();
         run(&create).unwrap();
@@ -9543,6 +9640,21 @@ mod tests {
             "@x.dcm",
         ]);
         assert!(error.unwrap_err().contains("another series"));
+        fs::write(dir.join("about.json"), "{}").unwrap();
+        for args in [
+            &["--seg-create", "@mask.nrrd", "@series", "@about.json"][..],
+            &[
+                "--seg-convert",
+                "@out.dcm",
+                "@about.json",
+                "--seg-type",
+                "binary",
+            ],
+        ] {
+            let error = run(&[args, &["--seg-description", "@about.json"]].concat());
+            assert!(error.unwrap_err().contains("is the input"));
+            assert_eq!(fs::read(dir.join("about.json")).unwrap(), b"{}");
+        }
         fs::write(dir.join("about.json"), "[]").unwrap();
         let error = run(&[&create[..], &["--seg-description", "@about.json"]].concat());
         assert!(error.unwrap_err().contains("about.json"));

@@ -226,6 +226,28 @@ fn a_volume_that_contradicts_itself_or_its_images_is_refused() {
 }
 
 #[test]
+fn a_description_cannot_move_the_values() {
+    let flat = "1\\0\\0\\0\\1\\0";
+    let (volume, sources) = crossing(&[("0\\0\\0", flat), ("0\\0\\1", flat)]);
+    for (key, value) in [
+        ("pixelSpacing", json!([2, 2])),
+        ("frameOfReferenceUid", json!("1.2.99")),
+        ("spacingBetweenSlices", json!(3)),
+        ("rows", json!(4)),
+        ("layout", json!("slide")),
+    ] {
+        let error = build(&volume, &sources, json!({ key: value })).unwrap_err();
+        assert!(error.contains(key), "{error}");
+    }
+    // What a description that was read says of the same images is no contradiction.
+    let written = build(&volume, &sources, json!({})).unwrap();
+    let mut told = read(&written).to_json();
+    told["maps"] = json!([{ "name": "Mine" }]);
+    told["seriesInstanceUid"] = json!("1.9.2");
+    assert!(build(&volume, &sources, told).is_ok());
+}
+
+#[test]
 fn values_stay_with_their_images_in_any_order_of_the_references() {
     let bytes = write(&slices(3), &headers(3), &[values(0), values(1), values(2)]).unwrap();
     let volume = read(&bytes)
@@ -240,7 +262,9 @@ fn values_stay_with_their_images_in_any_order_of_the_references() {
         let named = |z: &usize| json!({ "sopInstanceUid": format!("1.2.9.{z}") });
         json!({ "references": order.iter().map(named).collect::<Vec<_>>() })
     };
-    let written = build(&file, &headers(3), list(&[2, 1, 0])).unwrap();
+    let mut turned = list(&[2, 1, 0]);
+    turned["references"][0]["sopInstanceUid"] = json!(" 1.2.9.2 ");
+    let written = build(&file, &headers(3), turned).unwrap();
     let map = read(&written);
     let back = map.read_volume(&mut Cursor::new(&written), 0).unwrap();
     assert!(same(&back.samples, &volume.samples));

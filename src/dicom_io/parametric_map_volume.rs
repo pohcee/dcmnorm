@@ -10,7 +10,7 @@ use serde_json::{json, Value as Json};
 use super::derived_object::ObjectBuildEnv;
 use super::parametric_map::{ParametricMap, ParametricMapError};
 use super::parametric_map_write::build_parametric_map;
-use super::placed_frames_write::name_sources_by_references;
+use super::placed_frames_write::{geometry_of, name_sources_by_references, put_changes};
 use super::spatial_registration::Item;
 use super::volume_export::VolumeGeometry;
 use super::volume_file::*;
@@ -179,9 +179,7 @@ pub fn build_parametric_map_from_volume(
     }
 
     let mut spec = json!({});
-    for (key, value) in changes.as_object().into_iter().flatten() {
-        spec[key.as_str()] = value.clone();
-    }
+    put_changes(&mut spec, changes, &geometry_of(sources, placed.layout())).map_err(invalid)?;
     let mut map = match spec.get("maps").and_then(Json::as_array).map(Vec::as_slice) {
         None => json!({}),
         Some([map]) if map.is_object() => map.clone(),
@@ -194,7 +192,7 @@ pub fn build_parametric_map_from_volume(
     };
     map["frames"] = Json::Null;
     spec["maps"] = json!([map]);
-    spec["layout"] = json!(placed.layout());
+    spec["layout"] = json!(placed.layout().name());
     spec["rows"] = json!(placed.size[1]);
     spec["columns"] = json!(placed.size[0]);
     spec["planes"] = slices

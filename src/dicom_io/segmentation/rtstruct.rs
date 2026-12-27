@@ -23,7 +23,8 @@ use crate::dicom_io::derived_object::{
     SpecResult,
 };
 use crate::dicom_io::placed_frames_write::{
-    frame_counts, name_by_references, name_sources_by_references, SourceGeometry,
+    frame_counts, geometry_of, name_by_references, name_sources_by_references, put_changes,
+    SourceGeometry,
 };
 use crate::dicom_io::spatial_registration::{
     copy_patient_and_study, ds_value, put_sequence, put_str, put_type2,
@@ -902,12 +903,13 @@ const OF_ONE_OBJECT: [&str; 6] = [
     "seriesDescription",
 ];
 
-/// Makes the description of one object into that of another, with `changes`.
-pub(super) fn begin_new_object(spec: &mut Json, changes: &Json) {
+/// Makes the description of one object into that of another, with `changes`. `known`: what they can't
+/// contradict.
+pub(super) fn begin_new_object(spec: &mut Json, changes: &Json, known: &Json) -> SpecResult<()> {
     for key in OF_ONE_OBJECT {
         spec[key] = Json::Null;
     }
-    put_changes(spec, changes);
+    put_changes(spec, changes, known)
 }
 
 /// The patient, the study and the position reference of an object that another is made from.
@@ -918,12 +920,6 @@ pub(super) fn patient_of(header: &Item) -> Item {
         own.put(element.clone());
     }
     own
-}
-
-fn put_changes(spec: &mut Json, changes: &Json) {
-    for (key, value) in changes.as_object().into_iter().flatten() {
-        spec[key.as_str()] = value.clone();
-    }
 }
 
 /// The segments of `segmentation`, read from `source`, as regions of a structure set: their outlines along
@@ -1017,7 +1013,7 @@ pub fn structure_set_from_segmentation<R: Read + Seek + ?Sized>(
     }
 
     let mut spec = segmentation.to_json();
-    begin_new_object(&mut spec, changes);
+    begin_new_object(&mut spec, changes, &segmentation.known_geometry()).map_err(invalid)?;
     // `changes` name the segments as they are here.
     let segments = spec["segments"].take();
     if spec["rois"].is_null() {
@@ -1033,7 +1029,7 @@ pub fn structure_set_from_segmentation<R: Read + Seek + ?Sized>(
     spec["contours"] = json!({ "roi": of_roi, "source": of_source, "sourceFrame": of_frame });
     spec["planes"] = Json::Null;
     spec["frames"] = Json::Null;
-    name_by_references(&mut spec, &segmentation.images()).map_err(invalid)?;
+    name_by_references(&mut spec, &segmentation.images(), &[]).map_err(invalid)?;
     build_structure_set(&spec, &[patient_of(header)], env, &points, &offsets)
         .map_err(|error| invalid(error.to_string()))
 }
@@ -1041,7 +1037,8 @@ pub fn structure_set_from_segmentation<R: Read + Seek + ?Sized>(
 /// The closed contours of a structure set as a binary segmentation of the images `sources`: a pixel is in
 /// a region when its centre is inside. Contours are of the image that they lie on, or nearest to by less
 /// than half the way to the next one. Where one region has several lines in one image, a line inside
-/// another cuts a hole. The second value says what was left out, in words for a reader.
+/// another cuts a hole. The second value says what was left out, in words for a reader. `changes` are members
+/// of the new description; where its frames lie follows from the images.
 pub fn segmentation_from_structure_set(
     structure_set: &StructureSet,
     sources: &[Item],
@@ -1161,8 +1158,6 @@ pub fn segmentation_from_structure_set(
 
     // Only the regions that hold pixels, numbered 1, 2, 3.
     let mut spec = json!({
-        "type": "binary",
-        "layout": "planes",
         "frameOfReferenceUid": frame,
         "contentDescription": description["contentDescription"],
         "contentCreator": description["contentCreator"],
@@ -1195,6 +1190,10 @@ pub fn segmentation_from_structure_set(
     let mut of_plane: Vec<usize> = masks.iter().map(|(_, plane, _)| *plane).collect();
     of_plane.sort_unstable();
     of_plane.dedup();
+    let known = geometry_of(sources, FrameLayout::Planes);
+    put_changes(&mut spec, changes, &known).map_err(invalid)?;
+    spec["type"] = json!("binary");
+    spec["layout"] = json!("planes");
     spec["planes"] = of_plane
         .iter()
         .map(|&at| json!({ "source": planes.planes[at].source, "sourceFrame": planes.planes[at].frame }))
@@ -1205,7 +1204,6 @@ pub fn segmentation_from_structure_set(
         "segment": masks.iter().map(|(roi, ..)| number(roi)).collect::<Vec<_>>(),
         "plane": masks.iter().map(|(_, plane, _)| place(plane)).collect::<Vec<_>>(),
     });
-    put_changes(&mut spec, changes);
     name_sources_by_references(&mut spec, sources).map_err(invalid)?;
     let object = build_segmentation(&spec, sources, env, |at| {
         Ok(std::mem::take(&mut masks[at].2))

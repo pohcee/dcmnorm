@@ -705,7 +705,9 @@ pub fn frame_length(spec: &Json, total: usize) -> Result<usize, SegmentationErro
 }
 
 /// `segmentation`, read from `source`, as one of another kind. `changes` are members of the description
-/// that replace what was read, such as `seriesDescription`; the object gets UIDs of its own.
+/// that replace what was read, such as `seriesDescription`; the object gets UIDs of its own. Images in
+/// `changes` are places in the `references` that it has, as in any description. What contradicts where the
+/// pixels of `segmentation` lie is refused.
 ///
 /// A label map can't hold segments that overlap: those are refused. A fractional segment holds the pixels
 /// that are in it by half or more when it becomes binary or a label map.
@@ -733,7 +735,6 @@ pub fn convert_segmentation<R: Read + Seek + ?Sized>(
     ] {
         spec[key] = Json::Null;
     }
-    spec["type"] = json!(kind.name());
     if kind == SegmentationKind::Fractional && segmentation.kind != SegmentationKind::Fractional {
         spec["maxFractionalValue"] = json!(1);
         spec["fractionalType"] = json!("OCCUPANCY");
@@ -746,13 +747,13 @@ pub fn convert_segmentation<R: Read + Seek + ?Sized>(
             .all(
                 |item| text_of(item, tags::SPATIAL_LOCATIONS_PRESERVED).as_deref() == Some("YES")
             ));
-    if let Some(changes) = changes.as_object() {
-        for (key, value) in changes {
-            spec[key.as_str()] = value.clone();
-        }
-    }
-    let of_references = |spec: &mut Json| {
-        name_by_references(spec, &segmentation.images()).map_err(SegmentationError::Invalid)
+    let known = segmentation.known_geometry();
+    put_changes(&mut spec, changes, &known).map_err(SegmentationError::Invalid)?;
+    spec["type"] = json!(kind.name());
+    let given = |list: &&str| changes.get(list).is_some_and(|list| !list.is_null());
+    let of_references = |spec: &mut Json, lists: &[&str]| {
+        let kept: Vec<&str> = lists.iter().copied().filter(given).collect();
+        name_by_references(spec, &segmentation.images(), &kept).map_err(SegmentationError::Invalid)
     };
     // The images it was made of aren't at hand: its own header stands for the patient and the study.
     let mut own = Item::new_empty();
@@ -775,7 +776,7 @@ pub fn convert_segmentation<R: Read + Seek + ?Sized>(
     if from_labels == to_labels {
         let half = segmentation.max_fractional_value.unwrap_or(1).div_ceil(2);
         let narrow = kind == SegmentationKind::Binary;
-        of_references(&mut spec)?;
+        of_references(&mut spec, &["planes", "frames"])?;
         return build_segmentation(&spec, &sources, env, |at| {
             let mut frame = segmentation
                 .read_frame(source, at)
@@ -825,7 +826,7 @@ pub fn convert_segmentation<R: Read + Seek + ?Sized>(
         }
         spec["frames"] = frames;
         spec["bytesPerPixel"] = json!(if wide { 2 } else { 1 });
-        of_references(&mut spec)?;
+        of_references(&mut spec, &["planes"])?;
         return build_segmentation(&spec, &sources, env, |at| {
             let mut labels = vec![0u16; segmentation.pixels()];
             for &from in &at_place[at].1 {
@@ -898,7 +899,7 @@ pub fn convert_segmentation<R: Read + Seek + ?Sized>(
         }
     }
     spec["segments"] = Json::Array(segments);
-    of_references(&mut spec)?;
+    of_references(&mut spec, &["planes"])?;
     build_segmentation(&spec, &sources, env, |i| {
         let (new, at) = wanted[i];
         let frame = read(source, at).map_err(|e| e.to_string())?;

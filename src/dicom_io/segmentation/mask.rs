@@ -7,7 +7,7 @@ use serde_json::{json, Value as Json};
 
 use super::*;
 use crate::dicom_io::derived_object::ObjectBuildEnv;
-use crate::dicom_io::placed_frames_write::name_sources_by_references;
+use crate::dicom_io::placed_frames_write::{geometry_of, name_sources_by_references, put_changes};
 use crate::dicom_io::volume_file::*;
 
 /// The voxels of a mask, the first axis first.
@@ -134,9 +134,7 @@ pub fn build_segmentation_from_mask(
     }
 
     let mut spec = json!({});
-    for (key, value) in changes.as_object().into_iter().flatten() {
-        spec[key.as_str()] = value.clone();
-    }
+    put_changes(&mut spec, changes, &geometry_of(sources, placed.layout())).map_err(invalid)?;
     let given = spec.get("segments").and_then(Json::as_array).cloned();
     let mut segments = given.unwrap_or_else(|| {
         let name = |number| json!({ "number": number, "label": format!("Segment {number}") });
@@ -188,7 +186,7 @@ pub fn build_segmentation_from_mask(
             .map_or(-1, |at| at as i64 + 1)
     };
     spec["type"] = json!(kind.name());
-    spec["layout"] = json!(placed.layout());
+    spec["layout"] = json!(placed.layout().name());
     spec["segments"] = Json::Array(segments);
     spec["planes"] = slices
         .iter()

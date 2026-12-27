@@ -691,6 +691,9 @@ dcmnorm --seg-create organs.nrrd ct-series/ organs.dcm --seg-description organs.
   `contentDescription`, `contentCreator`, `contentDate`, `contentTime`, `manufacturer`,
   `manufacturerModelName`, `deviceSerialNumber`, `softwareVersions`.
 - `sopInstanceUid` and `seriesInstanceUid`, else new ones.
+- Where the pixels lie follows from the images, or from the segmentation that is converted. `planes` and `frames`
+  of a description that `--seg-info` wrote are left aside for a mask or a structure set; a `pixelSpacing`,
+  `frameOfReferenceUid`, `spacingBetweenSlices` or size that is another is refused.
 - `maxFractionalValue` (255) and `fractionalType` (`OCCUPANCY` or `PROBABILITY`) of a fractional one.
 - `attributes`: more attributes of the data set as standard DICOM JSON, such as private ones. They can't
   change what the object is made of.
@@ -896,7 +899,9 @@ Cut short, for a map of an MR series:
 The bindings give the same description: `readParametricMap` (Node, Java, WebAssembly) and
 `read_parametric_map` (Python). They give the values of a map's frames in its unit from
 `readParametricMapFrames` / `read_parametric_map_frames`, or `decodeFrame` in WebAssembly. NaN is no value:
-padding, NaN and infinity in the file, and numbers that no mapping is for.
+padding, NaN and infinity in the file, and numbers that no mapping is for. The values have 32 bits: a frame of a
+`double` map with one that doesn't fit is refused, except by `decodeFrame`, which gives infinity for it.
+`decodeFrameF64` gives all 64 bits.
 
 ### Export a parametric map as a volume with `--pm-export`
 
@@ -912,7 +917,7 @@ dcmnorm --pm-export perfusion.dcm ktrans.nrrd --pm-map 0      # which of several
 - A voxel without a value is NaN, and so are slices that the file leaves out between the first and the last.
 - A NIfTI file has the map's name and unit as its description, "T1 Map (ms)".
 - Only slices that are parallel, evenly spaced and straight above each other make a volume. Anything else is
-  refused with the reason: maps of X-rays and slides too.
+  refused with the reason: maps of X-rays and slides too. So is a value that doesn't fit in 32 bits.
 
 ### Write a parametric map with `--pm-create`
 
@@ -948,6 +953,8 @@ dcmnorm --pm-create fat.nii.gz dixon-series/ fat.dcm --pm-description fat.json
 - `maps[].label` (up to 16 characters) and `explanation` (up to 64) default to the name.
 - `stored`: `double` keeps 64 bits of each value; else it has 32.
 - `contentQualification`: `RESEARCH` (default), `PRODUCT` or `SERVICE`.
+- Where the values lie follows from the images. `planes` and `frames` of a description that `--pm-info` wrote are
+  left aside; a `pixelSpacing`, `frameOfReferenceUid`, `spacingBetweenSlices` or size other than theirs is refused.
 - `seriesDescription`, `seriesNumber` (9920), `contentLabel`, the other members and `attributes` as for
   `--seg-description`.
 
