@@ -2960,7 +2960,7 @@ An RT Structure Set of the study is in the Segments tab too, each region of inte
   of the pixels, so filling them again gives the same pixels. Probabilities are cut at one half. Contours are only on slices that were drawn on; nothing
   is made up between them.
 - **Regions of another frame of reference** than the images aren't drawn, as their positions mean nothing there; the tab says how many. Over a series with several images at one place, as a
-  4D scan has, no contours are drawn, and segments on one can't be saved as contours.
+  4D scan has, no contours are drawn and the tab says why, and segments on one can't be saved as contours.
 - A structure set that comes before its images says that they aren't here, and is placed when they come.
 
 ### Surfaces

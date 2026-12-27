@@ -51,8 +51,10 @@
     if (!record.visible) return isUnsaved;
     const { isShort } = ctx.store.progressOf(record);
     if (isShort) return t("Not all of it can be shown at once: zoom in");
-    const { isTooLarge, isReading } = record.model.grid.kind === "planes" ? ctx.store.inVolumes(record) : {};
+    if (ctx.store.isNowhere(record)) return t("None of the images that are here is one that it lies on");
+    const { isTooLarge, isOutside, isReading } = record.model.grid.kind === "planes" ? ctx.store.inVolumes(record) : {};
     if (isTooLarge) return t("Too large for MPR and 3D: it is shown on its images only");
+    if (isOutside) return t("MPR and 3D have the first image at each place, and it is of another: it is shown on its images only");
     return ctx.store.styleOf(record) && !isReading ? isUnsaved : t("Reading...");
   }
 
@@ -191,5 +193,5 @@
     if (at) at.scrollIntoView({ block: "nearest" });
   }
 
-  DV.parametricMapPanel = { init, close, show, refresh: render };
+  DV.parametricMapPanel = { init, close, show, refresh: render, viewChanged: schedule };
 })((globalThis.DV = globalThis.DV || {}));

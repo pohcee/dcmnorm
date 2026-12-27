@@ -1061,6 +1061,7 @@ class MprController {
     this.spacingMm = this._computeFitSpacingMm(this.rowDir, this.colDir) || this.nativeSpacingMm;
 
     this.active = true;
+    if (DV.parametricMapPanel) DV.parametricMapPanel.viewChanged();
     if (DV.studyArrival) DV.studyArrival.viewChanged();
     controller.stopMultiframePlayback();
     controller.setViewerToolMode("mpr-rotate");
@@ -1227,6 +1228,7 @@ class MprController {
     if (!this.active && !this.buildingVolume) return;
     this._releaseVolumeSpare();
     this.active = false;
+    if (DV.parametricMapPanel) DV.parametricMapPanel.viewChanged();
     this.buildingVolume = false;
     if (DV.studyArrival) DV.studyArrival.viewChanged();
     this.gpuMode = false;
@@ -1274,6 +1276,7 @@ class MprController {
     if (!this.active) return;
     this._releaseVolumeSpare();
     this.active = false;
+    if (DV.parametricMapPanel) DV.parametricMapPanel.viewChanged();
     this.controller._contentGone = false; // of the volume: the stack sees to its own images
     this._shownPlane = null;
     this.buildingVolume = false;

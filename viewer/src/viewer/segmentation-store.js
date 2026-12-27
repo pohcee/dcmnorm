@@ -40,6 +40,7 @@
 
   const MAX_WHOLE_FRAMES = 4096; // of a slide's segmentation that is read whole when the panel wants its sizes
 
+  const whyNoImages = (record) => record.whyNot || t("The images it belongs to are not in this study");
   const SAME_MM = 0.05; // how much further from a plane an image may be and count as at the same place
 
   const ROOM = 50; // pixels of a slide around its shapes, when they are gone to: a point has no size
@@ -254,7 +255,7 @@
       this._imagesSeen = of;
       for (const record of this.all()) {
         if (!record.structures || record.isOwn) continue;
-        if (record.imagesSeen !== images && !this._takeStructures(record, record.structures) && !record.model) record.state = "failed";
+        if (record.imagesSeen !== images && !this._takeStructures(record, record.structures) && !record.model) Object.assign(record, { state: "failed", problem: whyNoImages(record) });
       }
     }
 
@@ -363,7 +364,7 @@
         .then((d) => {
           if (this.closed || record.describing !== mine) return record;
           if (record.isStructures) {
-            if (!this._takeStructures(record, d)) Object.assign(record, { state: "failed", problem: t("The images it belongs to are not in this study") });
+            if (!this._takeStructures(record, d)) Object.assign(record, { state: "failed", problem: whyNoImages(record) });
             this._tell(record.state === "ready" ? [{ segmentation: record.id, what: "added", by: "code" }] : []);
             return record;
           }
@@ -396,7 +397,7 @@
 
     // ---- RT Structure Sets ----
 
-    // The images that a structure set was drawn on: {grid, on, count} or null. The series that it names most, else one in its frame of reference.
+    // The images that a structure set was drawn on: {grid, on, count}, or null and record.whyNot says why. The series that it names most, else one in its frame of reference.
     _gridOfStructures(record, { description: d, points, offsets }) {
       const entries = [record.studyUid, ...this._studies.keys()].filter((uid, i, all) => all.indexOf(uid) === i).map((uid) => this.studyStore.getEntry(uid)).filter((e) => e && e.seriesList);
       const named = new Set(d.references.map((r) => r.sopInstanceUid));
@@ -406,14 +407,20 @@
       })).filter((s) => s.instances.length && (s.hits || s.entry.studyInstanceUID === record.studyUid));
       const frames = new Set([d.frameOfReferenceUid, ...d.rois.map((r) => r.frameOfReferenceUid)].filter(Boolean));
       let best = null;
+      record.whyNot = "";
       for (const { entry, series, instances, hits } of all.sort((a, b) => b.hits - a.hits)) {
         if (best && hits < best.hits) break;
         const images = instances.flatMap((inst) => {
           const metadata = DV.findInstanceMetadataInStudy(entry.metadata, inst.seriesInstanceUID, inst.sopInstanceUID);
           return Array.from({ length: DV.getFrameCountForInstance(inst) }, (_, frame) => imageOf(inst.sopInstanceUID, frame, metadata));
-        }).filter((image) => image.geometry && frames.has(image.frameOfReference));
-        const grid = DV.segmentationGridOf(images);
-        if (!grid || grid.kind !== "planes") continue;
+        }).filter((image) => image.geometry);
+        const inFrame = images.filter((image) => frames.has(image.frameOfReference));
+        const grid = DV.segmentationGridOf(inFrame);
+        if (!grid || grid.kind !== "planes") {
+          if (M.sharedPlanes({ planes: inFrame }).size) record.whyNot ||= t("Its images are of a series with several at one place, as a 4D scan has: contours aren't shown on those");
+          else if (hits && images.length && !inFrame.length) record.whyNot ||= t("The images that it names are in another frame of reference: its contours aren't shown on them");
+          continue;
+        }
         const contours = DVSegmentationContours.fromStructureSet({ description: d, points, offsets }, { id: record.id, title: "", grid }); // eslint-disable-line no-undef
         const found = { hits, off: contours.off, elsewhere: contours.elsewhere, grid, on: { study: entry.studyInstanceUID, series: series.seriesInstanceUID } };
         // Of several in one frame of reference, that with the most contours on its images.

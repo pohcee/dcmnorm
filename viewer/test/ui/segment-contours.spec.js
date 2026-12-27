@@ -202,3 +202,15 @@ test("contours aren't offered for images without a place in the patient", async 
   await expect(option).toHaveAttribute("disabled", "");
   await expect(option).toHaveAttribute("title", "Contours need images with a place in the patient");
 });
+
+for (const [what, options, said] of [
+  ["over a series with several images at one place", { structures: true, twice: true }, "Its images are of a series with several at one place, as a 4D scan has: contours aren't shown on those"],
+  ["of another frame of reference than the images that they name", { structures: { frame: "1.2.826.0.1.3680043.10.1561.90.9" } }, "The images that it names are in another frame of reference: its contours aren't shown on them"],
+]) {
+  test(`contours ${what} aren't shown, and the tab says why`, async ({ page }, testInfo) => {
+    await openBall(page, testInfo, options);
+    await page.getByRole("tab", { name: "Segments" }).click();
+    await expect(page.locator("#segments-list [role=status]")).toHaveText(said);
+    expect(await page.evaluate(() => DV.segmentations.all().map((r) => [r.state, !!r.model]))).toEqual([["failed", false]]);
+  });
+}

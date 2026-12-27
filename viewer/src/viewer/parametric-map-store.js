@@ -436,10 +436,30 @@
       return { left, isShort: !!(record.slide && record.slide.isShort) };
     }
 
-    /** What an MPR or a 3D that is open can't have, or waits for. */
+    /** Whether none of the images that are here is one that the shown map lies on. */
+    isNowhere(record) {
+      const images = this._imagesSeen;
+      const kept = record.nowhere;
+      if (kept && kept.images === images && kept.model === record.model && kept.at === record.at) return kept.is;
+      const is = record.slide ? !this._slideSeriesOf(record) : !this._entriesFor(record).some((entry) => entry.seriesList.some((series) => !series.slide
+        && [...this._framesOf(entry, series).frames.values()].some((image) => this.isOnImage(record, entry.studyInstanceUID, image)
+          && record.frames[record.at].has((this._placeOfMap(record, image) || { plane: -1 }).plane))));
+      record.nowhere = { images, model: record.model, at: record.at, is };
+      return is;
+    }
+
+    /** What an MPR or a 3D that is open can't have, or waits for. isOutside: all of the shown map is on images that aren't in it, as those of a later moment. */
     inVolumes(record) {
-      const isOpen = !!this.grid && this.grid.controllers.some((c) => c.mprController && c.mprController.active);
-      return { isTooLarge: isOpen && !this.fits(record), isReading: isOpen && !!record.wanted && !!record.wanted.there && record.running > 0 };
+      const open = this.grid ? this.grid.controllers.filter((c) => c.mprController && c.mprController.active) : [];
+      const isOpen = open.length > 0;
+      const isOut = ({ studyEntry, selectedSeries }) => {
+        const out = studyEntry && selectedSeries && this.outsideVolume(record, studyEntry, selectedSeries);
+        return !!out && out.size === record.frames[record.at].size;
+      };
+      return {
+        isOutside: open.some(isOut),
+        isTooLarge: isOpen && !this.fits(record), isReading: isOpen && !!record.wanted && !!record.wanted.there && record.running > 0,
+      };
     }
 
     /**

@@ -228,8 +228,33 @@ for (const [name, options, wanted] of [
     await setStyle(page, { colormap: "blue-white-red", low: -1, high: 1, opacity: 1 });
     const { covered } = await compare(page);
     expect(covered > 1000, `${covered}`).toBe(wanted.mpr);
+    // The reader is told why nothing is there.
+    await page.locator("#sidebar-tab-segments").click();
+    const said = page.locator("#maps-list [role=status]", { hasText: "it is shown on its images only" });
+    await expect(said).toHaveCount(wanted.mpr ? 0 : 1);
+    await c(page, (c) => c.exitMpr());
+    await expect(said).toHaveCount(0);
   });
 }
+
+test("images between the slices that a map has don't show it, whatever the file says of how thick they are", async ({ page }, testInfo) => {
+  for (const more of [{}, { sliceThickness: undefined }, { spacingBetweenSlices: 10 }]) {
+    const S = await openBall(page, testInfo, { maps: (S, wasm) => [S.ballMap(wasm, numbered, { every: 5, more })] });
+    await page.waitForFunction(() => DV.parametricMaps.all().length && DV.parametricMaps.all()[0].state === "ready");
+    const on = await page.evaluate(({ series, length }) => {
+      const entry = DV.studyStore.getEntry(DV.getStudyUid());
+      return Array.from({ length }, (_, k) => k).filter((k) => DV.parametricMaps.shownFor(entry.studyInstanceUID, DV.segmentationImageOf(`${series}.${k + 1}`, 0, DV.findInstanceMetadataInStudy(entry.metadata, null, `${series}.${k + 1}`))).length);
+    }, { series: S.BALL.series, length: S.BALL.z.length });
+    expect(on, JSON.stringify(more)).toEqual(S.BALL.z.map((_, k) => k).filter((k) => k % 5 === 0));
+  }
+});
+
+test("a map in another frame of reference is on none of the images, and the tab says so", async ({ page }, testInfo) => {
+  await openBall(page, testInfo, { maps: (S, wasm) => [S.ballMap(wasm, numbered, { series: "1.2.826.0.1.3680043.10.1561.90.8", frame: "1.2.826.0.1.3680043.10.1561.90.9" })] });
+  await page.waitForFunction(() => DV.parametricMaps.all().length && DV.parametricMaps.all()[0].state === "ready");
+  await page.locator("#sidebar-tab-segments").click();
+  await expect(page.locator("#maps-list [role=status]")).toHaveText("None of the images that are here is one that it lies on");
+});
 
 test("fused: a map on the PET is over the CT too, and over both", async ({ page }, testInfo) => {
   const S = await openBall(page, testInfo, { pet: {}, maps: (S, wasm) => [S.ballMap(wasm, ball(S), { series: PET, every: 2, isEven: true })] });
