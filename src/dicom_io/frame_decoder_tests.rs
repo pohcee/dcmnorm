@@ -277,7 +277,7 @@ fn ybr_sources() -> Vec<(String, Vec<u8>)> {
     ));
     let native = write_dicom_bytes(&mut object).unwrap();
 
-    // This build has no RLE encoder: one literal-run segment per sample plane.
+    // Not from the encoder under test elsewhere: one literal-run segment per sample plane.
     let samples = object
         .element(tags::PIXEL_DATA)
         .unwrap()

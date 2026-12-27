@@ -1,6 +1,6 @@
-//! Support for RLE Lossless image decoding.
+//! Support for RLE Lossless image decoding and encoding.
 //!
-//! implementation taken from Pydicom:
+//! The decoder is taken from Pydicom:
 //! <https://github.com/pydicom/pydicom/blob/master/pydicom/pixel_data_handlers/rle_handler.py>
 //!
 //! Copyright 2008-2021 pydicom authors.
@@ -8,8 +8,13 @@
 //! License: <https://github.com/pydicom/pydicom/blob/master/LICENSE>
 use byteordered::byteorder::{ByteOrder, LittleEndian};
 
-use dcmnorm_encoding::adapters::{decode_error, DecodeResult, PixelDataObject, PixelDataReader};
+use dcmnorm_core::ops::AttributeOp;
+use dcmnorm_encoding::adapters::{
+    decode_error, encode_error, DecodeResult, EncodeOptions, EncodeResult, PixelDataObject,
+    PixelDataReader, PixelDataWriter,
+};
 use dcmnorm_encoding::snafu::prelude::*;
+use std::convert::TryFrom;
 use std::io::{self, Read, Seek};
 
 /// Pixel data adapter for the RLE Lossless transfer syntax.
@@ -151,7 +156,117 @@ impl PixelDataReader for RleLosslessAdapter {
     }
 }
 
-// TODO(#125) implement `encode`
+/// Pixel data encoder for RLE Lossless (UID `1.2.840.10008.1.2.5`), for the images that PS3.5
+/// table 8.2.2-1 allows there, of 8 or 16 bits allocated.
+///
+/// Native samples of several components must be pixel-interleaved (Planar Configuration 0).
+impl PixelDataWriter for RleLosslessAdapter {
+    fn encode_frame(
+        &self,
+        src: &dyn PixelDataObject,
+        frame: u32,
+        _options: EncodeOptions,
+        dst: &mut Vec<u8>,
+    ) -> EncodeResult<Vec<AttributeOp>> {
+        let missing = |name| encode_error::MissingAttributeSnafu { name };
+        let columns = usize::from(src.cols().context(missing("Columns"))?);
+        let rows = usize::from(src.rows().context(missing("Rows"))?);
+        let samples = src
+            .samples_per_pixel()
+            .context(missing("SamplesPerPixel"))?;
+        let bits_allocated = src.bits_allocated().context(missing("BitsAllocated"))?;
+        ensure_whatever!(
+            matches!(bits_allocated, 8 | 16),
+            "RLE Lossless is written for BitsAllocated of 8 or 16, not {}",
+            bits_allocated
+        );
+        let photometric = src.photometric_interpretation().unwrap_or("").trim();
+        ensure_whatever!(
+            matches!(
+                (samples, photometric),
+                (1, "MONOCHROME1" | "MONOCHROME2" | "PALETTE COLOR") | (3, "RGB" | "YBR_FULL")
+            ),
+            "RLE Lossless can't hold {} samples per pixel of PhotometricInterpretation {:?}",
+            samples,
+            photometric
+        );
+        let layout = FrameLayout {
+            pixels: rows * columns,
+            samples_per_pixel: usize::from(samples),
+            bytes_per_sample: usize::from(bits_allocated / 8),
+        };
+        let native = src.fragment(0).context(missing("Pixel Data"))?;
+        let start = layout.frame_size() * frame as usize;
+        let native = native
+            .get(start..start + layout.frame_size())
+            .whatever_context("Frame index out of bounds")?;
+        encode_rle_frame(native, columns, layout, dst)?;
+        Ok(Vec::new())
+    }
+}
+
+/// Append one RLE frame: the header, then the segments in the order that [`decode_rle_frame`]
+/// explains.
+fn encode_rle_frame(
+    native: &[u8],
+    columns: usize,
+    layout: FrameLayout,
+    dst: &mut Vec<u8>,
+) -> EncodeResult<()> {
+    let header = dst.len();
+    dst.resize(header + 64, 0);
+    LittleEndian::write_u32(&mut dst[header..], layout.segments() as u32);
+    let stride = layout.segments();
+    let mut row = Vec::with_capacity(columns);
+    for segment in 0..layout.segments() {
+        let offset = u32::try_from(dst.len() - header)
+            .ok()
+            .whatever_context("The RLE frame is larger than 4 GiB")?;
+        LittleEndian::write_u32(&mut dst[header + 4 + 4 * segment..], offset);
+        let sample = segment / layout.bytes_per_sample;
+        let significance = segment % layout.bytes_per_sample; // 0 = most significant
+        let first = sample * layout.bytes_per_sample + (layout.bytes_per_sample - 1 - significance);
+        // A run does not go on in the next row (PS3.5 G.3).
+        for native_row in native.chunks_exact((columns * stride).max(1)) {
+            row.clear();
+            row.extend(native_row[first..].iter().step_by(stride));
+            pack_bits(&row, dst);
+        }
+        if (dst.len() - header) % 2 == 1 {
+            dst.push(0);
+        }
+    }
+    Ok(())
+}
+
+/// Append the runs of one row (PS3.5 G.3.1). Two equal bytes are a run of their own only where that
+/// does not break up a literal run, which would make it longer.
+fn pack_bits(row: &[u8], dst: &mut Vec<u8>) {
+    const LONGEST: usize = 128;
+    let literal = |bytes: &[u8], dst: &mut Vec<u8>| {
+        for bytes in bytes.chunks(LONGEST) {
+            dst.push((bytes.len() - 1) as u8);
+            dst.extend_from_slice(bytes);
+        }
+    };
+    let (mut at, mut pending) = (0, 0);
+    while at < row.len() {
+        let value = row[at];
+        let run = row[at..]
+            .iter()
+            .take(LONGEST)
+            .take_while(|&&byte| byte == value)
+            .count();
+        if run >= 3 || (run == 2 && pending == at) {
+            literal(&row[pending..at], dst);
+            // -(run - 1) as a signed byte
+            dst.extend_from_slice(&[(257 - run) as u8, value]);
+            pending = at + run;
+        }
+        at += run;
+    }
+    literal(&row[pending..], dst);
+}
 
 /// Decode one RLE frame (one fragment) into `out`, which is exactly one decoded frame long.
 ///
@@ -777,6 +892,206 @@ mod test {
                     result
                 );
             }
+        }
+    }
+
+    /// Native frames to encode; samples of several components are interleaved.
+    struct NativeImage {
+        rows: u16,
+        cols: u16,
+        bits_allocated: u16,
+        samples_per_pixel: u16,
+        photometric: &'static str,
+        frames: u32,
+        data: Vec<u8>,
+    }
+
+    impl PixelDataObject for NativeImage {
+        fn transfer_syntax_uid(&self) -> &str {
+            "1.2.840.10008.1.2.1"
+        }
+        fn rows(&self) -> Option<u16> {
+            Some(self.rows)
+        }
+        fn cols(&self) -> Option<u16> {
+            Some(self.cols)
+        }
+        fn samples_per_pixel(&self) -> Option<u16> {
+            Some(self.samples_per_pixel)
+        }
+        fn bits_allocated(&self) -> Option<u16> {
+            Some(self.bits_allocated)
+        }
+        fn bits_stored(&self) -> Option<u16> {
+            Some(self.bits_allocated)
+        }
+        fn photometric_interpretation(&self) -> Option<&str> {
+            Some(self.photometric)
+        }
+        fn number_of_frames(&self) -> Option<u32> {
+            Some(self.frames)
+        }
+        fn number_of_fragments(&self) -> Option<u32> {
+            None
+        }
+        fn fragment(&self, fragment: usize) -> Option<std::borrow::Cow<'_, [u8]>> {
+            (fragment == 0).then(|| std::borrow::Cow::Borrowed(&self.data[..]))
+        }
+        fn offset_table(&self) -> Option<std::borrow::Cow<'_, [u32]>> {
+            None
+        }
+        fn raw_pixel_data(&self) -> Option<dcmnorm_encoding::adapters::RawPixelData> {
+            None
+        }
+    }
+
+    fn packed(row: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        pack_bits(row, &mut out);
+        out
+    }
+
+    #[test]
+    fn rows_are_packed_as_the_standard_asks() {
+        assert_eq!(packed(&[]), []);
+        assert_eq!(packed(&[7]), [0, 7]);
+        assert_eq!(packed(&[7, 7]), [0xFF, 7]);
+        // Three equal bytes are a replicate run wherever they are.
+        assert_eq!(packed(&[1, 7, 7, 7, 2]), [0, 1, 0xFE, 7, 0, 2]);
+        // Two of them within a literal run stay in it.
+        assert_eq!(packed(&[1, 7, 7, 2]), [3, 1, 7, 7, 2]);
+        // No run is longer than 128 bytes.
+        assert_eq!(packed(&[7; 128]), [0x81, 7]);
+        assert_eq!(packed(&[7; 129]), [0x81, 7, 0, 7]);
+        assert_eq!(packed(&[7; 256]), [0x81, 7, 0x81, 7]);
+        let different: Vec<u8> = (0..130).collect();
+        let out = packed(&different);
+        assert_eq!((out.len(), out[0], out[129]), (132, 127, 1));
+    }
+
+    /// The example values are such that each byte of each sample is another segment.
+    #[test]
+    fn segments_start_with_the_most_significant_byte_of_the_first_sample() {
+        let image = NativeImage {
+            rows: 2,
+            cols: 1,
+            bits_allocated: 16,
+            samples_per_pixel: 3,
+            photometric: "RGB",
+            frames: 1,
+            data: (1..=12).collect(),
+        };
+        let mut frame = Vec::new();
+        RleLosslessAdapter
+            .encode_frame(&image, 0, EncodeOptions::default(), &mut frame)
+            .unwrap();
+        let mut expected = rle_header(&[64, 68, 72, 76, 80, 84]);
+        for first in [2, 1, 4, 3, 6, 5] {
+            expected.extend_from_slice(&[0, first, 0, first + 6]);
+        }
+        assert_eq!(frame, expected);
+    }
+
+    #[test]
+    fn what_is_encoded_decodes_to_the_same_samples() {
+        for (samples_per_pixel, photometric) in [
+            (1, "MONOCHROME1"),
+            (1, "MONOCHROME2"),
+            (1, "PALETTE COLOR"),
+            (3, "RGB"),
+            (3, "YBR_FULL"),
+        ] {
+            for bits_allocated in [8, 16] {
+                for (rows, cols) in [(1, 1), (3, 5), (7, 300), (64, 129)] {
+                    let frames = 3;
+                    let len = usize::from(rows)
+                        * usize::from(cols)
+                        * usize::from(samples_per_pixel * bits_allocated / 8);
+                    // Runs of many lengths, and noise.
+                    let mut state = 1u32;
+                    let mut data = Vec::new();
+                    while data.len() < len * frames {
+                        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                        let run = if state >> 31 == 0 {
+                            1
+                        } else {
+                            state >> 16 & 0x3FF
+                        };
+                        data.resize(data.len() + run as usize, (state >> 8) as u8);
+                    }
+                    data.truncate(len * frames);
+                    let native = NativeImage {
+                        rows,
+                        cols,
+                        bits_allocated,
+                        samples_per_pixel,
+                        photometric,
+                        frames: frames as u32,
+                        data,
+                    };
+                    let fragments = (0..frames as u32)
+                        .map(|frame| {
+                            let mut out = Vec::new();
+                            RleLosslessAdapter
+                                .encode_frame(&native, frame, EncodeOptions::default(), &mut out)
+                                .unwrap();
+                            assert_eq!(out.len() % 2, 0);
+                            out
+                        })
+                        .collect();
+                    let image = RleImage {
+                        rows,
+                        cols,
+                        bits_allocated,
+                        samples_per_pixel,
+                        fragments,
+                    };
+                    for decoded in decode_both(&image) {
+                        assert!(
+                            decoded.unwrap() == native.data,
+                            "{} {} {}x{}",
+                            photometric,
+                            bits_allocated,
+                            rows,
+                            cols
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn images_that_rle_does_not_allow_are_refused() {
+        for (bits_allocated, samples_per_pixel, photometric, frames) in [
+            (32, 1, "MONOCHROME2", 1),
+            (1, 1, "MONOCHROME2", 1),
+            (8, 3, "YBR_FULL_422", 1),
+            (8, 3, "YBR_RCT", 1),
+            (8, 4, "CMYK", 1),
+            (8, 1, "RGB", 1),
+            // Pixel data that ends before the frame does
+            (8, 1, "MONOCHROME2", 2),
+        ] {
+            let image = NativeImage {
+                rows: 2,
+                cols: 2,
+                bits_allocated,
+                samples_per_pixel,
+                photometric,
+                frames,
+                data: vec![
+                    0;
+                    4 * usize::from(samples_per_pixel) * 4 / if frames == 2 { 4 } else { 1 }
+                ],
+            };
+            let encoded = RleLosslessAdapter.encode_frame(
+                &image,
+                frames - 1,
+                EncodeOptions::default(),
+                &mut Vec::new(),
+            );
+            assert!(encoded.is_err(), "{} {}", photometric, bits_allocated);
         }
     }
 }

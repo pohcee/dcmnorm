@@ -26,7 +26,7 @@ machine in the results' `machine` (beside the CPU model, cores, memory, platform
 Data: `bench/fetch-slides.sh` downloads three OpenSlide whole-slide images (3DHISTECH-1, 3DHISTECH-2,
 CMU-1-JP2K-RCT-v2; several GB, sha256-verified) into `$BENCH_DATA/slides/<name>/`.
 `python3 bench/make_tomo.py` writes a synthetic 60-frame tomosynthesis series into `$BENCH_DATA/tomo/`
-and transcodes it with `dcmnorm --transfer-syntax` (RLE with pydicom; needs numpy, pydicom, `dcmnorm` on PATH).
+and transcodes it with `dcmnorm --transfer-syntax` (needs numpy, pydicom, `dcmnorm` on PATH).
 
 ## Running
 

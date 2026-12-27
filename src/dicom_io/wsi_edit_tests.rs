@@ -280,6 +280,7 @@ fn every_transfer_syntax_keeps_the_untouched_tiles() {
         (uids::HTJ2K, false),
         (uids::JPEGLS_LOSSLESS, false),
         (uids::JPEGXL_LOSSLESS, false),
+        (uids::RLE_LOSSLESS, false),
     ] {
         let Ok(source) = transcode_dcmnorm_object(&native, uid) else {
             panic!("{uid} can't be made");

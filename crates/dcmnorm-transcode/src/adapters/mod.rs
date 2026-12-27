@@ -9,7 +9,7 @@
 //! - [`jpeg2k`] contains JPEG 2000 support: classic JPEG 2000 through [OpenJPEG] and
 //!   High-Throughput JPEG 2000 through OpenHTJ2K, both provided by the `dcmnorm-jpeg2000`
 //!   crate. Requires the `jpeg2000` feature.
-//! - [`rle_lossless`] provides native RLE lossless decoding.
+//! - [`rle_lossless`] provides native RLE lossless decoding and encoding.
 //!   Requires the `rle` feature,
 //!   enabled by default.
 //!
