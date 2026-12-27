@@ -2,7 +2,7 @@
 // code"), over the session's store and editor (src/viewer/segmentation-store.js, segmentation-edit.js).
 //
 //   createSegmentations({ DV, live }) -> { segmentations, showSegment, goToSegment, segments }
-//     segments   { create, add, update, remove, mask, setActive, importObject, release }: `owner` first, the id of the
+//     segments   { create, add, update, remove, mask, setActive, importObject, labelOf, release }: `owner` first, the id of the
 //                extension that calls, or null for the page. A refusal is an error with a code (DV_SEG_...), and then nothing was changed.
 //                release(owner): the extension is gone; what it made is the reader's from then on
 //
@@ -56,9 +56,10 @@ export function createSegmentations({ DV, live }) {
     return owner === undefined ? one : mine(one, owner);
   }
 
+  // Read-only is for the reader; of an object that was handed over it is for all.
   function mine(one, owner) {
     const { record, segment } = one;
-    need(record.isOwn && !record.model.readOnly, "DV_SEG_LOCKED", "it is read-only");
+    need(record.isOwn && !(record.model.readOnly && record.isGiven), "DV_SEG_LOCKED", "it is read-only");
     need((record.model.extension || null) === owner, "DV_SEG_LOCKED", record.model.extension ? `it belongs to the extension "${record.model.extension}"` : "it isn't this extension's");
     need(!segment || !segment.locked, "DV_SEG_LOCKED", "the segment is locked");
     return one;
@@ -129,7 +130,8 @@ export function createSegmentations({ DV, live }) {
 
   function draw(step, record, segment, planes, mode) {
     const edit = step.draw(record);
-    const { overlap } = editor();
+    // What the page keeps itself is as it was kept: nothing that code adds takes a pixel from another segment.
+    const overlap = record.model.isKeptElsewhere ? "allow" : editor().overlap;
     if (mode === "replace") for (const plane of record.model.layerOf(segment.slot).planes.keys()) edit.clear(segment.slot, plane);
     for (const { plane, crop } of planes) if (crop) edit.paint(segment.slot, plane, crop, { erase: mode === "subtract", overlap });
   }
@@ -140,7 +142,7 @@ export function createSegmentations({ DV, live }) {
 
   const segments = {
     async create(owner, options) {
-      const { on, title = "", readOnly = false, encoding, level = null } = options || {};
+      const { on, title = "", readOnly = false, keep = true, encoding, level = null } = options || {};
       need(on && typeof on.series === "string", "DV_SEG_GRID", "on must be { series }, with `sop` for one image of it");
       need(encoding === undefined || ["binary", "labelmap", "fractional", "rtstruct"].includes(encoding), "DV_SEG_ENCODING", 'encoding must be "binary", "labelmap", "fractional" or "rtstruct"');
       const e = editor();
@@ -150,7 +152,7 @@ export function createSegmentations({ DV, live }) {
       need(series, "DV_SEG_GRID", "there is no such series in the studies that are open");
       need(!level || (series.slide && level.totalRows > 0 && level.totalColumns > 0), "DV_SEG_GRID", "level is { totalRows, totalColumns } of a slide's image");
       const grid = e.gridFor(entry, { series, sop: on.sop || null, level: level && { rows: level.totalRows, columns: level.totalColumns } });
-      const record = e.newRecord(entry.studyInstanceUID, { ...grid, title: String(title || ""), extension: owner });
+      const record = e.newRecord(entry.studyInstanceUID, { ...grid, title: String(title || ""), extension: owner, isKeptElsewhere: keep === false });
       need(encoding !== "rtstruct" || (record.model.grid.kind === "planes" && record.model.grid.frameOfReference), "DV_SEG_ENCODING", 'encoding "rtstruct": the images have no place in the patient');
       record.model.readOnly = !!readOnly;
       if (encoding) record.model.encoding = record.kind = encoding;
@@ -177,7 +179,7 @@ export function createSegmentations({ DV, live }) {
     },
 
     async update(owner, ref, change) {
-      const { mask, mode = "replace", label, source } = change || {};
+      const { mask, mode = "replace", label, source, dashed } = change || {};
       need(MODES.includes(mode), "DV_SEG_ENCODING", `mode must be one of ${MODES.join(", ")}`);
       const { record, segment } = foundOwn(ref, owner, true);
       const props = {};
@@ -188,12 +190,17 @@ export function createSegmentations({ DV, live }) {
       if (source !== undefined) props.source = readSource(source);
       need(!(record.model.isShapes || record.model.isSurfaces) || !mask, "DV_SEG_ENCODING", SHAPES);
       const planes = mask === undefined || mask === null ? null : await readMask(mask, record.model, segment.fraction);
+      need(dashed === undefined || Array.isArray(dashed), "DV_SEG_GRID", "dashed must be a list of { sop, frame }");
+      const unsure = dashed === undefined ? null : new Set(dashed.map((on) => planeOf(record.model, on)));
       const now = foundOwn(ref, owner, true);
       need(now.record === record && now.segment === segment, "DV_SEG_GRID", "the segment is gone");
-      editor().change("code", (step) => {
-        if (Object.keys(props).length) step.set(record, segment, props);
-        if (planes) draw(step, record, segment, planes, mode);
-      });
+      if (unsure) segment.dashed = unsure;
+      if (planes || Object.keys(props).length) {
+        editor().change("code", (step) => {
+          if (Object.keys(props).length) step.set(record, segment, props);
+          if (planes) draw(step, record, segment, planes, mode);
+        });
+      } else store().redraw();
     },
 
     async remove(owner, ref) {
@@ -251,6 +258,9 @@ export function createSegmentations({ DV, live }) {
       editor().change("code", (step) => step.addRecord(record));
       return record.id;
     },
+
+    /** A label as tools.use takes it, checked. */
+    labelOf: (label) => readLabel(label),
 
     release(owner) {
       for (const record of DV.segmentations ? DV.segmentations.all() : []) if (record.model && record.model.extension === owner) record.model.extension = null;

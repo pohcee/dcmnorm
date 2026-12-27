@@ -485,8 +485,13 @@ export interface ExtensionSession {
      * reader takes another tool; `null` gives it back. -> whether the active pane has it now.
      */
     use(tool: OwnShape | null, options?: { label?: AnnotationLabel | null }): boolean;
+    /**
+     * A tool that paints segments. With `label` what is painted goes to the extension's segment of that label, a new one if there is none, and
+     * the reader can change between these tools with it; without, it is the reader's own. `keep: false`: as of segmentations.create.
+     */
+    use(tool: SegmentTool, options?: { label?: NewSegment["label"] | null; keep?: boolean }): boolean;
     /** The active pane's tool, and whose it is; null without an image. */
-    current(): { tool: string; extension?: string; label?: AnnotationLabel } | null;
+    current(): { tool: string; extension?: string; label?: AnnotationLabel | SegmentLabel } | null;
   };
   readonly images: {
     /** The images of the opened study, in the order of its series. */
@@ -537,13 +542,17 @@ export interface Segmentations {
   goTo(ref: SegmentRef): Promise<boolean>;
   /**
    * A new one, without segments, on the images of a series, or with `sop` on that instance alone. On a slide it is of one level: `level`, that
-   * of `sop`, or the one that the reader would paint at. -> its id
+   * of `sop`, or the one that the reader would paint at. `readOnly`: the reader can't change it, its maker can. `keep: false`: its maker keeps what is in
+   * it: it is in no draft and no save, and a change by code is no step of the undo. -> its id
    */
-  create(options: { on: { study?: string; series: string; sop?: string }; level?: SlideLevel; title?: string; readOnly?: boolean; encoding?: SegmentationEncoding }): Promise<string>;
+  create(options: { on: { study?: string; series: string; sop?: string }; level?: SlideLevel; title?: string; readOnly?: boolean; encoding?: SegmentationEncoding; keep?: boolean }): Promise<string>;
   /** A new segment in it. -> its uid, which is saved as its Tracking UID */
   add(id: string, segment: NewSegment, mask?: Mask): Promise<string>;
-  /** `mode`: what becomes of the segment's mask with `mask`. "replace" (the default) also empties the frames that aren't named. */
-  update(ref: Required<SegmentRef>, change: Partial<NewSegment> & { mask?: Mask; mode?: "replace" | "add" | "subtract" }): Promise<void>;
+  /**
+   * `mode`: what becomes of the segment's mask with `mask`. "replace" (the default) also empties the frames that aren't named.
+   * `dashed`: the images on which its outline is dashed; on all others it isn't.
+   */
+  update(ref: Required<SegmentRef>, change: Partial<NewSegment> & { mask?: Mask; mode?: "replace" | "add" | "subtract"; dashed?: FrameRef[] }): Promise<void>;
   /** A segment, or without `segment` the whole segmentation. */
   remove(ref: SegmentRef): Promise<void>;
   /** The frames that have some of it, or those of `frames` that do. "bytes" unless asked otherwise; `order` is of "rle". */
@@ -669,6 +678,7 @@ export interface SegmentationChange {
   frames?: { sop: string; frame?: number }[];
 }
 
+export type SegmentTool = "segment-brush" | "segment-eraser" | "segment-freehand" | "segment-polygon" | "segment-grow" | "segment-shape";
 /** A shape of an extension's own. "rect" and "ellipse" are two opposite corners, of an "arrow" the tip comes first. */
 export type OwnShape = "length" | "angle" | "cobb" | "ellipse" | "rect" | "freehand" | "polygon" | "arrow";
 export interface AnnotationLabel {

@@ -1,5 +1,5 @@
 // dcmnorm-viewer/labeling: the viewer as a labeler's tool (docs/viewer.md "Labeling").
-import type { Feature, OwnShape, ViewerExtension } from "./contract.js";
+import type { Code, Feature, MaskPlane, OwnShape, SegmentLabel, ViewerExtension } from "./contract.js";
 import type { MountOptions } from "./index.js";
 import type { ModelImage, ModelProgress, RunOptions, RunResult, Send, SentImage } from "./model.js";
 
@@ -24,8 +24,13 @@ export interface LabelKind {
   id: string;
   name?: string;
   description?: string;
-  /** Default "rect". */
-  shape?: OwnShape;
+  /** Default "rect". "mask": painted, pixel by pixel; then `min` is 0 or 1 and there is no `max`. */
+  shape?: OwnShape | "mask";
+  /** What it is, of a mask: as a segment's label has it. */
+  type?: Code;
+  category?: Code;
+  anatomicRegion?: Code;
+  laterality?: SegmentLabel["laterality"];
   /** "#rrggbb". */
   color?: string;
   /** Default "1" to "9", in order; null: none. */
@@ -56,7 +61,7 @@ export interface ReadTask {
   readonly title: string;
   readonly instructions: string;
   readonly unit: "image" | "frame" | "series" | "study";
-  readonly labels: readonly Required<LabelKind>[];
+  readonly labels: readonly (Required<Omit<LabelKind, "type" | "category" | "anatomicRegion" | "laterality">> & Pick<LabelKind, "type" | "category" | "anatomicRegion" | "laterality">)[];
   readonly questions: readonly object[];
   readonly steps: readonly object[];
   readonly images: object;
@@ -95,12 +100,14 @@ export interface Label {
   id: string;
   /** A LabelKind's id. */
   label: string;
-  type: OwnShape;
+  type: OwnShape | "mask";
   sop: string;
   /** From 1. */
   frame: number;
-  /** [column, row] in pixels of the image, from the outer corner of its first one. */
-  points: [number, number][];
+  /** [column, row] in pixels of the image, from the outer corner of its first one. A mask has none. */
+  points?: [number, number][];
+  /** Of `type: "mask"`: all that is painted of the label on this image. */
+  mask?: LabelMask;
   /** The size of the image. */
   columns?: number;
   rows?: number;
@@ -111,10 +118,20 @@ export interface Label {
   by?: string;
   confidence?: number;
   note?: string;
-  /** The reader moved what the model said. */
+  /** The reader moved, or painted on, what the model said. */
   edited?: true;
   at?: string;
 }
+/** The lengths of the runs by rows, the first of them outside (0 when the first pixel is inside). */
+export interface MaskRuns {
+  encoding: "rle";
+  order: "rows";
+  counts: number[];
+}
+/** At the image's own size; on a slide at that of one of its levels, in tiles. */
+export type LabelMask =
+  | ({ size: [rows: number, columns: number]; tiles?: undefined } & MaskRuns)
+  | { size: [rows: number, columns: number]; tiles: ({ row: number; column: number; rows: number; columns: number } & MaskRuns)[] };
 export interface LabelAnswer {
   value: AnswerValue;
   source: "reader" | "model";
@@ -150,13 +167,18 @@ export interface LabelingOptions {
   model?: LabelingModel | null;
 }
 
-/** Labels of one image, its places in pixels of the image. Of an area `box` is [left, top, right, bottom]. */
+/**
+ * Labels of one image, its places in pixels of the image. Of an area `box` is [left, top, right, bottom]. A mask is `polygons`, the outlines of its
+ * parts, or `mask`, whose `size` may be smaller than the image; not "png", which only a model's answer may have, in base64.
+ */
 export interface GivenLabels {
   sop: string;
   frame?: number;
-  labels?: { label: string; points?: [number, number][]; box?: [number, number, number, number]; confidence?: number; note?: string }[];
+  labels?: { label: string; points?: [number, number][]; box?: [number, number, number, number]; polygons?: [number, number][][]; mask?: GivenMask; confidence?: number; note?: string }[];
   answers?: Record<string, AnswerValue | { value: AnswerValue; confidence?: number }>;
 }
+type PlaneData<P> = P extends { on: unknown } ? Omit<P, "on" | "tile"> : never;
+export type GivenMask = { size?: [rows: number, columns: number] } & PlaneData<MaskPlane>;
 export interface Applied {
   labels: number;
   answers: number;
@@ -236,5 +258,5 @@ export function readLabels(
   answer: unknown,
   images: SentImage[],
   task: ReadTask,
-): { sop: string; frame: number; labels: Pick<Label, "label" | "type" | "points" | "confidence" | "note">[]; answers: Record<string, { value: AnswerValue; confidence?: number }>; refused: number }[];
+): { sop: string; frame: number; labels: Pick<Label, "label" | "type" | "points" | "mask" | "confidence" | "note">[]; answers: Record<string, { value: AnswerValue; confidence?: number }>; refused: number }[];
 export type { ModelProgress };

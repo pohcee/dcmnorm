@@ -104,6 +104,56 @@ test.describe("the demo", () => {
     expect(result.items.flatMap((i) => i.labels).every((l) => l.source === "model" && l.by === "Demo spot finder" && l.state !== "suggested")).toBe(true);
   });
 
+  // docs/viewer.md "Masks in a task": what a model found on a small picture, corrected with the brush on the image itself.
+  test("a mask that the model suggests is accepted, corrected with the brush and the eraser, and is in the result", async ({ page }) => {
+    await openDemo(page);
+    await press(page, "Only this one");
+    await expect(page.getByRole("button", { name: "Accept Dark area 1" })).toBeVisible({ timeout: 30000 });
+    const area = async () => (await first(page))?.labels.find((l) => l.label === "area");
+    const inside = (mask) => mask.counts.reduce((n, run, i) => n + (i % 2 ? run : 0), 0);
+    await expect.poll(async () => (await area())?.state).toBe("suggested");
+    const given = await area();
+    expect(given).toMatchObject({ type: "mask", source: "model", by: "Demo spot finder", columns: 512, rows: 512, frame: 1, mask: { size: [512, 512], encoding: "rle", order: "rows" } });
+    expect(given.points).toBeUndefined();
+    expect(given.edited).toBeUndefined();
+    expect(inside(given.mask)).toBeGreaterThan(512 * 512 * 0.1);
+    await press(page, "Accept Dark area 1");
+    await expect.poll(async () => (await area()).state).toBe("accepted");
+    expect((await area()).edited).toBeUndefined(); // looked at, and left as it was
+
+    await page.getByRole("button", { name: /^Dark area/ }).first().click();
+    await expect(page.getByRole("button", { name: "Brush", exact: true })).toHaveAttribute("aria-pressed", "true");
+    const middle = await page.evaluate(() => {
+      const box = document.querySelector("#viewer .viewport-area").getBoundingClientRect();
+      return [box.width / 2, box.height / 2];
+    });
+    await draw(page, middle, [middle[0] + 40, middle[1]]); // the heart, which the model has left out
+    await expect.poll(async () => inside((await area()).mask)).toBeGreaterThan(inside(given.mask));
+    expect(await area()).toMatchObject({ id: given.id, state: "accepted", source: "model", edited: true });
+    const painted = inside((await area()).mask);
+    await page.keyboard.press("e"); // the eraser, of the same label
+    await expect(page.getByRole("button", { name: "Eraser", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await draw(page, middle, [middle[0] + 10, middle[1]]);
+    await expect.poll(async () => inside((await area()).mask)).toBeLessThan(painted);
+
+    // Kept by the page alone: no work of the viewer's that is unsaved, and there again after a reload.
+    const { mask } = await area();
+    expect(await page.evaluate(() => globalThis.DV.segmentations.all().map((r) => r.model.isKeptElsewhere))).toEqual([true]);
+    await page.getByLabel("Good").check();
+    await press(page, "Reject Round spot 1");
+    await page.keyboard.press("y");
+    await page.keyboard.press("n");
+    await expect(page.getByText("Image 2 of 10")).toBeVisible();
+    await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+    await page.reload();
+    await expect(page.getByText("Image 2 of 10")).toBeVisible({ timeout: 40000 });
+    expect((await area()).mask).toEqual(mask);
+    await press(page, "Back");
+    await press(page, "Delete Dark area 1");
+    await expect.poll(async () => (await area()).state).toBe("rejected");
+    await expect.poll(() => page.evaluate(() => globalThis.DV.segmentations.all()[0].model.maskOf(1, 0)?.some((v) => v) ?? false)).toBe(false);
+  });
+
   test("the reader's own server gets pictures and instructions and no identifier; its places are put on the image", async ({ page }) => {
     const bodies = [];
     await page.route("**/label", async (route) => {
@@ -367,6 +417,120 @@ test.describe("a host's own task", () => {
       expect(Math.abs(moved[i][1] - y)).toBeLessThan(8);
     }
     await expect.poll(() => page.evaluate(() => window.__calls.at(-1)?.items[0].labels.length)).toBe(2);
+  });
+
+  const count = (mask) => (mask.tiles || [mask]).reduce((sum, { counts }) => sum + counts.reduce((n, run, i) => n + (i % 2 ? run : 0), 0), 0);
+  const MASKS = { ...TASK, unit: "series", images: { modalities: ["MR"] }, labels: [{ id: "m", name: "Lesion", shape: "mask", min: 1 }, { id: "n", name: "Other", shape: "mask" }], questions: [] };
+
+  test("masks of a series: one for each frame, in one row, undone and refused as the reader says", async ({ page }) => {
+    await start(page, MASKS, () => ({ save: async (result) => void window.__calls.push(result) }));
+    const labels = () => page.evaluate(() => window.__work.result().items[0].labels.map(({ label, frame, state, source, edited, mask }) => ({ label, frame, state, source, edited, mask })));
+    expect(await page.evaluate(() => window.__work.goTo(window.__work.result().items[0].key))).toBe(true);
+    const { sop, columns, rows } = await page.evaluate(() => {
+      const c = DV.viewportGrid.activeController;
+      const { sopInstanceUID } = c.getSelectedImageInstance();
+      return { sop: sopInstanceUID, ...DV.segmentationImageOf(sopInstanceUID, 0, DV.findInstanceMetadataInStudy(c.studyEntry.metadata, null, sopInstanceUID)) };
+    });
+    await press(page, "Done, next");
+    await expect(page.getByRole("alert")).toHaveText("Lesion: at least 1 is needed.");
+    // Half the size of the image, two parts of one label on a frame, and one that doesn't fit.
+    const half = [rows / 2, columns / 2];
+    const sum = await page.evaluate(([of, size]) => window.__work.apply([
+      { sop: of, frame: 1, labels: [
+        { label: "m", mask: { size, encoding: "polygons", polygons: [[[1, 1], [5, 1], [5, 5], [1, 5]]] }, confidence: 0.9 },
+        { label: "m", mask: { size, encoding: "polygons", polygons: [[[6, 6], [8, 6], [8, 8], [6, 8]]] }, confidence: 0.6 },
+        { label: "m", mask: { size: [size[0], size[1] * 3], encoding: "rle", order: "rows", counts: [0, 1] } },
+      ] },
+      { sop: of, frame: 2, labels: [{ label: "m", points: [[2, 2], [10, 2], [10, 10], [2, 10]] }] },
+    ], { by: "batch 1" }), [sop, half]);
+    expect(sum).toEqual({ labels: 2, answers: 0, refused: 1 });
+    expect((await labels()).map(({ frame, state, mask }) => [frame, state, count(mask)])).toEqual([[1, "suggested", 4 * (16 + 4)], [2, "suggested", 64]]);
+    const row = page.getByRole("listitem").filter({ hasText: "Lesion 1" });
+    await expect(row).toContainText("(2 images) suggested 60%");
+    const dashed = () => page.evaluate(() => DV.segmentations.all().flatMap((r) => r.model.segments.map((s) => [...(s.dashed || [])].sort())));
+    await expect.poll(dashed).toEqual([[0, 1]]);
+    await press(page, "Reject Lesion 1");
+    await expect.poll(async () => (await labels()).map(({ state }) => state)).toEqual(["rejected", "rejected"]);
+
+    // Painted: on the image that is shown, one label for the frame, and none is left when it is undone.
+    await page.keyboard.press("1");
+    await draw(page, [250, 250], [320, 300]);
+    const mine = async () => (await labels()).filter(({ source }) => source === "reader");
+    await expect.poll(async () => (await mine()).length).toBe(1);
+    const once = count((await mine())[0].mask);
+    await draw(page, [320, 300], [380, 260]);
+    await expect.poll(async () => count((await mine())[0].mask)).toBeGreaterThan(once);
+    await page.keyboard.press("Control+z");
+    await expect.poll(async () => count((await mine())[0].mask)).toBe(once);
+    await page.keyboard.press("2");
+    await draw(page, [250, 250], [320, 300]); // over the first: each label by itself
+    await expect.poll(async () => (await mine()).map(({ label, mask }) => [label, count(mask) > 0])).toEqual([["m", true], ["n", true]]);
+    expect(count((await mine())[0].mask)).toBe(once);
+    await page.keyboard.press("Control+z");
+    await expect.poll(async () => (await mine()).length).toBe(1);
+    await page.keyboard.press("n"); // at once: what was painted counts
+    await expect.poll(() => page.evaluate(() => window.__work.result().items[0].status)).toBe("done");
+    expect(await page.evaluate(() => window.__host.session.unsaved())).toBe(false);
+  });
+
+  test("a mask on a whole slide is of one level, in tiles, and comes back as it was", async ({ page }) => {
+    const F = await import("../fixtures.mjs");
+    const slide = F.syntheticSlide(await F.loadWasm(), { columns: 2048, rows: 1536, tile: 256, levels: [1, 4] });
+    const files = { S: slide.map((f) => ({ path: f.name, base64: Buffer.from(f.bytes).toString("base64") })) };
+    const given = () => ({ load: async () => window.__kept ?? null, save: async (result) => void (window.__kept = result) });
+    await start(page, { ...MASKS, unit: "image", images: {} }, given, { files, patient: "S", studyUid: F.SLIDE_STUDY });
+    await expect.poll(() => page.evaluate(() => DV.viewportGrid.activeController.slideViewport.active)).toBe(true);
+    await page.waitForTimeout(300);
+    await page.keyboard.press("1");
+    await draw(page, [250, 250], [340, 300]);
+    const kept = () => page.evaluate(() => window.__kept?.items[0].labels[0]);
+    await expect.poll(async () => (await kept())?.type).toBe("mask");
+    const label = await kept();
+    expect(label).toMatchObject({ sop: slide[0].sop, columns: 2048, rows: 1536, frame: 1 });
+    expect([[1536, 2048], [384, 512]]).toContainEqual(label.mask.size);
+    expect(label.mask.tiles.every((tile) => tile.rows === 256 && tile.columns === 256)).toBe(true);
+    await page.evaluate(async (studyUid) => {
+      await window.__host.session.close({ ask: false });
+      await window.__host.open(window.__work.options({ studyUid, patient: "S" }));
+    }, F.SLIDE_STUDY);
+    await expect(page.getByRole("button", { name: "Delete Lesion 1" })).toBeVisible({ timeout: 30000 });
+    await expect.poll(() => page.evaluate(() => DV.segmentations.all().map((r) => r.model.measure(1)?.pixels))).toEqual([count(label.mask)]);
+    // Painted on, it is the same label.
+    await page.keyboard.press("1");
+    await draw(page, [340, 300], [400, 250]);
+    await expect.poll(async () => count((await kept()).mask)).toBeGreaterThan(count(label.mask));
+    expect((await kept()).id).toBe(label.id);
+  });
+
+  test("two readers' masks: one finding where they share enough, each in the reader's colour", async ({ page }) => {
+    await hostPage(page);
+    await page.evaluate(async ([task, studyUid]) => {
+      const { labeling, reviewing } = await import(window.__host.module.replace("index.js", "labeling/index.js"));
+      const results = [];
+      const box = (a, b) => ({ encoding: "polygons", polygons: [[[a, a], [b, a], [b, b], [a, b]]] });
+      for (const [reader, first, second] of [["Ada", [2, 12], [2, 6]], ["Ben", [3, 12], [8, 12]]]) {
+        const work = labeling({ task });
+        await window.__host.open(work.options({ studyUid }));
+        while (!work.result()) await new Promise((r) => setTimeout(r, 50));
+        const { sop } = work.result().items[0];
+        const labels = [first, second].map((at, i) => ({ label: ["m", "n"][i], mask: box(...at) }));
+        work.apply([{ sop, labels }], { accept: true });
+        const result = work.result();
+        result.items[0].status = "done";
+        results.push({ reader, result });
+        await window.__host.session.close({ ask: false });
+      }
+      window.__review = reviewing({ task, load: () => results });
+      await window.__host.open(window.__review.options({ studyUid }));
+    }, [{ ...MASKS, unit: "image", images: { modalities: ["CT"] } }, STUDY]);
+    await expect(page.getByText("The readers differ in 1 of the 1 that two or more have finished")).toBeVisible({ timeout: 30000 });
+    const { items } = await page.evaluate(() => window.__review.comparison());
+    const [item] = items.filter(({ differs }) => differs);
+    expect(item.labels.map(({ label, agreed, marks }) => [label, agreed, marks.map(Boolean)])).toEqual([["m", true, [true, true]], ["n", false, [true, false]], ["n", false, [false, true]]]);
+    const shown = () => page.evaluate(() => DV.segmentations.list().map(({ title, visible, segments }) => [title, visible, segments.map(({ name }) => name)]));
+    await expect.poll(shown).toEqual([["Ada", true, ["Lesion, Ada", "Other, Ada"]], ["Ben", true, ["Lesion, Ben", "Other, Ben"]]]);
+    await page.getByRole("checkbox", { name: /^Ben/ }).uncheck();
+    await expect.poll(async () => (await shown()).map(([, visible]) => visible)).toEqual([true, false]);
   });
 
   test("several labelers' results: each in a colour, what differs is said and gone to, and no mark can be moved", async ({ page }) => {

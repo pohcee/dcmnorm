@@ -5,9 +5,12 @@
 //
 // `el` is in a shadow root: the styles are the panel's own, with the colours of the viewer's theme. The parts that take input are
 // built once for an item and brought up to date in place, so that what is typed and where the focus is stay.
+import { MASK } from "./task.js";
 import "../viewer/i18n.js";
 
 const { t, tn } = globalThis.DVI18n;
+
+const PAINT = [["segment-brush", () => t("Brush")], ["segment-eraser", () => t("Eraser")], ["segment-freehand", () => t("Freehand fill")], ["segment-polygon", () => t("Polygon fill")], ["segment-grow", () => t("Grow region")]];
 
 const STYLE = `
   :host { font: 13px/1.45 var(--dv-font, system-ui, sans-serif); color: var(--text-light); }
@@ -40,7 +43,12 @@ const STYLE = `
   .label { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; }
   .label[aria-pressed="true"] { border-color: var(--mark); box-shadow: inset 0 0 0 1px var(--mark); }
   .swatch { flex: none; width: 12px; height: 12px; border: 2px solid var(--mark); border-radius: 3px; }
+  .swatch.filled { background: var(--mark); }
+  .swatch.filled.open { background: none; }
   .swatch.open { border-style: dashed; }
+  .tools { margin: 8px 0; }
+  .tools button { padding: 3px 7px; }
+  .tools button[aria-pressed="true"] { border-color: var(--primary-color); box-shadow: inset 0 0 0 1px var(--primary-color); }
   kbd { flex: none; min-width: 18px; padding: 0 4px; border: 1px solid var(--border-color); border-radius: 3px; color: var(--text-muted); font: 11px/16px var(--dv-font, system-ui, sans-serif); text-align: center; }
   ul { margin: 8px 0 0; padding: 0; list-style: none; }
   li { display: flex; align-items: center; gap: 6px; padding: 2px 0; }
@@ -186,27 +194,61 @@ export function createPanel(el, task, actions) {
     );
   }
 
-  function showLabels({ current, tool, state, submitting }) {
+  // Masks of one label, all that wait or all that count: one on each image, in one row.
+  function maskRow(labels, n) {
+    const [first] = labels;
+    const { name, color } = kindOf(first.label);
+    const isSuggested = first.state === "suggested";
+    const ids = labels.map(({ id }) => id);
+    const isModels = labels.some(({ source }) => source === "model");
+    const from = !isModels ? "" : isSuggested ? t("suggested") : labels.some(({ edited }) => edited) ? t("accepted, changed") : t("accepted");
+    const sure = labels.map(({ confidence }) => confidence).filter((c) => c !== undefined);
+    const what = `${name} ${n}`;
+    const images = labels.length > 1 || task.unit === "series" || task.unit === "study" ? ` (${tn("{n} image", "{n} images", labels.length)})` : "";
+    return h("li", {},
+      h("span", { className: `swatch filled${isSuggested ? " open" : ""}`, mark: color }),
+      button(`show ${ids[0]}`, h("span", {}, `${what}${images} `, from && h("small", {}, `${from}${isSuggested && sure.length ? percent(Math.min(...sure)) : ""}`)), () => actions.lookAt(ids), { className: "show", title: first.note || t("Show it, to change it") }),
+      isSuggested && button(`yes ${ids[0]}`, "\u2713", () => actions.accept(ids), { className: "small", "aria-label": t("Accept {name}", { name: what }), title: t("Accept") }),
+      button(`no ${ids[0]}`, "\u00d7", () => actions.drop(ids), { className: "small", "aria-label": isSuggested ? t("Reject {name}", { name: what }) : t("Delete {name}", { name: what }), title: isSuggested ? t("Reject") : t("Delete") }),
+    );
+  }
+
+  const paintTools = (maskTool) =>
+    h("div", { className: "row tools", role: "group", "aria-label": t("Tools for painting") },
+      ...PAINT.map(([name, text]) => button(name, text(), () => actions.useMaskTool(name), { "aria-pressed": String(maskTool === name) })));
+
+  function showLabels({ current, tool, maskTool, state, submitting }) {
     if (!task.labels.length) return;
     const marks = current ? current.labels.filter((label) => label.state !== "rejected") : [];
     const off = state !== "ready" || !current || submitting;
-    draw("marks", [off, tool, marks.map(({ id, state: is, frame }) => [id, is, frame])], () => {
+    draw("marks", [off, tool, maskTool, marks.map(({ id, state: is, frame, edited }) => [id, is, frame, edited])], () => {
       const counts = {};
-      const rows = marks.map((label) => markRow(label, (counts[label.label] = (counts[label.label] || 0) + 1)));
+      const number = ({ label }) => (counts[label] = (counts[label] || 0) + 1);
+      const painted = new Map();
+      for (const label of marks.filter(({ type }) => type === MASK)) {
+        const key = `${label.label} ${label.state}`;
+        painted.set(key, [...(painted.get(key) || []), label]);
+      }
+      const rows = [
+        ...marks.filter(({ type }) => type !== MASK).map((label) => markRow(label, number(label))),
+        ...[...painted.values()].map((labels) => maskRow(labels, number(labels[0]))),
+      ];
       const buttons = task.labels.map((kind) =>
         button(`label ${kind.id}`, h("span", { className: "grow" }, kind.name, kind.description && h("br"), kind.description && h("small", {}, kind.description)), () => actions.choose(kind), {
           className: "label", mark: kind.color, disabled: off, "aria-pressed": String(tool === kind.id),
         }),
       );
       buttons.forEach((made, i) => {
-        made.prepend(h("span", { className: "swatch" }));
+        made.prepend(h("span", { className: `swatch${task.labels[i].shape === MASK ? " filled" : ""}` }));
         if (task.labels[i].shortcut) made.append(h("kbd", {}, task.labels[i].shortcut));
       });
       const chosen = tool && kindOf(tool);
       return [
         h("h3", {}, t("Labels")),
         h("div", { className: "labels" }, ...buttons),
-        chosen && h("p", { className: "quiet" }, t("Draw on the image, or drag a mark to change it. Choose the label again to stop.")),
+        chosen && chosen.shape !== MASK && h("p", { className: "quiet" }, t("Draw on the image, or drag a mark to change it. Choose the label again to stop.")),
+        chosen && chosen.shape === MASK && paintTools(maskTool),
+        chosen && chosen.shape === MASK && h("p", { className: "quiet" }, t("Paint on the image. With Shift the brush erases. Choose the label again to stop.")),
         rows.length > 0 && h("ul", { "aria-label": t("Labels on this image") }, ...rows),
       ];
     });

@@ -1458,6 +1458,7 @@ and open `examples/extension/`.
 | `segmentations` | `list()`, `setVisible({ segmentation, segment? }, visible)`, `goTo({ segmentation, segment? })`: the [segmentations](#segmentations) of the study and of the priors that are open; and `create`, `add`, `update`, `remove`, `mask`, `setActive`, `importObject` ([Segments from code](#segments-from-code)). The page around the viewer has the same as `session.segmentations`. |
 | `annotations.add({ type, sop, frame?, points, label?, id?, readOnly? })` | Puts a shape of [the extension's own](#own-annotations) on an image, and gives its id; `null` when the image isn't in the study. `update(id, { points?, label? })` and `remove(id)` change and take away its own ones. |
 | `tools.use(tool, { label? })` | Gives the left button a drawing tool: what the reader draws with it is the extension's, until the reader takes another tool. `use(null)` gives it back. `tools.current()` is the active pane's tool. |
+| `tools.use("segment-brush", { label?, keep? })` | The same with a tool that draws [segments](#drawing-segments), by its ID in `config.tools`. What is painted goes to the extension's segment with that `label` (as in [`add`](#segments-from-code)), a new one if there is none, and the reader can go on to the eraser or another of these tools with the same label. Without a `label` it is the reader's own work. `keep: false`: as with `create`. |
 | `images.list()` | The images of the opened study: `{ study, series, sop, frames, columns, rows, modality, description, number, burnedIn, here, slide?, version? }`. `burnedIn` is what the header says about text in the pixels, `null` when it says nothing. |
 | `images.render({ sop, frame? }, { maxSize?, format?, window?, signal? })` | A frame as a small picture, `{ blob, width, height, columns, rows, burnedIn }`, whether a pane shows it or not, after everything that a pane waits for. Its longer side is `maxSize` (64 to 4096, default 1024) or the image's own. `null` when the image isn't here, for a slide, and while `allow.exportImage` is false. |
 | `on(event, listener)` | Calls `listener({ changes })` after `"segmentations-changed"`, `listener({ segmentation, segment } \| null)` after `"active-segment-changed"`, `listener()` after `"annotations-changed"`, `"key-images-changed"`, `"tool-changed"` or `"view-changed"` (another active pane, image or plane, or another look of it), and `listener({ studyUid })` after `"study-opened"`. Gives the function that ends it. |
@@ -1708,7 +1709,7 @@ page, and a few lines of image processing stand in for a model. It can also ask 
 | `id`, `version?`, `title?`, `instructions?` | `id` and `version` go into the result. |
 | `unit` | What is finished one after the other: each `"image"` (default), `"frame"`, `"series"`, or the `"study"` as a whole. |
 | `steps` | The method, in order: `{ title?, text?, labels?, questions? }`, or a text. A step is ticked off when what it names is done. |
-| `labels` | `{ id, name?, description?, shape?, color?, shortcut?, min?, max? }`. `shape` is `"rect"` (default), `"ellipse"`, `"polygon"`, `"freehand"`, `"arrow"`, `"length"`, `"angle"` or `"cobb"`. The first nine have the keys 1 to 9. `min` and `max` are per item. |
+| `labels` | `{ id, name?, description?, shape?, color?, shortcut?, min?, max? }`. `shape` is `"rect"` (default), `"ellipse"`, `"polygon"`, `"freehand"`, `"arrow"`, `"length"`, `"angle"`, `"cobb"`, or `"mask"` for [one that is painted](#masks-in-a-task). The first nine have the keys 1 to 9. `min` and `max` are per item. |
 | `questions` | `{ id, text, type?, options?, required?, min?, max?, unit?, when? }`. `type` is `"choice"` (default), `"choices"`, `"text"` or `"number"`. `when: { question, is }` asks it only after that answer to an earlier one. |
 | `images` | `{ modalities?, filter?(image) }`: which images of the study are part of it. |
 
@@ -1751,11 +1752,31 @@ task in words (`instructions`), as data (`input`), and with a JSON Schema of the
   "answers": { "quality": { "value": "good", "confidence": 0.9 } } }] }
 ```
 
-A `box` is `[left, top, right, bottom]`, other shapes are `points`, in pixels of the picture as it was sent. The viewer turns them into pixels of the image.
+A `box` is `[left, top, right, bottom]`, other shapes are `points`, and masks are [below](#masks-in-a-task), in pixels of the picture as it was sent. The viewer turns them into pixels of the image.
 What doesn't fit (an unknown label, a place outside the picture, too few points) is left out, and the reader is told how many. Suggestions are dashed
 until the reader decides, and an item isn't done before that.
 
-**Limits.** A whole slide image can be labeled by hand, but isn't sent to a model. Areas are outlines: there are no pixel masks. The patient bar always has the
+<a id="masks-in-a-task"></a>**Masks in a task.** A label with `shape: "mask"` is painted, pixel by pixel:
+
+```js
+labels: [{ id: "liver", name: "Liver", shape: "mask", min: 1, color: "#81c784", type: { value: "10200004", scheme: "SCT", meaning: "Liver" } }],
+```
+
+- `type`, `category`, `anatomicRegion` and `laterality` are optional, as in `config.segmentation.labels`. `min` is 0 or 1 and there is no `max`: all that is painted of a label on an image, or a frame, is
+  one mask, whatever its parts.
+- Under the label that is chosen are the brush (D), the eraser (E), the freehand and the polygon fill, and Grow region. The size of the brush and its range of values are in the
+  toolbar, under Segment. Undo is Ctrl+Z. The labels are independent: painting one takes nothing from another, unless `config.segmentation.overlap` is `"replace"`.
+- **In the result** the label has `type: "mask"` and a `mask` in place of `points`: `{ size: [rows, columns], encoding: "rle", order: "rows", counts }`, runs as in [Masks from code](#masks-from-code),
+  always at the image's own size. In a study or a series there is one for each image that has some. On a slide it is of one level, `size`, and has `tiles` with
+  `{ row, column, rows, columns, encoding, order, counts }`. The reader paints at the level that fits the view; at another one, that is another label.
+- **From a model** a mask is `"polygons": [[[x, y], ...], ...]`, the outlines of its parts, which is what the instructions ask for, or `"mask"`:
+  `{ encoding: "rle", order, counts }`, `{ encoding: "png", size, data }` with the PNG in base64, or `{ encoding: "polygons", polygons }`. `size`, `[rows, columns]`, is the
+  picture's unless it says otherwise. All masks of a label on an image are put together. `work.apply` takes the same, but no PNG.
+- A mask that is suggested has a dashed outline. The reader accepts it, rejects it, or paints on it: then it is accepted and `edited`, and `by` still names the model. Where the reader has painted that label on
+  an image already, a model's isn't taken.
+- They are the host's, as all labels: they are saved by the page as JSON, not as DICOM. To have a DICOM SEG, give the `mask` as a plane to `segmentations.add`.
+
+**Limits.** A whole slide image can be labeled by hand, but isn't sent to a model, and `apply` takes no masks for it. Masks are painted on images, not on MPR planes, which the labeling mode hides. The patient bar always has the
 patient's name, so give labelers de-identified studies. The build for a page opened from disk doesn't have it.
 
 ### Several labelers
@@ -1777,7 +1798,8 @@ await mount(element, review.options({ storage, studyUid }));
 `{ readers, items, compared, differing }`. Each item has its `labels` as findings, `{ label, agreed, marks }` with a mark or `null` for each reader, and its `answers`, `{ question, agreed, values }`.
 
 - Only those who have finished an item (`"done"`) count for it, and it takes two of them: otherwise `agreed` and `differs` are `null`. Suggestions that nobody has accepted aren't compared.
-- Two areas are one finding when they have the same label and frame, and their bounding boxes share at least `overlap` (0.5) of what they cover together. Lines, angles and arrows are one when each point is
+- Two areas are one finding when they have the same label and frame, and their bounding boxes share at least `overlap` (0.5) of what they cover together. Of two masks the pixels themselves count, image by
+  image; on a slide only masks of the same level are compared. Lines, angles and arrows are one when each point is
   within 2% of the image's longer side.
 - It throws when a result is of another task or study.
 
@@ -2324,7 +2346,7 @@ have something. (See [Drawing segments](#drawing-segments).)
   are, and the draft names them. They are written half a second after a stroke, and unlike the rest of a draft they can't be written as the page
   goes: a stroke of that last half second can be lost, and the page asks before it is left. What comes back then is the segmentation before that stroke. Pixels
   that are damaged or gone aren't shown, and the status line says so.
-- What code made with `readOnly: true` is no unsaved work, and no save has it.
+- What code made with `readOnly: true` or `keep: false` is no unsaved work, and no save has it.
 
 **What can't be saved.** Measurements on an MPR or 3D view (no source image), on colour images (no grayscale pipeline
 for a GSPS), on an image of unknown SOP class, and on an image whose size (Rows, Columns) is unknown stay in the draft.
@@ -2975,15 +2997,15 @@ one that is drawn there. **Ball** paints in all directions. In a slab the stroke
 
 | Call | What it does |
 | --- | --- |
-| `create({ on, title?, readOnly?, encoding?, level? })` | A new segmentation, empty, on the images of `on: { study?, series, sop? }`; with `sop` on that instance alone. On a slide at the level `{ totalRows, totalColumns }`, or that of `sop`. Gives its id |
+| `create({ on, title?, readOnly?, encoding?, level?, keep? })` | A new segmentation, empty, on the images of `on: { study?, series, sop? }`; with `sop` on that instance alone. On a slide at the level `{ totalRows, totalColumns }`, or that of `sop`. Gives its id. `readOnly: true`: the reader can't change it, your code can. `keep: false`: you keep what is in it yourself, so it is in no draft and no save and is no unsaved work |
 | `add(id, { label, source }, mask?)` | A new segment. `label` is as in `config.segmentation.labels`, or `{ id }` of one there. `source` is `{ kind: "manual" }`, or `{ kind: "automatic" \| "semiautomatic", name, version? }` with the algorithm's name. Gives the segment's `uid` |
-| `update({ segmentation, segment }, { label?, source?, mask?, mode? })` | `mode` is `"replace"` (the default: frames that the mask doesn't name are emptied), `"add"` or `"subtract"` |
+| `update({ segmentation, segment }, { label?, source?, mask?, mode?, dashed? })` | `mode` is `"replace"` (the default: frames that the mask doesn't name are emptied), `"add"` or `"subtract"`. `dashed: [{ sop, frame? }]`: the images on which its outline is dashed, for example until somebody has looked at it |
 | `remove({ segmentation, segment? })` | The segment, or all of it |
 | `mask(ref, { frames?, encoding?, order? })` | The segment's mask at the image's own size, only of frames that have some: `"bytes"`, `"bits"`, `"rle"` or `"fraction"` |
 | `setActive(ref \| null)` | What the reader draws next. With `tools.mouse.left: "segment-brush"` a page can open with the brush in hand |
 | `importObject(bytes)` | A DICOM SEG, Label Map Segmentation, RT Structure Set, Surface Segmentation or [slide annotations](#shapes-on-slides-annotations) as a file, from a model for example. Read-only; the reader can edit a copy. Shapes and surfaces have no mask: `mask()` and `update` with one are refused (`DV_SEG_ENCODING`), and `list()` has their number |
 
-Each call is one step of the undo. One that is refused has changed nothing, and its error has a `code`: `DV_SEG_GRID`, `DV_SEG_ENCODING`, `DV_SEG_LABEL`,
+Each call is one step of the undo, but for one that changes only what has `keep: false`: that is no step, and the reader can't undo what they did before on the same images. One that is refused has changed nothing, and its error has a `code`: `DV_SEG_GRID`, `DV_SEG_ENCODING`, `DV_SEG_LABEL`,
 `DV_SEG_LOCKED` or `DV_SEG_LIMIT`. An extension, and the page, changes only what it made itself. The reader can change it too: `edited` of the segment is true
 then, and `by` in `segmentations-changed` is `"reader"`.
 

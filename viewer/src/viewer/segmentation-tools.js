@@ -222,7 +222,8 @@
       const turned = event.shiftKey;
       const isOutline = name === "freehand" || name === "polygon";
       const erase = isOutline ? e.tool.cut !== turned : (name === "eraser") !== turned;
-      const options = { erase, label: this._pen.label || null, extension: this._pen.extension || null };
+      const { label = null, extension = null, keep = true } = this._pen;
+      const options = { erase, label, extension, isKeptElsewhere: !keep };
       const p = this._point(ctx, s);
       const on = this._on(ctx);
       if (name === "grow") {
@@ -568,7 +569,7 @@
     const again = focused && ["data-segment-act", "data-segment-tool", "data-segment-set", "data-segment-shape"].map((a) => (focused.hasAttribute(a) ? `[${a}="${focused.getAttribute(a)}"]` : "")).find(Boolean);
     panel.innerHTML = `<label id="segment-tools-label">${esc(t("Draw segments"))}</label>
       <div class="measure-tool-grid" role="group" aria-labelledby="segment-tools-label">${buttons}</div>
-      <div class="seg-options">${kinds}<div class="seg-now">${found ? `<span class="seg-dot"></span><span class="seg-text" dir="auto">${esc(found.segment.name)}</span>` : `<span class="seg-note">${esc(isShape ? t("The first shape makes a segment") : t("The first stroke makes a segment"))}</span>`}${button("new", t("New segment"), true)}</div>
+      <div class="seg-options">${kinds}<div class="seg-now">${found ? `<span class="seg-dot"></span><span class="seg-text" dir="auto">${esc(found.segment.name)}</span>` : `<span class="seg-note">${esc(isShape ? t("The first shape makes a segment") : t("The first stroke makes a segment"))}</span>`}${controller.segmentTool._pen.label ? "" : button("new", t("New segment"), true)}</div>
       ${slide && !isShape ? levelHtml(slide) : ""}${options()}
       ${isShape ? "" : check("overlap", e.overlap === "allow", t("Segments may overlap"))}
       <div class="measure-panel-actions">${isOff("segment-undo") ? "" : button("undo", t("Undo"), e.canUndo) + button("redo", t("Redo"), e.canRedo)}</div>

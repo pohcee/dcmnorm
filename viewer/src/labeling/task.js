@@ -3,8 +3,10 @@
 //   readTask(given) -> task; throws a TypeError that names what is wrong
 //   { id, version, title, instructions, unit, steps, labels, questions, images }
 import { readLabel, SHAPES } from "../extensions/own-annotations.js";
-import { readKey } from "../config/schema.js";
+import { readKey, readSegmentLabel } from "../config/schema.js";
 
+/** The shape of a label that is painted: pixels, on each image at most one of a label. */
+export const MASK = "mask";
 /** What is finished one after the other: each image, each frame of it, each series, or the study as a whole. */
 export const UNITS = Object.freeze(["image", "frame", "series", "study"]);
 export const QUESTION_TYPES = Object.freeze(["choice", "choices", "text", "number"]);
@@ -39,12 +41,20 @@ function readLabelKind(given, i) {
   const what = `label "${given.id}"`;
   const { id, shape = "rect", min = 0, max = null } = given;
   const name = given.name === undefined ? id : given.name;
-  need(Object.hasOwn(SHAPES, shape), `${what}: shape must be one of ${Object.keys(SHAPES).join(", ")}`);
+  const isMask = shape === MASK;
+  need(isMask || Object.hasOwn(SHAPES, shape), `${what}: shape must be one of ${[...Object.keys(SHAPES), MASK].join(", ")}`);
   need(isCount(min) && (max === null || (isCount(max) && max >= min && max > 0)), `${what}: min and max are counts, max not below min`);
+  // All that is painted of it on an image is one mask, whatever its parts.
+  need(!isMask || (min <= 1 && max === null), `${what}: of a mask min is 0 or 1, and there is no max`);
   const own = given.shortcut === undefined && i < 9 ? String(i + 1) : given.shortcut || null;
   need(own === null || readKey(own), `${what}: "${own}" is no key`);
   // The viewer's own check of a name and a colour.
   const { color, ...label } = readLabel({ id, name, color: given.color || COLORS[i % COLORS.length] });
+  if (isMask) {
+    const { type, category, anatomicRegion, laterality } = given;
+    const coded = readSegmentLabel({ ...label, color, type, category, anatomicRegion, laterality }, what, (problem) => need(false, problem));
+    Object.assign(label, coded);
+  }
   return { ...label, color, shape, shortcut: own, min, max, description: textOr(given.description, "", `${what}: description`) };
 }
 

@@ -3493,6 +3493,8 @@ class ViewportController {
     const config = DV.viewerConfig;
     const pen = config && config.pen && config.pen();
     if (!pen || wanted === pen.mode || wanted === "browse" || !this._canUseMode(pen.mode)) return;
+    // Another tool for the same segment.
+    if (wanted.startsWith("segment-") && pen.mode.startsWith("segment-") && pen.label) return void config.setPen({ ...pen, mode: wanted });
     config.setPen(null);
     DV.eachPane(DV.viewportGrid ? DV.viewportGrid.controllers : [], "the tool", (c) => {
       if (c !== this && c.viewerToolMode === pen.mode) c.setViewerToolMode(c.getDefaultToolMode());

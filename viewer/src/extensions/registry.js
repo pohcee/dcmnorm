@@ -32,7 +32,7 @@
 //   registry.hears(event), registry.tell(event, detail?)   whether one listens (session.on); tells all who do
 //   registry.deafen()               the study is left: nobody listens to anything any more but to "study-opened"
 //   registry.close()
-import { CORNERS, MEASURE_TOOLS, readKey } from "../config/schema.js";
+import { CORNERS, MEASURE_TOOLS, SEGMENT_TOOLS, readKey } from "../config/schema.js";
 import { readAnnotation, readChange, readLabel } from "./own-annotations.js";
 import { segmentCalls } from "./segmentations.js";
 
@@ -52,6 +52,8 @@ export const OPENED = "study-opened";
 export const EVENTS = Object.freeze(["annotations-changed", "key-images-changed", "segmentations-changed", "active-segment-changed", "view-changed", "tool-changed", OPENED]);
 /** What tools.use takes: the measuring tools but the text, which is typed, and the count, which has classes of its own. */
 export const DRAWING_TOOLS = Object.freeze(MEASURE_TOOLS.filter((name) => name !== "text" && name !== "count"));
+/** And those that draw segments, by the IDs that config.tools has for them. */
+export const SEGMENT_DRAWING_TOOLS = Object.freeze(SEGMENT_TOOLS.map((name) => `segment-${name}`));
 
 const nothing = () => {};
 const isText = (value) => typeof value === "string" && value.trim() !== "";
@@ -354,7 +356,13 @@ export function createRegistry({
       tools: {
         use: (tool, options) => {
           if (!isOn(owner)) return false;
-          if (tool !== null) needOne(tool, DRAWING_TOOLS, "tools.use: the tool");
+          if (tool !== null) needOne(tool, [...DRAWING_TOOLS, ...SEGMENT_DRAWING_TOOLS], "tools.use: the tool");
+          if (SEGMENT_DRAWING_TOOLS.includes(tool)) {
+            const { label, keep = true } = options || {};
+            need(typeof keep === "boolean", "tools.use: keep must be true or false");
+            const read = label === undefined || label === null ? null : view.segments.labelOf(copy(label));
+            return told(false, () => view.use(owner.id, tool, read, { keep }));
+          }
           const label = tool === null ? null : readLabel(copy((options || {}).label));
           return told(false, () => view.use(owner.id, tool, label));
         },

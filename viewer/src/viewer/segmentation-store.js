@@ -183,7 +183,7 @@
 
     /** Whether what is here of the reader's own is another than what was saved: also that nothing is left of it. */
     needsSave(record) {
-      if (!record.isOwn || !record.model || record.model.readOnly) return false;
+      if (!record.isOwn || !record.model || record.model.readOnly || record.model.isKeptElsewhere) return false;
       if (this.deleted.has(record) || !this.hasPixels(record)) return !!this.baseOf(record) && !record.savedIsEmpty;
       return record.savedVersion !== record.model.version;
     }

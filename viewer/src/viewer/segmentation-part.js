@@ -105,7 +105,7 @@
 
     // ---- which there are ----
 
-    const isWork = (r) => r.isOwn && !!r.model && !r.model.readOnly;
+    const isWork = (r) => r.isOwn && !!r.model && !r.model.readOnly && !r.model.isKeptElsewhere;
     const own = () => (store() ? store().all().filter(isWork) : []);
     const deleted = () => (store() ? [...store().deleted].filter(isWork) : []);
     const changed = () => [...own(), ...deleted()].filter((r) => store().needsSave(r));

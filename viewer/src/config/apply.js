@@ -111,9 +111,10 @@ let dateFormat = null; // the format there was before the session
 let formatSet = false; // the config has set another since
 let opening = false; // configure() is open()'s: the config the viewer is mounted with
 let listeners = new Set();
-// The tool an extension has given the left button (session.tools.use): { extension, mode, label }. What is drawn with it is that
+// The tool an extension has given the left button (session.tools.use): { extension, mode, label, keep }. What is drawn with it is that
 // extension's, with its label, and it can be used where the config hides the viewer's own measuring tools.
 let pen = null;
+const isSegmentMode = (mode) => String(mode).startsWith("segment-");
 let drawnFor = false; // an extension has annotations of its own in this session: the reader can delete them
 let titles = new Map(); // element -> { title: the viewer's own, wrote: the one with the config's key }
 
@@ -461,7 +462,7 @@ const api = {
   /** The left button's tool by the config, or null. */
   defaultTool: () => (config.tools && config.tools.mouse && config.tools.mouse.left) || null,
 
-  modeOff: (mode) => !(pen && pen.mode === mode && allowed("measure")) && toolOff(toolOfMode(mode)),
+  modeOff: (mode) => !(pen && pen.mode === mode && allowed(isSegmentMode(mode) ? "segment" : "measure")) && toolOff(toolOfMode(mode)),
 
   /** The extension's tool (above) or null, and setting it. */
   pen: () => pen,
@@ -469,8 +470,8 @@ const api = {
     pen = given;
     if (given) drawnFor = true;
   },
-  /** Whose a new drawing of type `type` is, and its label; null: the reader's own. */
-  penFor: (type) => (pen && pen.mode === `measure-${type}` ? pen : null),
+  /** Whose a new drawing of type `type` is, and its label; null: the reader's own. Of a tool for segments its mode: the others keep the label. */
+  penFor: (type) => (pen && (pen.mode === `measure-${type}` || (isSegmentMode(type) && isSegmentMode(pen.mode))) ? pen : null),
   /** An extension has annotations of its own: the key that deletes one works, whatever tools the config hides. */
   drawsForExtension: () => void (drawnFor = true),
 

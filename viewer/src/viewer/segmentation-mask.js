@@ -2,6 +2,7 @@
  * The masks that code hands over and gets back (docs/viewer-host-contract.md "Segmentations"), and shapes as masks. Pure: no DOM.
  *
  *   decodePlane(plane, {rows, columns, target, anyAspect})  -> Promise<crop | null>: the plane's data on the source image's own grid
+ *   decodeNow(plane, size, {rows, columns})                 the same at once, of all but "png"
  *   encodePlane(bytes, rows, columns, encoding, order)      "bytes", "bits" or "rle" of a mask, for mask()
  *   checkSize(size, sourceSize, image, anyAspect)           throws unless a mask of that size can be the image's
  *   fillPolygons(polygons, rows, columns)  -> crop | null   by the even-odd rule; a pixel is inside when its centre is. A centre right
@@ -12,9 +13,10 @@
  * crop {x, y, w, h, data}: rows of bytes, 0 outside. Points count from the outer corner of the first pixel, x to the right, y down.
  */
 (function (root, factory) {
-  if (typeof module === "object" && module.exports) module.exports = factory();
-  else root.DVSegmentationMask = factory();
-})(typeof self !== "undefined" ? self : this, function () {
+  const api = factory();
+  if (typeof module === "object" && module.exports) module.exports = api;
+  root.DVSegmentationMask = api; // the labeling mode (src/labeling/) imports it for this
+})(typeof globalThis !== "undefined" ? globalThis : self, function () {
   "use strict";
 
   const ENCODINGS = Object.freeze(["rle", "png", "polygons", "bytes", "bits", "fraction"]);
@@ -333,8 +335,16 @@
    * What a plane of a mask has inside, on the image's grid ({rows, columns}); null: nothing. With `fraction` the values stay 0 to 255, else
    * they are 0 and 1. The data is copied: what the caller does with it afterwards changes nothing.
    */
-  async function decodePlane(plane, size, { rows, columns }) {
+  async function decodePlane(plane, size, image) {
+    if (plane.encoding !== "png") return decodeNow(plane, size, image);
+    return onImage(await fromPng(plane.data, ...size), size, image);
+  }
+
+  const onImage = (bytes, size, { rows, columns }) => cropOf(scale(bytes, size, rows, columns), rows, columns);
+
+  function decodeNow(plane, size, image) {
     const [r, c] = size;
+    const { rows, columns } = image;
     const { encoding } = plane;
     if (encoding === "polygons") {
       const scaled = readPolygons(plane.polygons).map((points) => points.map(([x, y]) => [(x * columns) / c, (y * rows) / r]));
@@ -342,7 +352,6 @@
     }
     let bytes;
     if (encoding === "rle") bytes = fromRuns(plane, r, c);
-    else if (encoding === "png") bytes = await fromPng(plane.data, r, c);
     else if (encoding === "bytes" || encoding === "fraction") {
       const given = bytesOf(plane.data);
       if (given.length !== r * c) throw badEncoding(`${encoding}: ${given.length} bytes for ${r} x ${c} pixels`);
@@ -352,7 +361,7 @@
       if (given.length !== Math.ceil((r * c) / 8)) throw badEncoding(`bits: ${given.length} bytes for ${r} x ${c} pixels, not ${Math.ceil((r * c) / 8)}`);
       bytes = Uint8Array.from({ length: r * c }, (_, i) => (given[i >> 3] >> (i & 7)) & 1);
     } else throw badEncoding(`encoding must be one of ${ENCODINGS.join(", ")}`);
-    return cropOf(scale(bytes, size, rows, columns), rows, columns);
+    return onImage(bytes, size, image);
   }
 
   function encodePlane(bytes, rows, columns, encoding, order) {
@@ -365,5 +374,5 @@
     return { encoding, data: bytes };
   }
 
-  return { ENCODINGS, segError, cropOf, fillPolygons, strokeCrop, checkSize, scale, decodePlane, encodePlane, toRuns, fromRuns, fromPng };
+  return { ENCODINGS, segError, cropOf, fillPolygons, strokeCrop, checkSize, scale, decodePlane, decodeNow, encodePlane, toRuns, fromRuns, fromPng };
 });

@@ -177,6 +177,12 @@
 
   // ---- drawing ----
 
+  // What nobody has confirmed yet: `segment.dashed` has the planes.
+  function dash(ctx, { width }) {
+    ctx.lineCap = "butt";
+    ctx.setLineDash([4 + 2 * width, 3 + width]);
+  }
+
   function clipTo(ctx, { clip, image, toScreen }) {
     if (clip) {
       ctx.beginPath();
@@ -345,6 +351,7 @@
             ctx.strokeStyle = `rgb(${segment.color.join()})`;
             ctx.save();
             ctx.globalAlpha *= segment.opacity;
+            if (segment.dashed && segment.dashed.has(plane)) dash(ctx, style);
             ctx.stroke(whole);
             ctx.restore();
             any = true;
@@ -449,6 +456,7 @@
           ctx.save();
           ctx.strokeStyle = `rgb(${segment.color.join()})`;
           ctx.globalAlpha *= segment.opacity;
+          if (segment.dashed && segment.dashed.has(plane)) dash(ctx, style);
           ctx.stroke(whole);
           ctx.restore();
           any = true;

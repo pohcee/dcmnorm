@@ -400,3 +400,33 @@ test("a finished SEG of a model: read-only, shown, and the reader's in a copy", 
   await page.locator("#segments-list").getByRole("button", { name: "Edit a copy" }).click();
   await expect(page.locator("#segments-list .seg-group")).toHaveCount(2);
 });
+
+test("code gives the reader a tool with a label: its own segment, and another tool keeps the label", async ({ page }, testInfo) => {
+  await open(page, testInfo, "ct", []);
+  const got = await page.evaluate(async () => {
+    const api = DV.viewerExtensions.segmentations;
+    const c = DV.viewportGrid.activeController;
+    const on = { series: c.selectedSeries.seriesInstanceUID };
+    const label = { id: "a", name: "Alpha", color: "#4fc3f7" };
+    // The reader can't change it, its maker can; and it is kept elsewhere.
+    const id = await api.create({ on, readOnly: true, keep: false });
+    const [{ rows, columns }] = DV.segmentations.record(id).model.grid.planes;
+    const sop = c.getSelectedImageInstance().sopInstanceUID;
+    const mask = { size: [rows, columns], planes: [{ on: { sop }, encoding: "rle", order: "rows", counts: [0, 5, rows * columns - 5] }] };
+    const uid = await api.add(id, { label, source: { kind: "manual" } }, mask);
+    await api.update({ segmentation: id, segment: uid }, { dashed: [{ sop }] });
+    const { planes } = await api.mask({ segmentation: id, segment: uid }, { encoding: "rle" });
+    const wrong = await api.update({ segmentation: id, segment: uid }, { dashed: [{ sop: "1.2.3" }] }).catch((e) => e.code);
+    return { counts: planes[0].counts.slice(0, 2), wrong, dashed: DV.segmentations.record(id).model.segments[0].dashed.size, steps: DV.segmentationEditor.done.length, id };
+  });
+  expect(got).toMatchObject({ counts: [0, 5], wrong: "DV_SEG_GRID", dashed: 1, steps: 0 });
+  await page.evaluate(() => DV.viewerConfig.setPen({ extension: "host.x", mode: "segment-brush", label: { id: "a", name: "Alpha", color: "#4fc3f7" }, keep: true }));
+  await page.evaluate(() => DV.viewportGrid.activeController.setViewerToolMode("segment-brush"));
+  await stroke(page, [[30.2, 30.3]]);
+  const list = () => page.evaluate(() => DV.viewerExtensions.segmentations.list().map(({ extension, segments }) => [extension, segments.map(({ label }) => label.id)]));
+  await expect.poll(list).toEqual([[null, ["a"]], ["host.x", ["a"]]]); // not into the read-only one
+  await press(page, "r");
+  expect(await page.evaluate(() => [DV.viewportGrid.activeController.viewerToolMode, DV.viewerConfig.pen().label.id])).toEqual(["segment-eraser", "a"]);
+  await stroke(page, [[30.2, 30.3]]);
+  await expect.poll(() => page.evaluate(() => DV.viewerExtensions.segmentations.list()[1].segments[0].frames)).toBe(0);
+});

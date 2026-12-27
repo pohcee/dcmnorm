@@ -99,7 +99,7 @@
   /** One step of the history while it is made, and after. */
   class Step {
     constructor(editor, by) {
-      Object.assign(this, { editor, by, parts: [], changes: [], bytes: 0, edits: [] });
+      Object.assign(this, { editor, by, parts: [], changes: [], bytes: 0, edits: [], records: new Set() });
     }
 
     _note(change) {
@@ -114,6 +114,7 @@
     }
 
     addRecord(record) {
+      this.records.add(record);
       const { store } = this.editor;
       this._do({ redo: () => store.addOwn(record), undo: () => store.removeOwn(record) });
       this._note({ segmentation: record.id, what: "added" });
@@ -121,12 +122,14 @@
     }
 
     removeRecord(record) {
+      this.records.add(record);
       const { store } = this.editor;
       this._do({ redo: () => store.removeOwn(record, { isDeleted: true }), undo: () => store.addOwn(record) });
       this._note({ segmentation: record.id, what: "removed" });
     }
 
     addSegment(record, props, options) {
+      this.records.add(record);
       const { model } = record;
       const segment = model.addSegment(props, options);
       this.parts.push({ redo: () => model.segments.push(segment) && model.touch(), undo: () => model.segments.splice(model.segments.indexOf(segment), 1) && model.touch() });
@@ -145,6 +148,7 @@
 
     /** Shapes of a segment that come and go: segmentation-shapes.js change(). -> the ids of those that came */
     shapes(record, segment, change) {
+      this.records.add(record);
       const { ids, redo, undo } = record.model.change(segment.slot, change);
       this.parts.push({ redo, undo });
       this._note({ segmentation: record.id, segment: segment.uid, what: "mask" });
@@ -154,6 +158,7 @@
 
     /** Properties of a segment or a record. */
     set(record, segment, change, what = "properties") {
+      this.records.add(record);
       const target = segment || record;
       const before = Object.fromEntries(Object.keys(change).map((key) => [key, target[key]]));
       const put = (values) => () => {
@@ -178,6 +183,7 @@
 
     /** An edit of the record's pixels; done() ends it. */
     draw(record) {
+      this.records.add(record);
       const edit = record.model.beginEdit();
       this.edits.push({ record, edit });
       return edit;
@@ -470,11 +476,28 @@
       this._busy = null;
       const edits = step.edits.map(({ edit }) => edit);
       if (!step._finish()) return;
-      step.bytes = edits.reduce((n, edit) => n + edit.bytes, 0);
-      this.done.push(step);
-      this.undone = [];
-      this._trim();
+      if (step.by !== "code" || [...step.records].some((r) => !r.model.isKeptElsewhere)) {
+        step.bytes = edits.reduce((n, edit) => n + edit.bytes, 0);
+        this.done.push(step);
+        this.undone = [];
+        this._trim();
+      } else this._outdate(step.changes);
       this._told(step, step.by);
+    }
+
+    // Steps on pixels that code has changed since, of a segmentation whose changes by code are no steps: taken back, they would bring back what was
+    // there before the code. With each go those that share pixels with it.
+    _outdate(changes) {
+      const hit = changes.filter((c) => c.what === "mask");
+      const isHit = (step) => step.changes.some((c) => hit.some((h) => c.what === "mask" && c.segmentation === h.segmentation && (!c.frames || !h.frames || c.frames.some((f) => h.frames.some((g) => g.sop === f.sop && g.frame === f.frame)))));
+      if (!hit.length) return;
+      for (;;) {
+        const gone = [...this.done, ...this.undone].filter(isHit);
+        if (!gone.length) return;
+        for (const step of gone) hit.push(...step.changes.filter((c) => c.what === "mask"));
+        this.done = this.done.filter((s) => !gone.includes(s));
+        this.undone = this.undone.filter((s) => !gone.includes(s));
+      }
     }
 
     _trim() {
@@ -649,11 +672,11 @@
     }
 
     /** The record of a new segmentation, not in the store yet. */
-    newRecord(studyUid, { grid, on, title = "", readOnly = false, extension = null, id = newUid(), isShapes = false, isSurfaces = false }) {
+    newRecord(studyUid, { grid, on, title = "", readOnly = false, extension = null, id = newUid(), isShapes = false, isSurfaces = false, isKeptElsewhere = false }) {
       const own = this.store.all().filter((r) => r.isOwn).length;
       const name = title || (own ? t("Segmentation {number}", { number: own + 1 }) : t("Segmentation"));
       const Model = isSurfaces ? surfaces().Surfaces : isShapes ? shapes().Shapes : M.Segmentation;
-      const model = new Model({ id, title: name, grid, on, readOnly, extension, encoding: this._encodingOn(grid) });
+      const model = new Model({ id, title: name, grid, on, readOnly, extension, encoding: isKeptElsewhere ? "binary" : this._encodingOn(grid), isKeptElsewhere });
       const record = {
         id, studyUid, seriesUid: "", sop: null, sopClass: null, seriesNumber: null, title: name, state: "ready", visible: true, model, isOwn: true,
         problem: "", loading: null, kind: model.encoding, warnings: [], patientId: "", savedVersion: null, savedAs: "", savedIsEmpty: false, from: "",
@@ -783,12 +806,12 @@
      * the images: only pixels of such a value. null when it can't be drawn; the status line says why.
      */
     beginStroke(at, options = {}) {
-      const { erase = false, label = null, extension = null } = options;
+      const { erase = false, label = null, extension = null, isKeptElsewhere = false } = options;
       if (this._busy) this._busy.end();
       const step = new Step(this, "reader");
       try {
         let { record, segment } = this._target(at, options);
-        if (!record) record = step.addRecord(this.newRecord(at.entry.studyInstanceUID, { ...this.gridFor(at.entry, { series: at.series, image: at.image, slide: at.slide || null }), extension: label ? extension : null }));
+        if (!record) record = step.addRecord(this.newRecord(at.entry.studyInstanceUID, { ...this.gridFor(at.entry, { series: at.series, image: at.image, slide: at.slide || null }), extension: label ? extension : null, isKeptElsewhere: !!label && isKeptElsewhere }));
         if (!segment) segment = this._addSegment(step, record, { label: label || this._nextLabel });
         if (!record.visible) step.set(record, null, { visible: true }, "visible");
         if (!segment.visible) step.set(record, segment, { visible: true }, "visible");
@@ -811,9 +834,9 @@
 
     // ---- shapes on a slide ----
 
-    _newShapes({ entry, series, slide }, extension = null) {
+    _newShapes({ entry, series, slide }, extension = null, isKeptElsewhere = false) {
       const { base } = slide;
-      return this.newRecord(entry.studyInstanceUID, { grid: slides().gridOn(slide, base), on: { study: entry.studyInstanceUID, series: series.seriesInstanceUID, sop: base.sop }, extension, isShapes: true });
+      return this.newRecord(entry.studyInstanceUID, { grid: slides().gridOn(slide, base), on: { study: entry.studyInstanceUID, series: series.seriesInstanceUID, sop: base.sop }, extension, isShapes: true, isKeptElsewhere });
     }
 
     // Where a new shape goes: {record, segment, like}, either null when it is still to be made. All of a segment are of one type; `like` is one that differs only in that.
@@ -851,10 +874,10 @@
     }
 
     addShape(at, options, points) {
-      const { type, label = null, extension = null } = options;
+      const { type, label = null, extension = null, isKeptElsewhere = false } = options;
       const target = this._shapeTarget(at, options);
       const made = this.change("reader", (step) => {
-        const record = target.record || step.addRecord(this._newShapes(at, label ? extension : null));
+        const record = target.record || step.addRecord(this._newShapes(at, label ? extension : null, !!label && isKeptElsewhere));
         let { segment } = target;
         if (!segment && target.like) {
           const { name, color, type: code, category, anatomicRegion, laterality, label: kept } = target.like;
@@ -1135,7 +1158,7 @@
     }
 
     remove(ref, by = "reader") {
-      const { record, segment } = this._own(ref);
+      const { record, segment } = by === "code" ? this.store.find(ref) : this._own(ref); // code has been asked whose it is
       this.change(by, (step) => (segment ? step.removeSegment(record, segment) : step.removeRecord(record)));
     }
 

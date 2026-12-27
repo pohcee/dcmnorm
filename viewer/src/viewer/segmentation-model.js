@@ -120,8 +120,9 @@
   }
 
   class Segmentation {
-    constructor({ id, title = "", grid, wide = false, readOnly = false, origin = null, extension = null, on = null, encoding = "binary" }) {
-      Object.assign(this, { id, title, grid, wide, readOnly, origin, extension, on, encoding });
+    constructor({ id, title = "", grid, wide = false, readOnly = false, origin = null, extension = null, on = null, encoding = "binary", isKeptElsewhere = false }) {
+      // isKeptElsewhere: by the code that made it: in no draft, no save and, what code does with it, no undo.
+      Object.assign(this, { id, title, grid, wide, readOnly, origin, extension, on, encoding, isKeptElsewhere });
       this.segments = [];
       this.layers = [];
       this.version = nextRev(); // of anything in it

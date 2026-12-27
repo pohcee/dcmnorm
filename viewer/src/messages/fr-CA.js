@@ -1662,6 +1662,11 @@ globalThis.DVI18n.add("fr-CA", {
   "These segments are {name}'s unsaved work, held on this page: they can't be changed": "Ces segments sont le travail non enregistré de {name}, retenu sur cette page\u00a0: ils ne peuvent pas être modifiés",
   "Discard {name}'s unsaved segments? They are not kept anywhere else and can't be brought back.": "Supprimer les segments non enregistrés de {name}? Ils ne sont conservés nulle part ailleurs et ne peuvent pas être récupérés.",
   // Segmentations
+  "{n} image": {"one": "{n} image", "other": "{n} images"},
+  "A mask could not be shown: {problem}": "Un masque n'a pas pu être affiché\u00a0: {problem}",
+  "Tools for painting": "Outils de peinture",
+  "accepted, changed": "accepté, modifié",
+  "Paint on the image. With Shift the brush erases. Choose the label again to stop.": "Peignez sur l'image. Avec Maj, le pinceau efface. Choisissez à nouveau l'étiquette pour arrêter.",
   "Over the tissue": "Par-dessus les tissus",
   "Without the tissue": "Sans les tissus",
   "Not shown": "Non affichés",

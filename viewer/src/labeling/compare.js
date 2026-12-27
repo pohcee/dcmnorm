@@ -4,8 +4,10 @@
 //
 // Whoever has finished an item ("done") counts for it. Marks of different readers are the same finding when they are of one label,
 // on one frame, and in one place: of areas the boxes around them overlap by `overlap` or more (what they share, of what they
-// cover together), of lines and arrows each point is within 2% of the image's longer side.
+// cover together), of masks the pixels themselves do, of lines and arrows each point is within 2% of the image's longer side.
 import { SHAPES } from "../extensions/own-annotations.js";
+import { isMask, sharePart } from "./mask.js";
+import { MASK } from "./task.js";
 
 const AREAS = ["rect", "ellipse", "polygon", "freehand"];
 const NEAR = 0.02;
@@ -27,8 +29,8 @@ function shared(a, b) {
 // How much two marks are in one place, from 0 to 1; null: they aren't.
 function likeness(a, b, overlap) {
   if (a.type !== b.type || a.sop !== b.sop || (a.frame || 1) !== (b.frame || 1)) return null;
-  if (AREAS.includes(a.type)) {
-    const part = shared(a.points, b.points);
+  if (a.type === MASK || AREAS.includes(a.type)) {
+    const part = a.type === MASK ? sharePart(a.mask, b.mask) : shared(a.points, b.points);
     return part >= overlap ? part : null;
   }
   if (a.points.length !== b.points.length) return null;
@@ -66,7 +68,8 @@ function findingsOf(lists, overlap) {
   return findings.filter((finding) => !gone.has(finding));
 }
 
-const isMark = (label) => !!label && label.state === "accepted" && Object.hasOwn(SHAPES, label.type) && Array.isArray(label.points) && label.points.length > 0;
+const isMark = (label) => !!label && label.state === "accepted" && (label.type === MASK ? isMask(label.mask) : isDrawn(label));
+const isDrawn = (label) => Object.hasOwn(SHAPES, label.type) && Array.isArray(label.points) && label.points.length > 0;
 
 export function compareResults(task, given, { overlap = 0.5 } = {}) {
   if (!Array.isArray(given) || given.some((one) => !one || typeof one.reader !== "string" || !one.reader || !one.result || !Array.isArray(one.result.items))) {
