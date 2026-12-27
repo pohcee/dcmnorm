@@ -120,6 +120,11 @@
     return new Set(groups).size === groups.length;
   }
 
+  /** Whether what is drawn can go from plane to plane: they are slices, and at one place there is one of them. */
+  function isVolume(grid) {
+    return grid.kind === "planes" && !sharedPlanes(grid).size;
+  }
+
   /**
    * How thick each plane counts, in mm: half of the way to the next one on both sides, so that slices unevenly far apart have the volume that they stand for.
    * Of a file, which may leave out planes that have nothing, a way of two steps or more is taken for such a gap and not for a thick slice, unless it is
@@ -1134,5 +1139,5 @@
     return best && !isShared ? { plane: best.plane, matrix: best.matrix } : null;
   }
 
-  return { TILE, HALF, COLORS, Segmentation, Edit, extendGrid, fromDescription, planeFor, sharedPlanes, isOneStack, toGrid, invert, apply, patientPoint, imagePoint, stepOf, thicknessOf, hexToRgb, rgbToHex };
+  return { TILE, HALF, COLORS, Segmentation, Edit, extendGrid, fromDescription, planeFor, sharedPlanes, isOneStack, isVolume, toGrid, invert, apply, patientPoint, imagePoint, stepOf, thicknessOf, hexToRgb, rgbToHex };
 });

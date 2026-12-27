@@ -131,23 +131,24 @@ export const inMoment = (moment, k, x, y, slices = [14, 15, 16]) => slices.inclu
 
 /**
  * One segment on both moments of a 4D scan (ballImages, and again with `first` behind them), at another place in each. type "labelmap": also with pixels of a value, 5, that
- * the file describes no segment for. -> bytes
+ * the file describes no segment for. coarse: how many of the images' pixels one of its own is wide and high. -> bytes
  */
-export function ballMoments(wasm, { type = "binary", moments = [0, 1], thickness = 2, slices = [14, 15, 16] } = {}) {
-  const { rows, columns } = BALL;
+export function ballMoments(wasm, { type = "binary", moments = [0, 1], thickness = 2, slices = [14, 15, 16], coarse = 1 } = {}) {
+  const [rows, columns] = [BALL.rows / coarse, BALL.columns / coarse];
+  const middle = (coarse - 1) / 2;
   const at = moments.flatMap((moment) => slices.map((k) => ({ moment, k })));
   const data = new Uint8Array(at.length * rows * columns);
   at.forEach(({ moment, k }, i) => {
-    for (let y = 0; y < rows; y++) for (let x = 0; x < columns; x++) data[(i * rows + y) * columns + x] = inMoment(moment, k, x, y, slices) ? 1 : type === "labelmap" && y === 0 && x < 3 ? 5 : 0;
+    for (let y = 0; y < rows; y++) for (let x = 0; x < columns; x++) data[(i * rows + y) * columns + x] = inMoment(moment, k, x * coarse, y * coarse, slices) ? 1 : type === "labelmap" && y === 0 && x < 3 ? 5 : 0;
   });
   const sources = at.map(({ moment, k }) => ({
-    SOPClassUID: "1.2.840.10008.5.1.4.1.1.2", SOPInstanceUID: `${BALL.series}.${k + 1 + moment * BALL.z.length}`, StudyInstanceUID: BALL.study, SeriesInstanceUID: BALL.series, Rows: rows, Columns: columns,
+    SOPClassUID: "1.2.840.10008.5.1.4.1.1.2", SOPInstanceUID: `${BALL.series}.${k + 1 + moment * BALL.z.length}`, StudyInstanceUID: BALL.study, SeriesInstanceUID: BALL.series, Rows: BALL.rows, Columns: BALL.columns,
     PatientID: "SYN-BALL", PatientName: "SYNTHETIC^BALL", FrameOfReferenceUID: `${BALL_ROOT}.3`, PixelSpacing: BALL.spacing, ImagePositionPatient: ballPoint(k, 0, 0), ImageOrientationPatient: [...BALL.row, ...BALL.column],
   }));
   const bytes = wasm.writeSegmentation({
     type, layout: "planes", rows, columns, studyInstanceUid: BALL.study, seriesInstanceUid: `${BALL_ROOT}.23`, sopInstanceUid: `${BALL_ROOT}.23.1`, seriesNumber: 5, seriesDescription: "Beating",
-    segments: [{ number: 1, label: "Heart", color: "#ff0000" }, ...(type === "labelmap" ? [{ number: 5, label: "Vessel" }] : [])], planes: at.map((_, i) => ({ source: i })),
-    frameOfReferenceUid: `${BALL_ROOT}.3`, pixelSpacing: BALL.spacing, sliceThickness: thickness, frames: { plane: at.map((_, i) => i), ...(type === "labelmap" ? {} : { segment: at.map(() => 1) }) },
+    segments: [{ number: 1, label: "Heart", color: "#ff0000" }, ...(type === "labelmap" ? [{ number: 5, label: "Vessel" }] : [])], planes: at.map(({ k }, i) => ({ source: i, ...(coarse > 1 ? { position: ballPoint(k, middle, middle), orientation: [...BALL.row, ...BALL.column] } : {}) })),
+    frameOfReferenceUid: `${BALL_ROOT}.3`, pixelSpacing: BALL.spacing.map((v) => v * coarse), sliceThickness: thickness, frames: { plane: at.map((_, i) => i), ...(type === "labelmap" ? {} : { segment: at.map(() => 1) }) },
   }, sources, data);
   // Segment Number 5 becomes 9: the writer takes no value without a segment.
   const number = [0x62, 0, 4, 0, 0x55, 0x53, 2, 0, 5, 0];

@@ -1,7 +1,7 @@
 // Which images a segment is on: those of a 4D scan, whose moments lie at one place, those between the slices that a file has something on, and regions of
 // another frame of reference (src/viewer/segmentation-model.js planeFor, segmentation-store.js).
 const { test, expect } = require("./fixtures");
-const { addBall, c, masks, openBall, read, settle, view } = require("./segment-helpers");
+const { addBall, c, masks, openBall, pane, read, settle, view } = require("./segment-helpers");
 
 test.beforeEach(() => test.slow());
 
@@ -15,7 +15,8 @@ const shown = (page) => page.evaluate(() => {
       const image = DV.segmentationImageOf(inst.sopInstanceUID, 0, DV.findInstanceMetadataInStudy(entry.metadata, inst.seriesInstanceUID, inst.sopInstanceUID));
       for (const { record, plane } of store.shownFor(entry.studyInstanceUID, image)) {
         const mask = record.model.maskOf(record.model.segments[0].slot, plane);
-        if (mask) out[inst.sopInstanceUID.split(".").pop()] = [...mask].flatMap((v, i) => (v ? [`${i % image.columns}/${Math.floor(i / image.columns)}`] : []));
+        const { columns } = record.model.grid.planes[plane];
+        if (mask) out[inst.sopInstanceUID.split(".").pop()] = [...mask].flatMap((v, i) => (v ? [`${i % columns}/${Math.floor(i / columns)}`] : []));
       }
     }
   }
@@ -76,6 +77,66 @@ for (const type of ["binary", "labelmap"]) {
     expect(await shown(page)).toEqual(wantedOf(S));
   });
 }
+
+test("what is drawn on a copy of a 4D scan's segments stays on the moment that it is drawn on", async ({ page }, testInfo) => {
+  // With pixels that aren't those of the images the copy keeps the planes of the file, with their places.
+  await openBall(page, testInfo, { moments: { coarse: 2 } });
+  await read(page);
+  await page.getByRole("tab", { name: "Segments" }).click();
+  await page.getByRole("button", { name: "Edit a copy" }).click();
+  await expect.poll(() => page.evaluate(() => DV.segmentations.all().filter((r) => r.isOwn).length)).toBe(1);
+  await page.evaluate(() => DV.segmentations.all().filter((r) => !r.isOwn).forEach((r) => DV.segmentations.setVisible({ segmentation: r.id }, false)));
+  await page.evaluate(() => {
+    const record = DV.segmentations.all().find((r) => r.isOwn);
+    DV.segmentationEditor.setActive({ segmentation: record.id, segment: record.model.segments[0].uid });
+  });
+  // A ball in the middle of the pane, on the image that it shows: large enough for the slices beside it.
+  const box = await pane(page).boundingBox();
+  const ball = () => c(page, (c, [clientX, clientY]) => {
+    const middle = c.measureOverlay._local({ clientX, clientY });
+    const ctx = c.segmentTool._context(middle);
+    const e = DV.segmentationEditor;
+    const at = c.segmentTool._on(ctx);
+    const p = c.segmentTool._point(ctx, middle);
+    const stroke = e.beginStroke(at, {});
+    if (!stroke) return { why: e.whyNot(at, {}) };
+    stroke.line(p, p, { radius: 6, ball: true });
+    stroke.end();
+    return { on: at.image.sop.split(".").pop() };
+  }, [box.x + box.width / 2, box.y + box.height / 2]);
+  const before = await shown(page);
+  // Slice 15 of the first moment: those beside it have the segment too, and so has the second moment at its place.
+  await c(page, (c) => {
+    const isThere = () => c.getSelectedImageInstance().sopInstanceUID.endsWith(".16");
+    while (!isThere() && c.stepImageSelection(1));
+    while (!isThere() && c.stepImageSelection(-1));
+  });
+  await settle(page);
+  const { on } = await ball();
+  expect(on).toBe("16");
+  const after = await shown(page);
+  expect(after[on].length).toBeGreaterThan(20);
+  expect({ ...after, [on]: null }).toEqual({ ...before, [on]: null });
+  // Shapes go through the slices of a volume, and these are of two.
+  const failed = await page.evaluate(async () => {
+    const e = DV.segmentationEditor;
+    await e.clean("smooth");
+    return e.fillBetween().then(() => "", (error) => error.code);
+  });
+  expect(failed).toBe("DV_SEG_GRID");
+  const smooth = await shown(page);
+  for (const [image, pixels] of Object.entries(smooth)) {
+    // A smoothed rectangle stays in its place, and nothing of the other moment comes to it.
+    for (const pixel of pixels) expect(before[image] && before[image].includes(pixel) || image === on, `${image}: ${pixel}`).toBe(true);
+  }
+  await page.evaluate(() => DV.viewportGrid.activeController.setViewerToolMode("segment-brush"));
+  await page.locator("#btn-tool-segment-toggle").click();
+  await expect(page.locator('[data-segment-act="between"]')).toBeDisabled();
+  await expect(page.locator('[data-segment-set="ball"]')).toBeDisabled();
+  await view(page, "coronal");
+  expect((await ball()).why).toBe("These images are not slices of one volume");
+  expect(await shown(page)).toEqual(smooth);
+});
 
 test("a segment on the second moment alone isn't on the first one's images", async ({ page }, testInfo) => {
   const S = await openBall(page, testInfo, { moments: { moments: [1] } });
