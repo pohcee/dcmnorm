@@ -349,4 +349,4 @@ async function openSecondaryScreen(page, context) {
   return popup;
 }
 
-module.exports = { repoFile, openPhantom, openPhantomInTwoLinkedPanes, openA1Series, openSecondaryScreen, openFolder, openFiles, openKind, writeSlideFolder, initPage, opfsStudy, startOnOpfs, addLength, opfsFiles, readStored, openFindings };
+module.exports = { repoFile, openPhantom, openPhantomInTwoLinkedPanes, openA1Series, openSecondaryScreen, openFolder, openFiles, openKind, writeSlideFolder, writeSlideFiles, initPage, opfsStudy, startOnOpfs, addLength, opfsFiles, readStored, openFindings };

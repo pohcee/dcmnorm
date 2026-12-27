@@ -17,6 +17,7 @@
     const digits = (v) => (v >= 100 ? 0 : v >= 10 ? 1 : 2);
     if (volumeMl != null) return `${volumeMl.toFixed(digits(volumeMl))} mL`;
     if (areaMm2 == null) return "";
+    if (areaMm2 < 0.01) return `${(areaMm2 * 1e6).toFixed(digits(areaMm2 * 1e6))} µm²`; // on a slide
     return areaMm2 >= 100 ? `${(areaMm2 / 100).toFixed(digits(areaMm2 / 100))} cm²` : `${areaMm2.toFixed(digits(areaMm2))} mm²`;
   }
 
@@ -111,7 +112,7 @@
       const canDownload = saving() && !saving().can(DV.segmentationKindOf(record)) && ctx.store.needsSave(record);
       return `${encodingHtml(record)}<div class="seg-actions">${button("new", record.id, t("New segment"))}${button("remove", record.id, t("Delete all"))}${canDownload ? button("download", record.id, t("Download")) : ""}</div>`;
     }
-    if (record.isPartial) return "";
+    if (record.isPartial || record.slide) return "";
     return `<div class="seg-actions">${button("copy", record.id, ctx.store.mine.has(record.sop) ? t("Edit") : t("Edit a copy"))}</div>`;
   }
 
@@ -149,7 +150,11 @@
     else if (record.problem) state = record.problem;
     else if (record.isPartial) state = t("Too large to show whole");
     else if (!isWhole && record.contours) state = t("Reading...");
-    else if (!isWhole) state = tn("Reading: {n} image left", "Reading: {n} images left", record.loading.left.size);
+    else if (record.slide) {
+      const { left, isShort } = store.progressOf(record);
+      if (left) state = tn("Reading: {n} tile left", "Reading: {n} tiles left", left);
+      else if (isShort) state = t("Not all of it can be shown at once: zoom in");
+    } else if (!isWhole) state = tn("Reading: {n} image left", "Reading: {n} images left", record.loading.left.size);
     const isPlain = DV.plainSegmentations.has(record.sop);
     const canBePlain = !record.isOwn && !record.isStructures && record.state !== "unshown";
     return `<section class="seg-group${record.visible ? "" : " seg-off"}" data-seg-record="${esc(record.id)}">
@@ -175,7 +180,7 @@
     if (!box || !isOpen() || ctx.isHeld) return;
     for (const record of list) if (record.state === "listed") ctx.store.describe(record);
     // Read whole now, for the sizes.
-    for (const record of list) if (record.state === "ready" && !ctx.store.isWhole(record) && !record.isPartial) ctx.store.want(record, record.loading.at);
+    for (const record of list) if (record.state === "ready" && !ctx.store.isWhole(record) && !record.isPartial) ctx.store.wantSizes(record);
     const focused = box.contains(document.activeElement) ? document.activeElement.getAttribute("data-seg-key") : null;
     const names = `<datalist id="seg-names">${DV.segmentCodes.names().map((name) => `<option value="${esc(name)}"></option>`).join("")}</datalist>`;
     box.innerHTML = list.length ? styleHtml(ctx.store.style) + heldHtml() + list.map(recordHtml).join("") + names : `<div class="fm-hint">${esc(t("No segmentations in this study."))}</div>`;

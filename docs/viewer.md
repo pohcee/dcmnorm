@@ -2787,7 +2787,7 @@ Error codes: `LOCAL_UNSUPPORTED_VIDEO` (with `reason` where there is one to give
 
 A DICOM Segmentation (SEG: binary, or fractional with probabilities), Label Map Segmentation or [RT Structure Set](#contours-rt-structure-sets) of
 the study is drawn over the images it was made from, whatever they are: CT, MR and PET stacks, X-rays and mammograms without a frame of reference, single
-frames of an ultrasound loop. `dcmnorm-wasm` reads it in the decode workers.
+frames of an ultrasound loop, [whole slides](#segmentations-on-slides). `dcmnorm-wasm` reads it in the decode workers.
 
 - **On which image.** By the source image (and frame) that the object names; else, in the same frame of reference, on the parallel slice
   that is nearest, within half the distance of two slices. An image of another series in that frame of reference has it too, at its place in
@@ -2811,6 +2811,22 @@ frames of an ultrasound loop. `dcmnorm-wasm` reads it in the decode workers.
   at once. Up to 512 MB of masks are held; what is beyond isn't drawn, and the tab says so.
 - `panels.hide: ["segments"]` takes the tab away. A `source` of the host's own shows segmentations when it has the capability `segmentations`
   (`studies.segmentation` and `studies.segmentationFrames`; `studies.structureSet` for contours; see `viewer/src/viewer/study-source.js`); the package's own do.
+
+### Segmentations on slides
+
+A tiled segmentation or label map (`TILED_SPARSE` or `TILED_FULL`) is drawn over the slide at every zoom, turned and flipped with it, with the same list and
+the same choices as elsewhere. The code is `viewer/src/viewer/segmentation-slide.js`.
+
+- **Of which slide.** Of the one that it names an image of, or that has its frame of reference.
+- **Where.** With the size of one of the slide's levels it is that level's, pixel for pixel. Another size is scaled when it covers the whole slide, and placed by its
+  coordinates on the glass (Total Pixel Matrix Origin, Image Orientation (Slide), Pixel Spacing) when it is of a part. One that says none of this isn't drawn, and the tab says so.
+- **Several files of one pyramid** (one series, the same segments, other sizes) are one segmentation, and the file that fits the zoom is read. A single file is
+  made smaller in the browser: a segment that is there stays to be seen, so when zoomed out something small is shown up to one pixel of the screen larger than it is.
+- **Only what is in view is read**, the middle first, up to 16,384 tiles; with more in view the tab says to zoom in. Masks over 512 MB are let go where no pane shows them. Up to 4,096
+  tiles are read whole when the Segments tab is open, for the areas.
+- **Outlines** aren't drawn while more than 60,000 edges of pixels are in view, as with every nucleus of a slide zoomed out: the fill is, then.
+- A segmentation with one focal plane is shown in all of the slide's; with several, each in its own.
+- A picture of a slide (a key image's, for example) has no segments, as it has no measurements.
 
 ### Contours (RT Structure Sets)
 

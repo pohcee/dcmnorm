@@ -1515,6 +1515,9 @@ globalThis.DVI18n.add("pt-BR", {
   "{title} is shown on its images": "{title} é mostrada sobre suas imagens",
   "This kind of segmentation can't be shown yet": "Este tipo de segmentação ainda não pode ser mostrado",
   // segmentations, drawing
+  "It doesn't say where on the slide it lies": "Não diz em que lugar da lâmina está",
+  "Reading: {n} tile left": {"one": "Lendo: falta {n} mosaico", "many": "Lendo: faltam {n} mosaicos", "other": "Lendo: faltam {n} mosaicos"},
+  "Not all of it can be shown at once: zoom in": "Não é possível mostrar tudo de uma vez: amplie a imagem",
   "Contours need images with a place in the patient": "Os contornos precisam de imagens com uma posição no paciente",
   "contours need images with a place in the patient": "os contornos precisam de imagens com uma posição no paciente",
   "Contours (RT Structure Set)": "Contornos (RT Structure Set)",

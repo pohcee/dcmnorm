@@ -89,6 +89,7 @@
         path.lineTo(list[i + 2], list[i + 3]);
       }
       paths.set(own || value, path);
+      paths.edges = (paths.edges || 0) + list.length / 4;
     }
     outlines.set(tile, { key, paths });
     return paths;
@@ -327,6 +328,129 @@
     return any;
   }
 
+  // ---- on a slide ----
+
+  const MAX_TILE_PICTURES = 1024;
+  const MAX_EDGES = 60000; // more on the screen than this: outlines would only cover the fill
+  const tilePictures = new Map(); // tile -> {key, canvas}, the one used last at the end
+
+  function tilePicture(tile, palette, colours) {
+    const key = `${tile.rev}/${colours}`;
+    let kept = tilePictures.get(tile);
+    tilePictures.delete(tile);
+    if (!kept || kept.key !== key) {
+      const canvas = (kept && kept.canvas) || document.createElement("canvas");
+      canvas.width = canvas.height = TILE;
+      if (!scratch) scratch = new ImageData(TILE, TILE);
+      const pixels = new Uint32Array(scratch.data.buffer);
+      if (typeof tile.v === "number") pixels.fill(palette[tile.v]);
+      else for (let i = 0; i < pixels.length; i++) pixels[i] = palette[tile.v[i]];
+      canvas.getContext("2d").putImageData(scratch, 0, 0);
+      kept = { key, canvas };
+    }
+    tilePictures.set(tile, kept);
+    for (const old of tilePictures.keys()) {
+      if (tilePictures.size <= MAX_TILE_PICTURES) break;
+      tilePictures.delete(old);
+    }
+    return kept.canvas;
+  }
+
+  /**
+   * Draws segmentations over a slide. items: SegmentationStore.onSlide's; toScreen: the affine from points of the base level to the context's units;
+   * size: {columns, rows} of the base level. The tiles in view are put together first, so that no seam shows between them.
+   */
+  function drawOnSlide(ctx, items, { toScreen, size, style }) {
+    let any = false;
+    const base = ctx.getTransform();
+    const unit = [base.a, base.b, base.c, base.d, base.e, base.f];
+    for (const { model, layers, plane, box, matrix } of items) {
+      const place = multiply(toScreen, M.invert(matrix));
+      const across = model.tilesAcross(plane);
+      const own = model.grid.planes[plane];
+      ctx.save();
+      clipTo(ctx, { image: size, toScreen });
+      for (const layer of layers) {
+        const tiles = layer.planes.get(plane);
+        if (!tiles.size) continue;
+        const shown = [...tiles].filter(([index]) => {
+          const [tx, ty] = [index % across, Math.floor(index / across)];
+          return tx >= box.x0 && tx < box.x1 && ty >= box.y0 && ty < box.y1;
+        });
+        const outlines = shown.map(([index, tile]) => pathsOf(model, layer, plane, index, tile));
+        const isDense = outlines.reduce((n, paths) => n + (paths.edges || 0), 0) > MAX_EDGES;
+        if ((style.mode !== "outline" && style.opacity > 0) || isDense) {
+          const palette = paletteOf(model, layer);
+          const colours = palette.join();
+          const canvas = document.createElement("canvas");
+          canvas.width = (box.x1 - box.x0) * TILE;
+          canvas.height = (box.y1 - box.y0) * TILE;
+          const into = canvas.getContext("2d");
+          for (const [index, tile] of shown) into.drawImage(tilePicture(tile, palette, colours), (index % across - box.x0) * TILE, (Math.floor(index / across) - box.y0) * TILE);
+          ctx.save();
+          const total = multiply(unit, place);
+          ctx.setTransform(...total);
+          ctx.beginPath();
+          ctx.rect(0, 0, own.columns, own.rows);
+          ctx.clip();
+          ctx.globalAlpha *= isDense && style.mode === "outline" ? 1 : style.opacity;
+          ctx.imageSmoothingEnabled = Math.hypot(total[0], total[1]) < 1;
+          ctx.drawImage(canvas, box.x0 * TILE, box.y0 * TILE);
+          ctx.restore();
+          any = true;
+        }
+        if (style.mode === "fill" || isDense) continue;
+        ctx.lineWidth = style.width;
+        ctx.lineCap = "square";
+        for (const segment of model.segments) {
+          if (!segment.visible || !layer.slots.has(segment.slot) || segment.opacity <= 0) continue;
+          const whole = new Path2D();
+          let isThere = false;
+          for (const paths of outlines) {
+            const path = paths.get(segment.slot);
+            if (!path) continue;
+            whole.addPath(path, { a: place[0], b: place[1], c: place[2], d: place[3], e: place[4], f: place[5] });
+            isThere = true;
+          }
+          if (!isThere) continue;
+          ctx.save();
+          ctx.strokeStyle = `rgb(${segment.color.join()})`;
+          ctx.globalAlpha *= segment.opacity;
+          ctx.stroke(whole);
+          ctx.restore();
+          any = true;
+        }
+      }
+      ctx.restore();
+    }
+    return any;
+  }
+
+  /** The slide of a pane as segmentation-slide.js takes it, or null: none is open. */
+  function slideOf(controller) {
+    const viewport = controller.slideViewport;
+    if (!viewport || !viewport.active || !viewport.slide.base || !controller.studyEntry) return null;
+    const { slide } = viewport;
+    const key = `${controller.studyEntry.studyInstanceUID}/${slide.base.sop}`;
+    if (!viewport.segmentsSlide || viewport.segmentsSlide.slide !== slide) {
+      const group = controller.selectedSeries && controller.selectedSeries.slide;
+      const members = group ? [...group.levels, ...(group.members || [])] : [];
+      const inst = members.find((i) => i.sopInstanceUID === slide.base.sop);
+      const metadata = (inst && DV.findInstanceMetadataInStudy(controller.studyEntry.metadata, inst.seriesInstanceUID, inst.sopInstanceUID)) || {};
+      const [origin] = [].concat(metadata.TotalPixelMatrixOriginSequence || []);
+      const numbers = (value) => [].concat(value == null ? [] : value).flatMap((v) => String(v).split("\\")).map(Number);
+      const at = origin ? [origin.XOffsetInSlideCoordinateSystem, origin.YOffsetInSlideCoordinateSystem].map((v) => numbers(v)[0]) : [];
+      const orientation = numbers(metadata.ImageOrientationSlide);
+      viewport.segmentsSlide = {
+        key, slide, levels: slide.levels, base: slide.base, sops: new Set([...members.map((i) => i.sopInstanceUID), ...slide.levels.map((l) => l.sop)]),
+        frameOfReference: String([].concat(metadata.FrameOfReferenceUID || "")[0] || "").trim() || null,
+        geometry: DVSegmentationSlide.geometryOf({ origin: at.length === 2 && at.every(Number.isFinite) ? at : null, orientation: orientation.length === 6 && orientation.every(Number.isFinite) ? orientation : null, spacing: slide.pixelSpacingMm }), // eslint-disable-line no-undef
+      };
+    }
+    viewport.segmentsSlide.focalPlane = viewport.focalPlane;
+    return viewport.segmentsSlide;
+  }
+
   class SegmentationLayer {
     constructor(controller) {
       this.c = controller;
@@ -380,6 +504,22 @@
       });
     }
 
+    // Over a slide: the view as it was drawn, or null without one.
+    _onSlide() {
+      const { c, store } = this;
+      const slide = store && slideOf(c);
+      if (!slide || !c.slideViewport.hasDrawn) return null;
+      const viewport = c.slideViewport;
+      const size = { width: Math.max(1, viewport.area.clientWidth), height: Math.max(1, viewport.area.clientHeight) };
+      const { camera } = viewport;
+      const view = DVSlideModel.viewRect(camera, size.width, size.height); // eslint-disable-line no-undef
+      const dpr = (c.win && c.win.devicePixelRatio) || 1;
+      return {
+        items: store.onSlide(c.studyEntry.studyInstanceUID, slide, { view, scale: camera.scale * dpr }), size: slide.base,
+        toScreen: affineOf((p) => DVSlideModel.baseToScreen(camera, p, size.width, size.height)), // eslint-disable-line no-undef
+      };
+    }
+
     // The image that is on the screen, not the one that is selected: that may be on its way.
     _context2d(overlay) {
       const { c } = this;
@@ -410,7 +550,9 @@
       this._listen();
       if (c.destroyed || (typeof c._paneWindowGone === "function" && c._paneWindowGone())) return;
       if (fromView && c.tileMode && c.tileMode.active) return;
-      const parts = this._parts().filter((p) => p.items.length);
+      const onSlide = this._onSlide();
+      const parts = onSlide ? [] : this._parts().filter((p) => p.items.length);
+      if (onSlide && onSlide.items.length) parts.push(onSlide);
       if (!parts.length && this.isEmpty) return;
       const area = this._area();
       if (!this.canvas) {
@@ -429,7 +571,7 @@
       ctx.clearRect(0, 0, width, height);
       ctx.setTransform(width / area.clientWidth, 0, 0, height / area.clientHeight, 0, 0);
       let any = false;
-      for (const part of parts) any = drawSegments(ctx, part.items, { ...part, style: this.store.style }) || any;
+      for (const part of parts) any = (part === onSlide ? drawOnSlide : drawSegments)(ctx, part.items, { ...part, style: this.store.style }) || any;
       this.isEmpty = !any;
       canvas.style.display = any ? "" : "none";
     }
@@ -443,6 +585,6 @@
     }
   }
 
-  Object.assign(DV, { SegmentationLayer, drawSegments });
+  Object.assign(DV, { SegmentationLayer, drawSegments, segmentationSlideOf: slideOf });
   if (typeof module !== "undefined" && module.exports) module.exports = { SegmentationLayer, drawSegments, edgesOf, affineOf };
 })((globalThis.DV = globalThis.DV || {}));

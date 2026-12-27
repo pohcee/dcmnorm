@@ -1515,6 +1515,9 @@ globalThis.DVI18n.add("fr-CA", {
   "{title} is shown on its images": "{title} est affichée sur ses images",
   "This kind of segmentation can't be shown yet": "Ce type de segmentation ne peut pas encore être affiché",
   // segmentations, drawing
+  "It doesn't say where on the slide it lies": "L'emplacement sur la lame n'est pas indiqué",
+  "Reading: {n} tile left": {"one": "Lecture\u00a0: {n} mosaïque restante", "many": "Lecture\u00a0: {n} mosaïques restantes", "other": "Lecture\u00a0: {n} mosaïques restantes"},
+  "Not all of it can be shown at once: zoom in": "Impossible de tout afficher à la fois\u00a0: agrandissez l'image",
   "Contours need images with a place in the patient": "Les contours demandent des images situées dans le patient",
   "contours need images with a place in the patient": "les contours demandent des images situées dans le patient",
   "Contours (RT Structure Set)": "Contours (RT Structure Set)",

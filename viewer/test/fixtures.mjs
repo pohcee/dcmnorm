@@ -894,12 +894,13 @@ export function tileColour(textureOrResponse, dataBytes = textureOrResponse && t
  *   specimen      { id, shortDescription, stains: [CodeMeaning, ...], container }: the Specimen module on every instance
  *                 (Container Identifier, one Specimen Description Sequence item with its identifier, short description and
  *                 one preparation step of "Using substance" (SCT 424361007) items, one per stain); none by default
+ *   place         { frameOfReference, corner: [x, y] (mm on the glass of the matrix's corner), orientation (6 numbers) }: where it lies; none by default
  *   study, patient, date   the study's UID, { patientId, patientName } and its date, for a slide of another patient
  * -> [{ name, bytes, sop, kind: "dicom" }], the levels first (base first), then THUMBNAIL, LABEL, OVERVIEW.
  */
 export function syntheticSlide(
   wasm,
-  { columns, rows, tile, levels = [1, 4, 16], extras = [], thumbnail = false, opticalPaths = 1, focalPlanes = 1, sparseHoles = [], aspectSkew = null, pixelSpacingMm = 0.0005, objectiveLensPower = null, monochrome = false, series = 1, specimen = null, study = SLIDE_STUDY, patient = SLIDE_ALPHA, date = "20261201" }
+  { columns, rows, tile, levels = [1, 4, 16], extras = [], thumbnail = false, opticalPaths = 1, focalPlanes = 1, sparseHoles = [], aspectSkew = null, pixelSpacingMm = 0.0005, objectiveLensPower = null, monochrome = false, series = 1, specimen = null, place = null, study = SLIDE_STUDY, patient = SLIDE_ALPHA, date = "20261201" }
 ) {
   const seriesUid = `${study}.${series}`;
   const sorted = (items) => items.sort((a, b) => a.tag - b.tag);
@@ -926,6 +927,14 @@ export function syntheticSlide(
     el(0x00480106, "SH", id),
     ...(i === 1 ? [el(0x00480107, "LO", "Second path")] : []),
   ].sort((a, b) => a.tag - b.tag));
+  // DICOM's origin is the middle of the level's first pixel.
+  const placed = (cols, rowsOfLevel) => {
+    if (!place) return [];
+    const { frameOfReference, corner, orientation: o } = place;
+    const [across, down] = [(pixelSpacingMm * columns) / cols, (pixelSpacingMm * rows) / rowsOfLevel];
+    const [x, y] = [0, 1].map((i) => corner[i] + 0.5 * across * o[i] + 0.5 * down * o[3 + i]);
+    return [el(0x00200052, "UI", frameOfReference), el(0x00480008, "SQ", [[el(0x0040072a, "DS", num(x)), el(0x0040073a, "DS", num(y))]]), el(0x00480102, "DS", o.map(num))];
+  };
   const instance = (n, { sop, imageType, cols, rowsOfLevel, tileCols, tileRows, frameCount, organization, fill, perFrame }) => {
     // pixelSpacingMm: one number, or [row, col] (DICOM's order) for non-square pixels.
     const spacing = (axisTotal, levelTotal, axis) => num((Array.isArray(pixelSpacingMm) ? pixelSpacingMm[axis] : pixelSpacingMm) * (axisTotal / levelTotal));
@@ -946,6 +955,7 @@ export function syntheticSlide(
       el(0x00280103, "US", 0),
       el(0x00480006, "UL", cols),
       el(0x00480007, "UL", rowsOfLevel),
+      ...placed(cols, rowsOfLevel),
       el(0x00480105, "SQ", opticalPathSequence),
       el(0x00480302, "UL", opticalPaths),
       el(0x00480303, "UL", focalPlanes),
@@ -953,6 +963,7 @@ export function syntheticSlide(
       ...(perFrame ? [el(0x52009230, "SQ", perFrame)] : []),
       el(0x7fe00010, "OB", fill),
     ]);
+    document.dataset.sort((a, b) => a.tag - b.tag);
     return wasm.datasetWrite(document, {});
   };
   const flat = (frameCount, tilePixels, valueOf) => {

@@ -17,6 +17,9 @@
  * An RT Structure Set has `contours` too (segmentation-contours.js), which is what is drawn on an image; the model has their insides as pixels, for
  * all else. Its grid is that of the images, so it is made anew when those are others (`structures`: what the file says).
  *
+ * One of a slide has `slide` (segmentation-slide.js): {levels: [{model, reader, sop, ids}], references}. The levels are the files of one pyramid, the largest
+ * first, whose model is the record's; they share their segments. onSlide() gives what to draw. Only what a view needs is read.
+ *
  * A file can hold thousands of frames. The header says what they are of; the pixels of a plane are read when it is shown, and then the
  * others from there outwards, so that a slice that comes next is there already.
  */
@@ -33,10 +36,14 @@
   const BATCH_FRAMES = 24; // frames asked for at once
   const BATCHES = 2; // requests of one file on their way
 
+  const MAX_WHOLE_FRAMES = 4096; // of a slide's segmentation that is read whole when the panel wants its sizes
+
   const FILL_LINES = 64; // regions on an image whose inside is asked for at once
 
   const SEG_CLASSES = new Set(["1.2.840.10008.5.1.4.1.1.66.4", "1.2.840.10008.5.1.4.1.1.66.7"]);
   const STRUCTURES = "1.2.840.10008.5.1.4.1.1.481.3"; // RT Structure Set
+
+  const slides = () => (typeof DVSegmentationSlide !== "undefined" ? DVSegmentationSlide : require("./segmentation-slide.js")); // eslint-disable-line no-undef
 
   let givenId = 0;
   const coded = (code, message) => Object.assign(new Error(message), { code });
@@ -76,6 +83,7 @@
       this._telling = false;
       this.closed = false;
       this.mine = new Map(); // setMine
+      this._joined = new Map(); // SOP Instance UID of a smaller level -> the record it is a part of
       this.deleted = new Set(); // records whose stored object is to go with the next save, or has gone
       this.style = { ...DEFAULT_STYLE, ...this._readStyle() };
       this._onStudy = (event) => event.detail && this.refresh(event.detail.studyInstanceUID);
@@ -199,7 +207,7 @@
           const isPlain = DV.plainSegmentations && DV.plainSegmentations.has(inst.sopInstanceUID);
           if (inst.kind !== "segmentation" && !isPlain) continue;
           const id = inst.sopInstanceUID;
-          if (replaced.has(id)) continue;
+          if (replaced.has(id) || this._joined.has(id)) continue;
           list.push(known.get(id) || this._newRecord(studyUid, series, inst));
           known.delete(id);
         }
@@ -268,7 +276,9 @@
     replaced(sops) {
       let any = false;
       for (const record of this.all()) {
-        if (record.isOwn || !sops.has(record.sop) || record.state === "unshown") continue;
+        const files = [record.sop, ...((record.slide && record.slide.levels) || []).map((l) => l.sop)];
+        if (record.isOwn || !files.some((sop) => sops.has(sop)) || record.state === "unshown") continue;
+        if (record.slide) this._leaveSlide(record);
         Object.assign(record, { model: null, state: "listed", problem: "", loading: null, contours: null, structures: null });
         any = true;
       }
@@ -427,6 +437,7 @@
     _take(record, d) {
       const name = this._nameOf(record, d, d.contentDescription);
       const { model, frames, values } = M.fromDescription(d, { id: record.id, title: name });
+      if (model.grid.kind === "slide") return this._takeSlide(record, d, { model, frames, values, name });
       const byPlane = new Map();
       for (const frame of frames) {
         if (!byPlane.has(frame.plane)) byPlane.set(frame.plane, []);
@@ -440,8 +451,248 @@
       if (d.type === "fractional") model.encoding = "fractional";
     }
 
+    // ---- on a slide ----
+
+    _takeSlide(record, d, { model, frames, values, name }) {
+      if (d.type === "fractional") model.encoding = "fractional";
+      Object.assign(record, { model, title: name, state: "ready", problem: "", kind: d.type, warnings: d.warnings || [], patientId: d.patientId || "", loading: null });
+      const level = { model, sop: record.sop, ids: this._idsOf(record), reader: null };
+      const scale = d.type === "fractional" ? 255 / (d.maxFractionalValue || 255) : 1;
+      record.slide = { levels: [level], references: [...new Set((d.references || []).map((r) => r.sopInstanceUid).filter(Boolean))], frames };
+      level.reader = new (slides().SlideReader)({
+        frames, size: { rows: d.rows, columns: d.columns },
+        hasRoom: () => this._makeRoom(record),
+        ask: (batch) => this._askSlide(record, level, batch, { values, scale }),
+        told: () => {
+          if (!this.closed && record.slide && record.slide.levels.includes(level)) this._tell(level.reader.left ? [] : [{ segmentation: record.id, what: "properties", by: "code" }]);
+        },
+      });
+      this._joinLevels(record);
+    }
+
+    async _askSlide(record, { model, ids, sop }, batch, { values, scale }) {
+      try {
+        const { frames } = await this.source.wsRequest("studies.segmentationFrames", { ...ids, frames: batch.map((f) => f.index), priority: "texture" });
+        if (this.closed) return;
+        const crops = new Map(frames.map((f) => [f.index, f.crop]));
+        for (const frame of batch) {
+          const crop = crops.get(frame.index);
+          if (!crop) continue;
+          const placed = { ...crop, x: crop.x + frame.x, y: crop.y + frame.y };
+          if (frame.slot === null) model.addLabels(frame.plane, placed, values);
+          else model.addFrame(frame.slot, frame.plane, placed, { scale });
+        }
+      } catch (error) {
+        if (!this.closed && record.slide) {
+          console.warn(`[viewer] frames of the segmentation ${sop} could not be read`, error && error.message ? error.message : error);
+          this._leaveSlide(record);
+          Object.assign(record, { state: "failed", model: null, problem: t("It can't be shown: {reason}", { reason: (error && error.message) || String(error) }) });
+        }
+        throw error;
+      }
+    }
+
+    // The files of one pyramid: the same segments in one series, at other sizes.
+    _joinLevels(record) {
+      const nameOf = (r) => JSON.stringify([r.kind, r.model.grid.frameOfReference, r.model.segments.map((s) => [s.number, s.name])]);
+      const sizeOf = (r) => r.model.grid.planes[0].columns;
+      const isSameShape = (a, b) => Math.abs((a.columns / a.rows) / (b.columns / b.rows) - 1) < 0.01 && a.columns !== b.columns;
+      const other = this.all().find((r) => r !== record && r.slide && !r.isOwn && r.seriesUid && r.seriesUid === record.seriesUid && r.studyUid === record.studyUid
+        && nameOf(r) === nameOf(record) && r.slide.levels.every((l) => isSameShape(l.model.grid.planes[0], record.model.grid.planes[0])));
+      if (!other) return;
+      const [large, small] = sizeOf(other) > sizeOf(record) ? [other, record] : [record, other];
+      const levels = [...large.slide.levels, ...small.slide.levels].sort((a, b) => b.model.grid.planes[0].columns - a.model.grid.planes[0].columns);
+      large.slide.levels = levels;
+      large.slide.references = [...new Set([...large.slide.references, ...small.slide.references])];
+      for (const level of levels) {
+        level.model.segments = large.model.segments;
+        if (level.sop !== large.sop) this._joined.set(level.sop, large.id);
+      }
+      // The smaller one was in the list already, or is on its way into it: it is a part now.
+      for (const list of this._studies.values()) if (list.includes(small)) list.splice(list.indexOf(small), 1);
+    }
+
+    _leaveSlide(record) {
+      for (const level of record.slide.levels) {
+        if (level.reader) level.reader.stopped = true;
+        this._joined.delete(level.sop);
+      }
+      record.slide = null;
+    }
+
+    // -> whether there is room for more. What no view shows goes first: it is read again when one does.
+    _makeRoom(record) {
+      if (this._bytes() <= MAX_BYTES) return true;
+      for (const r of this.all()) {
+        if (!r.slide || r.isOwn || r.keepsAll) continue;
+        for (const { model, reader } of r.slide.levels) {
+          const box = reader && r === record && model === r.slide.at ? r.slide.box : null;
+          if (!reader || !reader.read) continue;
+          const { rows, columns } = reader.size;
+          const isOut = (x, y, w, h) => !box || x >= box.x1 || y >= box.y1 || x + w <= box.x0 || y + h <= box.y0;
+          for (const layer of model.layers) {
+            for (const [plane, tiles] of [...layer.planes]) {
+              const across = model.tilesAcross(plane);
+              for (const index of [...tiles.keys()]) if (isOut((index % across) * M.TILE, Math.floor(index / across) * M.TILE, M.TILE, M.TILE)) model.putTile(layer, plane, index, null);
+            }
+          }
+          // A frame of which a tile went is to be read again, all of it.
+          const whole = (v) => Math.floor(v / M.TILE) * M.TILE;
+          reader.forget((f) => isOut(whole(f.x), whole(f.y), M.TILE, M.TILE) || isOut(whole(f.x + columns - 1), whole(f.y + rows - 1), M.TILE, M.TILE));
+          model.touch();
+        }
+      }
+      return this._bytes() <= MAX_BYTES;
+    }
+
+    /**
+     * What to draw over a slide: [{record, model, layers, plane, box, matrix, k}], the first the lowest. slide: segmentation-layer.js's slideOf(); view: the rectangle of
+     * the base level that is shown; scale: pixels of the screen for one of the base level's. What isn't read yet is asked for.
+     */
+    onSlide(studyUid, slide, { view, scale }) {
+      const S = slides();
+      const out = [];
+      this.records(studyUid);
+      for (const record of this.all()) {
+        if (!record.visible || record.state === "unshown" || record.state === "failed" || record.studyUid !== studyUid) continue;
+        if (record.state === "listed") this.describe(record);
+        if (record.state !== "ready" || !record.slide || !this.placeOnSlide(record, slide)) continue;
+        // Another file of its series may be of a size that fits better: which there are is known first.
+        const coming = this.all().filter((r) => r.seriesUid && r.seriesUid === record.seriesUid && (r.state === "listed" || r.state === "reading"));
+        for (const other of coming) this.describe(other);
+        if (coming.length) continue;
+        const place = this.placeOnSlide(record, slide);
+        const { levels } = record.slide;
+        const [size] = record.model.grid.planes;
+        const wanted = S.levelFor(levels.map((l) => l.model.grid.planes[0]), scale / Math.hypot(place.matrix[0], place.matrix[1]));
+        const at = (i) => {
+          const own = levels[i].model.grid.planes[0];
+          const [fx, fy] = [own.columns / size.columns, own.rows / size.rows];
+          const [a, b, c, d, e, f] = place.matrix;
+          const matrix = [a * fx, b * fy, c * fx, d * fy, e * fx, f * fy];
+          return { matrix, box: S.boxOn(matrix, view, own), plane: Math.min(place.plane, levels[i].model.grid.planes.length - 1) };
+        };
+        const first = at(wanted.level);
+        if (!first.box) continue;
+        const { reader, model } = levels[wanted.level];
+        Object.assign(record.slide, { at: model, box: first.box });
+        if (reader) reader.want(first.box, first.plane);
+        // Until it has come a smaller file of the pyramid stands in, if there is one.
+        let [level, there] = [wanted.level, first];
+        for (let i = wanted.level; i < levels.length && reader && !reader.has(first.box, first.plane); i++) {
+          const next = at(i);
+          if (next.box && levels[i].reader.has(next.box, next.plane)) {
+            [level, there] = [i, next];
+            break;
+          }
+        }
+        const shown = levels[level];
+        if (!shown.reductions) shown.reductions = new S.Reductions(shown.model);
+        const k = level === wanted.level ? wanted.k : 0;
+        const drawn = shown.reductions.at(k, there.plane, there.box);
+        const r = 1 / 2 ** k;
+        out.push({ record, plane: there.plane, k, ...drawn, matrix: there.matrix.map((v) => v * r) });
+      }
+      return out;
+    }
+
+    /** Where a record lies on the slide, by its largest level: {plane, matrix} or null. */
+    placeOnSlide(record, slide) {
+      if (!record.slide || !slide) return null;
+      const places = record.slide.places || (record.slide.places = new Map()); // slide -> matrix or null
+      if (!places.has(slide.key)) {
+        const S = slides();
+        const { grid } = record.model;
+        const isOf = S.isOf({ grid, references: record.slide.references }, slide);
+        const matrix = isOf ? S.matrixOn(grid, slide) : null;
+        if (isOf && !matrix) record.problem = t("It doesn't say where on the slide it lies");
+        places.set(slide.key, matrix);
+      }
+      const matrix = places.get(slide.key);
+      // One plane is for all focal planes; else each has its own.
+      return matrix ? { matrix, plane: Math.min(slide.focalPlane || 0, record.model.grid.planes.length - 1) } : null;
+    }
+
+    /** The slide in the session's studies that a record is of: {entry, seriesIndex, series} or null. */
+    _slideSeriesOf(record) {
+      const { references } = record.slide;
+      const { frameOfReference } = record.model.grid;
+      const entry = this.studyStore.getEntry(record.studyUid);
+      const list = (entry && entry.seriesList) || [];
+      const frameOf = (series) => {
+        const [inst] = series.slide.levels;
+        return inst ? text((DV.findInstanceMetadataInStudy(entry.metadata, inst.seriesInstanceUID, inst.sopInstanceUID) || {}).FrameOfReferenceUID) : "";
+      };
+      let seriesIndex = list.findIndex((s) => s.slide && references.some((sop) => DV.slideOwnsSop(s, sop)));
+      if (seriesIndex < 0 && frameOfReference) seriesIndex = list.findIndex((s) => s.slide && frameOf(s) === frameOfReference);
+      return seriesIndex < 0 ? null : { entry, seriesIndex, series: list[seriesIndex] };
+    }
+
+    // Shows a segment, or all of them, on their slide: as large as fits, and no larger than the slide's own pixels.
+    async _goToOnSlide(record, segment, pane) {
+      const found = this._slideSeriesOf(record);
+      if (!found) return false;
+      const { entry, seriesIndex, series } = found;
+      const isThere = pane.studyEntry === entry && pane.selectedSeries === series && pane.slideViewport && pane.slideViewport.active;
+      if (!isThere) {
+        await this.grid.activateSeriesInPane(this.grid.controllers.indexOf(pane), entry.studyInstanceUID, seriesIndex);
+        for (let i = 0; i < 200 && !this.closed && !pane.destroyed && pane.selectedSeries === series && !(pane.slideViewport && pane.slideViewport.active); i++) await new Promise((r) => setTimeout(r, 50));
+      }
+      if (this.closed || pane.destroyed || !record.slide || !pane.slideViewport || !pane.slideViewport.active) return false;
+      const place = this.placeOnSlide(record, DV.segmentationSlideOf(pane));
+      if (!place) return false;
+      const box = this._extentOnSlide(record, segment);
+      if (!box) return !segment;
+      const back = M.invert(place.matrix);
+      const [p, q] = [M.apply(back, [box.x0, box.y0]), M.apply(back, [box.x1, box.y1])];
+      pane.slideViewport.showBox({ x: Math.min(p[0], q[0]), y: Math.min(p[1], q[1]), w: Math.abs(q[0] - p[0]), h: Math.abs(q[1] - p[1]) });
+      return true;
+    }
+
+    // Where a segment has something: by its tiles when all is read, else by the frames that the file has of it. Of a label map these don't say.
+    _extentOnSlide(record, segment) {
+      const { model } = record;
+      const { levels: [{ reader }], frames } = record.slide;
+      const boxes = [];
+      if (reader && !reader.isAll) {
+        const { rows, columns } = reader.size;
+        for (const f of frames) if (f.slot !== null && (!segment || f.slot === segment.slot)) boxes.push([f.x, f.y, f.x + columns, f.y + rows]);
+      }
+      if (!boxes.length) {
+        for (const layer of model.layers) {
+          for (const [plane, tiles] of layer.planes) {
+            const across = model.tilesAcross(plane);
+            for (const [index, tile] of tiles) {
+              if (segment && !model._countsOf(layer, plane, index, tile).get(segment.slot)) continue;
+              const [x, y] = [(index % across) * M.TILE, Math.floor(index / across) * M.TILE];
+              boxes.push([x, y, x + M.TILE, y + M.TILE]);
+            }
+          }
+        }
+      }
+      if (!boxes.length) return null;
+      const [size] = model.grid.planes;
+      const least = (i) => boxes.reduce((m, b) => Math.min(m, b[i]), Infinity);
+      const most = (i) => boxes.reduce((m, b) => Math.max(m, b[i]), 0);
+      return { x0: least(0), y0: least(1), x1: Math.min(size.columns, most(2)), y1: Math.min(size.rows, most(3)) };
+    }
+
+    /** How far the reading of a slide's segmentation is: {left, isShort}: frames on their way, and whether a view has more than can be read. */
+    progressOf(record) {
+      const readers = record.slide ? record.slide.levels.map((l) => l.reader).filter(Boolean) : [];
+      return { left: readers.reduce((n, r) => n + r.left, 0), isShort: readers.some((r) => r.isShort) };
+    }
+
+    /** The sizes of its segments are wanted: a file that isn't too long is read whole for them. */
+    wantSizes(record) {
+      if (!record.slide) return this.want(record, record.loading.at);
+      const [{ reader }] = record.slide.levels;
+      if (reader && reader.frames.length <= MAX_WHOLE_FRAMES && !reader.all && !reader.isShort) reader.wantAll();
+    }
+
     /** Whether all of it is read. */
     isWhole(record) {
+      if (record.slide) return record.state === "ready" && (!record.slide.levels[0].reader || record.slide.levels[0].reader.isAll);
       return record.state === "ready" && (!record.loading || (!record.loading.left.size && !record.loading.running));
     }
 
@@ -458,7 +709,12 @@
     async whole(record) {
       await this.describe(record);
       while (!this.closed && record.state === "ready" && !this.isWhole(record) && !record.isPartial) {
-        this.want(record, record.loading.at);
+        if (record.slide) {
+          const [{ reader }] = record.slide.levels;
+          record.keepsAll = true;
+          if (reader.isShort) break;
+          reader.wantAll();
+        } else this.want(record, record.loading.at);
         await this._change();
       }
       return record;
@@ -469,7 +725,7 @@
     }
 
     _bytes() {
-      return this.all().reduce((n, r) => n + (r.model ? r.model.bytes : 0), 0);
+      return this.all().reduce((n, r) => n + (r.slide ? r.slide.levels.reduce((m, l) => m + l.model.bytes, 0) : r.model ? r.model.bytes : 0), 0);
     }
 
     // The next frames: of the planes that are shown, then of those nearest to the last of them.
@@ -564,7 +820,7 @@
       for (const record of this.all()) {
         if (!record.visible || record.state === "unshown" || record.state === "failed") continue;
         if (record.state === "listed" && record.studyUid === studyUid) this.describe(record);
-        if (record.state !== "ready" || !this._isFor(record, studyUid, image.sop)) continue;
+        if (record.state !== "ready" || record.slide || !this._isFor(record, studyUid, image.sop)) continue;
         const place = this.placeOn(record, image);
         if (!place) continue;
         this.want(record, place.plane);
@@ -779,6 +1035,13 @@
       await this.describe(record);
       const found = this.find(ref);
       if (this.closed || !found || record.state !== "ready") return false;
+      if (record.slide) {
+        const pane = controller && !controller.destroyed ? controller : this.grid.activeController;
+        if (!pane || !(await this._goToOnSlide(record, found.segment, pane))) return false;
+        this.setVisible({ segmentation: record.id }, true, by);
+        if (found.segment) this.setVisible(ref, true, by);
+        return true;
+      }
       const plane = await this._middleOf(record, found.segment);
       if (plane == null || this.closed || record.state !== "ready") return false;
       const image = this.imageOfPlane(record, plane);

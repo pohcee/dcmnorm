@@ -63,6 +63,7 @@ const SCRIPTS = [
   "../viewer/segmentation-mask.js",
   "../viewer/segmentation-space.js",
   "../viewer/segmentation-values.js",
+  "../viewer/segmentation-slide.js",
   "../viewer/segmentation-store.js",
   "../viewer/segmentation-edit.js",
   "../viewer/segmentation-layer.js",

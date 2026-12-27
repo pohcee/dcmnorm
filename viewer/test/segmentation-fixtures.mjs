@@ -142,3 +142,51 @@ export function ballStructures(wasm, { series = BALL.series, frame = `${BALL_ROO
   }, sources, flat, offsets);
   return { bytes, circle, lines };
 }
+
+// ---- masks on a slide ----
+
+/** What is on the slide of slideMask, by the point of the base level (4100 x 3070): "Tumor" 1, a disc; "Nuclei" 2, dots; "Speck" 3, 4 x 4 pixels. */
+export const SLIDE = Object.freeze({ columns: 4100, rows: 3070, place: Object.freeze({ frameOfReference: `${ROOT}.95`, corner: Object.freeze([12, 40]), orientation: Object.freeze([0, -1, 0, -1, 0, 0]) }), pixelSpacingMm: 0.0005 });
+export function onSlideAt(x, y) {
+  if (Math.hypot(x - 1500, y - 1100) < 700) return 1;
+  if (x >= 2600 && x < 3600 && y >= 1800 && y < 2600 && Math.hypot((x % 50) - 25, (y % 50) - 25) < 11) return 2;
+  if (x >= 3900 && x < 3904 && y >= 200 && y < 204) return 3;
+  return 0;
+}
+
+/**
+ * Those as a segmentation of a slide (fixtures.mjs syntheticSlide with SLIDE), of a matrix of `columns` x `rows` for the whole slide, or for the part of it that starts at
+ * the base level's point `from` and has pixels of `step` of the base's. Tiles that hold nothing are left out. slide: its files, to be named as references; null: none.
+ */
+export function slideMask(wasm, { columns, rows, tile = 256, slide = null, type = "binary", from = null, step = null, sop = `${ROOT}.96.1`, series = `${ROOT}.96`, number = 9, study }) {
+  const [sx, sy] = from ? [step, step] : [SLIDE.columns / columns, SLIDE.rows / rows];
+  const [x0, y0] = from || [0, 0];
+  const frames = [];
+  for (let ty = 0; ty * tile < rows; ty++) {
+    for (let tx = 0; tx * tile < columns; tx++) {
+      const labels = new Uint8Array(tile * tile);
+      for (let y = 0; y < tile; y++) for (let x = 0; x < tile; x++) {
+        if (tx * tile + x < columns && ty * tile + y < rows) labels[y * tile + x] = onSlideAt(x0 + (tx * tile + x + 0.5) * sx, y0 + (ty * tile + y + 0.5) * sy);
+      }
+      for (const segment of [1, 2, 3]) {
+        const isLabels = type === "labelmap";
+        if (isLabels ? segment > 1 || !labels.some(Boolean) : !labels.includes(segment)) continue;
+        frames.push({ segment, column: tx * tile, row: ty * tile, data: isLabels ? labels : labels.map((v) => (v === segment ? 1 : 0)) });
+      }
+    }
+  }
+  const { corner, orientation: o, frameOfReference } = SLIDE.place;
+  const mm = SLIDE.pixelSpacingMm;
+  const at = (i) => corner[i] + (x0 + 0.5 * sx) * mm * o[i] + (y0 + 0.5 * sy) * mm * o[3 + i];
+  const header = { StudyInstanceUID: study, PatientID: "SYN-SLIDE", PatientName: "SYNTHETIC^SLIDE" };
+  const sources = (slide || [{ sop: "2.25.1" }]).map((f) => ({ ...header, SOPClassUID: "1.2.840.10008.5.1.4.1.1.77.1.6", SOPInstanceUID: f.sop, SeriesInstanceUID: `${study}.1` }));
+  const data = new Uint8Array(frames.length * tile * tile);
+  frames.forEach((f, i) => data.set(f.data, i * tile * tile));
+  const names = [["Tumor", "#ff0000"], ["Nuclei", "#0000ff"], ["Speck", "#00ff00"]];
+  return wasm.writeSegmentation({
+    type, layout: "slide", rows: tile, columns: tile, studyInstanceUid: study, seriesInstanceUid: series, sopInstanceUid: sop, seriesNumber: number, instanceNumber: Number(sop.split(".").pop()), seriesDescription: "Slide mask",
+    segments: names.map(([label, color], i) => ({ number: i + 1, label, color })), planes: [{ zOffset: 0 }], frameOfReferenceUid: frameOfReference, pixelSpacing: [mm * sy, mm * sx],
+    totalPixelMatrix: { columns, rows, origin: [at(0), at(1)], orientation: o },
+    frames: { ...(type === "labelmap" ? {} : { segment: frames.map((f) => f.segment) }), plane: frames.map(() => 0), column: frames.map((f) => f.column), row: frames.map((f) => f.row) },
+  }, sources, data);
+}
