@@ -47,7 +47,9 @@
     if (record.state !== "ready" || !record.visible) return "";
     const { isShort } = ctx.store.progressOf(record);
     if (isShort) return t("Not all of it can be shown at once: zoom in");
-    return ctx.store.styleOf(record) ? "" : t("Reading...");
+    const { isTooLarge, isReading } = record.model.grid.kind === "planes" ? ctx.store.inVolumes(record) : {};
+    if (isTooLarge) return t("Too large for MPR and 3D: it is shown on its images only");
+    return ctx.store.styleOf(record) && !isReading ? "" : t("Reading...");
   }
 
   function recordHtml(record) {

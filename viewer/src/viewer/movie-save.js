@@ -159,7 +159,8 @@
       const [under, items] = [itemsOf(maps, frame), itemsOf(store, frame)];
       const where = { toScreen: [1, 0, 0, 1, 0, 0], image: { columns: size.width, rows: size.height } };
       const hasMaps = under.length > 0 && DV.drawMaps(ctx, under, where);
-      return (items.length > 0 && DV.drawSegments(ctx, items, { ...where, style: store.style })) || hasMaps;
+      const hasSegments = items.length > 0 && DV.drawSegments(ctx, items, { ...where, style: store.style });
+      return (hasMaps && DV.drawMapScales(ctx, under, size)) || hasSegments || hasMaps;
     };
     over.ready = async (frame) => {
       for (const of of [maps, store]) if (of) await of.readyFor(selected.studyInstanceUID, imageOf(frame));
@@ -250,7 +251,7 @@
   function turnFrames(view, invert, { seconds, rate, axis }) {
     const { width, height } = view;
     const count = turnPlan(seconds, rate);
-    const read = reader(width, height, invert);
+    const read = reader(width, height, invert, (ctx) => DV.drawMapScales(ctx, view.maps, { width, height }));
     return { count, width, height, frame: async (index) => read(view.draw(axis, turnAngle(index, count))), close: () => view.restore() };
   }
 

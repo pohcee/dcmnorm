@@ -8,6 +8,7 @@
  *   known   where the images are that the planes are of, [x, y, z] of each: a file leaves out planes that hold nothing, and only this
  *           tells a gap in the segment from slices that lie far apart
  *   only    3D: the segments without the tissue
+ *   maps    parametric maps, under the segments: see gpu-maps.js
  *
  * On the GPU a layer of a segmentation (segmentation-model.js) is a pool of its tiles, an index that says where each is (one row
  * per plane) and a table of the planes along their normal. A tile that is one value needs no pool. What an edit changes is one
@@ -103,19 +104,13 @@
 
   // ---- shaders ----
 
-  const LOOKUP_UNIFORMS = [
-    "uTiles", "uIndex", "uTable", "uPalette", "uEntries", "uBins", "uBinMm", "uAcross", "uGridSize", "uGridOrigin", "uGridRow", "uGridColumn", "uGridNormal", "uGridSpacing",
-    "uSegFromWorld", "uFraction",
-  ];
-  const LOOKUP_GLSL = `
-uniform highp usampler2DArray uTiles;
-uniform highp isampler2D uIndex;   // a row per plane: 0 nothing, -v all of it v, n the pool's tile n - 1
+  // Where a patient position is on a grid: for gpu-maps.js too.
+  const GRID_UNIFORMS = ["uTable", "uEntries", "uBins", "uBinMm", "uGridSize", "uGridOrigin", "uGridRow", "uGridColumn", "uGridNormal", "uGridSpacing", "uSegFromWorld"];
+  const GRID_GLSL = `
 uniform highp sampler2D uTable;    // tableOf
-uniform highp sampler2D uPalette;  // colour and opacity of each slot; opacity 0: not shown
 uniform int uEntries;
 uniform int uBins;
 uniform float uBinMm;
-uniform int uAcross;
 uniform ivec2 uGridSize;           // columns, rows
 uniform vec3 uGridOrigin;
 uniform vec3 uGridRow;
@@ -123,19 +118,6 @@ uniform vec3 uGridColumn;
 uniform vec3 uGridNormal;
 uniform vec2 uGridSpacing;         // mm between columns, between rows
 uniform mat4 uSegFromWorld;
-uniform uint uFraction;            // of a layer that holds fractions its one slot, else 0
-
-vec4 paletteOf(uint slot) {
-  return texelFetch(uPalette, ivec2(int(slot & 255u), int(slot >> 8u)), 0);
-}
-
-uint valueAt(ivec2 p, int plane) {
-  if (plane < 0 || p.x < 0 || p.y < 0 || p.x >= uGridSize.x || p.y >= uGridSize.y) return 0u;
-  int at = texelFetch(uIndex, ivec2((p.y >> 8) * uAcross + (p.x >> 8), plane), 0).r;
-  if (at <= 0) return uint(-at);
-  int tile = at - 1;
-  return texelFetch(uTiles, ivec3(ivec2(tile & 1, (tile >> 1) & 1) * ${TILE} + (p & 255), tile >> 2), 0).r;
-}
 
 // The two entries of the table that s is between, and how far it is from the first to the second.
 bool planesAt(float s, out vec4 a, out vec4 b, out float t) {
@@ -157,6 +139,28 @@ bool planesAt(float s, out vec4 a, out vec4 b, out float t) {
 vec3 onGrid(vec3 world) {
   vec3 d = (uSegFromWorld * vec4(world, 1.0)).xyz - uGridOrigin;
   return vec3(dot(d, uGridRow) / uGridSpacing.x, dot(d, uGridColumn) / uGridSpacing.y, dot(d, uGridNormal));
+}
+
+`;
+
+  const LOOKUP_UNIFORMS = [...GRID_UNIFORMS, "uTiles", "uIndex", "uPalette", "uAcross", "uFraction"];
+  const LOOKUP_GLSL = `${GRID_GLSL}
+uniform highp usampler2DArray uTiles;
+uniform highp isampler2D uIndex;   // a row per plane: 0 nothing, -v all of it v, n the pool's tile n - 1
+uniform highp sampler2D uPalette;  // colour and opacity of each slot; opacity 0: not shown
+uniform int uAcross;
+uniform uint uFraction;            // of a layer that holds fractions its one slot, else 0
+
+vec4 paletteOf(uint slot) {
+  return texelFetch(uPalette, ivec2(int(slot & 255u), int(slot >> 8u)), 0);
+}
+
+uint valueAt(ivec2 p, int plane) {
+  if (plane < 0 || p.x < 0 || p.y < 0 || p.x >= uGridSize.x || p.y >= uGridSize.y) return 0u;
+  int at = texelFetch(uIndex, ivec2((p.y >> 8) * uAcross + (p.x >> 8), plane), 0).r;
+  if (at <= 0) return uint(-at);
+  int tile = at - 1;
+  return texelFetch(uTiles, ivec3(ivec2(tile & 1, (tile >> 1) & 1) * ${TILE} + (p & 255), tile >> 2), 0).r;
 }
 
 // The eight values around a position and their weights.
@@ -292,24 +296,18 @@ void main() {
 }
 `;
 
-  const RAY_UNIFORMS = [
-    ...LOOKUP_UNIFORMS, "uCanvasSize", "uPlaneOrigin", "uPlaneRowDir", "uPlaneColDir", "uPlaneSpacingMm", "uStepMm", "uBoxMin", "uBoxMax", "uNearFar",
+  // The camera of a 3D view, and the crop box and clip plane of the pane's volume: for gpu-maps.js and gpu-surfaces.js too.
+  const VIEW_UNIFORMS = [
+    "uCanvasSize", "uPlaneOrigin", "uPlaneRowDir", "uPlaneColDir", "uPlaneSpacingMm", "uNearFar",
     "uVolumeOrigin", "uVolumeRow", "uVolumeColumn", "uVolumeNormal", "uVolumeSpacing", "uVolumeDims", "uCropMin", "uCropMax", "uClipEnabled", "uClipPoint", "uClipNormal",
   ];
-  const RAY_FS = `#version 300 es
-precision highp float;
-precision highp int;
-${LOOKUP_GLSL}
+  const VIEW_GLSL = `
 uniform vec2 uCanvasSize;
 uniform vec3 uPlaneOrigin;
 uniform vec3 uPlaneRowDir;
 uniform vec3 uPlaneColDir;
 uniform float uPlaneSpacingMm;
-uniform float uStepMm;
-uniform vec3 uBoxMin;       // where the layer has anything, as onGrid gives it
-uniform vec3 uBoxMax;
-uniform vec2 uNearFar;      // mm along the rays, for the depth
-uniform vec3 uVolumeOrigin; // the pane's volume, whose crop box and clip plane cut the segments too
+uniform vec3 uVolumeOrigin;
 uniform vec3 uVolumeRow;
 uniform vec3 uVolumeColumn;
 uniform vec3 uVolumeNormal;
@@ -320,6 +318,56 @@ uniform vec3 uCropMax;
 uniform bool uClipEnabled;
 uniform vec3 uClipPoint;
 uniform vec3 uClipNormal;
+
+void cut(vec3 start, vec3 dir, vec3 low, vec3 high, inout float tNear, inout float tFar) {
+  vec3 safe = mix(dir, vec3(1e-8), lessThan(abs(dir), vec3(1e-8)));
+  vec3 t0 = (low - start) / safe;
+  vec3 t1 = (high - start) / safe;
+  vec3 a = min(t0, t1);
+  vec3 b = max(t0, t1);
+  tNear = max(tNear, max(max(a.x, a.y), a.z));
+  tFar = min(tFar, min(min(b.x, b.y), b.z));
+}
+
+vec3 inVolume(vec3 d) {
+  return vec3(dot(d, uVolumeRow), dot(d, uVolumeColumn), dot(d, uVolumeNormal)) / uVolumeSpacing;
+}
+
+// The ray of this pixel through a box of the grid, in the grid's own numbers, and between which mm of it the box and the volume's cuts leave it.
+bool rayAt(vec3 boxMin, vec3 boxMax, out vec3 start, out vec3 dir, out float tNear, out float tFar) {
+  float col = gl_FragCoord.x;
+  float row = uCanvasSize.y - gl_FragCoord.y;
+  vec3 view = normalize(cross(uPlaneRowDir, uPlaneColDir));
+  vec3 from = uPlaneOrigin
+    + uPlaneRowDir * (col - uCanvasSize.x * 0.5) * uPlaneSpacingMm
+    + uPlaneColDir * (row - uCanvasSize.y * 0.5) * uPlaneSpacingMm;
+  start = onGrid(from);
+  dir = onGrid(from + view) - start;
+  tNear = -1e9;
+  tFar = 1e9;
+  cut(start, dir, boxMin, boxMax, tNear, tFar);
+  cut(inVolume(from - uVolumeOrigin), inVolume(view), uCropMin * uVolumeDims - 0.5, uCropMax * uVolumeDims - 0.5, tNear, tFar);
+  if (uClipEnabled) {
+    float s0 = dot(from - uClipPoint, uClipNormal);
+    float dn = dot(view, uClipNormal);
+    if (abs(dn) < 1e-6) { if (s0 < 0.0) return false; }
+    else if (dn > 0.0) tNear = max(tNear, -s0 / dn);
+    else tFar = min(tFar, -s0 / dn);
+  }
+  return tFar > tNear;
+}
+`;
+
+  const RAY_UNIFORMS = [...LOOKUP_UNIFORMS, ...VIEW_UNIFORMS, "uStepMm", "uBoxMin", "uBoxMax"];
+  const RAY_FS = `#version 300 es
+precision highp float;
+precision highp int;
+${LOOKUP_GLSL}
+${VIEW_GLSL}
+uniform float uStepMm;
+uniform vec3 uBoxMin;       // where the layer has anything, as onGrid gives it
+uniform vec3 uBoxMax;
+uniform vec2 uNearFar;      // mm along the rays, for the depth
 out vec4 fragColor;
 
 // The slot nearest to a position, if it is shown.
@@ -342,41 +390,9 @@ float shareAt(vec3 g, uint slot) {
   return sum;
 }
 
-void cut(vec3 start, vec3 dir, vec3 low, vec3 high, inout float tNear, inout float tFar) {
-  vec3 safe = mix(dir, vec3(1e-8), lessThan(abs(dir), vec3(1e-8)));
-  vec3 t0 = (low - start) / safe;
-  vec3 t1 = (high - start) / safe;
-  vec3 a = min(t0, t1);
-  vec3 b = max(t0, t1);
-  tNear = max(tNear, max(max(a.x, a.y), a.z));
-  tFar = min(tFar, min(min(b.x, b.y), b.z));
-}
-
-vec3 inVolume(vec3 d) {
-  return vec3(dot(d, uVolumeRow), dot(d, uVolumeColumn), dot(d, uVolumeNormal)) / uVolumeSpacing;
-}
-
 void main() {
-  float col = gl_FragCoord.x;
-  float row = uCanvasSize.y - gl_FragCoord.y;
-  vec3 view = normalize(cross(uPlaneRowDir, uPlaneColDir));
-  vec3 from = uPlaneOrigin
-    + uPlaneRowDir * (col - uCanvasSize.x * 0.5) * uPlaneSpacingMm
-    + uPlaneColDir * (row - uCanvasSize.y * 0.5) * uPlaneSpacingMm;
-  vec3 start = onGrid(from);
-  vec3 dir = onGrid(from + view) - start;
-  float tNear = -1e9;
-  float tFar = 1e9;
-  cut(start, dir, uBoxMin, uBoxMax, tNear, tFar);
-  cut(inVolume(from - uVolumeOrigin), inVolume(view), uCropMin * uVolumeDims - 0.5, uCropMax * uVolumeDims - 0.5, tNear, tFar);
-  if (uClipEnabled) {
-    float s0 = dot(from - uClipPoint, uClipNormal);
-    float dn = dot(view, uClipNormal);
-    if (abs(dn) < 1e-6) { if (s0 < 0.0) discard; }
-    else if (dn > 0.0) tNear = max(tNear, -s0 / dn);
-    else tFar = min(tFar, -s0 / dn);
-  }
-  if (tFar <= tNear) discard;
+  vec3 start; vec3 dir; float tNear; float tFar;
+  if (!rayAt(uBoxMin, uBoxMax, start, dir, tNear, tFar)) discard;
 
   uint slot = 0u;
   float t = tNear + uStepMm * 0.01;
@@ -445,6 +461,7 @@ void main() { fragColor = texelFetch(uPicture, ivec2(gl_FragCoord.xy), 0); }
       this.epoch = epoch;
       this.meshes = new Map(); // a surface's mesh -> its buffers, gpu-surfaces.js
       this.lines = null; // the same file's, for the lines on a plane
+      this.maps = new Map(); // a parametric map -> its values, gpu-maps.js
       this.layers = new Map(); // layer -> {model, tiles, index, pool..., stacks}
       this.programs = {};
       this.targets = {};
@@ -467,6 +484,7 @@ void main() { fragColor = texelFetch(uPicture, ivec2(gl_FragCoord.xy), 0); }
       for (const layer of [...this.layers.keys()]) this.drop(layer);
       for (const held of this.meshes.values()) DV.dropSurfaceBuffers(gl, held);
       this.meshes.clear();
+      for (const key of [...this.maps.keys()]) this.dropMap(key);
       if (this.lines) {
         gl.deleteVertexArray(this.lines.vao);
         gl.deleteBuffer(this.lines.buffer);
@@ -486,6 +504,14 @@ void main() { fragColor = texelFetch(uPicture, ivec2(gl_FragCoord.xy), 0); }
         DV.dropSurfaceBuffers(this.gl, held);
         this.meshes.delete(mesh);
       }
+      for (const [key, held] of [...this.maps]) if (!isHeld(held.model, null)) this.dropMap(key);
+    }
+
+    dropMap(key) {
+      const held = this.maps.get(key);
+      if (!held) return;
+      this.maps.delete(key);
+      for (const texture of [held.values, held.colors, ...held.stacks.map((s) => s.table)]) if (texture) this.gl.deleteTexture(texture);
     }
 
     drop(layer) {
@@ -499,7 +525,7 @@ void main() { fragColor = texelFetch(uPicture, ivec2(gl_FragCoord.xy), 0); }
     get bytes() {
       let sum = 0;
       for (const held of this.layers.values()) sum += held.depth * POOL * POOL * (held.isWide ? 2 : 1);
-      for (const held of this.meshes.values()) sum += held.bytes;
+      for (const held of [...this.meshes.values(), ...this.maps.values()]) sum += held.bytes;
       return sum;
     }
 
@@ -555,13 +581,7 @@ void main() { fragColor = texelFetch(uPicture, ivec2(gl_FragCoord.xy), 0); }
       const { grid } = model;
       if (held.grid === grid && held.planes === grid.planes.length && held.knownAt === known.length) return;
       for (const s of held.stacks) gl.deleteTexture(s.table);
-      held.stacks = stacksOf(grid, known).map((stack) => {
-        const { data, width, bins, binMm } = tableOf(stack);
-        const table = this._texture(gl.TEXTURE_2D);
-        gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, width, 2, 0, gl.RGBA, gl.FLOAT, data);
-        return { ...stack, table, bins, binMm };
-      });
+      held.stacks = stacksOf(grid, known).map((stack) => this.tabled(stack));
       if (held.grid !== grid || held.planes !== grid.planes.length) {
         // Another number of planes: the index is made again.
         held.wide = Math.max(...grid.planes.map((p) => Math.ceil(p.columns / TILE) * Math.ceil(p.rows / TILE)));
@@ -573,6 +593,16 @@ void main() { fragColor = texelFetch(uPicture, ivec2(gl_FragCoord.xy), 0); }
         held.next = 0;
       }
       Object.assign(held, { grid, planes: grid.planes.length, knownAt: known.length });
+    }
+
+    /** A stack with its table as a texture. */
+    tabled(stack) {
+      const { gl } = this;
+      const { data, width, bins, binMm } = tableOf(stack);
+      const table = this._texture(gl.TEXTURE_2D);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, width, 2, 0, gl.RGBA, gl.FLOAT, data);
+      return { ...stack, table, bins, binMm };
     }
 
     _takeTiles(held, model, layer) {
@@ -728,22 +758,30 @@ void main() { fragColor = texelFetch(uPicture, ivec2(gl_FragCoord.xy), 0); }
       if (!held.pool) this._grow(held, 1); // a sampler needs a texture, even if every tile is one value
       put(0, gl.TEXTURE_2D_ARRAY, held.pool, u.uTiles);
       put(1, gl.TEXTURE_2D, held.index, u.uIndex);
-      put(2, gl.TEXTURE_2D, stack.table, u.uTable);
       put(3, gl.TEXTURE_2D, held.palette, u.uPalette);
       gl.activeTexture(gl.TEXTURE0);
-      gl.uniform1i(u.uEntries, stack.entries.length);
-      gl.uniform1i(u.uBins, stack.bins);
-      gl.uniform1f(u.uBinMm, stack.binMm);
+      bindGrid(gl, u, stack, matrix, 2);
       gl.uniform1i(u.uAcross, Math.ceil(stack.columns / TILE));
-      gl.uniform2i(u.uGridSize, stack.columns, stack.rows);
-      gl.uniform3fv(u.uGridOrigin, stack.origin);
-      gl.uniform3fv(u.uGridRow, stack.row);
-      gl.uniform3fv(u.uGridColumn, stack.column);
-      gl.uniform3fv(u.uGridNormal, stack.normal);
-      gl.uniform2f(u.uGridSpacing, stack.spacing[1], stack.spacing[0]);
-      gl.uniformMatrix4fv(u.uSegFromWorld, true, new Float32Array(matrix || [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]));
       gl.uniform1ui(u.uFraction, layer.fraction ? [...layer.slots][0] : 0);
     }
+  }
+
+  /** A stack's table (texture unit `unit`) and numbers for a program that has GRID_GLSL. */
+  function bindGrid(gl, u, stack, matrix, unit) {
+    gl.activeTexture(gl.TEXTURE0 + unit);
+    gl.bindTexture(gl.TEXTURE_2D, stack.table);
+    gl.uniform1i(u.uTable, unit);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.uniform1i(u.uEntries, stack.entries.length);
+    gl.uniform1i(u.uBins, stack.bins);
+    gl.uniform1f(u.uBinMm, stack.binMm);
+    gl.uniform2i(u.uGridSize, stack.columns, stack.rows);
+    gl.uniform3fv(u.uGridOrigin, stack.origin);
+    gl.uniform3fv(u.uGridRow, stack.row);
+    gl.uniform3fv(u.uGridColumn, stack.column);
+    gl.uniform3fv(u.uGridNormal, stack.normal);
+    gl.uniform2f(u.uGridSpacing, stack.spacing[1], stack.spacing[0]);
+    gl.uniformMatrix4fv(u.uSegFromWorld, true, new Float32Array(matrix || [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]));
   }
 
   // Where a tile has anything: [x0, y0, x1, y1].
@@ -816,14 +854,15 @@ void main() { fragColor = texelFetch(uPicture, ivec2(gl_FragCoord.xy), 0); }
 
   /** Over the plane that was just drawn with `params` (GpuVolumeRenderer.drawPlane). */
   DV.GpuVolumeRenderer.prototype._drawSegmentsOnPlane = function (params) {
-    const { items, style } = params.segments;
-    if (!items.length) return;
+    const { items, maps = [], style } = params.segments;
+    if (!items.length && !maps.length) return;
     guarded(this, (textures) => {
       const { gl, canvas } = this;
       const { width, height } = canvas;
       const spacing = DV.gpuPlaneSpacing(canvas, params);
       const slab = params.slabThicknessMm > 0 ? params.slabThicknessMm : 0;
       const line = Math.min(2 * (MAX_LINE - 1), (style.width * width) / (params.viewWidth || width));
+      if (maps.length) DV.drawMapsOnPlane(textures, maps, { ...params, spacing, slab, width, height }); // gpu-maps.js, under the segments
       eachStack(textures, items, (held, stack, layer, matrix) => {
         // Which segment each pixel of the pane is of.
         const labels = textures.target("labels", width, height, { format: gl.RG16UI });
@@ -866,7 +905,7 @@ void main() { fragColor = texelFetch(uPicture, ivec2(gl_FragCoord.xy), 0); }
 
   /** Over the volume that was just drawn (GpuVolumeRenderer.drawVolume), or instead of it. */
   DV.GpuVolumeRenderer.prototype._drawSegmentsInVolume = function (params, renderScale) {
-    const { items, only } = params.segments;
+    const { items, maps = [], only } = params.segments;
     guarded(this, (textures) => {
       const { gl } = this;
       const { width, height } = DV.gpuScaledSize(this.canvas, renderScale);
@@ -874,19 +913,11 @@ void main() { fragColor = texelFetch(uPicture, ivec2(gl_FragCoord.xy), 0); }
         gl.clearColor(0, 0, 0, 1);
         gl.clear(gl.COLOR_BUFFER_BIT);
       }
-      if (!items.length) return;
+      if (!items.length && !maps.length) return;
       const meta = this.volumeMeta;
       const spacing = DV.gpuPlaneSpacing(this.canvas, params)[0] / renderScale;
       const rowDir = DV.normalize3(params.rowDir);
       const colDir = DV.normalize3(params.colDir);
-      const picture = textures.target("solids", width, height, { format: gl.RGBA8, withDepth: true });
-      gl.viewport(0, 0, width, height);
-      gl.disable(gl.BLEND);
-      gl.clearColor(0, 0, 0, 0);
-      gl.clearDepth(1);
-      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-      gl.enable(gl.DEPTH_TEST);
-      gl.depthFunc(gl.LESS);
       const reach = segmentReach(params.origin, meta);
       // The camera, the depth's range, the crop box and the clip plane, for a program.
       const put = (u) => {
@@ -910,6 +941,19 @@ void main() { fragColor = texelFetch(uPicture, ivec2(gl_FragCoord.xy), 0); }
         gl.uniform3fv(u.uClipPoint, clip ? clip.point : [0, 0, 0]);
         gl.uniform3fv(u.uClipNormal, clip ? DV.normalize3(clip.normal) : [0, 0, 1]);
       };
+      if (maps.length) {
+        gl.viewport(0, 0, width, height);
+        DV.drawMapsInVolume(textures, maps, { put, isQuick: renderScale < 1 });
+      }
+      if (!items.length) return;
+      const picture = textures.target("solids", width, height, { format: gl.RGBA8, withDepth: true });
+      gl.viewport(0, 0, width, height);
+      gl.disable(gl.BLEND);
+      gl.clearColor(0, 0, 0, 0);
+      gl.clearDepth(1);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      gl.enable(gl.DEPTH_TEST);
+      gl.depthFunc(gl.LESS);
       eachStack(textures, items, (held, stack, layer, matrix) => {
         const box = textures.boxOf(held, stack);
         if (!box) return;
@@ -940,12 +984,20 @@ void main() { fragColor = texelFetch(uPicture, ivec2(gl_FragCoord.xy), 0); }
   }
 
   DV.segmentStacksOf = stacksOf;
+  DV.segmentGpu = { GRID_GLSL, GRID_UNIFORMS, VIEW_GLSL, VIEW_UNIFORMS, MAX_SAMPLES, bindGrid, over, stackStep };
 
   /** Frees the textures of segmentations that aren't there any more, in the context that `renderer` draws with. */
   DV.pruneSegmentTextures = (renderer, isHeld) => {
     if (!renderer || renderer.disposed || !renderer.gl) return;
     const held = contexts.get(renderer.gl);
     if (held) held.prune(isHeld);
+  };
+
+  /** What of a parametric map's planes `renderer`'s context has: a Set of them. */
+  DV.mapPlanesOnGpu = (renderer, record) => {
+    const held = renderer && !renderer.disposed && renderer.gl && contexts.get(renderer.gl);
+    const map = held && held.epoch === renderer._contextEpoch() ? held.maps.get(`${record.id}/${record.at}`) : null;
+    return map && map.model === record.model ? map.there : new Set();
   };
 
   /** What the segments take on the GPU of `renderer`'s context, in bytes. */

@@ -1,0 +1,255 @@
+// Parametric maps in MPR, fused panes and 3D (src/viewer/gpu-maps.js, segmentation-volume.js), over the ball of test/segmentation-fixtures.mjs: tilted slices that
+// are unevenly far apart. Where a map has to be is read from the picture of the images, and its values from the fixture.
+const { test, expect } = require("./fixtures");
+const { PET, agrees, c, coverage, openBall, pane, pixels, settle, view } = require("./segment-helpers");
+
+test.beforeEach(() => test.slow());
+
+const TOP = [140, 0, 26]; // of "Blue, white, red"
+const PET_FRAME = "1.2.826.0.1.3680043.10.1561.90.8";
+const window2 = (page) => c(page, (c) => c.mprController.setWindowLevel(400, 1200));
+const setStyle = (page, change, i = 0) => page.evaluate(([s, i]) => DV.parametricMaps.setStyle(DV.parametricMaps.all()[i].id, s), [change, i]);
+const show = (page, on) => page.evaluate((v) => DV.parametricMaps.all().forEach((r) => DV.parametricMaps.setVisible(r.id, v)), on);
+const ball = (S) => (k, x, y, p) => (S.inBall(p) ? 100 : NaN);
+// A value that says which pixel it is of.
+const numbered = (k, x, y) => 10000 * k + 100 * y + x;
+
+// The pane has the maps whole.
+async function there(page, count = 1) {
+  await page.waitForFunction((n) => {
+    const { gpuRenderer } = DV.viewportGrid.activeController.mprController;
+    const { segments } = gpuRenderer._lastDraw.params;
+    const maps = (segments && segments.maps) || [];
+    return maps.length === n && maps.every(({ record }) => DV.mapPlanesOnGpu(gpuRenderer, record).size === record.frames[record.at].size);
+  }, count, { timeout: 60000 });
+  await settle(page);
+}
+const solid = async (page) => {
+  await there(page);
+  await setStyle(page, { colormap: "blue-white-red", low: -1, high: 1, opacity: 1 });
+};
+const compare = (page) => coverage(page, TOP, (on) => show(page, on));
+const fuse = async (page) => {
+  await c(page, (c) => DV.PaneFusion.for(c).fuseForReader(c.studyEntry, c.studyEntry.seriesList.find((s) => s.modality === "PT")));
+  await page.waitForFunction(() => {
+    const { overlay } = DV.viewportGrid.activeController._fusion;
+    return overlay && overlay.state === "ready";
+  }, null, { timeout: 60000 });
+};
+
+// The pixel of the images that is nearest to a place of the pane: {k, x, y}, or null outside of them.
+async function nearest(page, S, at, isEven = false) {
+  const m = await c(page, (c) => { const { origin, rowDir, colDir, spacingMm } = c.mprController; return { origin, rowDir, colDir, spacingMm, ...c.getViewportSize() }; });
+  const point = m.origin.map((v, i) => v + (m.rowDir[i] * (at[0] - m.width / 2) + m.colDir[i] * (at[1] - m.height / 2)) * m.spacingMm);
+  const { row, column, spacing, z, rows, columns } = S.BALL;
+  const dot = (a, b) => a.reduce((n, v, i) => n + v * b[i], 0);
+  const normal = [0, 1, 2].map((i) => row[(i + 1) % 3] * column[(i + 2) % 3] - row[(i + 2) % 3] * column[(i + 1) % 3]);
+  const away = z.map((_, k) => dot(point.map((v, i) => v - S.ballPoint(k, 0, 0, isEven)[i]), normal));
+  const k = away.reduce((best, v, i) => (Math.abs(v) < Math.abs(away[best]) ? i : best), 0);
+  const d = point.map((v, i) => v - S.ballPoint(k, 0, 0, isEven)[i]);
+  const [x, y] = [dot(d, row) / spacing[1], dot(d, column) / spacing[0]];
+  const isOnEdge = [x, y].some((v) => Math.abs(v - Math.floor(v) - 0.5) < 0.06) || away.some((v, i) => i !== k && Math.abs(Math.abs(v) - Math.abs(away[k])) < 0.1);
+  const isIn = x > -0.5 && y > -0.5 && x < columns - 0.5 && y < rows - 0.5 && Math.abs(away[k]) < 0.9;
+  return isIn && !isOnEdge ? { k, x: Math.round(x), y: Math.round(y) } : null;
+}
+
+async function probe(page, [x, y]) {
+  const box = await pane(page).locator(".viewport-area").boundingBox();
+  await page.mouse.move(box.x + x + 1, box.y + y);
+  await page.mouse.move(box.x + x, box.y + y);
+  await settle(page);
+  return pane(page).locator(".viewport-probe-value").textContent();
+}
+
+test("MPR: a map is where the images have the ball, in every plane, turned, and in a slab", async ({ page }, testInfo) => {
+  const S = await openBall(page, testInfo, { maps: (S, wasm) => [S.ballMap(wasm, ball(S))] });
+  // A pixel is a block, as wide as its slice: the images are drawn evenly between theirs.
+  for (const name of ["axial", "coronal", "sagittal"]) {
+    await view(page, name);
+    await window2(page);
+    await c(page, (c, p) => c.mprController.setDepthFromPatientPoint(p), S.BALL.centre);
+    await solid(page);
+    agrees(await compare(page), 0.04);
+  }
+  await c(page, (c, p) => {
+    c.mprController.rotate(33, 21);
+    c.mprController.setDepthFromPatientPoint([p[0] + 5, p[1] + 7, p[2] - 4]);
+  }, S.BALL.centre);
+  agrees(await compare(page), 0.04);
+  // In a slab every block that is in it, whole.
+  await c(page, (c) => c.setMprSlabThickness(20));
+  agrees(await compare(page), 0.06);
+});
+
+test("MPR: the value under the pointer and the colour are those of the pixel that is there, and the scale has its unit", async ({ page }, testInfo) => {
+  const S = await openBall(page, testInfo, { maps: (S, wasm) => [S.ballMap(wasm, numbered)] });
+  await view(page, "coronal");
+  await there(page);
+  const bar = pane(page).locator(".viewer-map-bar");
+  await expect(bar).toHaveCount(1);
+  await expect(bar.locator(".fusion-colorbar-unit")).toHaveText("mm²/s");
+  let n = 0;
+  for (const turn of [null, [33, 21]]) {
+    if (turn) await c(page, (c, t) => c.mprController.rotate(...t), turn);
+    await setStyle(page, { colormap: "grayscale", low: 0, high: 300000, opacity: 1, below: true });
+    await pixels(page, "map");
+    const { width, height } = await c(page, (c) => c.getViewportSize());
+    for (let i = 0; i < 40; i++) {
+      const at = [Math.round(width * (0.25 + 0.5 * ((i * 0.618) % 1))), Math.round(height * (0.25 + (0.5 * (i + 0.5)) / 40))];
+      const pixel = await nearest(page, S, [at[0], at[1]]);
+      if (!pixel) continue;
+      const value = numbered(pixel.k, pixel.x, pixel.y);
+      const said = await page.evaluate(([x, y]) => {
+        const { maps } = DV.viewportGrid.activeController.segmentationLayer;
+        return maps.parts[0].valuesAt([x, y])[0].value;
+      }, at);
+      expect(said, `${at} ${JSON.stringify(pixel)}`).toBe(value);
+      const [grey, expected] = await page.evaluate(([x, y, v]) => {
+        const { map } = window.__p;
+        const { width } = DV.viewportGrid.activeController.getViewportSize();
+        const s = map.width / width;
+        const lut = DV.cmBuildLookupTable(DV.cmFindColormap("grayscale"));
+        return [map.data[4 * (Math.floor(y * s) * map.width + Math.floor(x * s))], lut[4 * Math.min(255, Math.floor((v / 300000) * 256))]];
+      }, [...at, value]);
+      expect(Math.abs(grey - expected)).toBeLessThanOrEqual(1);
+      n += 1;
+    }
+  }
+  expect(n).toBeGreaterThan(30);
+  const { width, height } = await c(page, (c) => c.getViewportSize());
+  expect(await probe(page, [Math.round(width / 2) + 3, Math.round(height / 2) + 2])).toMatch(/HU · Diffusion \d+ mm²\/s$/);
+});
+
+test("MPR: hidden, another opacity, another map of the file, and smooth between pixels", async ({ page }, testInfo) => {
+  const S = await openBall(page, testInfo, { maps: (S, wasm) => [S.ballMap(wasm, numbered, { maps: 2 })] });
+  await view(page, "coronal");
+  await c(page, (c, p) => c.mprController.setDepthFromPatientPoint(p), S.BALL.centre);
+  await there(page);
+  const middle = async () => {
+    await settle(page);
+    return page.evaluate(() => {
+      const { width, height } = DV.viewportGrid.activeController.getViewportSize();
+      return DV.viewportGrid.activeController.segmentationLayer.maps.parts.flatMap((p) => p.valuesAt([width / 2 + 3, height / 2 + 3]).map((m) => m.value));
+    });
+  };
+  const [first] = await middle();
+  await page.evaluate(() => DV.parametricMaps.setMap(DV.parametricMaps.all()[0].id, 1));
+  await there(page);
+  expect(await middle()).toEqual([first + 1e6]);
+  await expect(pane(page).locator(".viewer-map-bar")).toHaveAttribute("title", /^Perfusion: /);
+  await setStyle(page, { colormap: "grayscale", low: 1e6, high: 1.3e6, opacity: 1, below: true });
+  // How many different neighbours there are along a row: blocks have few.
+  const steps = async () => {
+    await pixels(page, "now");
+    return page.evaluate(() => {
+      const { data, width, height } = window.__p.now;
+      const x = width >> 1;
+      let n = 0;
+      for (let y = Math.round(height * 0.3); y < height * 0.7; y++) if (data[4 * (y * width + x)] !== data[4 * ((y - 1) * width + x)]) n += 1;
+      return n;
+    });
+  };
+  const blocks = await steps();
+  await setStyle(page, { smooth: true });
+  expect(await steps()).toBeGreaterThan(1.5 * blocks);
+  await show(page, false);
+  await settle(page);
+  expect(await c(page, (c) => c.mprController.gpuRenderer._lastDraw.params.segments)).toBeNull();
+  await expect(pane(page).locator(".viewer-map-bar")).toHaveCount(0);
+});
+
+test("fused: a map on the PET is over the CT too, and over both", async ({ page }, testInfo) => {
+  const S = await openBall(page, testInfo, { pet: {}, maps: (S, wasm) => [S.ballMap(wasm, ball(S), { series: PET, every: 2, isEven: true })] });
+  await view(page, "coronal");
+  expect(await c(page, (c) => c.selectedSeries.modality)).toBe("CT");
+  await window2(page);
+  await c(page, (c, p) => c.mprController.setDepthFromPatientPoint(p), S.BALL.centre);
+  await solid(page);
+  agrees(await compare(page), 0.06); // every other slice: 4 mm and more apart
+  await fuse(page);
+  await there(page);
+  await pixels(page, "fused");
+  const same = await page.evaluate(([r, g, b]) => {
+    const { over, fused } = window.__p;
+    const isMap = (d, i) => Math.abs(d[i] - r) < 4 && Math.abs(d[i + 1] - g) < 4 && Math.abs(d[i + 2] - b) < 4;
+    let [n, missing] = [0, 0];
+    for (let i = 0; i < over.data.length; i += 4) {
+      if (!isMap(over.data, i)) continue;
+      n += 1;
+      if (!isMap(fused.data, i)) missing += 1;
+    }
+    return { n, missing };
+  }, TOP);
+  expect(same.n).toBeGreaterThan(3000);
+  expect(same.missing).toBe(0);
+});
+
+test("registered: a map of the other examination follows its registration, once that is confirmed", async ({ page }, testInfo) => {
+  const shift = [9, -6, 12];
+  const S = await openBall(page, testInfo, { pet: { frame: PET_FRAME, shift }, maps: (S, wasm) => [S.ballMap(wasm, (k, x, y, p) => (S.inBall(p) ? 100 : NaN), { series: PET, every: 2, isEven: true, frame: PET_FRAME, shift })] });
+  await view(page, "coronal");
+  await window2(page);
+  await c(page, (c, p) => c.mprController.setDepthFromPatientPoint(p), S.BALL.centre);
+  expect(await c(page, (c) => DV.segmentsForVolume(c, null))).toBeNull(); // nobody knows where it is on the CT
+  const register = (quality) => c(page, (c, [shift, quality, moving]) => {
+    c.paneLink.registration.registry.setEdge({ moving, fixed: "1.2.826.0.1.3680043.10.1561.90.3", matrix: DV.frTranslation(shift.map((v) => -v)), source: "captured", quality }, { force: true });
+  }, [shift, quality, PET_FRAME]);
+  await register({ unconfirmed: true });
+  await fuse(page);
+  await settle(page);
+  expect(await c(page, (c) => (c.mprController.gpuRenderer._lastDraw.params.segments || { maps: [] }).maps.length)).toBe(0);
+  await register(null);
+  await c(page, (c) => { c._fusion.overlay.opacity = 0; c._fusion.redraw(); });
+  await solid(page);
+  agrees(await compare(page), 0.06);
+  const value = await c(page, (c) => { const { width, height } = c.getViewportSize(); return c.segmentationLayer.maps.parts[0].valuesAt([width / 2, height / 2])[0].value; });
+  expect(value).toBe(100);
+});
+
+test("3D: a map is as large as the ball, cut by the crop box, and in a saved picture and movie with its scale", async ({ page }, testInfo) => {
+  const S = await openBall(page, testInfo, { maps: (S, wasm) => [S.ballMap(wasm, ball(S))] });
+  await view(page, "3d");
+  await solid(page);
+  const area = async () => {
+    await c(page, (c) => c.mprController.settleVolume());
+    await pixels(page, "solid");
+    return page.evaluate(([r, g, b]) => {
+      const { data } = window.__p.solid;
+      const m = DV.viewportGrid.activeController.mprController;
+      const mm = m.spacingMm / m.gpuRenderer.canvas.width * m.controller.getViewportSize().width;
+      let n = 0;
+      for (let i = 0; i < data.length; i += 4) if (Math.abs(data[i] - r) < 4 && Math.abs(data[i + 1] - g) < 4 && Math.abs(data[i + 2] - b) < 4) n += 1;
+      return n * mm * mm;
+    }, TOP);
+  };
+  const disc = Math.PI * S.BALL.radius ** 2;
+  for (const side of ["anterior", "left", "superior"]) {
+    await c(page, (c, s) => c.setVolumeCameraSide(s), side);
+    const mm2 = await area();
+    expect(Math.abs(mm2 / disc - 1), `${side}: ${mm2} of ${disc}`).toBeLessThan(0.05);
+  }
+  await expect(pane(page).locator(".viewer-map-bar .fusion-colorbar-unit")).toHaveText("mm²/s");
+  // The picture that is saved has the scale: its ramp from the highest colour to the lowest, at the right.
+  const ramp = await c(page, async (c) => {
+    const { canvas } = await c._composeViewportCanvas();
+    const { data, width, height } = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height);
+    const seen = new Set();
+    for (let y = 0; y < height; y++) for (let x = Math.round(width * 0.8); x < width; x++) {
+      const i = 4 * (y * width + x);
+      if (data[i] < 20 && data[i + 1] > 40 && data[i + 1] < 70 && data[i + 2] > 130) seen.add("low");
+      if (data[i] === data[i + 1] && data[i] === data[i + 2] && data[i] > 240) seen.add("text");
+    }
+    return [...seen].sort();
+  });
+  expect(ramp).toEqual(["low", "text"]);
+  const view3d = await c(page, (c) => { const view = c.mprController.holdVolumeView(); const n = view.maps.length; view.restore(); return n; });
+  expect(view3d).toBe(1); // what turnFrames puts the scales of into each frame
+  await c(page, (c) => { c.setVolumeCameraSide("superior"); c.setVolumeCrop("rl", "high", 0.5); });
+  const cut = await area();
+  expect(cut / disc).toBeGreaterThan(0.2);
+  expect(cut / disc).toBeLessThan(0.8);
+  await page.evaluate(() => DV.viewportGrid.activeController.openMprPanel());
+  await page.locator("#vr-segments-select").selectOption("off");
+  expect(await area()).toBe(0);
+  await expect(pane(page).locator(".viewer-map-bar")).toHaveCount(0);
+});

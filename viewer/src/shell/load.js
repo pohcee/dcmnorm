@@ -73,6 +73,7 @@ const SCRIPTS = [
   "../viewer/parametric-map-layer.js",
   "../viewer/segmentation-layer.js",
   "../viewer/gpu-segments.js",
+  "../viewer/gpu-maps.js",
   "../viewer/gpu-surfaces.js",
   "../viewer/segmentation-volume.js",
   "../viewer/segmentation-shapes-tool.js",

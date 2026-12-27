@@ -357,12 +357,12 @@
     }
 
     // What isn't read of a plane, or of a view of a slide: before anything else. Then the planes around it.
-    _want(record, frames, shrink = 0, around = null) {
+    _want(record, frames, shrink = 0, around = null, there = null) {
       const isMissing = ({ index }) => {
         const key = this._key(record, record.at, index, shrink);
         return !this.held.has(key) && !this.asked.has(key);
       };
-      record.wanted = { at: record.at, shrink, frames: frames.filter(isMissing), around };
+      record.wanted = { at: record.at, shrink, frames: frames.filter(isMissing), around, there };
       this._pump(record);
     }
 
@@ -376,10 +376,12 @@
       const planes = [...record.frames[wanted.at].keys()].filter((p) => Math.abs(p - wanted.around) <= reach).sort((a, b) => Math.abs(a - wanted.around) - Math.abs(b - wanted.around));
       const bytes = record.size.rows * record.size.columns * 4;
       for (const plane of planes) {
+        if (wanted.there && wanted.there.has(plane)) continue;
         for (const frame of record.frames[wanted.at].get(plane)) {
           const key = this._key(record, wanted.at, frame.index, 0);
           if (this.held.has(key) || this.asked.has(key)) continue;
-          if (this.bytesHeld + (more.length + 1) * bytes > MAX_BYTES) return more.length ? { frames: more, priority: "background" } : null;
+          // For a volume the ones that the GPU has make room.
+          if (!wanted.there && this.bytesHeld + (more.length + 1) * bytes > MAX_BYTES) return more.length ? { frames: more, priority: "background" } : null;
           more.push(frame);
           if (more.length >= size) return { frames: more, priority: "background" };
         }
@@ -409,16 +411,29 @@
       return { left, isShort: !!(record.slide && record.slide.isShort) };
     }
 
-    /** All frames of the map that is shown, read: Map(plane -> {values, width, height}); null: it is on its way or doesn't fit. Not of a slide. */
-    volumeOf(record, around = 0) {
-      if (record.state !== "ready" || record.slide || !this.fits(record)) return null;
+    /** What an MPR or a 3D that is open can't have, or waits for. */
+    inVolumes(record) {
+      const isOpen = !!this.grid && this.grid.controllers.some((c) => c.mprController && c.mprController.active);
+      return { isTooLarge: isOpen && !this.fits(record), isReading: isOpen && !!record.wanted && !!record.wanted.there && record.running > 0 };
+    }
+
+    /**
+     * The map that is shown for MPR and 3D, which need all of it: Map(plane -> {values, width, height}) of the planes that are read and not in `there` (a Set of those that
+     * the GPU has). The others are asked for, from the plane `around` on. null: it doesn't fit, or it lies in no volume.
+     */
+    volumeOf(record, around, there) {
+      if (record.state !== "ready" || record.model.grid.kind !== "planes") return null;
+      if (!this.fits(record)) return null;
       const byPlane = record.frames[record.at];
       const out = new Map();
+      let isWhole = true;
       for (const [plane, [frame]] of byPlane) {
+        if (there.has(plane)) continue;
         const one = this.held.get(this._key(record, record.at, frame.index, 0));
         if (one) out.set(plane, one);
+        else isWhole = false;
       }
-      if (out.size < byPlane.size) this._want(record, byPlane.get(around) || [], 0, around);
+      if (!isWhole) this._want(record, [], 0, around, there);
       return out;
     }
 

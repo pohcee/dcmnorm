@@ -604,7 +604,8 @@
       if (fromView && c.tileMode && c.tileMode.active) return;
       const onSlide = this._onSlide();
       const parts = (onSlide ? [onSlide] : this._parts()).filter((p) => p.items.length || p.maps.length);
-      this.maps.update(parts);
+      const { mprController: mpr } = c;
+      if (!(mpr && mpr.active && mpr.gpuMode)) this.maps.update(parts); // else tellMapsInVolume does
       const shapes = onSlide ? onSlide.items.filter((i) => i.shapes) : [];
       if (shapes.length && !this.tip) this.tip = new DV.ShapeTip(c);
       if (this.tip) this.tip.update(shapes, onSlide && onSlide.toScreen);
@@ -641,6 +642,8 @@
         DV.drawMaps(ctx, part.maps, part);
         if (part.items.length) drawSegments(ctx, part.items, { ...part, style: this.store.style });
       }
+      const { clientWidth: width, clientHeight: height } = this._area();
+      DV.drawMapScales(ctx, [...this.maps.shown().values()], { width, height });
     }
   }
 

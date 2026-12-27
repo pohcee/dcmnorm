@@ -104,6 +104,26 @@ export function ballImages(wasm, { first = 1, series = BALL.series, frame = `${B
   });
 }
 
+/**
+ * A parametric map on the images of ballImages, on every `every`th of them. `value(k, x, y, point)`: what it is at a pixel of slice k; NaN: nothing.
+ * `maps`: how many, the next one a million higher than the one before. -> bytes
+ */
+export function ballMap(wasm, value, { series = BALL.series, frame = `${BALL_ROOT}.3`, every = 1, isEven = false, shift = [0, 0, 0], maps = 1, unit = UCUM("mm2/s"), sop = `${BALL_ROOT}.23.1`, more = {} } = {}) {
+  const { rows, columns, z } = BALL;
+  const slices = z.map((_, k) => k).filter((k) => k % every === 0);
+  const frames = Array.from({ length: maps }, (_, map) => slices.map((k, plane) => ({ map, k, plane }))).flat();
+  const sources = slices.map((k) => ({ SOPClassUID: "1.2.840.10008.5.1.4.1.1.2", SOPInstanceUID: `${series}.${k + 1}`, StudyInstanceUID: BALL.study, SeriesInstanceUID: series, Rows: rows, Columns: columns, PatientID: "SYN-BALL", PatientName: "SYNTHETIC^BALL" }));
+  return wasm.writeParametricMap({
+    layout: "planes", rows, columns, studyInstanceUid: BALL.study, seriesInstanceUid: sop.slice(0, sop.lastIndexOf(".")), sopInstanceUid: sop, seriesNumber: 15, seriesDescription: "Ball map",
+    maps: Array.from({ length: maps }, (_, m) => ({ name: ["Diffusion", "Perfusion"][m] || `Map ${m + 1}`, unit, frames: frames.flatMap((f, i) => (f.map === m ? [i] : [])) })),
+    planes: slices.map((k, i) => ({ position: ballPoint(k, 0, 0, isEven).map((v, j) => v + shift[j]), orientation: [...BALL.row, ...BALL.column], source: i })),
+    frameOfReferenceUid: frame, pixelSpacing: BALL.spacing, sliceThickness: 2, frames: { plane: frames.map((f) => f.plane) }, ...more,
+  }, sources, (i) => {
+    const { map, k } = frames[i];
+    return Float32Array.from({ length: rows * columns }, (_, p) => value(k, p % columns, Math.floor(p / columns), ballPoint(k, p % columns, Math.floor(p / columns), isEven)) + 1e6 * map);
+  });
+}
+
 /** What ballPart has something on: slices 14 to 16, in the part of the images that its frames are. */
 export const PART = Object.freeze({ slices: [14, 15, 16], x: 30, y: 25, columns: 24, rows: 20 });
 export const inPart = (k, x, y) => PART.slices.includes(k) && x >= PART.x + 5 && x < PART.x + 15 && y >= PART.y + 4 && y < PART.y + 10 + k - 14;

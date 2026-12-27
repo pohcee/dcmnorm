@@ -576,7 +576,7 @@ export const MARKUP = `
                 <button type="button" class="btn btn-default btn-xs" data-vr-camera="superior" title="From above the head (superior)"><span translate="no">S</span></button>
                 <button type="button" class="btn btn-default btn-xs" data-vr-camera="inferior" title="From the feet (inferior)"><span translate="no">I</span></button>
               </div>
-              <label for="vr-segments-select" data-vr-segments hidden>Segments</label>
+              <label for="vr-segments-select" data-vr-segments hidden>Segments and maps</label>
               <div data-vr-segments hidden>
                 <select class="form-control input-sm" id="vr-segments-select">
                   <option value="over">Over the tissue</option>

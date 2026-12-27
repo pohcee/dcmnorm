@@ -2,7 +2,8 @@
  * Which segmentations a pane shows in MPR and in 3D, and when it draws them again. gpu-segments.js draws them.
  *
  *   DV.segmentsForVolume(controller, fusion)   -> `segments` of GpuVolumeRenderer.drawPlane / drawVolume, or null when there are none.
- *                                                 What isn't read yet is asked for, from the plane on the screen outwards
+ *                                                 What isn't read yet is asked for, from the plane on the screen outwards. Parametric maps are in it too
+ *   DV.tellMapsInVolume(controller, segments)   once that is drawn: the pane's colour bars, and the values under the pointer
  *   DV.redrawSegmentsInVolume(controller)      the segmentations changed: draws the pane again with the next frame
  *   DV.imageOfVolume(controller)   -> {sop, frame} of an image that the MPR pane's volume is made of, or null
  *   DV.showSegmentInVolume(controller, record, plane)   moves the MPR plane there -> whether the pane shows the segmentation's place
@@ -35,27 +36,54 @@
   function segmentsForVolume(controller, fusion = null) {
     const store = DV.segmentations;
     const { studyEntry, selectedSeries, mprController: mpr } = controller;
-    if (!store || !store.canRead || !studyEntry || !selectedSeries) return null;
+    if (!store || !studyEntry || !selectedSeries) return null;
     const isSolid = mpr.isVolumeRendering();
     const show = isSolid ? mpr.vrSegments : "over";
     if (show === "off") return null;
     const own = placeOf(studyEntry, selectedSeries);
     const overlay = fusion && fusion.overlay && controller._fusion && controller._fusion.overlay;
     const other = overlay ? placeOf(overlay.studyEntry, overlay.seriesInfo) : null;
-    const items = [];
-    for (const uid of new Set([studyEntry.studyInstanceUID, ...(other ? [other.study] : [])])) {
-      for (const record of store.records(uid)) if (record.visible && record.state === "listed") store.describe(record);
+    // Of a store those that belong into the volume: [record, the matrix to its frame].
+    const shownOf = (from) => {
+      if (!from || !from.canRead) return [];
+      for (const uid of new Set([studyEntry.studyInstanceUID, ...(other ? [other.study] : [])])) {
+        for (const record of from.records(uid)) if (record.visible && record.state === "listed") from.describe(record);
+      }
+      return from.all().filter((r) => r.visible && r.state === "ready" && (r.model.grid.kind === "planes" || r.model.isSurfaces)).flatMap((record) => {
+        const isOwn = isIn(record, own);
+        return isOwn || isIn(record, other) ? [[record, isOwn]] : [];
+      });
+    };
+    const maps = [];
+    for (const [record, isOwn] of shownOf(DV.parametricMaps)) {
+      const [map, style] = [DV.parametricMaps.mapOf(record), DV.parametricMaps.styleOf(record)];
+      const volume = map && DV.parametricMaps.volumeOf(record, nearestPlane(record, isOwn ? mpr.origin : null), DV.mapPlanesOnGpu(mpr.gpuRenderer, record));
+      if (volume && style) maps.push({ record, map, style, volume, matrix: isOwn ? null : fusion.overlay.matrix, known: DV.parametricMaps.placesOfSource(record) });
     }
-    for (const record of store.all()) {
-      if (!record.visible || record.state !== "ready" || (record.model.grid.kind !== "planes" && !record.model.isSurfaces)) continue;
-      const isOwn = isIn(record, own);
-      if (!isOwn && !isIn(record, other)) continue;
+    const items = [];
+    for (const [record, isOwn] of shownOf(store)) {
       const { isSurfaces } = record.model;
       if (!isSurfaces) store.want(record, nearestPlane(record, isOwn ? mpr.origin : null));
       items.push({ model: record.model, matrix: isOwn ? null : fusion.overlay.matrix, known: isSurfaces ? [] : store.placesOfSource(record) });
     }
-    if (!items.length) return null;
-    return { items, style: store.style, only: show === "only" };
+    if (!items.length && !maps.length) return null;
+    return { items, maps, style: store.style, only: show === "only" };
+  }
+
+  function tellMapsInVolume(controller, segments) {
+    if (!controller.segmentationLayer) return;
+    const { mprController: mpr } = controller;
+    const maps = (segments && segments.maps) || [];
+    // Of the plane as it was drawn. In 3D a pixel is of no one place.
+    const { origin, spacingMm, slabThicknessMm: slab } = mpr;
+    const [rowDir, colDir] = [mpr.rowDir, mpr.colDir].map((v) => DV.normalize3(v));
+    const normal = [1, 2, 0].map((a, i) => rowDir[a] * colDir[(i + 2) % 3] - rowDir[(i + 2) % 3] * colDir[a]);
+    const { width, height } = controller.getViewportSize();
+    const valuesAt = ([x, y]) => {
+      const point = origin.map((v, i) => v + rowDir[i] * (x - width / 2) * spacingMm + colDir[i] * (y - height / 2) * spacingMm);
+      return maps.map((item) => ({ ...item, value: DV.mapValueInPlane(item, { point, normal, slab }) }));
+    };
+    controller.segmentationLayer.maps.update([{ maps, valuesAt: mpr.isVolumeRendering() ? null : valuesAt }]);
   }
 
   function nearestPlane(record, origin) {
@@ -86,7 +114,7 @@
       if (!now && !mpr._showsSegments) return;
       mpr._showsSegments = now;
       if (DV.pruneSegmentTextures && DV.segmentations) {
-        const held = new Set(DV.segmentations.all().map((r) => r.model).filter(Boolean));
+        const held = new Set([...DV.segmentations.all(), ...(DV.parametricMaps ? DV.parametricMaps.all().filter((r) => r.visible) : [])].map((r) => r.model).filter(Boolean));
         DV.pruneSegmentTextures(mpr.gpuRenderer, (model, layer) => held.has(model) && (!layer || model.layers.includes(layer)));
       }
       if (mpr.isVolumeRendering()) {
@@ -123,6 +151,6 @@
     return !!point;
   }
 
-  Object.assign(DV, { segmentsForVolume, imageOfVolume, redrawSegmentsInVolume, showSegmentInVolume });
+  Object.assign(DV, { segmentsForVolume, tellMapsInVolume, imageOfVolume, redrawSegmentsInVolume, showSegmentInVolume });
   if (typeof module !== "undefined" && module.exports) module.exports = { segmentsForVolume, nearestPlane };
 })((globalThis.DV = globalThis.DV || {}));

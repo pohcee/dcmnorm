@@ -720,7 +720,9 @@ class MprController {
     if (!renderer || !renderer.volumeMeta || !this.vrPreset) return;
     if (!this._holdsSelectedVolume()) return this._reloadSelectedVolume();
     this._takeVolumeWindow();
-    renderer.drawVolume(this._volumeDraw(quality === "interactive"));
+    const draw = this._volumeDraw(quality === "interactive");
+    renderer.drawVolume(draw);
+    if (DV.tellMapsInVolume) DV.tellMapsInVolume(this.controller, draw.segments);
     this.controller.showGpuCanvas();
   }
 
@@ -772,6 +774,7 @@ class MprController {
     return {
       width,
       height,
+      maps: (view.segments && view.segments.maps) || [],
       draw: (axis, degrees) => {
         if (!held()) throw new Error("The volume is no longer shown, so no movie was saved.");
         if (canvas.width !== width || canvas.height !== height) Object.assign(canvas, { width, height });
@@ -2009,6 +2012,7 @@ class MprController {
     }
     const view = this.controller.getViewportSize();
     const fusion = this._fusionParams();
+    const segments = DV.segmentsForVolume ? DV.segmentsForVolume(this.controller, fusion) : null;
     this.gpuRenderer.drawPlane({
       origin: this.origin,
       rowDir: this.rowDir,
@@ -2021,8 +2025,9 @@ class MprController {
       slabThicknessMm: this.slabThicknessMm,
       slabProjection: this.slabProjection,
       fusion,
-      segments: DV.segmentsForVolume ? DV.segmentsForVolume(this.controller, fusion) : null,
+      segments,
     });
+    if (DV.tellMapsInVolume) DV.tellMapsInVolume(this.controller, segments);
     // What the pane shows now: _applyGpuVolumeTexture doesn't draw it again when it is this volume's, whole.
     const canvas = this.gpuRenderer.canvas;
     this._lastPlaneDraw = { meta: this.gpuRenderer.volumeMeta, whole: !this.showsPartialPlane(), width: canvas && canvas.width, height: canvas && canvas.height };

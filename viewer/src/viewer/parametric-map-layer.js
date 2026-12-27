@@ -3,8 +3,10 @@
  * pointer.
  *
  *   DV.drawMaps(ctx, items, {toScreen, image, clip})   items: ParametricMapStore.shownFor's or onSlide's -> whether anything was drawn
+ *   DV.drawMapScales(ctx, items, {width, height})      the scales of what is drawn, into a picture that is saved: at the right, as on the pane -> whether any
  *   new DV.PaneMaps(controller)
- *     update(parts)            what is shown now: [{maps, toScreen, image, clip}] (an MPR or a 3D: [{maps}]); the bars follow it
+ *     update(parts)            what is shown now: [{maps, toScreen, image, clip}] (in an MPR [{maps, valuesAt}], valuesAt([x, y]) of the pane -> the maps, each
+ *                              with its `value` there; in 3D [{maps}]); the bars follow it
  *     textAt(clientX, clientY)   " ADC 1.24 µm²/ms" of each map there, "" outside of them all
  *     key(event)               H, [ and ]: hides and shows, or steps the opacity -> whether it was one of these
  *
@@ -62,6 +64,45 @@
     return any;
   }
 
+  /** What a scale says: {top, bottom, unit}. */
+  const scaleOf = ({ map, style: { low, high } }) => ({ top: DV.mapValueText(high, high - low, 100), bottom: DV.mapValueText(low, high - low, 100), unit: DV.mapUnitText(map) });
+
+  function drawMapScales(ctx, items, { width, height }) {
+    const size = Math.max(9, Math.round(height / 64));
+    const tall = Math.min(0.9 * height, Math.max(60, Math.min(110 * (size / 9), 0.24 * height)));
+    let right = width - size;
+    ctx.save();
+    Object.assign(ctx, { font: `${size}px sans-serif`, textAlign: "center", textBaseline: "top", lineJoin: "round", lineWidth: Math.max(2, size / 4), strokeStyle: "#000", globalAlpha: 1 });
+    for (const item of items) {
+      if (!item.style || item.style.opacity <= 0) continue;
+      const { top, bottom, unit } = scaleOf(item);
+      const wide = Math.max(size, ...[top, bottom, unit].map((s) => ctx.measureText(s).width));
+      const x = right - wide / 2;
+      const y = (height - tall) / 2;
+      const say = (words, at, color) => {
+        ctx.strokeText(words, x, at);
+        ctx.fillStyle = color;
+        ctx.fillText(words, x, at);
+      };
+      const line = size * 1.1;
+      say(top, y, "#fff");
+      const [from, to] = [y + line + 1, y + tall - 2 * line - 1];
+      const table = DV.cmBuildLookupTable(DV.parametricMaps.colormapOf(item.record, item.style));
+      const colors = ctx.createLinearGradient(0, to, 0, from);
+      for (let i = 0; i < 256; i += 5) colors.addColorStop(i / 255, `rgb(${table[4 * i]}, ${table[4 * i + 1]}, ${table[4 * i + 2]})`);
+      const bar = size * 0.7;
+      ctx.fillStyle = "#fff";
+      ctx.fillRect(x - bar / 2 - 1, from - 1, bar + 2, to - from + 2);
+      ctx.fillStyle = colors;
+      ctx.fillRect(x - bar / 2, from, bar, to - from);
+      say(bottom, to + 2, "#fff");
+      say(unit, to + 2 + line, "#c9d1d9");
+      right -= wide + size;
+    }
+    ctx.restore();
+    return right < width - size;
+  }
+
   class PaneMaps {
     constructor(controller) {
       this.c = controller;
@@ -85,10 +126,14 @@
       this.parts = [];
     }
 
+    /** record id -> an item of it. Tiles of a pane can have one map many times. */
+    shown() {
+      return new Map(this.parts.flatMap(({ maps }) => maps.filter((item) => item.style).map((item) => [item.record.id, item])));
+    }
+
     update(parts) {
       this.parts = parts.filter((p) => p.maps.length);
-      const shown = new Map(); // tiles of a pane can have one map many times
-      for (const { maps } of this.parts) for (const item of maps) if (item.style) shown.set(item.record.id, item);
+      const shown = this.shown();
       for (const [id, bar] of this.bars) {
         if (shown.has(id)) continue;
         bar.remove();
@@ -123,7 +168,7 @@
       if (bar._key === key) return;
       bar._key = key;
       bar.style.setProperty("--map-bar", n);
-      const [from, to] = [low, high].map((v) => DV.mapValueText(v, high - low, 100));
+      const { top: to, bottom: from } = scaleOf({ map, style });
       const [top, ramp, bottom, under] = bar.children;
       top.textContent = to;
       ramp.style.background = DV.cmCssGradient(colors, colors.id === "file" ? 64 : 16);
@@ -208,7 +253,8 @@
       const at = [x - rect.left, y - rect.top];
       const said = [];
       for (const part of this.parts) {
-        const { maps, toScreen, image, clip } = part;
+        const { maps, toScreen, image, clip, valuesAt } = part;
+        if (valuesAt) for (const { record, map, style, value } of valuesAt(at)) if (value !== null) said.push(this.say(record, map, style, value));
         if (!toScreen) continue;
         if (clip && !(at[0] >= clip.x && at[1] >= clip.y && at[0] < clip.x + clip.w && at[1] < clip.y + clip.h)) continue;
         const p = M.apply(M.invert(toScreen), at);
@@ -238,6 +284,6 @@
     }
   }
 
-  Object.assign(DV, { drawMaps, PaneMaps });
+  Object.assign(DV, { drawMaps, drawMapScales, PaneMaps });
   if (typeof module !== "undefined" && module.exports) module.exports = { drawMaps, PaneMaps };
 })((globalThis.DV = globalThis.DV || {}));
