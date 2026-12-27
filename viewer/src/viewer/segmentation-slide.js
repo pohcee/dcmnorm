@@ -10,6 +10,7 @@
  *   imageOf(slide)                                        its base level as segmentation-store.js's imageOf has an image: strokes are in its points
  *   usualLevel(slide), levelName(level, slide)            the level that is painted at if none is chosen; "5x"
  *   matrixOn(grid, slide) -> [a, b, c, d, e, f] | null    points of the slide's base level to those of the segmentation's own matrix
+ *   seemsWhole(grid, slide)                               whether it may be of the whole slide, though its coordinates say a part
  *   isOf(record's grid and references, slide)
  *   new SlideReader({grid, frames, batch, ask})           the frames of one file; see there
  *   new Reductions(model).at(k, plane, box)               the tiles of 1 / 2^k of the size that a box needs, as a model and layers to draw
@@ -96,6 +97,23 @@
   function levelName(level, slide) {
     if (level.spacing) return `${Number((0.01 / level.spacing[1]).toPrecision(2))}×`;
     return `1/${Number((slide.base.columns / level.columns).toPrecision(2))}`;
+  }
+
+  /**
+   * A mask from the slide's own corner, each pixel of it the same whole number of the slide's both ways up to the last one, but of another size on the glass:
+   * one of the two files may give a wrong pixel size. It stays where its coordinates say; this is for a note only.
+   */
+  function seemsWhole(grid, { levels, base, geometry }) {
+    const [plane] = grid.planes;
+    if (!plane || !base || !geometry || levels.some((l) => l.columns === plane.columns && l.rows === plane.rows)) return false;
+    const own = geometryOf({ ...(grid.matrix || {}), spacing: plane.spacing });
+    const times = base.columns / plane.columns;
+    if (!own || !Number.isInteger(times) || base.rows !== times * plane.rows) return false;
+    const [mine, whole] = [extentOf(own, plane), extentOf(geometry, base)];
+    if (near(mine[0], whole[0]) && near(mine[1], whole[1])) return false;
+    const isTurned = [...own.row, ...own.column].some((v, i) => Math.abs(v - [...geometry.row, ...geometry.column][i]) > SAME_SIZE);
+    const reach = Math.max(...plane.spacing, times * geometry.spacing[0]) / 2;
+    return !isTurned && own.position.every((v, i) => Math.abs(v - geometry.position[i]) <= reach);
   }
 
   function matrixOn(grid, slide) {
@@ -353,5 +371,5 @@
     return { level, k: own >= 1 ? 0 : Math.floor(Math.log2(1 / own) + 1e-6) };
   }
 
-  return { MAX_VIEW_FRAMES, geometryOf, slideFrom, gridOn, imageOf, usualLevel, levelName, matrixOn, isOf, boxOn, SlideReader, Reductions, levelFor };
+  return { MAX_VIEW_FRAMES, geometryOf, slideFrom, gridOn, seemsWhole, imageOf, usualLevel, levelName, matrixOn, isOf, boxOn, SlideReader, Reductions, levelFor };
 });

@@ -265,6 +265,46 @@ for (const [name, given] of [["of a level's size", { columns: 1367, rows: 1023 }
   });
 }
 
+test("a copy of an empty mask can be painted on; where it has no pixels a stroke or an outline says so", async ({ page }, testInfo) => {
+  test.slow();
+  // 410 x 307 pixels, a tenth of the slide's, but each of only 5 of them: by its coordinates it is on the upper left quarter.
+  await openSlide(page, "empty", [mask({ columns: 410, rows: 307, from: [0, 0], step: 5, isEmpty: true })]);
+  await page.getByRole("tab", { name: "Segments" }).click();
+  await expect(page.locator(".seg-group").first()).toContainText("By its coordinates it covers only a part of the slide");
+  await page.getByRole("button", { name: "Edit a copy" }).click();
+  await expect.poll(() => page.evaluate(() => DV.segmentations.all().filter((r) => r.isOwn).length)).toBe(1);
+  const says = expect(page.locator("#status-text"));
+  const painted = async () => (await masks(page)).flatMap((m) => m.has);
+
+  await show(page, { centerX: 3000, centerY: 2300, scale: 0.5 });
+  await page.keyboard.press("b");
+  await drag(page, [[-60, 0], [60, 20]]);
+  await says.toContainText("covers only a part of this image: nothing can be drawn here");
+  expect(await painted()).toEqual([]);
+
+  await show(page, { centerX: 1000, centerY: 800, scale: 0.5 });
+  const line = await drag(page, [[-60, 0], [60, 20]]);
+  await says.not.toContainText("nothing can be drawn here");
+  const now = await masks(page);
+  const { has } = now.find((m) => m.has.length);
+  const r = await radius(page);
+  expect(has.length).toBeGreaterThan(20);
+  for (const p of has) {
+    const [x, y] = p.split(",").map(Number);
+    expect(far([(x + 0.5) * 5, (y + 0.5) * 5], line)).toBeLessThan(r + 2.5);
+  }
+  const file = await saveAs(page, testInfo, "saved.dcm");
+  expect((await fresh(page, "empty-fresh", [file])).flatMap((m) => m.has)).toEqual(has);
+
+  // An outline says so too.
+  await show(page, { centerX: 3000, centerY: 2300, scale: 0.5 });
+  await page.locator("#btn-tool-segment-toggle").click();
+  await panel(page).getByRole("button", { name: "Freehand fill" }).click();
+  await drag(page, [[-60, -40], [60, -40], [60, 40], [-60, 40], [-60, -40]]);
+  await says.toContainText("nothing can be drawn here");
+  expect(await painted()).toEqual(has);
+});
+
 test("on a slide that is no DICOM file segments are drawn, saved and found again, and the tab says what they belong to", async ({ page }, testInfo) => {
   const file = testInfo.outputPath("slide.svs");
   fs.writeFileSync(file, T.syntheticSvs({ width: 2048, height: 1536, tile: 256, jpeg: wasm }));

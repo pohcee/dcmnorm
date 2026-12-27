@@ -18,6 +18,15 @@ test("a matrix of a level's size is that level, another one of the whole slide i
   part.planes[0].spacing = [0.002, 0.002];
   const at = S.matrixOn(part, slide());
   for (const [p, q] of [[[600, 200], [0, 0]], [[800, 400], [100, 100]], [[602, 200], [1, 0]]]) M.apply(at, p).forEach((v, i) => assert.ok(Math.abs(v - q[i]) < 1e-6, `${p}: ${M.apply(at, p)}`));
+  // From the slide's corner, a tenth of its pixels each way, and half its size on the glass: it lies by its coordinates, with a note.
+  const half = grid(400, 300, { matrix: { origin: [10 - 0.002, 40 - 0.002], orientation: [0, -1, 0, -1, 0, 0] } });
+  half.planes[0].spacing = [0.005, 0.005];
+  M.apply(S.matrixOn(half, slide()), [2000, 1500]).forEach((v, i) => assert.ok(Math.abs(v - [400, 300][i]) < 1e-6));
+  half.planes[0].spacing = [0.01, 0.01];
+  assert.ok(!S.seemsWhole(half, slide()));
+  half.planes[0].spacing = [0.005, 0.005];
+  assert.ok(S.seemsWhole(half, slide()));
+  assert.ok(!S.seemsWhole(part, slide()));
   // A part that doesn't say where: not placed.
   assert.equal(S.matrixOn(grid(100, 100), slide()), null);
 });

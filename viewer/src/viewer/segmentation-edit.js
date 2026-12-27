@@ -235,7 +235,7 @@
    */
   class Stroke {
     constructor(editor, step, { record, segment, place, image, erase, view = null, byValue = null }) {
-      Object.assign(this, { editor, step, record, segment, place, image, erase, view, byValue, any: false });
+      Object.assign(this, { editor, step, record, segment, place, image, erase, view, byValue, any: false, isOn: false, isOff: false }); // isOn: some of it met the segmentation's own pixels; isOff: it was on the image
       this.edit = step.draw(record);
       const plane = record.model.grid.planes[place.plane];
       this.planes = [{ plane: place.plane, away: 0, rows: plane.rows, columns: plane.columns, matrix: place.matrix, inverse: M.invert(place.matrix) }];
@@ -263,6 +263,8 @@
     /** From one point to the next with a round brush; `radius` in columns of the image. ball: through the planes too; soft: less towards the edge. */
     line(from, to, { radius, ball = false, soft = false }) {
       const isSoft = soft && !!this.segment.fraction;
+      const { rows, columns } = this.image;
+      this.isOff = this.isOff || (!this.view && [from, to].some(([x, y]) => x >= 0 && y >= 0 && x < columns && y < rows));
       if (this.view) {
         const { grid } = this.record.model;
         const parts = ball ? Space.ball(grid, from, to, radius, isSoft) : Space.disc(grid, this.view, from, to, radius, isSoft);
@@ -296,7 +298,10 @@
       const own = points.map((p) => M.apply(matrix, p));
       const range = (k, size) => [Math.max(0, Math.floor(own.reduce((m, p) => Math.min(m, p[k]), Infinity))), Math.min(size, Math.ceil(own.reduce((m, p) => Math.max(m, p[k]), 0)))];
       const [[left, right], [top, bottom]] = [range(0, columns), range(1, rows)];
-      if ((right - left) * (bottom - top) > MAX_FILL) return void this.editor.setStatus(t("This area is too large at this magnification: choose a lower one to paint at"));
+      if ((right - left) * (bottom - top) > MAX_FILL) {
+        this.isOff = false; // this says enough
+        return void this.editor.setStatus(t("This area is too large at this magnification: choose a lower one to paint at"));
+      }
       for (let y = top; y < bottom; y += FILL_ROWS) {
         const crop = Masks.fillPolygons([own.map((p) => [p[0], p[1] - y])], Math.min(FILL_ROWS, bottom - y), columns);
         this._paint(plane, crop && { ...crop, y: crop.y + y });
@@ -307,6 +312,7 @@
 
     /** The inside of an outline. */
     fill(points) {
+      this.isOff = !this.view;
       if (this.record.slide) return void this._fillOnSlide(points);
       if (this.view) {
         for (const { plane, crop } of Space.outline(this.record.model.grid, this.view, points)) this._paint(plane, crop);
@@ -326,6 +332,7 @@
 
     _paint(plane, given, hasParts = false) {
       const { segment, erase, editor, byValue } = this;
+      this.isOn = this.isOn || !!given;
       const crop = given && byValue ? DV.segmentValuesWithin(given, byValue.values.read(plane, given), byValue.range) : given;
       if (!crop) return;
       this.any = this.edit.paint(segment.slot, plane, segment.fraction && !hasParts ? full(crop) : crop, { erase, overlap: editor.overlapOf(this.record) }) || this.any;
@@ -334,7 +341,13 @@
     // tool: of BY_VALUE, if it went by the values.
     end({ tool = this.byValue ? "range" : null } = {}) {
       if (this.isOver) return;
+      const { editor, erase, record } = this;
       this.isOver = true;
+      // The pixels of a copy can be of a part of the images only.
+      const isBeside = this.isOff && !this.isOn && !erase;
+      if (isBeside) editor.setStatus(t("{title} covers only a part of this image: nothing can be drawn here", { title: record.title }));
+      else if (editor.saidBeside) editor.setStatus("");
+      editor.saidBeside = isBeside;
       if (this.any && tool && this.segment.source.kind === "manual") this.step.set(this.record, this.segment, { source: { kind: "semiautomatic", name: BY_VALUE[tool] } }, "mask");
       if (!this.any && !this.step.changes.length) this.abortParts();
       else this.editor._close(this.step);

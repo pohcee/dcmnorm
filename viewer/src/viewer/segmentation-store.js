@@ -667,6 +667,7 @@
         const isOf = S.isOf({ grid, references: record.slide.references }, slide);
         const matrix = !isOf ? null : isShapes ? shapes().matrixOn(record.model, slide, this._tileOf(record)) : S.matrixOn(grid, slide);
         if (isOf && !matrix) record.problem = t("It doesn't say where on the slide it lies");
+        else if (isOf && !isShapes && S.seemsWhole(grid, slide)) record.problem = t("By its coordinates it covers only a part of the slide, but its size fits the whole one: its place may be wrong");
         places.set(slide.key, matrix);
       }
       const matrix = places.get(slide.key);

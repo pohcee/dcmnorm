@@ -562,7 +562,7 @@ export interface Segmentations {
   mask(ref: Required<SegmentRef>, options?: { frames?: FrameRef[]; encoding?: "bytes" | "bits" | "rle" | "fraction"; order?: "rows" | "columns" }): Promise<Mask>;
   /** What the reader draws next. */
   setActive(ref: Required<SegmentRef> | null): void;
-  /** A DICOM SEG, Label Map Segmentation, RT Structure Set or Microscopy Bulk Simple Annotations as a file, of a model for example. It is read-only; the reader can edit a copy. -> its id */
+  /** A DICOM SEG, Label Map Segmentation, Surface Segmentation, RT Structure Set or Microscopy Bulk Simple Annotations as a file, of a model for example. It is read-only; the reader can edit a copy. -> its id */
   importObject(bytes: ArrayBuffer | ArrayBufferView): Promise<string>;
 }
 

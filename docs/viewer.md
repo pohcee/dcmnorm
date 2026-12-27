@@ -2894,6 +2894,7 @@ the same choices as elsewhere. The code is `viewer/src/viewer/segmentation-slide
   tiles are read whole when the Segments tab is open, for the areas.
 - **Outlines** aren't drawn while more than 60,000 edges of pixels are in view, as with every nucleus of a slide zoomed out: the fill is, then.
 - A segmentation with one focal plane is shown in all of the slide's; with several, each in its own.
+- A mask lies where its own coordinates say. One whose size fits the whole slide while its coordinates cover only a part has a note in the tab: one of the two files may give a wrong pixel size.
 - A picture of a slide (a key image's, for example) has no segments, as it has no measurements.
 
 They are [drawn](#drawing-segments) with the brush, the eraser and the two outlines, at one size of the slide:
@@ -2909,7 +2910,7 @@ They are [drawn](#drawing-segments) with the brush, the eraser and the two outli
 - **All focal planes** have what is painted on one of them.
 - **Saved** is a tiled segmentation (`TILED_SPARSE`, tiles of 256 × 256, only those that hold something) or label map of that level: its Total Pixel Matrix, its place on the glass, its frame
   of reference, and the slide's container and specimen. A slide without a pixel size takes segments, but they can't be saved.
-- **"Edit a copy"** of a file with the size of a level is of that level; another one keeps its own size and place. All of it is read first, so it has to fit in 512 MB.
+- **"Edit a copy"** of a file with the size of a level is of that level; another one keeps its own size and place, and a stroke where it has no pixels says so. All of it is read first, so it has to fit in 512 MB.
 - **A slide that is no DICOM file** (SVS, NDPI) takes segments too. They name this file at this place, as its measurements do, and aren't found again once it is
   moved; the tab says so. Convert it to DICOM first to keep them together.
 
@@ -3057,7 +3058,7 @@ What a kind can't do is with it above. In short:
   the dose of a radiotherapy plan aren't drawn over images. What a file from elsewhere has is changed only in a copy. Saved masks are written without compression.
 - **One kind into another.** Pixels become contours, surfaces, a label map or probabilities. Contours become pixels in "Edit a copy", without their open lines and points. Surfaces and slide
   annotations don't become pixels, and pixels don't become annotations.
-- **A copy of a file whose pixels aren't the images' own** (another size or direction) keeps the file's pixels and can only be drawn on where these are. Frames that are only a cut-out of the images grow
+- **A copy of a file whose pixels aren't the images' own** (another size or direction) keeps the file's pixels and can only be drawn on where these are; elsewhere on the image a stroke says so. Frames that are only a cut-out of the images grow
   to all of them.
 - **MPR and 3D.** Planes that a server makes, and browsers without WebGL2, show none. A stroke on a plane is one layer of the images' pixels, so on an oblique one it can look
   broken between slices: Ball fills them. A slab shows the segment that is nearest its middle, where several are behind each other. "Over the tissue" in 3D shows a segment

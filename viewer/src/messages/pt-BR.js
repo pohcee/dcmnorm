@@ -1773,6 +1773,8 @@ globalThis.DVI18n.add("pt-BR", {
   "There is nothing to make a surface of": "Não há nada de que criar uma superfície",
   "The surfaces are made. The segments they were made from are hidden, not gone.": "As superfícies foram criadas. Os segmentos de origem estão ocultos, não apagados.",
   // Segments that a file brings empty
+  "By its coordinates it covers only a part of the slide, but its size fits the whole one: its place may be wrong": "Pelas suas coordenadas ela cobre só uma parte da lâmina, mas o seu tamanho corresponde à lâmina inteira: o seu lugar pode estar errado",
+  "{title} covers only a part of this image: nothing can be drawn here": "{title} cobre só uma parte desta imagem: nada pode ser desenhado aqui",
   "Its only values are 0 and 1 of {max}: 1 is taken for the whole pixel": "Seus únicos valores são 0 e 1 de {max}: 1 é tomado como o pixel inteiro",
   "There is nothing in {name} yet": "Ainda não há nada em {name}",
   "lines or points": "linhas ou pontos",

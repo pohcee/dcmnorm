@@ -216,13 +216,14 @@ export function onSlideAt(x, y) {
 
 /**
  * Those as a segmentation of a slide (fixtures.mjs syntheticSlide with SLIDE), of a matrix of `columns` x `rows` for the whole slide, or for the part of it that starts at
- * the base level's point `from` and has pixels of `step` of the base's. Tiles that hold nothing are left out. slide: its files, to be named as references; null: none.
+ * the base level's point `from` and has pixels of `step` of the base's. Tiles that hold nothing are left out. isEmpty: one tile, with nothing in it. slide: its files, to be named as references; null: none.
  */
-export function slideMask(wasm, { columns, rows, tile = 256, slide = null, type = "binary", from = null, step = null, sop = `${ROOT}.96.1`, series = `${ROOT}.96`, number = 9, study }) {
+export function slideMask(wasm, { columns, rows, tile = 256, slide = null, type = "binary", from = null, step = null, isEmpty = false, sop = `${ROOT}.96.1`, series = `${ROOT}.96`, number = 9, study }) {
   const [sx, sy] = from ? [step, step] : [SLIDE.columns / columns, SLIDE.rows / rows];
   const [x0, y0] = from || [0, 0];
   const frames = [];
-  for (let ty = 0; ty * tile < rows; ty++) {
+  if (isEmpty) frames.push({ segment: 1, column: 0, row: 0, data: new Uint8Array(tile * tile) });
+  for (let ty = 0; !isEmpty && ty * tile < rows; ty++) {
     for (let tx = 0; tx * tile < columns; tx++) {
       const labels = new Uint8Array(tile * tile);
       for (let y = 0; y < tile; y++) for (let x = 0; x < tile; x++) {
