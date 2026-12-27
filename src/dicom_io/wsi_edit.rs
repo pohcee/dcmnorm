@@ -1425,15 +1425,13 @@ pub fn edit_wsi_files<P: AsRef<Path>>(
         files.extend(written);
         reports.push(report);
     }
-    // Empty files hold the names first, so that none which appeared meanwhile is replaced.
+    // An empty file takes each name just before, so that none which appeared meanwhile is replaced.
     let mut ours: Vec<&PathBuf> = Vec::new();
-    let mut put_in_place = || -> Result<(), ApiError> {
-        for (_, target) in &files {
+    let put_in_place = || -> Result<(), ApiError> {
+        for (temp, target) in files {
             std::fs::File::create_new(target)
                 .map_err(|error| ApiError::io(format!("creating {}: {error}", target.display())))?;
             ours.push(target);
-        }
-        for (temp, target) in files.drain(..) {
             temp.persist(target)?;
         }
         Ok(())
