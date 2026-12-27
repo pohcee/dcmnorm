@@ -8,7 +8,8 @@
 use std::io::ErrorKind;
 
 use dcmnorm::dicom_io::{
-    build_parametric_map, read_parametric_map, ParametricMap, ParametricMapError, ReadError,
+    build_parametric_map, read_parametric_map, values_per_frame, ParametricMap, ParametricMapError,
+    ReadError,
 };
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
@@ -210,15 +211,7 @@ pub fn write_parametric_map_js(
         if values_in(&data, Some((0, 0))).is_none() {
             return Err(coded(CODE, &format!("data {WANTED}, or a function")));
         }
-        let planes = spec.pointer("/frames/plane");
-        let count = planes.and_then(|p| p.as_array()).map_or(0, Vec::len);
-        // Without frames, building it says what is missing.
-        if count > 0 && !total.is_multiple_of(count) {
-            let why =
-                format!("the data has {total} values, which {count} frames can't share evenly");
-            return Err(coded(CODE, &why));
-        }
-        length = total / count.max(1);
+        length = values_per_frame(&spec, total).map_err(|error| parametric_map_error(&error))?;
     }
     let values = |at: usize| {
         let Some(ask) = ask else {

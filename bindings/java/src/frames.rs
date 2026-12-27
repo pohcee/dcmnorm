@@ -25,17 +25,17 @@ use std::panic::{self, AssertUnwindSafe};
 use std::path::PathBuf;
 
 use jni::objects::{JByteArray, JClass, JIntArray, JObject, JString, JThrowable, JValue};
-use jni::sys::{jbyteArray, jint, jlong, jobject, jstring};
+use jni::sys::{jbyteArray, jfloatArray, jint, jlong, jobject, jstring};
 use jni::JNIEnv;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value as Json};
 
 use dcmnorm::dicom_io::{
     build_spatial_registration, frame_decoder_support, index_frames, read_dicom_file,
-    read_segmentation, read_spatial_registration, single_frame_part10, write_dicom_bytes,
-    write_dicom_file, write_dicom_json_with_options, DicomJsonFormat, DicomJsonKeyStyle,
-    DicomJsonWriteOptions, FrameDecodeError, FrameDecoder, FrameIndex, FrameIndexMethod,
-    FrameSampleFormat, IndexFramesOptions, PixelFacts, ReadError,
+    read_parametric_map, read_segmentation, read_spatial_registration, single_frame_part10,
+    write_dicom_bytes, write_dicom_file, write_dicom_json_with_options, DicomJsonFormat,
+    DicomJsonKeyStyle, DicomJsonWriteOptions, FrameDecodeError, FrameDecoder, FrameIndex,
+    FrameIndexMethod, FrameSampleFormat, IndexFramesOptions, PixelFacts, ReadError,
 };
 
 use crate::{get_string, guarded, throw};
@@ -599,14 +599,7 @@ pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeReadSegmentationFra
 ) -> jbyteArray {
     let result = (|| {
         let file_path = get_string(&mut env, &file_path)?;
-        let count = env.get_array_length(&frames).map_err(|e| e.to_string())?;
-        let mut numbers = vec![0; count as usize];
-        env.get_int_array_region(&frames, 0, &mut numbers)
-            .map_err(|e| e.to_string())?;
-        let numbers: Vec<usize> = numbers
-            .into_iter()
-            .map(|n| usize::try_from(n).map_err(|_| format!("there is no frame {n}")))
-            .collect::<Result<_, _>>()?;
+        let numbers = frame_numbers(&mut env, &frames)?;
         let pixels = guarded(|| {
             let mut file = BufReader::new(File::open(&file_path).map_err(|e| e.to_string())?);
             let segmentation = read_segmentation(&mut file).map_err(|e| e.to_string())?;
@@ -619,6 +612,71 @@ pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeReadSegmentationFra
         }
         env.byte_array_from_slice(&pixels)
             .map_err(|e| e.to_string())
+    })();
+    match result {
+        Ok(array) => array.into_raw(),
+        Err(message) => throw(&mut env, message),
+    }
+}
+
+/// Describes a parametric map; returns its JSON form.
+#[no_mangle]
+pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeReadParametricMap<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    file_path: JString<'local>,
+) -> jstring {
+    let result = get_string(&mut env, &file_path).and_then(|file_path| {
+        guarded(|| {
+            let mut file = BufReader::new(File::open(&file_path).map_err(|e| e.to_string())?);
+            let map = read_parametric_map(&mut file).map_err(|e| e.to_string())?;
+            serde_json::to_string(&map.to_json()).map_err(|e| e.to_string())
+        })
+    });
+    match result.and_then(|text| env.new_string(text).map_err(|e| e.to_string())) {
+        Ok(text) => text.into_raw(),
+        Err(message) => throw(&mut env, message),
+    }
+}
+
+/// The frame numbers that Java gave.
+fn frame_numbers(env: &mut JNIEnv, frames: &JIntArray) -> Result<Vec<usize>, String> {
+    let count = env.get_array_length(frames).map_err(|e| e.to_string())?;
+    let mut numbers = vec![0; count as usize];
+    env.get_int_array_region(frames, 0, &mut numbers)
+        .map_err(|e| e.to_string())?;
+    numbers
+        .into_iter()
+        .map(|n| usize::try_from(n).map_err(|_| format!("there is no frame {n}")))
+        .collect()
+}
+
+/// The values of `frames` in map `map`, one after the other.
+#[no_mangle]
+pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeReadParametricMapFrames<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    file_path: JString<'local>,
+    map: jint,
+    frames: JIntArray<'local>,
+) -> jfloatArray {
+    let result: Result<_, String> = (|| {
+        let file_path = get_string(&mut env, &file_path)?;
+        let numbers = frame_numbers(&mut env, &frames)?;
+        let map = usize::try_from(map).map_err(|_| format!("there is no map {map}"))?;
+        let values = guarded(|| {
+            let mut file = BufReader::new(File::open(&file_path).map_err(|e| e.to_string())?);
+            let object = read_parametric_map(&mut file).map_err(|e| e.to_string())?;
+            object
+                .read_frames(&mut file, map, &numbers)
+                .map_err(|e| e.to_string())
+        })?;
+        let length = i32::try_from(values.len())
+            .map_err(|_| "the frames are too large for one array: ask for fewer".to_owned())?;
+        let array = env.new_float_array(length).map_err(|e| e.to_string())?;
+        env.set_float_array_region(&array, 0, &values)
+            .map_err(|e| e.to_string())?;
+        Ok(array)
     })();
     match result {
         Ok(array) => array.into_raw(),

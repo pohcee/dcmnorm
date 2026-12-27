@@ -511,3 +511,30 @@ const OWN_ATTRIBUTES: [Tag; 14] = [
     tags::FRAME_OF_REFERENCE_UID,
     tags::REAL_WORLD_VALUE_MAPPING_SEQUENCE,
 ];
+
+/// [`build_parametric_map`] of the frames' values one after the other, `total` of them: `value(i)` is one.
+pub fn build_parametric_map_of_values(
+    spec: &Json,
+    sources: &[Item],
+    env: &ObjectBuildEnv,
+    total: usize,
+    value: impl Fn(usize) -> f64,
+) -> Result<DefaultDicomObject, ParametricMapError> {
+    let length = values_per_frame(spec, total)?;
+    build_parametric_map(spec, sources, env, |at| {
+        Ok((at * length..(at + 1) * length).map(&value).collect())
+    })
+}
+
+/// How many values each frame has in `total` values of all frames that the description has.
+pub fn values_per_frame(spec: &Json, total: usize) -> Result<usize, ParametricMapError> {
+    let planes = spec.pointer("/frames/plane").and_then(Json::as_array);
+    let count = planes.map_or(0, Vec::len);
+    // Without frames, building it says what is missing.
+    if count > 0 && !total.is_multiple_of(count) {
+        return Err(ParametricMapError::Invalid(format!(
+            "the data has {total} values, which {count} frames can't share evenly"
+        )));
+    }
+    Ok(total / count.max(1))
+}

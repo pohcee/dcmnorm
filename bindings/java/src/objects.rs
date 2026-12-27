@@ -1,13 +1,13 @@
 //! JNI side of the writers of new objects that are described by JSON (`Dcmnorm.writeSegmentation`,
-//! `writeStructureSet`), and of the readers of those that are made of points.
+//! `writeParametricMap`, `writeStructureSet`), and of the readers of those that are made of points.
 
 use std::path::PathBuf;
 
 use dcmnorm::dicom_io::{
-    build_annotations, build_segmentation_of_bytes, build_structure_set,
-    build_surface_segmentation, read_annotations, read_dicom_file, read_source_header,
-    read_structure_set, read_surface_segmentation, write_new_object, ObjectBuildEnv,
-    PointObjectError, WrittenObject,
+    build_annotations, build_parametric_map_of_values, build_segmentation_of_bytes,
+    build_structure_set, build_surface_segmentation, read_annotations, read_dicom_file,
+    read_source_header, read_structure_set, read_surface_segmentation, write_new_object,
+    ObjectBuildEnv, PointObjectError, WrittenObject,
 };
 use dcmnorm_object::{DefaultDicomObject, InMemDicomObject};
 use jni::objects::{
@@ -121,6 +121,31 @@ pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeWriteSegmentation<'
             })
         });
     hand_over(&mut env, result)
+}
+
+/// Writes a parametric map of `values`, its frames one after the other.
+#[no_mangle]
+pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeWriteParametricMap<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    spec_json: JString<'local>,
+    source_paths: JObjectArray<'local>,
+    values: JDoubleArray<'local>,
+    output_path: JString<'local>,
+) -> jobject {
+    let env = &mut env;
+    let result = Request::read(env, &spec_json, &source_paths, &output_path).and_then(|request| {
+        let length = env.get_array_length(&values).map_err(|e| e.to_string())?;
+        let mut own = vec![0.0; length as usize];
+        env.get_double_array_region(&values, 0, &mut own)
+            .map_err(|e| e.to_string())?;
+        request.write(|spec, sources| {
+            let env = ObjectBuildEnv::system();
+            build_parametric_map_of_values(spec, sources, &env, own.len(), |at| own[at])
+                .map_err(|e| e.to_string())
+        })
+    });
+    hand_over(env, result)
 }
 
 type Points = (Json, Vec<f64>, Vec<u32>);

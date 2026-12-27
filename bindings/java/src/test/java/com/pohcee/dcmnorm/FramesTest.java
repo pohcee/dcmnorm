@@ -77,11 +77,12 @@ public final class FramesTest {
         testSingleFrameObject();
         testSpatialRegistration();
         testSegmentations();
+        testParametricMaps();
         testStructureSets();
         testSlideAnnotations();
         testSurfaceSegmentations();
         testDescribeWsiLayout();
-        System.out.println("frame, registration, segmentation and WSI layout tests passed");
+        System.out.println("frame, registration, segmentation, parametric map and WSI layout tests passed");
     }
 
     /**
@@ -172,6 +173,57 @@ public final class FramesTest {
             throw new AssertionError("a CT image is not a segmentation");
         } catch (DcmnormException error) {
             check(error.getMessage().contains("not a segmentation"), error.getMessage());
+        }
+    }
+
+    /** Against {@code test/files/pm/expected.json}: pydicom's reading of the files there. */
+    private static void testParametricMaps() throws Exception {
+        Map<String, Object> expected = Json.asMap(Json.parse(Files.readString(fixture("pm/expected.json"))));
+        for (String name : new String[] {"integer", "table"}) {
+            List<Object> frames = Json.asList(Json.asMap(expected.get(name)).get("frames"));
+            Path file = fixture("pm/" + name + ".dcm");
+            int[] order = new int[frames.size()];
+            for (int i = 0; i < order.length; i++) {
+                order[i] = order.length - 1 - i;
+            }
+            float[] values = Dcmnorm.readParametricMapFrames(file, 0, order);
+            int size = values.length / order.length;
+            for (int i = 0; i < values.length; i++) {
+                Object want = Json.asList(Json.asList(frames.get(order[i / size])).get(0)).get(i % size);
+                float value = want == null ? Float.NaN : ((Number) want).floatValue();
+                check(Float.compare(value, values[i]) == 0, name + ": value " + i);
+            }
+        }
+        String description = Dcmnorm.readParametricMap(fixture("pm/two.dcm"));
+        List<Object> maps = Json.asList(Json.asMap(Json.parse(description)).get("maps"));
+        checkEquals("T1 Map", Json.asMap(maps.get(1)).get("name"), "the second map");
+
+        String spec = "{\"layout\":\"planes\",\"planes\":[{\"source\":0}],\"frames\":{\"plane\":[0]},"
+            + "\"maps\":[{\"name\":\"Fat fraction\"}]}";
+        List<String> image = List.of(fixture("mr_small.dcm").toString());
+        float[] values = new float[64 * 64];
+        for (int i = 0; i < values.length; i++) {
+            values[i] = i / 8f - 3;
+        }
+        values[7] = Float.NaN;
+        Path file = Files.createTempFile("dcmnorm-pm", ".dcm");
+        WrittenObject written = Dcmnorm.writeParametricMap(spec, image, values, file.toString());
+        check(Dcmnorm.readParametricMap(file).contains(written.getSopInstanceUid()), "the file's UID");
+        check(Arrays.equals(values, Dcmnorm.readParametricMapFrames(file, 0, 0)), "written values");
+        Files.delete(file);
+        String[] words = {"3 values", "no map 1", "no map -1", "no frame -1", "not a parametric map"};
+        for (int i = 0; i < words.length; i++) {
+            try {
+                switch (i) {
+                    case 0 -> Dcmnorm.writeParametricMap(spec, image, new double[3], null);
+                    case 1, 2 -> Dcmnorm.readParametricMapFrames(fixture("pm/table.dcm"), i == 1 ? 1 : -1, 0);
+                    case 3 -> Dcmnorm.readParametricMapFrames(fixture("pm/table.dcm"), 0, -1);
+                    default -> Dcmnorm.readParametricMap(fixture("ct.dcm"));
+                }
+                throw new AssertionError("expected DcmnormException: " + words[i]);
+            } catch (DcmnormException error) {
+                check(error.getMessage().contains(words[i]), error.getMessage());
+            }
         }
     }
 

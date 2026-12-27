@@ -967,6 +967,20 @@ impl ParametricMap {
         self.decode_frame(map, frame, &bytes)
     }
 
+    /// Several frames as [`Self::read_frame`] gives them, one after the other in the order asked for.
+    pub fn read_frames<R: Read + Seek + ?Sized>(
+        &self,
+        source: &mut R,
+        map: usize,
+        frames: &[usize],
+    ) -> Result<Vec<f32>, ParametricMapError> {
+        let mut values = Vec::new();
+        for &frame in frames {
+            values.append(&mut self.read_frame(source, map, frame)?);
+        }
+        Ok(values)
+    }
+
     /// The description as JSON (`docs/cli.md`, "Describe a parametric map").
     pub fn to_json(&self) -> Json {
         let maps = self.maps.iter().map(|map| {

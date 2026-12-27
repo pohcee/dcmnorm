@@ -37,7 +37,8 @@ use dcmnorm::dicom_io::{
     pack_volume_texture as dcm_pack_volume_texture, parse_filter_requests,
     plane_params_for_region as dcm_plane_params_for_region, probe_dicom_file_for_sop_class_uid,
     read_dcmnorm_object_for_filter, read_dicom_file, read_dicom_file_for_frame,
-    read_dicom_json_with_options, read_segmentation as dcm_read_segmentation,
+    read_dicom_json_with_options, read_parametric_map as dcm_read_parametric_map,
+    read_segmentation as dcm_read_segmentation,
     read_spatial_registration as dcm_read_spatial_registration,
     reformat_plane as dcm_reformat_plane, register_rigid as dcm_register_rigid,
     remove_attribute_path, remove_private_tags_inplace,
@@ -3726,7 +3727,8 @@ pub fn read_spatial_registration(file_path: String) -> AsyncTask<ReadSpatialRegi
 }
 
 // ---------------------------------------------------------------------------------------------
-// DICOM segmentations: readSegmentation / readSegmentationFrames
+// Segmentations and parametric maps: readSegmentation / readSegmentationFrames, readParametricMap /
+// readParametricMapFrames
 // ---------------------------------------------------------------------------------------------
 
 pub struct ReadSegmentationTask {
@@ -3795,6 +3797,77 @@ pub fn read_segmentation_frames(
 ) -> AsyncTask<ReadSegmentationFramesTask> {
     AsyncTask::new(ReadSegmentationFramesTask {
         file_path: PathBuf::from(file_path),
+        frames: frames.into_iter().map(|frame| frame as usize).collect(),
+    })
+}
+
+pub struct ReadParametricMapTask {
+    file_path: PathBuf,
+}
+
+impl Task for ReadParametricMapTask {
+    type Output = String;
+    type JsValue = String;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        guarded(|| {
+            let mut file = BufReader::new(File::open(&self.file_path).map_err(to_napi_err)?);
+            let map = dcm_read_parametric_map(&mut file).map_err(to_napi_err)?;
+            serde_json::to_string(&map.to_json()).map_err(to_napi_err)
+        })
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output)
+    }
+}
+
+/// Describes a DICOM parametric map (1.2.840.10008.5.1.4.1.1.30) from its header, as a JSON string: its
+/// maps (name, quantity, unit), the images it was made from, and the place of every frame. The same JSON
+/// as `dcmnorm --pm-info` (docs/cli.md, "Describe a parametric map"). Rejects any other object.
+#[napi(ts_return_type = "Promise<string>")]
+pub fn read_parametric_map(file_path: String) -> AsyncTask<ReadParametricMapTask> {
+    AsyncTask::new(ReadParametricMapTask {
+        file_path: PathBuf::from(file_path),
+    })
+}
+
+pub struct ReadParametricMapFramesTask {
+    file_path: PathBuf,
+    map: usize,
+    frames: Vec<usize>,
+}
+
+impl Task for ReadParametricMapFramesTask {
+    type Output = Vec<f32>;
+    type JsValue = Float32Array;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        guarded(|| {
+            let mut file = BufReader::new(File::open(&self.file_path).map_err(to_napi_err)?);
+            let map = dcm_read_parametric_map(&mut file).map_err(to_napi_err)?;
+            map.read_frames(&mut file, self.map, &self.frames)
+                .map_err(to_napi_err)
+        })
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output.into())
+    }
+}
+
+/// The values of `frames` (from 0) in map `map` (its number in `maps`, from 0), one frame after the other
+/// as asked for, each row by row, in the map's unit. NaN where there is no value. Only the frames' bytes
+/// are read.
+#[napi(ts_return_type = "Promise<Float32Array>")]
+pub fn read_parametric_map_frames(
+    file_path: String,
+    map: u32,
+    frames: Vec<u32>,
+) -> AsyncTask<ReadParametricMapFramesTask> {
+    AsyncTask::new(ReadParametricMapFramesTask {
+        file_path: PathBuf::from(file_path),
+        map: map as usize,
         frames: frames.into_iter().map(|frame| frame as usize).collect(),
     })
 }

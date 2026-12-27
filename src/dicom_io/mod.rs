@@ -206,7 +206,9 @@ pub use parametric_map::{
 pub use parametric_map_volume::{
     build_parametric_map_from_volume, read_value_volume, MapVolume, ValueSamples, ValueVolume,
 };
-pub use parametric_map_write::build_parametric_map;
+pub use parametric_map_write::{
+    build_parametric_map, build_parametric_map_of_values, values_per_frame,
+};
 pub use placed_frames::{FrameLayout, FramePlane, NamedImage, PlacedFrame, PlacedFrames};
 pub use region::{plane_params_for_region, Region};
 #[cfg(not(target_arch = "wasm32"))]

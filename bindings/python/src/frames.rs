@@ -18,7 +18,8 @@
 //! is refused with `codec` before anything is allocated.
 //!
 //! Also `write_spatial_registration` / `read_spatial_registration`, the Node binding's
-//! functions of the same names, and `read_segmentation` / `read_segmentation_frames`.
+//! functions of the same names, `read_segmentation` / `read_segmentation_frames`, and
+//! `read_parametric_map` / `read_parametric_map_frames`.
 
 use std::fs::File;
 use std::io::{BufReader, Cursor, Read, Seek, SeekFrom};
@@ -33,7 +34,8 @@ use pyo3::types::{PyBytes, PyString, PyTuple};
 
 use ::dcmnorm::dicom_io::{
     build_spatial_registration, frame_decoder_support as dcm_frame_decoder_support,
-    index_frames as dcm_index_frames, read_dicom_file, read_segmentation as dcm_read_segmentation,
+    index_frames as dcm_index_frames, read_dicom_file,
+    read_parametric_map as dcm_read_parametric_map, read_segmentation as dcm_read_segmentation,
     read_spatial_registration as dcm_read_reg, single_frame_part10, write_dicom_bytes,
     write_dicom_file, write_dicom_json_with_options, DicomJsonFormat, DicomJsonKeyStyle,
     DicomJsonWriteOptions, FrameDecodeError, FrameDecoder as DcmFrameDecoder,
@@ -41,6 +43,7 @@ use ::dcmnorm::dicom_io::{
     PixelFacts as DcmPixelFacts, ReadError,
 };
 
+use crate::objects::array_of;
 use crate::{guarded, to_py_err, DcmnormError};
 
 create_exception!(
@@ -850,6 +853,44 @@ fn read_segmentation_frames(
     Ok(PyBytes::new(py, &pixels).unbind())
 }
 
+/// Describes a DICOM parametric map (1.2.840.10008.5.1.4.1.1.30) from its header, as a JSON string: its
+/// maps (name, quantity, unit), the images it was made from, and the place of every frame. The same JSON
+/// as `dcmnorm --pm-info` (docs/cli.md, "Describe a parametric map"). Raises `DcmnormError` for any other
+/// object.
+#[pyfunction]
+fn read_parametric_map(py: Python<'_>, path: PathBuf) -> PyResult<String> {
+    py.allow_threads(|| {
+        guarded(|| {
+            let mut file = BufReader::new(File::open(&path).map_err(to_py_err)?);
+            let map = dcm_read_parametric_map(&mut file).map_err(to_py_err)?;
+            serde_json::to_string(&map.to_json()).map_err(to_py_err)
+        })
+    })
+}
+
+/// The values of `frames` (from 0) in map `map` (its number in `maps`, from 0), one frame after the other
+/// as asked for, each row by row, in the map's unit: an `array.array` of floats, NaN where there is no
+/// value. Only the frames' bytes are read.
+#[pyfunction]
+fn read_parametric_map_frames(
+    py: Python<'_>,
+    path: PathBuf,
+    map: usize,
+    frames: Vec<usize>,
+) -> PyResult<PyObject> {
+    let values: Vec<u8> = py.allow_threads(|| {
+        guarded(|| {
+            let mut file = BufReader::new(File::open(&path).map_err(to_py_err)?);
+            let object = dcm_read_parametric_map(&mut file).map_err(to_py_err)?;
+            let values = object
+                .read_frames(&mut file, map, &frames)
+                .map_err(to_py_err)?;
+            Ok::<_, PyErr>(values.iter().flat_map(|v| v.to_ne_bytes()).collect())
+        })
+    })?;
+    array_of(py, "f", values)
+}
+
 /// Builds a DICOM Spatial Registration instance from `spec` (a JSON string or a dict, the Node
 /// binding's `writeSpatialRegistration` spec) and writes it to `output_path`, or returns its
 /// bytes as `data` when `output_path` is None. The REG goes in the FIXED study and Frame of
@@ -944,6 +985,8 @@ pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<DecodedFrame>()?;
     module.add_function(wrap_pyfunction!(write_spatial_registration, module)?)?;
     module.add_function(wrap_pyfunction!(read_spatial_registration, module)?)?;
+    module.add_function(wrap_pyfunction!(read_parametric_map, module)?)?;
+    module.add_function(wrap_pyfunction!(read_parametric_map_frames, module)?)?;
     module.add_function(wrap_pyfunction!(read_segmentation, module)?)?;
     module.add_function(wrap_pyfunction!(read_segmentation_frames, module)?)?;
     module.add_class::<WrittenSpatialRegistration>()?;
