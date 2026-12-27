@@ -9,10 +9,10 @@ description: Read, inspect, edit, anonymize, convert, transcode, and render DICO
 
 ## Setup
 
-This skill is written for **dcmnorm 0.47.0**. Before the first `dcmnorm` or `dcmtalk` command in a session, run `dcmnorm --version` (it prints e.g. `dcmnorm 0.7.2-<build id>`).
+This skill is written for **dcmnorm 0.48.0**. Before the first `dcmnorm` or `dcmtalk` command in a session, run `dcmnorm --version` (it prints e.g. `dcmnorm 0.7.2-<build id>`).
 
-- **Found, version 0.47.0 or newer:** go ahead.
-- **Not found, or older:** stop and tell the user this skill needs the dcmnorm command-line tools (`dcmnorm` and `dcmtalk`, version 0.47.0 or newer), and that the dcmnorm project's README lists the ways to get them (a Python package of prebuilt binaries, release archives, a Debian package and a container image). Don't install anything yourself, and don't substitute another DICOM tool without asking. If the user says the tools are installed but the command isn't found, ask for the full path to the `dcmnorm` binary and use that.
+- **Found, version 0.48.0 or newer:** go ahead.
+- **Not found, or older:** stop and tell the user this skill needs the dcmnorm command-line tools (`dcmnorm` and `dcmtalk`, version 0.48.0 or newer), and that the dcmnorm project's README lists the ways to get them (a Python package of prebuilt binaries, release archives, a Debian package and a container image). Don't install anything yourself, and don't substitute another DICOM tool without asking. If the user says the tools are installed but the command isn't found, ask for the full path to the `dcmnorm` binary and use that.
 
 MPEG-2, H.264 and HEVC video and `.mp4`/`.mov` output are built in, so no video needs another program. HEVC is only read: to store a video, use H.264 or MPEG-2. `dcmnorm --list-transfer-syntaxes` shows what the installed build can decode and encode.
 
@@ -283,6 +283,53 @@ dcmnorm --index-frames cine.dcm index.json
 ```
 
 Useful to count frames, check a truncated file (`"complete": false`) or find why a file's frames can't be split (`"unsupported"`). The bindings' `indexFrames`/`index_frames` plus their frame decoders decode a single frame from it.
+
+## Segmentations (`--seg-info`, `--seg-export`, `--seg-create`, `--seg-convert`)
+
+`--seg-info` describes a DICOM SEG or label map (its segments with label, codes, colour and algorithm, the images it was made from, and where each frame lies) from the header alone. `--seg-export` writes a segmentation of slices as one volume, whose voxels are the segments' numbers:
+
+```bash
+dcmnorm --seg-info organs.dcm                              # JSON to stdout
+dcmnorm --seg-export organs.dcm organs.nii.gz              # or .nii, .nrrd
+dcmnorm --seg-export organs.dcm liver.nii.gz --segment 1   # by the numbers that --seg-info lists
+```
+
+Segments that overlap, and fractional ones, are exported one at a time. Segmentations of X-rays, cines and slides have no volume; `--seg-info` describes them too.
+
+`--seg-create` makes a DICOM segmentation of a NIfTI or NRRD mask and the DICOM series that it was made on (same grid: it is never resampled). `--seg-convert` writes a segmentation as another kind:
+
+```bash
+dcmnorm --seg-create mask.nii.gz ct-series/ organs.dcm                        # --seg-type binary (default), fractional, labelmap
+dcmnorm --seg-create mask.nii.gz ct-series/ organs.dcm --seg-description about.json
+dcmnorm --seg-convert labels.dcm organs.dcm --seg-type binary
+```
+
+`about.json` holds what the object says of itself, in the words of `--seg-info`: `{"segments": [{"number": 1, "label": "Liver", "algorithmType": "MANUAL"}], "seriesDescription": "Organs"}`. The numbers are those in the mask.
+
+RT Structure Sets (contours) work the same way: `--seg-info` lists their regions and contours, `--seg-type rtstruct` writes one, and `--seg-create` makes pixels of one on its images:
+
+```bash
+dcmnorm --seg-info structures.dcm
+dcmnorm --seg-convert organs.dcm structures.dcm --seg-type rtstruct
+dcmnorm --seg-create structures.dcm ct-series/ organs.dcm
+```
+
+`--seg-type surface` makes closed surfaces of triangles (a Surface Segmentation) of a mask or a segmentation, and `--seg-info` describes them.
+
+`--seg-info` also describes slide annotations (Microscopy Bulk Simple Annotations): the groups of points, polygons and other shapes on a slide, how many each has, and their measurements.
+
+## Parametric maps (`--pm-info`, `--pm-export`, `--pm-create`)
+
+A DICOM Parametric Map holds measured or computed values (ADC, Ktrans, T1, fat fraction), each map with its quantity and its unit. `--pm-info` describes one from its header; `--pm-export` writes one map as a volume of values in its unit; `--pm-create` makes a DICOM parametric map of a NIfTI or NRRD volume and the DICOM series that it was made on (same grid: it is never resampled):
+
+```bash
+dcmnorm --pm-info adc.dcm                                  # JSON to stdout: maps, units, images, frames
+dcmnorm --pm-export adc.dcm adc.nii.gz                     # or .nii, .nrrd
+dcmnorm --pm-export perfusion.dcm ktrans.nii.gz --pm-map 0 # which of several, by its place in --pm-info
+dcmnorm --pm-create fat.nii.gz dixon-series/ fat.dcm --pm-description fat.json
+```
+
+`fat.json` says what the values are, in the words of `--pm-info`: `{"maps": [{"name": "Fat fraction", "unit": {"codeValue": "%", "codingSchemeDesignator": "UCUM", "codeMeaning": "percent"}, "range": [0, 50]}]}`. Always give the unit when it is known, and ask when it isn't: a map without one is written as having none. NaN is no value.
 
 ## DICOM media (DICOMDIR)
 
