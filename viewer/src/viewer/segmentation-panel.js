@@ -201,6 +201,39 @@
     </section>`;
   }
 
+  // What an element is of: two that are of the same thing are one, drawn again.
+  const OF = ["data-seg-key", "data-seg-record", "data-seg-segment", "type"];
+  const isSame = (a, b) => a.nodeName === b.nodeName && (a.nodeType !== 1 || OF.every((name) => a.getAttribute(name) === b.getAttribute(name)));
+  function take(old, fresh) {
+    if (old.nodeType !== 1) {
+      if (old.nodeValue !== fresh.nodeValue) old.nodeValue = fresh.nodeValue;
+      return;
+    }
+    for (const { name } of [...old.attributes]) if (!fresh.hasAttribute(name) && !(name === "open" && old.nodeName === "DETAILS")) old.removeAttribute(name);
+    for (const { name, value } of fresh.attributes) if (old.getAttribute(name) !== value) old.setAttribute(name, value);
+    takeChildren(old, fresh);
+    // What a field shows is no attribute once somebody has changed it.
+    if (old.nodeName === "INPUT" && old.checked !== fresh.checked) old.checked = fresh.checked;
+    if ((old.nodeName === "INPUT" || old.nodeName === "SELECT") && old.value !== fresh.value) old.value = fresh.value;
+  }
+  function takeChildren(old, fresh) {
+    const nodes = [...fresh.childNodes]; // those that are put into `old` leave `fresh`
+    nodes.forEach((node, i) => {
+      const there = old.childNodes[i];
+      if (!there) old.append(node);
+      else if (isSame(there, node)) take(there, node);
+      else there.replaceWith(node);
+    });
+    while (old.childNodes.length > nodes.length) old.lastChild.remove();
+  }
+
+  /** Draws `html` in `box`, and keeps the elements that are the same: a press on a button, or a place in a text, outlives it. */
+  function redraw(box, html) {
+    const fresh = document.createElement("template");
+    fresh.innerHTML = html;
+    takeChildren(box, fresh.content);
+  }
+
   function render() {
     if (!ctx) return;
     const list = records();
@@ -221,7 +254,7 @@
     const at = before && before.hasAttribute("data-seg-name") ? [before.selectionStart, before.selectionEnd, before.selectionDirection] : null;
     const isAll = at && at[0] === 0 && at[1] === before.value.length;
     const names = `<datalist id="seg-names">${DV.segmentCodes.names().map((name) => `<option value="${esc(name)}"></option>`).join("")}</datalist>`;
-    box.innerHTML = list.length ? styleHtml(ctx.store.style) + heldHtml() + list.map(recordHtml).join("") + names : `<div class="fm-hint">${esc(t("No segmentations in this study."))}</div>`;
+    redraw(box, list.length ? styleHtml(ctx.store.style) + heldHtml() + list.map(recordHtml).join("") + names : `<div class="fm-hint">${esc(t("No segmentations in this study."))}</div>`);
     if (focused) {
       const again = [...box.querySelectorAll("[data-seg-key]")].find((el) => el.getAttribute("data-seg-key") === focused);
       if (again) again.focus();
