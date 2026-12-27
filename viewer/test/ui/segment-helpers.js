@@ -34,12 +34,12 @@ const settle = (page) => page.evaluate(() => new Promise((resolve) => requestAni
 const PET = "1.2.826.0.1.3680043.10.1561.90.7";
 
 // structures: true, or options of ballStructures: with the ball as an RT Structure Set. -> the fixtures, with what ballStructures gives as `structures`
-async function openBall(page, testInfo, { pet = null, structures = null, surfaces = false, part = null, twice = false } = {}) {
+async function openBall(page, testInfo, { pet = null, structures = null, surfaces = false, part = null, moments = null, twice = !!moments } = {}) {
   const S = await load();
   const wasm = await (await import(path.join(__dirname, "../fixtures.mjs"))).loadWasm();
   const given = [...S.ballImages(wasm, { isEven: !!pet }), ...(twice ? S.ballImages(wasm, { first: S.BALL.z.length + 1 }) : []), ...(pet ? S.ballImages(wasm, { series: PET, name: "pet", every: 2, modality: "PT", isEven: true, ...pet }) : [])];
   const made = structures ? S.ballStructures(wasm, structures === true ? {} : structures) : null;
-  const files = [...given, ...(part ? [{ name: "part.dcm", bytes: S.ballPart(wasm, part) }] : []), ...(surfaces ? [{ name: "surfaces.dcm", bytes: S.ballSurfaces(wasm) }] : []), ...(made ? [{ name: "structures.dcm", bytes: made.bytes }] : [])].map(({ name, bytes }) => {
+  const files = [...given, ...(part ? [{ name: "part.dcm", bytes: S.ballPart(wasm, part) }] : []), ...(moments ? [{ name: "moments.dcm", bytes: S.ballMoments(wasm, moments) }] : []), ...(surfaces ? [{ name: "surfaces.dcm", bytes: S.ballSurfaces(wasm) }] : []), ...(made ? [{ name: "structures.dcm", bytes: made.bytes }] : [])].map(({ name, bytes }) => {
     const file = testInfo.outputPath(name);
     fs.writeFileSync(file, bytes);
     return file;
