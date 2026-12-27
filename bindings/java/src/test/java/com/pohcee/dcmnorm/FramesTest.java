@@ -214,11 +214,13 @@ public final class FramesTest {
         String[] words = {"3 values", "no map 1", "no map -1", "no frame -1", "not a parametric map"};
         for (int i = 0; i < words.length; i++) {
             try {
-                switch (i) {
-                    case 0 -> Dcmnorm.writeParametricMap(spec, image, new double[3], null);
-                    case 1, 2 -> Dcmnorm.readParametricMapFrames(fixture("pm/table.dcm"), i == 1 ? 1 : -1, 0);
-                    case 3 -> Dcmnorm.readParametricMapFrames(fixture("pm/table.dcm"), 0, -1);
-                    default -> Dcmnorm.readParametricMap(fixture("ct.dcm"));
+                if (i == 0) {
+                    Dcmnorm.writeParametricMap(spec, image, new double[3], null);
+                } else if (i == 4) {
+                    Dcmnorm.readParametricMap(fixture("ct.dcm"));
+                } else {
+                    int map = i == 1 ? 1 : i == 2 ? -1 : 0;
+                    Dcmnorm.readParametricMapFrames(fixture("pm/table.dcm"), map, i == 3 ? -1 : 0);
                 }
                 throw new AssertionError("expected DcmnormException: " + words[i]);
             } catch (DcmnormException error) {

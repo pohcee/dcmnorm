@@ -1,10 +1,10 @@
-// The samples of the published page (page.js): made-up studies with segmentations, for who has none at hand. They are made in the
+// The samples of the published page (page.js): made-up studies with segmentations and a parametric map, for who has none at hand. They are made in the
 // page when one is asked for (worker.js), so nothing is downloaded for them but their code.
 import { FileListProvider } from "../../src/core/providers/index.js";
 import { ROOT } from "./write.js";
 import { words } from "./words.js";
 
-export const SAMPLES = Object.freeze(["organs", "plan", "slide"]);
+export const SAMPLES = Object.freeze(["organs", "flow", "plan", "slide"]);
 
 const element = (name, className, text) => Object.assign(document.createElement(name), className ? { className } : {}, text ? { textContent: text } : {});
 const withQuery = (name, value) => {
@@ -28,17 +28,17 @@ export function sampleProvider(id) {
 }
 
 // Where most of the segments are to be seen: the number of the image in the series.
-const FIRST = Object.freeze({ organs: [1, 31], plan: [2, 60] });
+const FIRST = Object.freeze({ organs: [1, 31], plan: [2, 60], flow: [4, 30] });
 
 // Until the segments are listed: planes and 3D at the same time would keep a computer without a graphics card from saying what they are.
 const listed = (session) => new Promise((resolve) => {
-  const isThere = () => session.segmentations.list().length > 0;
+  const isThere = () => session.segmentations.list().length + session.parametricMaps.list().length > 0;
   if (isThere()) return resolve();
-  const off = session.on("segmentations-changed", () => isThere() && done());
+  const offs = ["segmentations-changed", "parametric-maps-changed"].map((name) => session.on(name, () => isThere() && done()));
   const late = setTimeout(done, 20000);
   function done() {
     clearTimeout(late);
-    off();
+    for (const off of offs) off();
     resolve();
   }
 });
