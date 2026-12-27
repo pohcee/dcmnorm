@@ -238,7 +238,7 @@ export function createParametricMaps({ DV, live }) {
       const s = store();
       await s.describe(record);
       need(record.state === "ready", "DV_PM_VALUES", record.problem || "it can't be shown");
-      need(map === undefined || record.maps[map], "DV_PM_GRID", `it has no map ${map}`);
+      need(map === undefined || (Number.isInteger(map) && record.maps[map]), "DV_PM_GRID", `it has no map ${map}`);
       if (map !== undefined) s.setMap(id, map);
       await s.styled(record);
       s.setStyle(id, { colormap, ...(range ? { low: range[0], high: range[1] } : {}), opacity, below, smooth });

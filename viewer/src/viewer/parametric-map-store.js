@@ -139,7 +139,7 @@
       super(given);
       this.held = new Map(); // "id/map/frame/shrink" -> {values, width, height, bytes, picture}, the one used last at the end
       this.bytesHeld = 0;
-      this.asked = new Set(); // keys that are on their way
+      this.asked = new Map(); // key -> the model that it is on its way for
     }
 
     get kind() {
@@ -186,7 +186,7 @@
 
     _forget(record) {
       for (const key of [...this.held.keys()]) if (key.startsWith(`${record.id}/`)) this._drop(key);
-      Object.assign(record, { styles: [], wanted: null, running: 0, frames: null });
+      Object.assign(record, { styles: [], usual: null, finding: null, wanted: null, running: 0, frames: null });
     }
 
     _drop(key) {
@@ -248,6 +248,7 @@
           return byPlane;
         }),
         size: { rows: d.rows, columns: d.columns }, palette: points && { id: "file", label: t("The file's own"), points }, styles: d.maps.map(() => null),
+        readings: (record.readings || 0) + 1, // of the object, which may be replaced
         wanted: null, running: 0, slide: model.grid.kind === "slide" ? { levels: [], references: [...new Set((d.references || []).map((r) => r.sopInstanceUid).filter(Boolean))] } : null,
       });
     }
@@ -291,7 +292,9 @@
         this._setRange(record, at, usualRange(lists.map((l) => l.values)) || [0, 1], false);
         record.finding.delete(at);
         this._tell([{ parametricMap: record.id, what: "properties", by: "code" }]);
-      }, () => {}); // _ask said it
+      }, () => {
+        if (record.model === model && record.finding) record.finding.delete(at); // _ask said it
+      });
     }
 
     // ---- values ----
@@ -336,7 +339,7 @@
       }
       const keys = frames.map((index) => this._key(record, at, index, shrink));
       const missing = frames.filter((_, i) => !this.held.has(keys[i]));
-      for (const key of keys) this.asked.add(key);
+      for (const key of keys) this.asked.set(key, model);
       try {
         const here = new Map(frames.map((index, i) => [index, this.held.get(keys[i])]));
         for (let from = 0; from < missing.length;) {
@@ -351,8 +354,13 @@
         if (!this.closed && record.model === model) this._fail(record, error);
         throw error;
       } finally {
-        for (const key of keys) this.asked.delete(key);
+        for (const key of keys) if (this.asked.get(key) === model) this.asked.delete(key);
       }
+    }
+
+    // What is on its way of an object that was replaced since isn't for this one.
+    _isAsked(record, key) {
+      return this.asked.has(key) && this.asked.get(key) === record.model;
     }
 
     _batch(record, shrink) {
@@ -370,7 +378,7 @@
     _want(record, frames, shrink = 0, around = null, there = null) {
       const isMissing = ({ index }) => {
         const key = this._key(record, record.at, index, shrink);
-        return !this.held.has(key) && !this.asked.has(key);
+        return !this.held.has(key) && !this._isAsked(record, key);
       };
       record.wanted = { at: record.at, shrink, frames: frames.filter(isMissing), around, there };
       this._pump(record);
@@ -389,7 +397,7 @@
         if (wanted.there && wanted.there.has(plane)) continue;
         for (const frame of record.frames[wanted.at].get(plane)) {
           const key = this._key(record, wanted.at, frame.index, 0);
-          if (this.held.has(key) || this.asked.has(key)) continue;
+          if (this.held.has(key) || this._isAsked(record, key)) continue;
           // For a volume the ones that the GPU has make room.
           if (!wanted.there && this.bytesHeld + (more.length + 1) * bytes > MAX_BYTES) return more.length ? { frames: more, priority: "background" } : null;
           more.push(frame);
@@ -554,7 +562,7 @@
       const one = this._held(record, record.at, frame.index, 0);
       if (!one) {
         const { at } = record;
-        if (!this.asked.has(this._key(record, at, frame.index, 0))) this._ask(record, at, [frame.index], 0).then(() => this._tell(), () => {});
+        if (!this._isAsked(record, this._key(record, at, frame.index, 0))) this._ask(record, at, [frame.index], 0).then(() => this._tell(), () => {});
         return undefined;
       }
       const v = one.values[Math.floor(y - frame.y) * columns + Math.floor(x - frame.x)];
@@ -573,7 +581,7 @@
       const missing = here.filter(({ one }) => !one).map(({ f }) => f.index);
       if (missing.length) {
         const { at } = record;
-        const asked = missing.filter((index) => !this.asked.has(this._key(record, at, index, 0)));
+        const asked = missing.filter((index) => !this._isAsked(record, this._key(record, at, index, 0)));
         if (asked.length) this._ask(record, at, asked, 0).then(() => this._tell(), () => {});
         return undefined;
       }
@@ -602,7 +610,7 @@
 
     setMap(id, at, by = "code") {
       const record = this.record(id);
-      if (!record || !record.maps[at]) return false;
+      if (!record || !Number.isInteger(at) || !record.maps[at]) return false;
       if (record.at === at) return true;
       record.at = at;
       record.wanted = null;

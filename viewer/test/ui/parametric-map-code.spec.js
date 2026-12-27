@@ -138,7 +138,7 @@ test("how it is shown is changed by code, and what can't be done is refused with
     expect(got, JSON.stringify(wrong)).toBe(code);
   }
   expect(await codeOf(page, (api, id) => api.setStyle(id, { range: [2, 1] }), first.id)).toBe("DV_PM_VALUES");
-  expect(await codeOf(page, (api, id) => api.setStyle(id, { map: 4 }), first.id)).toBe("DV_PM_GRID");
+  for (const map of [4, -1, 0.5, "0", "length", null]) expect(await codeOf(page, (api, [id, map]) => api.setStyle(id, { map }), [first.id, map]), String(map)).toBe("DV_PM_GRID");
   expect(await codeOf(page, (api) => api.remove("1.2.3"))).toBe("DV_PM_GRID");
   expect(await list(page)).toEqual(before);
   // An event tells of another list; what was made goes.

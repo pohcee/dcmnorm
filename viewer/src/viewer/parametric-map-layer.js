@@ -5,8 +5,8 @@
  *   DV.drawMaps(ctx, items, {toScreen, image, clip})   items: ParametricMapStore.shownFor's or onSlide's -> whether anything was drawn
  *   DV.drawMapScales(ctx, items, {width, height})      the scales of what is drawn, into a picture that is saved: at the right, as on the pane -> whether any
  *   new DV.PaneMaps(controller)
- *     update(parts)            what is shown now: [{maps, toScreen, image, clip}] (in an MPR [{maps, valuesAt}], valuesAt([x, y]) of the pane -> the maps, each
- *                              with its `value` there; in 3D [{maps}]); the bars follow it
+ *     update(parts)            what is shown now: [{maps, toScreen, image, clip}] (in an MPR [{maps, valuesAt}], valuesAt([x, y]) of the plane as it is drawn,
+ *                              before the pane's zoom -> the maps, each with its `value` there; in 3D [{maps}]); the bars follow it
  *     textAt(clientX, clientY)   " ADC 1.24 µm²/ms" of each map there, "" outside of them all
  *     linesOf(ctx, record)     the numbers of each map in a region (a record of measurements.js, ctx: its MeasurementOverlay.context()): of the map's own pixels
  *                              whose centres are in it; in an MPR of points half a pixel apart
@@ -273,7 +273,11 @@
       const said = [];
       for (const part of this.parts) {
         const { maps, toScreen, image, clip, valuesAt } = part;
-        if (valuesAt) for (const { record, map, style, value } of valuesAt(at)) if (value !== null) said.push(this.say(record, map, style, value));
+        // As the volume was drawn: before the pane's zoom, turn and flip.
+        const drawn = valuesAt && DV.plgScreenPointToPixel(this.c, clientX, clientY);
+        if (drawn && drawn.px >= 0 && drawn.py >= 0 && drawn.px < drawn.basis.width && drawn.py < drawn.basis.height) {
+          for (const { record, map, style, value } of valuesAt([drawn.px, drawn.py])) if (value !== null) said.push(this.say(record, map, style, value));
+        }
         if (!toScreen) continue;
         if (clip && !(at[0] >= clip.x && at[1] >= clip.y && at[0] < clip.x + clip.w && at[1] < clip.y + clip.h)) continue;
         const p = M.apply(M.invert(toScreen), at);
@@ -294,7 +298,7 @@
     _regionOf(ctx, region, item) {
       const { record, map, style } = item;
       const { slabThicknessMm: slab } = (ctx.mode === "mpr" && this.c.mprController) || {};
-      const key = [region.id, region.type, record.id, record.at, item.plane, slab, region.points.join()].join("|");
+      const key = [region.id, region.type, record.id, record.readings, record.at, item.plane, slab, region.points.join()].join("|");
       if (!this.regions.has(key)) {
         const values = ctx.mode === "mpr" ? this._valuesInPlane(ctx, region, item, slab) : this._valuesInImage(region, item);
         if (values === undefined) {

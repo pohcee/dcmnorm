@@ -3141,6 +3141,8 @@ const id = await session.parametricMaps.create({
 - **On a slide** a plane needs no `on`. With `level: { totalRows, totalColumns }`, how large all of the map is, and `tile: { row, column }`, where a plane begins in it, a map comes in parts.
 - **It is saved** with the reader's own work as a Parametric Map object of 32-bit values, with what made it, and is in the draft until then. `keep: false`: you keep it yourself, so it is in no draft
   and no save. A sink takes it with the capability `pm`; without it the tab says that this storage takes none.
+- **Its ID** is the one that `create` gave as long as the page is open, also after a save. When the study is opened again, the saved map is an object of the study: its ID is the SOP Instance UID,
+  `source` is `null`, and it is drawn as any map is at first.
 - The maps that code made have at most 256 MB together (`DV_PM_LIMIT`). A call that is refused has changed nothing; the codes are `DV_PM_GRID`, `DV_PM_VALUES`, `DV_PM_LOCKED` and `DV_PM_LIMIT`.
 - An extension removes only what it made, the page what no extension has, and the reader can delete those of the page or of an extension that has ended. Objects of the study are removed by nobody here.
 - `parametric-maps-changed` tells the page of every change; `ctx.session.on("parametric-maps-changed", listener)` an extension.

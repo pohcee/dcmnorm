@@ -117,6 +117,38 @@ test("MPR: the value under the pointer and the colour are those of the pixel tha
   }
   expect(n).toBeGreaterThan(30);
   const { width, height } = await c(page, (c) => c.getViewportSize());
+  // The pane zoomed, turned, flipped and moved: the pointer is at the same place of the volume as its pixels are.
+  const places = [[0.4, 0.45], [0.55, 0.4], [0.47, 0.6]].map(([x, y]) => [Math.round(width * x), Math.round(height * y)]);
+  for (const view of [{ zoom: 1.7 }, { zoom: 1.4, panX: 60, panY: -35 }, { zoom: 0.8, rotation: 90, flipH: true }]) {
+    let seen = 0;
+    await c(page, async (c, view) => {
+      c.viewerImageState = { ...c.viewerImageState, zoom: 1, rotation: 0, flipH: false, flipV: false, panX: 0, panY: 0, ...view };
+      c.applyViewerImageState();
+      const svg = DV.plgSyncOverlayViewBox(c, DV.plgResolvePaneBasis(c));
+      svg.getBoundingClientRect();
+      await Promise.all(svg.getAnimations().map((a) => a.finished)); // 90 ms of a transition
+    }, view);
+    for (const place of places) {
+      // The pointer is at whole pixels of the page: `from` is where that is in the plane.
+      const { at, from } = await c(page, (c, [x, y]) => {
+        const matrix = c.$root.find(".viewport-crosshair-overlay")[0].getScreenCTM();
+        const p = new DOMPoint(x, y).matrixTransform(matrix);
+        const whole = new DOMPoint(Math.round(p.x), Math.round(p.y));
+        const r = c.$root.find(".viewport-area")[0].getBoundingClientRect();
+        const back = whole.matrixTransform(matrix.inverse());
+        return { at: [whole.x - r.left, whole.y - r.top], from: [back.x, back.y] };
+      }, place);
+      const pixel = await nearest(page, S, from);
+      if (!pixel) continue;
+      seen += 1;
+      expect(await probe(page, at), JSON.stringify(view)).toMatch(new RegExp(` · Diffusion ${numbered(pixel.k, pixel.x, pixel.y)} mm²/s$`));
+    }
+    expect(seen).toBeGreaterThan(0);
+  }
+  await c(page, (c) => {
+    c.viewerImageState = { ...c.viewerImageState, zoom: 1, rotation: 0, flipH: false, flipV: false, panX: 0, panY: 0 };
+    c.applyViewerImageState();
+  });
   // A region: the values are those of the places in it.
   const [mean, spread] = await region(page, "rect", [[width / 2 - 30, height / 2 - 30], [width / 2 + 30, height / 2 + 30]]).then((lines) => lines.slice(-2));
   const [, low, high] = /^Min ([\d.]+)  Max ([\d.]+)$/.exec(spread);
