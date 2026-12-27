@@ -41,6 +41,10 @@ mod mpeg;
 mod nesting_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod normalized_tests;
+mod parametric_map;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod parametric_map_tests;
+mod placed_frames;
 mod redact;
 #[cfg(test)]
 mod redact_tests;
@@ -184,6 +188,11 @@ pub use mpeg::{
     refuse_read_only, video_conversion_note, video_frame_count_note, video_redaction_note,
     VideoFrameClaim,
 };
+pub use parametric_map::{
+    is_parametric_map_sop_class, read_parametric_map, MapInfo, ParametricMap, ParametricMapError,
+    StoredPixels, PARAMETRIC_MAP_SOP_CLASS_UID,
+};
+pub use placed_frames::{FrameLayout, FramePlane, NamedImage, PlacedFrame, PlacedFrames};
 pub use region::{plane_params_for_region, Region};
 #[cfg(not(target_arch = "wasm32"))]
 pub use registration::register_rigid;
@@ -216,8 +225,7 @@ pub use segmentation::{
     is_segmentation_sop_class, read_annotations, read_segmentation, read_structure_set,
     read_surface_segmentation, segmentation_from_structure_set, shapes,
     structure_set_from_segmentation, SegmentInfo, Segmentation, SegmentationError,
-    SegmentationFrame, SegmentationKind, SegmentationLayout, SegmentationPlane,
-    SegmentationReference, SlideAnnotations, StructureSet, SurfaceSegmentation,
+    SegmentationKind, SlideAnnotations, StructureSet, SurfaceSegmentation,
     ANNOTATIONS_SOP_CLASS_UID, LABEL_MAP_SEGMENTATION_SOP_CLASS_UID, SEGMENTATION_SOP_CLASS_UID,
     STRUCTURE_SET_SOP_CLASS_UID, SURFACE_SEGMENTATION_SOP_CLASS_UID,
 };

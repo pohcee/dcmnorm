@@ -932,7 +932,7 @@ pub fn structure_set_from_segmentation<R: Read + Seek + ?Sized>(
     env: &ObjectBuildEnv,
 ) -> Result<DefaultDicomObject, SegmentationError> {
     let invalid = |message: String| SegmentationError::Invalid(message);
-    if segmentation.layout != Some(SegmentationLayout::Planes) {
+    if segmentation.layout != Some(FrameLayout::Planes) {
         let why = segmentation.problem.as_deref();
         return Err(invalid(format!(
             "a structure set takes a segmentation of planes in the patient: {}",
@@ -954,7 +954,7 @@ pub fn structure_set_from_segmentation<R: Read + Seek + ?Sized>(
     let (mut of_roi, mut of_source, mut of_frame) = (Vec::new(), Vec::new(), Vec::new());
     for (at, frame) in segmentation.frames.iter().enumerate() {
         let plane = frame.plane.map(|plane| segmentation.planes[plane as usize]);
-        let Some(SegmentationPlane::Patient {
+        let Some(FramePlane::Patient {
             position,
             orientation,
         }) = plane
