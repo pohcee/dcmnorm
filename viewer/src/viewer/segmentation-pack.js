@@ -90,7 +90,7 @@
     const head = new TextEncoder().encode(JSON.stringify({
       v: VERSION, id: record.id, studyUid: record.studyUid, title: record.title, copyOf: record.copyOf || null,
       model: {
-        grid: model.grid, on: model.on, wide: model.wide, readOnly: model.readOnly, extension: model.extension, encoding: model.encoding,
+        grid: model.grid, on: model.on, wide: model.wide, readOnly: model.readOnly, extension: model.extension, encoding: model.encoding, ...(model.fractionalType ? { fractionalType: model.fractionalType } : {}),
         segments: model.segments.map(({ visible, ...s }) => s), lastSlot: model._lastSlot, layers, ...(shapes ? { shapes: shapes.head } : {}), ...(surfaces ? { surfaces: surfaces.head } : {}),
       },
     }));
@@ -113,6 +113,7 @@
     if (head.v !== VERSION) throw new Error("a newer version of the viewer wrote them");
     const m = head.model;
     const model = new (m.shapes ? Shapes.Shapes : m.surfaces ? Surfaces.Surfaces : M.Segmentation)({ ...(m.shapes ? { space: m.shapes.space } : {}), id: head.id, title: head.title, grid: m.grid, on: m.on, wide: m.wide, readOnly: m.readOnly, extension: m.extension, encoding: m.encoding });
+    if (m.fractionalType) model.fractionalType = m.fractionalType;
     model.segments = m.segments.map((s) => ({ ...s, visible: true }));
     model._lastSlot = m.lastSlot;
     let at = 8 + size;

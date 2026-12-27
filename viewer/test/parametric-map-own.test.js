@@ -106,6 +106,35 @@ test("one that code made is unsaved, is saved as a Parametric Map that says what
   v.end();
 });
 
+test("a saved one is deleted also when its images have left the study", async () => {
+  const sink = pmSink();
+  const v = await open({ sink });
+  const record = v.make();
+  const { stored } = await v.SS.save();
+  v.store.remove(record);
+  const { findInstanceMetadataInStudy } = globalThis.DV;
+  const without = (gone) => (globalThis.DV.findInstanceMetadataInStudy = (m, series, sop) => (gone.includes(sop) ? null : findInstanceMetadataInStudy(m, series, sop)));
+  try {
+    without([SOP().ct1, SOP().ct2]);
+    const { skipped, stored: gone } = await v.SS.save();
+    assert.deepEqual([skipped, gone.length], [[], 1]);
+    const { marker } = read(sent(sink));
+    assert.deepEqual([marker.empty, marker.supersedes], [true, stored]);
+    assert.equal(unsaved(v), 0);
+    // With one of them left it is that one's.
+    without([]);
+    const other = v.make();
+    await v.SS.save();
+    v.store.remove(other);
+    without([SOP().ct1]);
+    await v.SS.save();
+    assert.deepEqual(read(sent(sink)).d.references.map((r) => r.sopInstanceUid), [SOP().ct2]);
+  } finally {
+    globalThis.DV.findInstanceMetadataInStudy = findInstanceMetadataInStudy;
+    v.end();
+  }
+});
+
 test("the bytes of a draft are the map: packed, unpacked and read back; what is cut off is refused", async () => {
   const sink = pmSink();
   let v = await open({ sink });

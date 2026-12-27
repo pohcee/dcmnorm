@@ -7,6 +7,7 @@ use serde_json::{json, Value as Json};
 
 use super::*;
 use crate::dicom_io::derived_object::ObjectBuildEnv;
+use crate::dicom_io::placed_frames_write::{geometry_of, name_sources_by_references, put_changes};
 use crate::dicom_io::volume_file::*;
 
 /// The voxels of a mask, the first axis first.
@@ -79,8 +80,8 @@ pub fn read_mask_volume(path: impl AsRef<Path>) -> Result<MaskVolume, Segmentati
 /// written as 1, 2, 3 in a binary segmentation. Without them each number of the mask is "Segment N".
 ///
 /// With positions in the patient, the mask has to say where it lies too, on the images' own pixels in
-/// any order and direction. Without (an X-ray, a cine) the mask has the images' columns, rows and
-/// frames. Frames that hold nothing aren't written.
+/// any order and direction. Images without any (X-rays, a cine) are taken in the order of their Instance
+/// Numbers, and the mask has their columns, rows and frames. Frames that hold nothing aren't written.
 pub fn build_segmentation_from_mask(
     mask: &MaskVolume,
     sources: &[Item],
@@ -93,6 +94,11 @@ pub fn build_segmentation_from_mask(
         dims: mask.dims,
         to_patient: mask.to_patient,
     };
+    let samples = match &mask.samples {
+        MaskSamples::Labels(labels) => labels.len(),
+        MaskSamples::Shares(shares) => shares.len(),
+    };
+    grid.check(samples, "mask").map_err(invalid)?;
     let holds = |at: usize| mask.value(at) != 0.0;
     let placed = place_images(&grid, sources, ["mask", "segments"], holds).map_err(invalid)?;
     let (slices, size) = (&placed.slices, placed.size);
@@ -128,9 +134,7 @@ pub fn build_segmentation_from_mask(
     }
 
     let mut spec = json!({});
-    for (key, value) in changes.as_object().into_iter().flatten() {
-        spec[key.as_str()] = value.clone();
-    }
+    put_changes(&mut spec, changes, &geometry_of(sources, placed.layout())).map_err(invalid)?;
     let given = spec.get("segments").and_then(Json::as_array).cloned();
     let mut segments = given.unwrap_or_else(|| {
         let name = |number| json!({ "number": number, "label": format!("Segment {number}") });
@@ -182,7 +186,7 @@ pub fn build_segmentation_from_mask(
             .map_or(-1, |at| at as i64 + 1)
     };
     spec["type"] = json!(kind.name());
-    spec["layout"] = json!(placed.layout());
+    spec["layout"] = json!(placed.layout().name());
     spec["segments"] = Json::Array(segments);
     spec["planes"] = slices
         .iter()
@@ -192,6 +196,7 @@ pub fn build_segmentation_from_mask(
         "segment": wanted.iter().map(|&(_, number)| new_number(number)).collect::<Vec<_>>(),
         "plane": wanted.iter().map(|&(at, _)| at).collect::<Vec<_>>(),
     });
+    name_sources_by_references(&mut spec, sources).map_err(invalid)?;
     let wide = labels && numbers.iter().any(|&number| number > 255);
     if labels {
         spec["bytesPerPixel"] = json!(if wide { 2 } else { 1 });

@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use dcmnorm_core::{DataElement, PrimitiveValue, Tag, VR};
 use dcmnorm_dictionary::tags;
-use serde_json::Value as Json;
+use serde_json::{json, Value as Json};
 
 use super::derived_object::{put_at, put_ul, reference_item, ImageReference, Spec, SpecResult};
 use super::placed_frames::*;
@@ -53,13 +53,132 @@ impl SourceGeometry {
     }
 }
 
+/// The most frames that all images of an object are taken to have. A header alone is no proof of them.
+const MAX_SOURCE_FRAMES: u64 = 1 << 20;
+
+/// How many frames each of the images has.
+pub(super) fn frame_counts(sources: &[Item]) -> SpecResult<Vec<u32>> {
+    let count = |source| number_of::<u32>(source, tags::NUMBER_OF_FRAMES).unwrap_or(1);
+    let counts: Vec<u32> = sources.iter().map(|source| count(source).max(1)).collect();
+    let all: u64 = counts.iter().map(|&count| u64::from(count)).sum();
+    if all > MAX_SOURCE_FRAMES {
+        return Err(format!(
+            "the images say that they have {all} frames, and at most {MAX_SOURCE_FRAMES} are taken"
+        ));
+    }
+    Ok(counts)
+}
+
+/// Puts the members of `changes` in a description, except those that `known` has: what the pixels are
+/// known to lie on. They may say the same, but nothing else.
+pub(super) fn put_changes(spec: &mut Json, changes: &Json, known: &Json) -> SpecResult<()> {
+    for (key, value) in changes.as_object().into_iter().flatten() {
+        match known.get(key).filter(|known| !known.is_null()) {
+            None => spec[key.as_str()] = value.clone(),
+            Some(known) if value.is_null() || says_the_same(value, known) => {}
+            Some(known) => {
+                return Err(format!(
+                    "{key} is {value}, but what the pixels lie on has {known}"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether two values of a description are equal, numbers to a thousandth of them.
+fn says_the_same(a: &Json, b: &Json) -> bool {
+    match (a, b) {
+        (Json::Number(a), Json::Number(b)) => a.as_f64().zip(b.as_f64()).is_some_and(|(a, b)| {
+            // Those of a direction or of a place can be 0 but for rounding.
+            (a - b).abs() <= (1e-3 * a.abs().max(b.abs()).min(1.0)).max(1e-9)
+        }),
+        (Json::String(a), Json::String(b)) => a.trim() == b.trim(),
+        (Json::Array(a), Json::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| says_the_same(a, b))
+        }
+        (Json::Object(a), Json::Object(b)) => a
+            .iter()
+            .all(|(key, a)| b.get(key).is_some_and(|b| says_the_same(a, b))),
+        _ => a == b,
+    }
+}
+
+/// What the images say of where the pixels of an object lie that has one plane for each of their frames.
+pub(super) fn geometry_of(sources: &[Item], layout: FrameLayout) -> Json {
+    let in_patient = layout == FrameLayout::Planes;
+    let first = sources.first();
+    let number = |tag| number_of::<u32>(first?, tag);
+    let of_frame = first.map(|source| SourceGeometry::of(source, 0));
+    json!({
+        "layout": layout.name(),
+        "rows": number(tags::ROWS),
+        "columns": number(tags::COLUMNS),
+        "pixelSpacing": of_frame.and_then(|geometry| geometry.spacing),
+        "spacingBetweenSlices": in_patient.then(|| step_of(sources)).flatten(),
+        "frameOfReferenceUid": first.and_then(|source| text_of(source, tags::FRAME_OF_REFERENCE_UID)),
+    })
+}
+
+/// Lets a description, in which images are named by their place among `images` (SOP Instance UIDs), name
+/// them by their place in its own `references`, if it has them. The lists in `kept` do that already.
+pub(super) fn name_by_references(
+    spec: &mut Json,
+    images: &[Option<String>],
+    kept: &[&str],
+) -> SpecResult<()> {
+    let Some(references) = spec.get("references").and_then(Json::as_array) else {
+        return Ok(());
+    };
+    let mut at_uid = HashMap::new();
+    for (at, reference) in references.iter().enumerate() {
+        if let Some(uid) = reference.get("sopInstanceUid").and_then(Json::as_str) {
+            at_uid.entry(uid.trim().to_owned()).or_insert(at);
+        }
+    }
+    let rename = |source: &mut Json| -> SpecResult<()> {
+        // -1 and nothing: of no image.
+        let Some(at) = source.as_u64() else {
+            return Ok(());
+        };
+        let uid = images.get(at as usize).and_then(Option::as_deref);
+        let uid = uid.map(str::trim);
+        let found = uid.and_then(|uid| at_uid.get(uid));
+        *source = Json::from(*found.ok_or_else(|| {
+            let uid = uid.unwrap_or("without a SOP Instance UID");
+            format!("references lacks the image {uid}, on which a frame lies")
+        })?);
+        Ok(())
+    };
+    if !kept.contains(&"planes") {
+        let planes = spec.get_mut("planes").and_then(Json::as_array_mut);
+        let mut of_planes = planes.into_iter().flatten();
+        of_planes.try_for_each(|plane| plane.get_mut("source").map_or(Ok(()), rename))?;
+    }
+    for list in ["frames", "contours"] {
+        if !kept.contains(&list) {
+            let sources = spec.pointer_mut(&format!("/{list}/source"));
+            let sources = sources.and_then(Json::as_array_mut);
+            sources.into_iter().flatten().try_for_each(rename)?;
+        }
+    }
+    Ok(())
+}
+
+/// [`name_by_references`], of the headers of the images.
+pub(super) fn name_sources_by_references(spec: &mut Json, sources: &[Item]) -> SpecResult<()> {
+    let uid = |source| text_of(source, tags::SOP_INSTANCE_UID);
+    name_by_references(spec, &sources.iter().map(uid).collect::<Vec<_>>(), &[])
+}
+
 /// The step between the planes of all sources, when they are parallel and evenly spaced.
 fn step_of(sources: &[Item]) -> Option<f64> {
     let mut heights = Vec::new();
     let mut normal = None;
-    for source in sources {
-        let frames = number_of::<usize>(source, tags::NUMBER_OF_FRAMES).unwrap_or(1);
-        for frame in 0..frames {
+    // The step needn't be said: with more frames than are taken it isn't.
+    let counts = frame_counts(sources).ok()?;
+    for (source, frames) in sources.iter().zip(counts) {
+        for frame in 0..frames as usize {
             let geometry = SourceGeometry::of(source, frame);
             let own = normal_of(geometry.orientation?)?;
             let first = *normal.get_or_insert(own);
@@ -170,10 +289,11 @@ impl Places {
             spec.whole("columns", 65535)?
                 .or_else(|| number_of(sources.first()?, tags::COLUMNS)),
         ];
+        let mut placed_by: Option<&Item> = None;
         for plane in spec.parts("planes")? {
             let source = index_of(&plane, "source", count, "references")?;
             // The images of a slide are its level.
-            let level = layout == FrameLayout::Slide && !sources.is_empty();
+            let level = layout == FrameLayout::Slide && !sources.is_empty() && count > 0;
             let source = source.or(level.then_some(0));
             let frame = plane.whole("sourceFrame", u32::MAX)?.unwrap_or(0);
             let of_plane = source.map(|source| (source, frame));
@@ -193,6 +313,12 @@ impl Places {
                 FrameLayout::Planes => {
                     let position = plane.numbers("position")?;
                     let orientation = plane.numbers("orientation")?;
+                    if let (None, Some(header), Some(geometry)) = (position, header, &geometry) {
+                        let first = *placed_by.get_or_insert(header);
+                        places
+                            .check_plane_of(header, geometry, first)
+                            .map_err(|why| format!("{}: the image {why}", plane.name("source")))?;
+                    }
                     FramePlane::Patient {
                         position: position
                             .or_else(|| geometry.as_ref()?.position)
@@ -228,6 +354,39 @@ impl Places {
             FrameLayout::Slide => places.check_slide(spec, sources)?,
         }
         Ok(places)
+    }
+
+    /// Whether an image that a plane takes its position from has the size and the spacing of the first
+    /// such image, and is in the Frame of Reference of all planes.
+    fn check_plane_of(
+        &self,
+        header: &Item,
+        geometry: &SourceGeometry,
+        first: &Item,
+    ) -> SpecResult<()> {
+        let differs = |tag| {
+            let [own, wanted] = [header, first].map(|header| number_of::<u32>(header, tag));
+            own.is_some() && wanted.is_some() && own != wanted
+        };
+        if differs(tags::ROWS) || differs(tags::COLUMNS) {
+            return Err("has another size than the first".to_owned());
+        }
+        let wanted = SourceGeometry::of(first, 0).spacing;
+        if let (Some(own), Some(wanted)) = (geometry.spacing, wanted) {
+            if own
+                .iter()
+                .zip(wanted)
+                .any(|(a, b)| (a - b).abs() > 1e-4 * b)
+            {
+                return Err("has another Pixel Spacing than the first".to_owned());
+            }
+        }
+        let frame = text_of(header, tags::FRAME_OF_REFERENCE_UID);
+        if frame.is_some() && self.frame_of_reference.is_some() && frame != self.frame_of_reference
+        {
+            return Err("is in another Frame of Reference than the frames".to_owned());
+        }
+        Ok(())
     }
 
     /// Whether a plane lies where a source's frame does, to a hundredth of a pixel.
@@ -423,7 +582,8 @@ pub(super) fn frames_of(
                 let value = of(values, at).ok_or_else(|| list.missing(name))?;
                 u32::try_from(value)
                     .ok()
-                    .filter(|&value| value < size)
+                    // SL, from 1.
+                    .filter(|&value| value < size && value < i32::MAX as u32)
                     .ok_or_else(|| format!("frames.{name}[{at}] lies outside the slide"))
             };
             let (column, row) = match slide {
@@ -701,7 +861,7 @@ fn slide_place(slide: &SlideMatrix, spacing: [f64; 2], frame: &NewFrame, z: f64)
         ),
         (tags::ROW_POSITION_IN_TOTAL_IMAGE_PIXEL_MATRIX, frame.row),
     ] {
-        // SL, from 1.
+        // SL, from 1: frames_of has seen to it that it fits.
         let value = PrimitiveValue::I32(vec![value as i32 + 1].into());
         place.put(DataElement::new(tag, VR::SL, value));
     }

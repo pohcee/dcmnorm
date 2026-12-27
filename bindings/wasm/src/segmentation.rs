@@ -15,7 +15,7 @@ use serde::Serialize;
 use wasm_bindgen::prelude::*;
 
 use crate::dataset::{Failure, JsDatasetSource, SourceInput};
-use crate::frames::{coded, message_of};
+use crate::frames::{coded, message_of, number_from_0};
 use crate::objects::{build_env, file_of, json_of, sources_of, FrameSource};
 
 #[wasm_bindgen(typescript_custom_section)]
@@ -102,7 +102,7 @@ export interface SegmentationSpec extends NewObjectSpec {
   rows?: number | null; columns?: number | null;
   /** In a label map: 2 for segment numbers over 255. Default 1. */
   bytesPerPixel?: 1 | 2 | null;
-  /** In a fractional one. Default OCCUPANCY and 255. */
+  /** In a fractional one. Default PROBABILITY and 255. */
   fractionalType?: string | null; maxFractionalValue?: number | null;
   /** Numbered 1, 2, 3 except in a label map, where 0 is the background. */
   segments: SegmentationSegmentSpec[];
@@ -180,10 +180,11 @@ impl JsSegmentation {
     /// frames of one-bit pixels can share a byte. `null` when no bytes are needed, because the file is
     /// deflated as a whole and was read at once: then give `decodeFrame` an empty array.
     #[wasm_bindgen(js_name = frameRange)]
-    pub fn frame_range(&self, frame: u32) -> Result<JsFrameRange, JsValue> {
+    pub fn frame_range(&self, frame: f64) -> Result<JsFrameRange, JsValue> {
+        let frame = number_from_0(frame, "frame", "DV_SEG_FRAME")?;
         let range = self
             .segmentation
-            .frame_range(frame as usize)
+            .frame_range(frame)
             .map_err(|error| segmentation_error(&error))?;
         let range = range.map_or(JsValue::NULL, |(offset, length)| {
             js_sys::Array::of2(&(offset as f64).into(), &(length as f64).into()).into()
@@ -195,9 +196,10 @@ impl JsSegmentation {
     /// segmentation, 0 to `maxFractionalValue` in a fractional one, segment numbers in a label map
     /// (`bytesPerPixel` each).
     #[wasm_bindgen(js_name = decodeFrame)]
-    pub fn decode_frame(&self, frame: u32, bytes: &[u8]) -> Result<Vec<u8>, JsValue> {
+    pub fn decode_frame(&self, frame: f64, bytes: &[u8]) -> Result<Vec<u8>, JsValue> {
+        let frame = number_from_0(frame, "frame", "DV_SEG_FRAME")?;
         self.segmentation
-            .decode_frame(frame as usize, bytes)
+            .decode_frame(frame, bytes)
             .map_err(|error| segmentation_error(&error))
     }
 }

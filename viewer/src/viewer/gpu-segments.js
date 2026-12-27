@@ -3,10 +3,11 @@
  * The masks aren't resampled into the pane's volume, which can be respaced, straightened or reduced: they stay on their own
  * grid, and the shader looks up which pixel of which plane a patient position is in.
  *
- * params.segments {items: [{model, matrix | null, known}], style: {mode, width, opacity}, only}
+ * params.segments {items: [{model, matrix | null, known, without}], style: {mode, width, opacity}, only}
  *   matrix  16 numbers, row-major: the segmentation's frame <- the pane's (registration's `inverse`); null within one frame
  *   known   where the images are that the planes are of, [x, y, z] of each: a file leaves out planes that hold nothing, and only this
  *           tells a gap in the segment from slices that lie far apart
+ *   without a Set of planes that aren't shown, or null: those of the images that the pane's volume leaves out, as the later moments of a 4D scan
  *   only    3D: the segments without the tissue
  *   maps    parametric maps, under the segments: see gpu-maps.js
  *
@@ -42,11 +43,11 @@
    * entries: [{s, u, v, plane}], from one end to the other: s mm along the normal from the origin; a point's pixel position (from the
    * corner) is its mm along the row / mm between columns + u, and so on; plane -1: nothing is there. The first and the last are such.
    */
-  function stacksOf(grid, known = []) {
+  function stacksOf(grid, known = [], without = null) {
     const stacks = [];
     grid.planes.forEach((p, plane) => {
       const g = p.geometry;
-      if (!g || !(g.spacing[0] > 0) || !(g.spacing[1] > 0)) return;
+      if (!g || (without && without.has(plane)) || !(g.spacing[0] > 0) || !(g.spacing[1] > 0)) return;
       const isLike = (k) => k.rows === p.rows && k.columns === p.columns && Math.abs(k.spacing[0] - g.spacing[0]) < 1e-4 && Math.abs(k.spacing[1] - g.spacing[1]) < 1e-4 && dot(k.row, g.row) > PARALLEL && dot(k.column, g.column) > PARALLEL;
       let stack = stacks.find((k) => isLike(k) && !k.entries.some((e) => Math.abs(e.s - dot(minus(g.position, k.origin), k.normal)) <= SAME_MM));
       if (!stack) {
@@ -553,7 +554,7 @@ void main() { fragColor = texelFetch(uPicture, ivec2(gl_FragCoord.xy), 0); }
     }
 
     /** What a layer is on the GPU, brought up to what it holds now. */
-    take(model, layer, known) {
+    take(model, layer, known, without = null) {
       const { gl } = this;
       let held = this.layers.get(layer);
       const isWide = model.wide && !layer.fraction;
@@ -570,18 +571,18 @@ void main() { fragColor = texelFetch(uPicture, ivec2(gl_FragCoord.xy), 0); }
         this.layers.set(layer, held);
       }
       gl.activeTexture(gl.TEXTURE0);
-      this._takePlanes(held, model, known);
+      this._takePlanes(held, model, known, without);
       this._takeTiles(held, model, layer);
       this._takePalette(held, model, layer);
       return held;
     }
 
-    _takePlanes(held, model, known) {
+    _takePlanes(held, model, known, without) {
       const { gl } = this;
       const { grid } = model;
-      if (held.grid === grid && held.planes === grid.planes.length && held.knownAt === known.length) return;
+      if (held.grid === grid && held.planes === grid.planes.length && held.knownAt === known.length && held.without === without) return;
       for (const s of held.stacks) gl.deleteTexture(s.table);
-      held.stacks = stacksOf(grid, known).map((stack) => this.tabled(stack));
+      held.stacks = stacksOf(grid, known, without).map((stack) => this.tabled(stack));
       if (held.grid !== grid || held.planes !== grid.planes.length) {
         // Another number of planes: the index is made again.
         held.wide = Math.max(...grid.planes.map((p) => Math.ceil(p.columns / TILE) * Math.ceil(p.rows / TILE)));
@@ -592,7 +593,7 @@ void main() { fragColor = texelFetch(uPicture, ivec2(gl_FragCoord.xy), 0); }
         held.free = [];
         held.next = 0;
       }
-      Object.assign(held, { grid, planes: grid.planes.length, knownAt: known.length });
+      Object.assign(held, { grid, planes: grid.planes.length, knownAt: known.length, without });
     }
 
     /** A stack with its table as a texture. */
@@ -804,11 +805,11 @@ void main() { fragColor = texelFetch(uPicture, ivec2(gl_FragCoord.xy), 0); }
 
   // The layers to draw, each with its textures: fn(held, stack, layer, matrix).
   function eachStack(textures, items, fn) {
-    for (const { model, matrix = null, known = [] } of items) {
+    for (const { model, matrix = null, known = [], without = null } of items) {
       if (model.isSurfaces) continue; // gpu-surfaces.js
       for (const layer of model.layers) {
         if (!layer.planes.size) continue;
-        const held = textures.take(model, layer, known);
+        const held = textures.take(model, layer, known, without);
         if (!held.isShown) continue;
         for (const stack of held.stacks) fn(held, stack, layer, matrix);
       }

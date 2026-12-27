@@ -144,15 +144,15 @@ void main() {
   // ---- where it is ----
 
   /** Those planes of the map's grid that the shown map has, in stacks. */
-  function mapStacks({ record, known }) {
+  function mapStacks({ record, known, without = null }) {
     const held = record.stacks;
-    if (held && held.model === record.model && held.at === record.at && held.known === known.length) return held.list;
+    if (held && held.model === record.model && held.at === record.at && held.known === known.length && held.without === without) return held.list;
     const { grid } = record.model;
     const has = record.frames[record.at];
     // A plane that the map lacks is a gap in it, as slices without anything are in a segment.
-    const planes = grid.planes.map((p, i) => (has.has(i) ? p : { ...p, geometry: null }));
+    const planes = grid.planes.map((p, i) => (has.has(i) && !(without && without.has(i)) ? p : { ...p, geometry: null }));
     const list = DV.segmentStacksOf({ ...grid, planes }, known);
-    record.stacks = { model: record.model, at: record.at, known: known.length, list };
+    record.stacks = { model: record.model, at: record.at, known: known.length, without, list };
     return list;
   }
 

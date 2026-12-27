@@ -109,21 +109,26 @@
       return s;
     }
 
+    // What a draft names must be there before the draft is: also a version that the reader has gone on from since.
+    const writing = new Map(); // key -> the promise of its bytes, until they are there; one that failed stays, unless they are written again
+
     function keep(s) {
       if (s.isStored || s.storing || !hasData) return;
       const { key, bytes } = s;
-      s.storing = Pack.deflate(bytes)
+      const mine = (s.storing = Pack.deflate(bytes)
         .then((small) => sink.saveDraftData(studyUid, key, small))
         .then(
           () => {
+            if (writing.get(key) === mine) writing.delete(key);
             if (s.key === key) Object.assign(s, { isStored: true, bytes: null, storing: null });
           },
           (error) => {
             if (s.key === key) s.storing = null; // with the next draft
             throw error;
           },
-        );
-      s.storing.catch(() => {});
+        ));
+      writing.set(key, mine);
+      mine.catch(() => {});
     }
 
     // ---- which there are ----
@@ -323,10 +328,12 @@
           const base = store().baseOf(record);
           const sent = host.sentSet(c.user, `${prefix}${record.id}`).map((item) => item.sop);
           try {
-            const kind = of.kindOf(record, isEmpty);
+            const supersedes = host.withHidden([...(base ? [base] : []), ...sent]);
+            // Contours need an image; with nothing left of them, and no image left either, it is a SEG that says so.
+            const kind = of === SEGMENTATIONS && O.isWithoutImages({ empty: isEmpty, model: record.model, headerOf, supersedes }) ? "seg" : of.kindOf(record, isEmpty);
             const built = O[of.builderOf(kind)]({
               facts: c.facts, metadata: c.metadata, model: record.model, title: record.title, headerOf, by: c.by, user: c.user, now: c.now, empty: isEmpty, sum: token,
-              supersedes: host.withHidden([...(base ? [base] : []), ...sent]), number: objects.length, copyOf: record.copyOf || null,
+              supersedes, number: objects.length, copyOf: record.copyOf || null,
               ...(series[kind] ? { seriesInstanceUid: series[kind] } : {}),
             });
             series[kind] = built.seriesInstanceUid;
@@ -407,13 +414,12 @@
       },
       async flush(d) {
         const list = listOf(d);
-        const byKey = new Map([...states.values()].filter((s) => s.key).map((s) => [s.key, s]));
         const left = [];
         let error = list.length && !hasData ? Object.assign(new Error("the sink keeps no segments"), { code: "DV_DRAFT_SEGMENTS" }) : null;
         for (const entry of error ? [] : list) {
-          const s = byKey.get(entry.key);
+          listed.add(entry.key);
           try {
-            if (s && s.storing) await s.storing;
+            await writing.get(entry.key);
             const { prev, ...rest } = entry; // eslint-disable-line no-unused-vars
             left.push(rest);
           } catch (e) {

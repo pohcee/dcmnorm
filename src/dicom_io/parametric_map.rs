@@ -826,15 +826,22 @@ impl ParametricMap {
                 let Some(ends) = colors.or_else(window) else {
                     continue;
                 };
-                let real = match self.maps[map].measure {
-                    None => Some(ends),
-                    Some(measure) => self.mappings_for(at, measure).next().and_then(|mapping| {
-                        Some([mapping.nearest(ends[0])?, mapping.nearest(ends[1])?])
-                    }),
+                let mut see = |[a, b]: [f64; 2]| {
+                    let (low, high) = (a.min(b), a.max(b));
+                    range = Some(range.map_or([low, high], |[l, h]| [l.min(low), h.max(high)]));
                 };
-                let Some([a, b]) = real else { continue };
-                let (low, high) = (a.min(b), a.max(b));
-                range = Some(range.map_or([low, high], |[l, h]| [l.min(low), h.max(high)]));
+                let Some(measure) = self.maps[map].measure else {
+                    see(ends);
+                    continue;
+                };
+                // One mapping can be for the low values and another for the high ones.
+                for mapping in self.mappings_for(at, measure) {
+                    let is_in = ends[0] <= mapping.last && ends[1] >= mapping.first;
+                    let real = ends.map(|end| mapping.nearest(end).filter(|_| is_in));
+                    if let [Some(low), Some(high)] = real {
+                        see([low, high]);
+                    }
+                }
             }
             self.maps[map].range = range.filter(|[low, high]| low < high);
         }
@@ -856,7 +863,7 @@ impl ParametricMap {
     }
 
     /// The values of frame `frame` in map `map`, row by row, from the bytes of its
-    /// [`Self::frame_range`]. NaN where there is no value.
+    /// [`Self::frame_range`]. NaN where there is no value, infinity where a value doesn't fit in 32 bits.
     pub fn decode_frame(
         &self,
         map: usize,
@@ -883,8 +890,16 @@ impl ParametricMap {
         bytes: &[u8],
         as_out: impl Fn(f64) -> T,
     ) -> Result<Vec<T>, ParametricMapError> {
-        let measure = self.map(map)?.measure;
+        let info = self.map(map)?;
+        let measure = info.measure;
         let bytes = self.bytes_of(frame, self.span_of(frame)?, bytes)?;
+        // They are in their order. The mappings alone don't tell: another moment has the same ones.
+        if info.frames.binary_search(&(frame as u32)).is_err() {
+            return Err(ParametricMapError::Frame {
+                frame,
+                reason: format!("it isn't of map {map}"),
+            });
+        }
         let mappings: Vec<&Mapping> = match measure {
             Some(measure) => self.mappings_for(frame, measure).collect(),
             None => Vec::new(),
@@ -952,7 +967,8 @@ impl ParametricMap {
         })
     }
 
-    /// Reads and decodes frame `frame` of `source`, the one that the map was read from.
+    /// Reads and decodes frame `frame` of `source`, the one that the map was read from. A value that
+    /// doesn't fit in 32 bits is refused: as infinity it would pass for no value when it is written again.
     pub fn read_frame<R: Read + Seek + ?Sized>(
         &self,
         source: &mut R,
@@ -964,7 +980,21 @@ impl ParametricMap {
             Some(span) => read_span(source, frame, span)?,
             None => Vec::new(),
         };
-        self.decode_frame(map, frame, &bytes)
+        let too_large = std::cell::Cell::new(None);
+        let values = self.decode(map, frame, &bytes, |value| {
+            let short = value as f32;
+            if short.is_infinite() {
+                too_large.set(Some(value));
+            }
+            short
+        })?;
+        match too_large.get() {
+            None => Ok(values),
+            Some(value) => Err(ParametricMapError::Frame {
+                frame,
+                reason: format!("its value {value:e} doesn't fit in 32 bits"),
+            }),
+        }
     }
 
     /// Several frames as [`Self::read_frame`] gives them, one after the other in the order asked for.

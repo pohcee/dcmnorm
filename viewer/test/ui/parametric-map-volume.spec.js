@@ -203,6 +203,34 @@ test("MPR: hidden, another opacity, another map of the file, and smooth between 
   await expect(pane(page).locator(".viewer-map-bar")).toHaveCount(0);
 });
 
+// Slice 15 of the moments, and MPR, whose volume is made of the first: which map of each file is there.
+for (const [name, options, wanted] of [
+  ["of the first moment alone", { moments: [0], maps: 1 }, { images: [true, false], mpr: true }],
+  ["of the second alone", { moments: [1], maps: 1, named: 2 }, { images: [true, true], mpr: true }],
+  ["one of each moment, the first shown", { moments: [0, 1], maps: 2, named: 2 }, { images: [true, false], mpr: true }],
+  ["one of each moment, the second shown", { moments: [0, 1], maps: 2, named: 2, at: 1 }, { images: [false, true], mpr: false }],
+]) {
+  test(`a map on a 4D scan, ${name}`, async ({ page }, testInfo) => {
+    const S = await openBall(page, testInfo, { twice: true, maps: (S, wasm) => [S.ballMap(wasm, numbered, options)] });
+    await page.waitForFunction(() => DV.parametricMaps.all().length && DV.parametricMaps.all()[0].state === "ready");
+    await page.evaluate((at) => DV.parametricMaps.setMap(DV.parametricMaps.all()[0].id, at), options.at || 0);
+    const images = await page.evaluate(({ series, length }) => {
+      const entry = DV.studyStore.getEntry(DV.getStudyUid());
+      return [0, 1].map((moment) => {
+        const sop = `${series}.${16 + moment * length}`;
+        return DV.parametricMaps.shownFor(entry.studyInstanceUID, DV.segmentationImageOf(sop, 0, DV.findInstanceMetadataInStudy(entry.metadata, null, sop))).length === 1;
+      });
+    }, { series: S.BALL.series, length: S.BALL.z.length });
+    expect(images).toEqual(wanted.images);
+    await view(page, "coronal");
+    await c(page, (c, p) => c.mprController.setDepthFromPatientPoint(p), S.BALL.centre);
+    await there(page);
+    await setStyle(page, { colormap: "blue-white-red", low: -1, high: 1, opacity: 1 });
+    const { covered } = await compare(page);
+    expect(covered > 1000, `${covered}`).toBe(wanted.mpr);
+  });
+}
+
 test("fused: a map on the PET is over the CT too, and over both", async ({ page }, testInfo) => {
   const S = await openBall(page, testInfo, { pet: {}, maps: (S, wasm) => [S.ballMap(wasm, ball(S), { series: PET, every: 2, isEven: true })] });
   await view(page, "coronal");

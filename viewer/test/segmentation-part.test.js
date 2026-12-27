@@ -183,6 +183,56 @@ test("a draft whose last bytes never arrived brings back the version before; dam
   v.end();
 });
 
+test("a draft isn't there before the bytes of the version that it names, also when that isn't the last one any more", async () => {
+  const sink = segSink();
+  const Part = require("../src/viewer/segmentation-part.js");
+  const { create } = Part;
+  let part;
+  Part.create = (...args) => (part = create(...args));
+  const v = await open({ sink });
+  Part.create = create;
+  const record = v.make();
+  v.paint(record);
+  // The first version's bytes take their time.
+  let arrive;
+  const { saveDraftData } = sink;
+  sink.saveDraftData = (uid, key, bytes) => (arrive || !bytes ? saveDraftData(uid, key, bytes) : new Promise((resolve) => (arrive = () => resolve(saveDraftData(uid, key, bytes)))));
+  const drafted = part.draft();
+  await tick(5);
+  v.paint(record, 12);
+  part.draft();
+  let isDone = false;
+  const flushed = part.flush(drafted).then((got) => (isDone = true) && got);
+  await tick(20);
+  assert.equal(isDone, false);
+  arrive();
+  const { draft, error } = await flushed;
+  assert.equal(error, null);
+  assert.ok(sink.data.has(draft.list[0].key));
+  v.end();
+});
+
+test("a saved one is deleted also when its image has left the study", async () => {
+  const sink = segSink();
+  const v = await open({ sink });
+  const record = v.make();
+  v.paint(record);
+  const { stored } = await v.SS.save();
+  v.editor.remove({ segmentation: record.id });
+  const { findInstanceMetadataInStudy } = globalThis.DV;
+  globalThis.DV.findInstanceMetadataInStudy = (m, series, sop) => ([SOP().ct1, SOP().ct2].includes(sop) ? null : findInstanceMetadataInStudy(m, series, sop));
+  try {
+    const { skipped, stored: gone } = await v.SS.save();
+    assert.deepEqual([skipped, gone.length], [[], 1]);
+    const marker = markerOf(lastSent(sink)[0]);
+    assert.deepEqual([marker.empty, marker.supersedes], [true, stored]);
+    assert.equal(v.SS.state().dirty.segmentations, 0);
+  } finally {
+    globalThis.DV.findInstanceMetadataInStudy = findInstanceMetadataInStudy;
+    v.end();
+  }
+});
+
 test("a deletion that isn't saved yet is in the draft", async () => {
   const sink = segSink();
   let v = await open({ sink });

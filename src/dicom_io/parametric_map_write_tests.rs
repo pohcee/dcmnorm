@@ -4,6 +4,7 @@
 use std::io::Cursor;
 use std::path::PathBuf;
 
+use dcmnorm_core::VR;
 use dcmnorm_dictionary::tags;
 use dcmnorm_object::{DefaultDicomObject, InMemDicomObject};
 use serde_json::{json, Value as Json};
@@ -11,7 +12,7 @@ use serde_json::{json, Value as Json};
 use super::parametric_map::{read_parametric_map, ParametricMap, ParametricMapError, StoredPixels};
 use super::parametric_map_write::build_parametric_map;
 use super::placed_frames::FrameLayout;
-use super::spatial_registration::{items_of, text_of};
+use super::spatial_registration::{items_of, put_str, text_of};
 use super::{read_dicom_bytes, source_header_from_json, write_dicom_bytes, ObjectBuildEnv};
 
 pub(super) fn env() -> ObjectBuildEnv<'static> {
@@ -364,4 +365,90 @@ fn what_cannot_be_written_is_refused_with_its_reason() {
     spec["stored"] = json!("double");
     let bytes = write(&spec, &sources, &[vec![1e300; 6], vec![1.0; 6]]).unwrap();
     assert_eq!(again(&bytes).1[0][0], 1e300);
+}
+
+#[test]
+fn many_maps_of_one_name_get_a_label_each() {
+    let mut spec = slices(1);
+    let count = 3000;
+    spec["maps"] = (0..count)
+        .map(|at| json!({ "name": "Map", "frames": [at] }))
+        .collect();
+    spec["frames"]["plane"] = json!(vec![0; count]);
+    let begun = std::time::Instant::now();
+    let bytes = write(&spec, &headers(1), &vec![vec![1.0; 6]; count]).unwrap();
+    assert!(begun.elapsed().as_secs() < 60);
+    let labels: std::collections::HashSet<_> =
+        read(&bytes).maps.into_iter().map(|m| m.label).collect();
+    assert_eq!(labels.len(), count);
+    assert!(labels.contains(&Some("Map 3000".to_owned())));
+}
+
+#[test]
+fn a_window_can_be_said_of_any_values() {
+    for (low, high) in [
+        (1e300, 1e300),
+        (-1e300, -1e300),
+        (f64::MIN, f64::MAX),
+        (-1e308, 7.976931348623155e307),
+        (f64::MAX, f64::MAX),
+        (1e300, 1e300 * (1.0 + f64::EPSILON)),
+        (0.0, 1e-30),
+        (5.0, 5.0),
+    ] {
+        let mut spec = slices(1);
+        spec["stored"] = json!("double");
+        let values = vec![low, high, high, high, high, high];
+        let bytes = write(&spec, &headers(1), std::slice::from_ref(&values)).unwrap();
+        let [from, to] = read(&bytes).maps[0].range.unwrap_or_default();
+        assert!(from < to, "{low:e} to {high:e}: {from:e} to {to:e}");
+        assert_eq!(again(&bytes).1[0], values);
+    }
+}
+
+#[test]
+fn a_header_that_says_too_much_is_no_harm() {
+    let mut sources = headers(2);
+    for source in &mut sources {
+        put_str(source, tags::NUMBER_OF_FRAMES, VR::IS, "1000000000");
+    }
+    // Its steps are of no use, but its first frame is there.
+    assert!(write(&slices(2), &sources, &vec![vec![1.0; 6]; 2]).is_ok());
+
+    let slide = |columns: u32, at: u32| {
+        let mut spec = slices(1);
+        spec["layout"] = json!("slide");
+        spec["references"] = json!([]);
+        spec["planes"] = json!([{}]);
+        spec["frameOfReferenceUid"] = json!("1.2.8");
+        spec["totalPixelMatrix"] = json!({ "columns": columns, "rows": 4, "origin": [12.0, 40.0], "orientation": [0.0, -1.0, 0.0, -1.0, 0.0, 0.0] });
+        spec["frames"] = json!({ "plane": [0], "column": [at], "row": [0] });
+        write(&spec, &headers(1), &[vec![1.0; 6]])
+    };
+    // No image is named, so none is taken for the slide.
+    assert_eq!(read(&slide(9, 3).unwrap()).references.len(), 0);
+    let error = slide(2147483649, 2147483647).unwrap_err().to_string();
+    assert!(error.contains("outside the slide"), "{error}");
+    assert!(slide(2147483649, 2147483646).is_ok());
+}
+
+#[test]
+fn a_value_that_32_bits_cannot_hold_is_not_read_as_infinity() {
+    let mut spec = slices(1);
+    spec["stored"] = json!("double");
+    let values = vec![1.0, -1e300, 3.0, f64::NAN, 5.0, 6.0];
+    let bytes = write(&spec, &headers(1), std::slice::from_ref(&values)).unwrap();
+    let map = read(&bytes);
+    let file = || Cursor::new(&bytes);
+    for error in [
+        map.read_frame(&mut file(), 0, 0).unwrap_err(),
+        map.read_frames(&mut file(), 0, &[0]).unwrap_err(),
+        map.read_volume(&mut file(), 0).unwrap_err(),
+    ] {
+        assert!(error.to_string().contains("-1e300 doesn't fit"), "{error}");
+    }
+    let (offset, length) = map.frame_range(0).unwrap().unwrap();
+    let part = &bytes[offset as usize..][..length as usize];
+    assert!(same(&map.decode_frame_f64(0, 0, part).unwrap(), &values));
+    assert_eq!(map.decode_frame(0, 0, part).unwrap()[1], f32::NEG_INFINITY);
 }

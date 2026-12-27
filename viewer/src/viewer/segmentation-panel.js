@@ -174,7 +174,7 @@
     const isWhole = store.isWhole(record);
     const { model } = record;
     const title = record.title || t("Segmentation");
-    const about = [model && model.origin && model.origin.creator.split("=")[0].split("^").filter(Boolean).join(" "), DV.segmentationDate(record), record.kind === "fractional" ? t("probabilities") : record.kind === "rtstruct" ? t("contours") : record.kind === "ann" ? t("shapes") : record.kind === "surface" ? t("surfaces") : "", savedText(record), isOneOfTwo(record) ? t("one of two versions") : ""].filter(Boolean).join(" · ");
+    const about = [model && model.origin && model.origin.creator.split("=")[0].split("^").filter(Boolean).join(" "), DV.segmentationDate(record), record.kind === "fractional" ? (model && model.fractionalType === "OCCUPANCY" ? t("parts of pixels") : t("probabilities")) : record.kind === "rtstruct" ? t("contours") : record.kind === "ann" ? t("shapes") : record.kind === "surface" ? t("surfaces") : "", savedText(record), isOneOfTwo(record) ? t("one of two versions") : ""].filter(Boolean).join(" · ");
     let state = "";
     if (record.state === "reading" || record.state === "listed") state = t("Reading...");
     else if (record.problem) state = record.problem;
@@ -185,12 +185,14 @@
       if (left) state = tn("Reading: {n} tile left", "Reading: {n} tiles left", left);
       else if (isShort) state = t("Not all of it can be shown at once: zoom in");
     } else if (!isWhole) state = tn("Reading: {n} image left", "Reading: {n} images left", record.loading.left.size);
+    const notes = record.state === "ready" ? store.notesOf(record) : [];
     const isPlain = DV.plainSegmentations.has(record.sop);
     const canBePlain = !record.isOwn && !record.isStructures && !record.isAnnotations && !record.isSurfaces && record.state !== "unshown";
     return `<section class="seg-group${record.visible ? "" : " seg-off"}" data-seg-record="${esc(record.id)}">
       <div class="seg-head">${model ? eye(record.visible, record.id, title) : ""}<span class="seg-title" dir="auto" title="${esc(title)}">${esc(title)}</span></div>
       ${about ? `<div class="seg-note" dir="auto">${esc(about)}</div>` : ""}
       ${state ? `<div class="seg-note" role="status">${esc(state)}</div>` : ""}
+      ${notes.length ? `<details class="seg-note"><summary>${esc(t("Notes on the file"))}</summary>${notes.map((n) => `<div dir="auto">${esc(n)}</div>`).join("")}</details>` : ""}
       ${patientNote(record) ? `<div class="seg-note seg-warning" dir="auto" role="alert">${esc(patientNote(record))}</div>` : ""}
       ${slideNote(record) ? `<div class="seg-note">${esc(slideNote(record))}</div>` : ""}
       ${model ? `<ul class="seg-list">${model.segments.map((s) => segmentHtml(record, s, isWhole)).join("")}</ul>` : ""}

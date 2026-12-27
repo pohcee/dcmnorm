@@ -513,6 +513,18 @@ def test_parametric_maps():
             dcmnorm.write_parametric_map(spec, [image], given, out)
             assert same(dcmnorm.read_parametric_map_frames(out, 0, [0]), values)
             assert json.loads(dcmnorm.read_parametric_map(out))["maps"][0]["unit"]["codeValue"] == "%"
+        try:
+            import numpy  # optional
+        except ImportError:
+            numpy = None
+        if numpy is not None:
+            table = numpy.array(values).reshape(64, 64)
+            for given in (table, table.astype(">f8"), table.astype(">f4"), table.T.copy().T, table[::1, ::1]):
+                dcmnorm.write_parametric_map(spec, [image], given, out)
+                assert same(dcmnorm.read_parametric_map_frames(out, 0, [0]), values), given.dtype
+            whole = numpy.arange(64 * 64, dtype=">i2").reshape(64, 64)
+            dcmnorm.write_parametric_map(spec, [image], whole, out)
+            assert same(dcmnorm.read_parametric_map_frames(out, 0, [0]), list(range(64 * 64)))
     assert dcmnorm.write_parametric_map(json.dumps(spec), [image], values).data[128:132] == b"DICM"
     for call, words in (
         (lambda: dcmnorm.read_parametric_map(image), "not a parametric map"),

@@ -920,8 +920,10 @@ fn slices_lie_where_their_positions_say() {
         (spaced(2.5), Some("2.5"), "2.5", 60, 2.5),
         // Stated a little wrong: 60 slices on, that would be 6 mm.
         (spaced(2.4), Some("2.5"), "2.5", 60, 2.4),
-        // Slices thinner than they are apart leave none out.
-        (spaced(2.4), None, "1.2", 60, 2.4),
+        // Slices half as thick as they are apart: what lies between them isn't said to be in the segment.
+        (spaced(2.4), None, "1.2", 119, 1.2),
+        // Room between them that no slice fits in.
+        (spaced(2.4), None, "1.5", 60, 2.4),
         // Rounded in the file.
         (spaced(10.0 / 3.0), None, "3", 60, 10.0 / 3.0),
         // Every second slice has no frame, which only the stated spacing tells.

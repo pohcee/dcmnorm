@@ -40,6 +40,8 @@
 
   const MAX_WHOLE_FRAMES = 4096; // of a slide's segmentation that is read whole when the panel wants its sizes
 
+  const SAME_MM = 0.05; // how much further from a plane an image may be and count as at the same place
+
   const ROOM = 50; // pixels of a slide around its shapes, when they are gone to: a point has no size
 
   const FILL_LINES = 64; // regions on an image whose inside is asked for at once
@@ -95,6 +97,7 @@
       this.closed = false;
       this.mine = new Map(); // setMine
       this._joined = new Map(); // SOP Instance UID of a smaller level -> the record it is a part of
+      this._series = new WeakMap(); // _framesOf
       this.deleted = new Set(); // records whose stored object is to go with the next save, or has gone
       this.style = { ...DEFAULT_STYLE, ...this._readStyle() };
       this._onStudy = (event) => event.detail && this.refresh(event.detail.studyInstanceUID);
@@ -244,11 +247,14 @@
 
     // Structure sets lie on the images that are here: when those are others, they are placed anew.
     _followImages() {
-      let now = null;
+      const images = this._imagesOfStudies();
+      const of = [images, ...[...this._studies.keys()].map((uid) => (this.studyStore.getEntry(uid) || {}).metadata)];
+      const isSame = this._imagesSeen && of.length === this._imagesSeen.length && of.every((v, i) => v === this._imagesSeen[i]);
+      if (!isSame) for (const record of this.all()) this._placeAnew(record);
+      this._imagesSeen = of;
       for (const record of this.all()) {
         if (!record.structures || record.isOwn) continue;
-        now = now === null ? this._imagesOfStudies() : now;
-        if (record.imagesSeen !== now && !this._takeStructures(record, record.structures) && !record.model) record.state = "failed";
+        if (record.imagesSeen !== images && !this._takeStructures(record, record.structures) && !record.model) record.state = "failed";
       }
     }
 
@@ -409,10 +415,10 @@
         const grid = DV.segmentationGridOf(images);
         if (!grid || grid.kind !== "planes") continue;
         const contours = DVSegmentationContours.fromStructureSet({ description: d, points, offsets }, { id: record.id, title: "", grid }); // eslint-disable-line no-undef
-        const found = { hits, off: contours.off, grid, on: { study: entry.studyInstanceUID, series: series.seriesInstanceUID } };
+        const found = { hits, off: contours.off, elsewhere: contours.elsewhere, grid, on: { study: entry.studyInstanceUID, series: series.seriesInstanceUID } };
         // Of several in one frame of reference, that with the most contours on its images.
-        if (!best || found.off < best.off) best = found;
-        if (hits && !best.off) break;
+        if (!best || found.elsewhere < best.elsewhere || (found.elsewhere === best.elsewhere && found.off < best.off)) best = found;
+        if (hits && !best.off && !best.elsewhere) break;
       }
       return best;
     }
@@ -429,10 +435,14 @@
       const looks = new Map(record.model ? record.model.segments.map(({ slot, color, opacity, visible }) => [slot, { color, opacity, visible }]) : []);
       record.liesOn = lies;
       const title = this._nameOf({ ...record, title: record.seriesTitle }, d, d.structureSetName || d.contentDescription);
-      const { model, contours, off } = DVSegmentationContours.fromStructureSet(structures, { id: record.id, title, grid: at.grid, on: at.on }); // eslint-disable-line no-undef
+      const { model, contours, off, elsewhere } = DVSegmentationContours.fromStructureSet(structures, { id: record.id, title, grid: at.grid, on: at.on }); // eslint-disable-line no-undef
       for (const segment of model.segments) Object.assign(segment, looks.get(segment.slot));
+      const problem = [
+        elsewhere ? tn("{n} region is in another frame of reference than the images and isn't shown", "{n} regions are in another frame of reference than the images and aren't shown", elsewhere) : "",
+        off ? tn("{n} contour is on none of the images", "{n} contours are on none of the images", off) : "",
+      ].filter(Boolean).join(". ");
       Object.assign(record, {
-        model, contours, title, state: "ready", problem: off ? tn("{n} contour is on none of the images", "{n} contours are on none of the images", off) : "", kind: "rtstruct", warnings: d.warnings || [], patientId: d.patientId || "",
+        model, contours, title, state: "ready", problem, kind: "rtstruct", warnings: d.warnings || [], patientId: d.patientId || "",
         loading: { left: new Map(), coming: new Set(), wanted: [], running: 1, values: null, at: 0, scale: 1, total: contours.size },
       });
       this._fill(record).catch((error) => {
@@ -484,7 +494,8 @@
         // Which planes are still to be read, and what of each: {left: Map(plane -> frames), coming (asked for), wanted: [plane], running, at}
         loading: { left: byPlane, coming: new Set(), wanted: [], running: 0, values, at: 0, scale: d.type === "fractional" ? 255 / (d.maxFractionalValue || 255) : 1, max: (d.type === "fractional" && d.maxFractionalValue) || 0, top: 0, total: byPlane.size },
       });
-      if (d.type === "fractional") model.encoding = "fractional";
+      if (d.type === "fractional") Object.assign(model, { encoding: "fractional", fractionalType: d.fractionalType });
+      this._placeAnew(record);
     }
 
     _takeSurfaces(record, given) {
@@ -521,7 +532,7 @@
     }
 
     _takeSlide(record, d, { model, frames, values, name }) {
-      if (d.type === "fractional") model.encoding = "fractional";
+      if (d.type === "fractional") Object.assign(model, { encoding: "fractional", fractionalType: d.fractionalType });
       Object.assign(record, { model, title: name, state: "ready", problem: "", kind: d.type, warnings: d.warnings || [], patientId: d.patientId || "", loading: null });
       const level = { model, sop: record.sop, ids: this._idsOf(record), reader: null };
       const scale = d.type === "fractional" ? 255 / (d.maxFractionalValue || 255) : 1;
@@ -546,7 +557,7 @@
           const crop = crops.get(frame.index);
           if (!crop) continue;
           const placed = { ...crop, x: crop.x + frame.x, y: crop.y + frame.y };
-          if (frame.slot === null) model.addLabels(frame.plane, placed, values);
+          if (frame.slot === null) model.addLabels(frame.plane, placed, values, this._unknownOf(record));
           else model.addFrame(frame.slot, frame.plane, placed, { scale });
         }
       } catch (error) {
@@ -675,7 +686,7 @@
         const S = slides();
         const { grid, isShapes } = record.model;
         const isOf = S.isOf({ grid, references: record.slide.references }, slide);
-        const matrix = !isOf ? null : isShapes ? shapes().matrixOn(record.model, slide, this._tileOf(record)) : S.matrixOn(grid, slide);
+        const matrix = !isOf ? null : isShapes ? shapes().matrixOn(record.model, slide, this._tileOf(record), this._matrixSizeOf(record)) : S.matrixOn(grid, slide);
         if (isOf && !matrix) record.problem = t("It doesn't say where on the slide it lies");
         else if (isOf && !isShapes && S.seemsWhole(grid, slide)) record.problem = t("By its coordinates it covers only a part of the slide, but its size fits the whole one: its place may be wrong");
         places.set(slide.key, matrix);
@@ -683,6 +694,33 @@
       const matrix = places.get(slide.key);
       // One plane is for all focal planes; else each has its own.
       return matrix ? { matrix, plane: Math.min(slide.focalPlane || 0, record.model.grid.planes.length - 1) } : null;
+    }
+
+    // How large the image is that shapes were drawn on, by its own header: {columns, rows} or null.
+    _matrixSizeOf(record) {
+      const entry = this.studyStore.getEntry(record.studyUid);
+      const m = (entry && DV.findInstanceMetadataInStudy(entry.metadata, null, record.slide.references[0])) || {};
+      const [columns, rows] = [Number(m.TotalPixelMatrixColumns), Number(m.TotalPixelMatrixRows)];
+      return columns > 0 && rows > 0 ? { columns, rows } : null;
+    }
+
+    // The values of a label map that it describes no segment for: what has them isn't shown, and the panel says which they are.
+    _unknownOf(record) {
+      return record.unknown || (record.unknown = new Set());
+    }
+
+    /** What there is to know of a file: what the library found in it, and which of its pixels aren't shown. */
+    notesOf(record) {
+      const { unknown, model } = record;
+      const own = [];
+      if (unknown && unknown.size) {
+        const values = [...unknown].sort((a, b) => a - b);
+        own.push(t("Pixels with values that it describes no segment for aren't shown: {values}", { values: values.slice(0, 20).join(", ") + (values.length > 20 ? "..." : "") }));
+      }
+      if (model && !record.isOwn && !model.isShapes && !model.isSurfaces && model.grid.kind === "planes" && M.sharedPlanes(model.grid).size) {
+        own.push(t("It has several images at one place, as a 4D scan does. Its segments are shown on the images that it names, without a volume, and in MPR and 3D on the first of them."));
+      }
+      return [...own, ...(record.warnings || [])];
     }
 
     // Where the tile begins that shapes are counted from: only a file whose tiles are all there, in their order, says so by itself.
@@ -870,7 +908,7 @@
               if (!crop) continue;
               const placed = frame.x || frame.y ? { ...crop, x: crop.x + frame.x, y: crop.y + frame.y } : crop;
               if (loading.max) loading.top = crop.data.reduce((most, value) => Math.max(most, value), loading.top);
-              if (frame.slot === null) model.addLabels(frame.plane, placed, loading.values);
+              if (frame.slot === null) model.addLabels(frame.plane, placed, loading.values, this._unknownOf(record));
               else model.addFrame(frame.slot, frame.plane, placed, { scale: loading.scale });
             }
           })
@@ -920,8 +958,31 @@
       if (!model || model.isSurfaces) return null;
       if (record.placesOf !== model) Object.assign(record, { placesOf: model, places: new Map() });
       const key = `${image.sop}/${image.frame}/${image.geometry ? image.geometry.position.join() : ""}`;
-      if (!record.places.has(key)) record.places.set(key, M.planeFor(model.grid, image));
+      if (!record.places.has(key)) record.places.set(key, M.planeFor(model.grid, image, this._seriesOf(image)));
       return record.places.get(key);
+    }
+
+    // What planeFor asks of the series that an image is of, for a plane that doesn't name it. Looked up when it does.
+    _seriesOf(image) {
+      let of;
+      const series = () => (of === undefined ? (of = this._framesWith(image.sop)) : of);
+      const own = `${image.sop}/${image.frame}`;
+      return {
+        seriesStep: () => (series() ? series().stepMm : 0),
+        isOfAnother: (plane, away) => plane.sources.some(({ sop, frame }) => {
+          const name = `${sop}/${frame}`;
+          const other = name !== own && series() ? series().frames.get(name) : null;
+          const place = other && other.geometry && M.toGrid(other.geometry, plane.geometry);
+          return !!place && place.away <= away + SAME_MM;
+        }),
+      };
+    }
+
+    // Images have come or gone: where the planes of a file lie on them is looked up again.
+    _placeAnew(record) {
+      if (!record.model || record.isOwn || record.slide || record.structures || record.model.grid.kind !== "planes") return;
+      record.places = new Map();
+      record.model.grid.imagePlaces = this.placesOfSource(record);
     }
 
     shownFor(studyUid, image) {
@@ -1116,6 +1177,65 @@
       }) || byName(false);
     }
 
+    /**
+     * The frames of a series as planeFor takes images: {frames: Map("sop/frame" -> image), stepMm: how far apart the nearest two are, left: Set of those that
+     * the series' volume leaves out, as an image before them has their place}.
+     */
+    _framesOf(entry, series) {
+      const instances = DV.getSeriesImageInstances(series);
+      const kept = this._series.get(series);
+      if (kept && kept.count === instances.length && kept.metadata === entry.metadata) return kept;
+      const frames = new Map();
+      for (const inst of instances) {
+        const metadata = DV.findInstanceMetadataInStudy(entry.metadata, inst.seriesInstanceUID, inst.sopInstanceUID);
+        for (let frame = 0; frame < DV.getFrameCountForInstance(inst); frame++) frames.set(`${inst.sopInstanceUID}/${frame}`, imageOf(inst.sopInstanceUID, frame, metadata));
+      }
+      const placed = [...frames.values()].filter((image) => image.geometry);
+      const grid = { planes: placed.map((image) => ({ geometry: image.geometry })) };
+      const taken = new Set();
+      const left = new Set();
+      const groups = M.sharedPlanes(grid);
+      placed.forEach(({ sop, frame }, i) => {
+        const group = groups.get(i);
+        if (group === undefined) return;
+        if (taken.has(group)) left.add(`${sop}/${frame}`);
+        taken.add(group);
+      });
+      const found = { count: instances.length, metadata: entry.metadata, frames, stepMm: M.stepOf(grid.planes) || 0, left };
+      this._series.set(series, found);
+      return found;
+    }
+
+    // The series of the session's studies that has an image: what _framesOf says of it, or null.
+    _framesWith(sop) {
+      for (const uid of this._studies.keys()) {
+        const entry = this.studyStore.getEntry(uid);
+        const series = ((entry && entry.seriesList) || []).find((s) => !s.slide && DV.getSeriesImageInstances(s).some((i) => i.sopInstanceUID === sop));
+        if (series) return this._framesOf(entry, series);
+      }
+      return null;
+    }
+
+    /**
+     * The planes of a record that the volume of a series doesn't have: of the images at one place it has the first. A Set of planes, or null: none. What it
+     * can't tell, planes at one place of which none names an image of the series, isn't there either.
+     */
+    outsideVolume(record, entry, series) {
+      const { grid } = record.model;
+      const { left, frames } = this._framesOf(entry, series);
+      const shared = M.sharedPlanes(grid);
+      if (!left.size && !shared.size) return null;
+      const kept = record.outside;
+      if (kept && kept.grid === grid && kept.left === left && kept.planes === grid.planes.length) return kept.set;
+      const set = new Set();
+      grid.planes.forEach(({ sources }, plane) => {
+        const own = sources.map((s) => `${s.sop}/${s.frame}`).filter((name) => frames.has(name));
+        if (own.length ? own.every((name) => left.has(name)) : shared.has(plane)) set.add(plane);
+      });
+      record.outside = { grid, left, planes: grid.planes.length, set: set.size ? set : null };
+      return record.outside.set;
+    }
+
     /** Where the images are that its planes are of, as [x, y, z] of each: also those that it has nothing on. */
     placesOfSource(record) {
       const { grid } = record.model;
@@ -1123,18 +1243,11 @@
       const entry = this.studyStore.getEntry(record.studyUid);
       const series = ((entry && entry.seriesList) || []).find((s) => DV.getSeriesImageInstances(s).some((i) => named.has(i.sopInstanceUID)));
       if (!series) return [];
-      const instances = DV.getSeriesImageInstances(series);
-      const kept = record.sourcePlaces;
-      if (kept && kept.series === series && kept.count === instances.length && kept.metadata === entry.metadata) return kept.places;
-      const places = [];
-      for (const inst of instances) {
-        const metadata = DV.findInstanceMetadataInStudy(entry.metadata, inst.seriesInstanceUID, inst.sopInstanceUID);
-        for (let frame = 0; frame < DV.getFrameCountForInstance(inst); frame++) {
-          const { geometry } = imageOf(inst.sopInstanceUID, frame, metadata);
-          if (geometry) places.push(geometry.position);
-        }
-      }
-      record.sourcePlaces = { series, count: instances.length, metadata: entry.metadata, places };
+      const of = this._framesOf(entry, series);
+      if (record.sourcePlaces && record.sourcePlaces.of === of) return record.sourcePlaces.places;
+      const first = grid.planes.find((p) => p.geometry);
+      const places = [...of.frames.values()].map((image) => image.geometry).filter((g) => g && (!first || M.toGrid(g, first.geometry))).map((g) => g.position);
+      record.sourcePlaces = { of, places };
       return places;
     }
 

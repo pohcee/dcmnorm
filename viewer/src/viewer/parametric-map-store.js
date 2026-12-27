@@ -27,6 +27,7 @@
   const BATCH_BYTES = 16 * 1024 * 1024; // asked for at once
   const BATCH_FRAMES = 24;
   const BATCHES = 2; // requests of one file on their way
+  const SAME_MM = 0.05; // from an image to a plane that is at its place
   const NEAR = 8; // planes to each side that are read of a map that doesn't fit
   const SAMPLED = 16; // frames that the range is taken from
   const SAMPLES = 400000; // values of them
@@ -233,17 +234,23 @@
       const points = d.palette && d.palette.length > 1
         ? d.palette.map((hex, i, all) => [i / (all.length - 1), ...M.hexToRgb(hex).map((v) => v / 255)]) : DV.cmDicomPalette(d.paletteName);
       const place = { plane: d.frames.plane, column: d.frames.column, row: d.frames.row };
+      const references = d.references || [];
+      const sourceOf = (index) => {
+        const source = d.frames.source ? references[d.frames.source[index]] : null;
+        return source ? { sop: source.sopInstanceUid, frame: Math.max(0, d.frames.sourceFrame[index]) } : null;
+      };
       Object.assign(record, {
         model, maps: d.maps, at: Math.min(record.at, Math.max(0, d.maps.length - 1)), stored: d.stored, state: "ready", problem: "", warnings: d.warnings || [], patientId: d.patientId || "",
         title: record.seriesTitle || d.seriesDescription || d.contentDescription || d.contentLabel || t("Parametric map"),
-        // The planes' frames of each map: {index, x, y}.
+        named: new Set(references.map((r) => r.sopInstanceUid)),
+        // The planes' frames of each map: {index, x, y, of: the image that it names, or null}.
         frames: d.maps.map(({ frames }) => {
           const byPlane = new Map();
           for (const index of frames) {
             const plane = place.plane[index];
             if (plane < 0) continue;
             if (!byPlane.has(plane)) byPlane.set(plane, []);
-            byPlane.get(plane).push({ index, x: place.column ? place.column[index] : 0, y: place.row ? place.row[index] : 0 });
+            byPlane.get(plane).push({ index, x: place.column ? place.column[index] : 0, y: place.row ? place.row[index] : 0, of: sourceOf(index) });
           }
           return byPlane;
         }),
@@ -487,11 +494,61 @@
       }
     }
 
+    // A plane at the image's own place is let through here, also when it names another image there: _isMadeOf decides about those.
+    _seriesOf(image) {
+      const of = super._seriesOf(image);
+      return { ...of, isOfAnother: (plane, away) => away > SAME_MM && of.isOfAnother(plane, away) };
+    }
+
+    /**
+     * Whether the shown map is of an image at the place of one of its planes. Where a series has several there, as the moments of a 4D scan, it is of the one that its
+     * frame names, and of the others that the file was made from, unless they are another map's of the file. series: _framesOf, of the image.
+     */
+    _isMadeOf(record, plane, { sop, frame }, series) {
+      const own = (at) => (record.frames[at].get(plane) || []).map((f) => f.of).filter(Boolean);
+      const mine = own(record.at);
+      const isIt = (s) => s.sop === sop && s.frame === frame;
+      if (!mine.length || mine.some(isIt)) return true;
+      if (!series || !mine.some((s) => series.frames.has(`${s.sop}/${s.frame}`))) return true; // of another series, which lies there too
+      const image = series.frames.get(`${sop}/${frame}`);
+      const isAtItsPlace = mine.some((s) => {
+        const { geometry } = series.frames.get(`${s.sop}/${s.frame}`) || {};
+        const place = geometry && image && image.geometry && M.toGrid(image.geometry, geometry);
+        return !!place && place.away <= SAME_MM;
+      });
+      if (!isAtItsPlace) return true; // it is where the frame lies, and the one that is named isn't
+      return record.named.has(sop) && !mine.some((s) => s.sop === sop) && !record.frames.some((_, at) => at !== record.at && own(at).some(isIt));
+    }
+
+    /** The planes that the shown map doesn't have in the volume of a series, which is made of the first image at each place. A Set, or null: none. */
+    outsideVolume(record, entry, series) {
+      const { grid } = record.model;
+      const of = this._framesOf(entry, series);
+      if (!of.left.size) return null;
+      const kept = record.outside;
+      if (kept && kept.grid === grid && kept.left === of.left && kept.at === record.at) return kept.set;
+      const there = [...of.frames].filter(([name, image]) => image.geometry && !of.left.has(name)).map(([, image]) => image);
+      const set = new Set();
+      for (const plane of record.frames[record.at].keys()) {
+        const { geometry } = grid.planes[plane];
+        const image = geometry && there.find((i) => (M.toGrid(i.geometry, geometry) || { away: Infinity }).away <= SAME_MM);
+        if (image && !this._isMadeOf(record, plane, image, of)) set.add(plane);
+      }
+      record.outside = { grid, left: of.left, at: record.at, set: set.size ? set : null };
+      return record.outside.set;
+    }
+
+    // Where the shown map is on an image: {plane, matrix} or null.
+    _placeOfMap(record, image) {
+      const place = this.placeOn(record, image);
+      return place && (record.model.grid.kind !== "planes" || !image.geometry || this._isMadeOf(record, place.plane, image, this._framesWith(image.sop))) ? place : null;
+    }
+
     shownFor(studyUid, image) {
       const out = [];
       for (const record of this._ready(studyUid)) {
         if (record.slide || !this._isFor(record, studyUid, image.sop)) continue;
-        const place = this.placeOn(record, image);
+        const place = this._placeOfMap(record, image);
         const frames = place && record.frames[record.at].get(place.plane);
         if (!frames) continue;
         const style = this.styleOf(record);
@@ -677,7 +734,7 @@
           }
           if (record.slide || series.slide || !(series.instances || []).some((i) => i.sopInstanceUID === sop)) continue;
           const image = DV.segmentationImageOf(sop, frame, DV.findInstanceMetadataInStudy(metadata, null, sop));
-          const place = this.isOnImage(record, uid, image) ? this.placeOn(record, image) : null;
+          const place = this.isOnImage(record, uid, image) ? this._placeOfMap(record, image) : null;
           return place && { plane: place.plane, at: M.apply(place.matrix, point) };
         }
       }

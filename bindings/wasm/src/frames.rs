@@ -255,6 +255,16 @@ pub(crate) fn coded(code: &str, message: &str) -> JsValue {
     error.into()
 }
 
+/// The place of a `what` from 0 as it was given: as `u32`, JavaScript's 2^32 would be 0 and its 1.5 would
+/// be 1.
+pub(crate) fn number_from_0(number: f64, what: &str, code: &str) -> Result<usize, JsValue> {
+    if number >= 0.0 && number <= f64::from(u32::MAX) && number.fract() == 0.0 {
+        Ok(number as usize)
+    } else {
+        Err(coded(code, &format!("there is no {what} {number}")))
+    }
+}
+
 fn facts_from(value: &JsValue) -> Result<PixelFacts, JsValue> {
     serde_wasm_bindgen::from_value::<FactsJs>(value.clone())
         .map(PixelFacts::from)

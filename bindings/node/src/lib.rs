@@ -3765,7 +3765,7 @@ pub fn read_segmentation(file_path: String) -> AsyncTask<ReadSegmentationTask> {
 
 pub struct ReadSegmentationFramesTask {
     file_path: PathBuf,
-    frames: Vec<usize>,
+    frames: Vec<f64>,
 }
 
 impl Task for ReadSegmentationFramesTask {
@@ -3777,7 +3777,7 @@ impl Task for ReadSegmentationFramesTask {
             let mut file = BufReader::new(File::open(&self.file_path).map_err(to_napi_err)?);
             let segmentation = dcm_read_segmentation(&mut file).map_err(to_napi_err)?;
             segmentation
-                .read_frames(&mut file, &self.frames)
+                .read_frames(&mut file, &numbers_from_0(&self.frames, "frame")?)
                 .map_err(to_napi_err)
         })
     }
@@ -3793,12 +3793,24 @@ impl Task for ReadSegmentationFramesTask {
 #[napi(ts_return_type = "Promise<Buffer>")]
 pub fn read_segmentation_frames(
     file_path: String,
-    frames: Vec<u32>,
+    frames: Vec<f64>,
 ) -> AsyncTask<ReadSegmentationFramesTask> {
     AsyncTask::new(ReadSegmentationFramesTask {
         file_path: PathBuf::from(file_path),
-        frames: frames.into_iter().map(|frame| frame as usize).collect(),
+        frames,
     })
+}
+
+/// Numbers from 0 as they were given: as `u32`, JavaScript's 2^32 would be 0 and its 1.5 would be 1.
+fn numbers_from_0(numbers: &[f64], what: &str) -> Result<Vec<usize>> {
+    let number = |&number: &f64| {
+        if number >= 0.0 && number <= f64::from(u32::MAX) && number.fract() == 0.0 {
+            Ok(number as usize)
+        } else {
+            Err(to_napi_err(format!("there is no {what} {number}")))
+        }
+    };
+    numbers.iter().map(number).collect()
 }
 
 pub struct ReadParametricMapTask {
@@ -3834,8 +3846,8 @@ pub fn read_parametric_map(file_path: String) -> AsyncTask<ReadParametricMapTask
 
 pub struct ReadParametricMapFramesTask {
     file_path: PathBuf,
-    map: usize,
-    frames: Vec<usize>,
+    map: f64,
+    frames: Vec<f64>,
 }
 
 impl Task for ReadParametricMapFramesTask {
@@ -3846,7 +3858,9 @@ impl Task for ReadParametricMapFramesTask {
         guarded(|| {
             let mut file = BufReader::new(File::open(&self.file_path).map_err(to_napi_err)?);
             let map = dcm_read_parametric_map(&mut file).map_err(to_napi_err)?;
-            map.read_frames(&mut file, self.map, &self.frames)
+            let number = numbers_from_0(&[self.map], "map")?[0];
+            let frames = numbers_from_0(&self.frames, "frame")?;
+            map.read_frames(&mut file, number, &frames)
                 .map_err(to_napi_err)
         })
     }
@@ -3862,13 +3876,13 @@ impl Task for ReadParametricMapFramesTask {
 #[napi(ts_return_type = "Promise<Float32Array>")]
 pub fn read_parametric_map_frames(
     file_path: String,
-    map: u32,
-    frames: Vec<u32>,
+    map: f64,
+    frames: Vec<f64>,
 ) -> AsyncTask<ReadParametricMapFramesTask> {
     AsyncTask::new(ReadParametricMapFramesTask {
         file_path: PathBuf::from(file_path),
-        map: map as usize,
-        frames: frames.into_iter().map(|frame| frame as usize).collect(),
+        map,
+        frames,
     })
 }
 

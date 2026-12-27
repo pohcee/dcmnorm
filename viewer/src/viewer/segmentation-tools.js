@@ -556,11 +556,11 @@
     const isPlane = !!(controller.mprController && controller.mprController.active);
     const hasNoValues = !!(values && values.why);
     const buttons = namesFor(controller).map((n) => `<button type="button" class="btn btn-default btn-xs${n === name ? " active" : ""}" data-segment-tool="${n}" aria-pressed="${n === name}"${n === "grow" && hasNoValues ? ` disabled title="${esc(values.why)}"` : ""}>${icon(n)} <span>${esc(texts[n])}</span>${key(n)}</button>`).join("");
-    const isStack = found ? found.record.model.grid.kind === "planes" : true;
+    const isStack = found ? e.isVolume(found.record) : true;
     const options = isShape ? () => "" : {
-      brush: () => slider("size", toSlider(tool.size), t("Size"), sizeText(controller)) + (slide ? "" : check("ball", tool.ball, t("Ball: through the next slices too"))) + (found && found.segment.fraction ? check("soft", tool.soft, t("Soft edge")) : "") + (slide ? "" : rangeHtml(controller, values)),
+      brush: () => slider("size", toSlider(tool.size), t("Size"), sizeText(controller)) + (slide ? "" : check("ball", tool.ball, t("Ball: through the next slices too"), isStack)) + (found && found.segment.fraction ? check("soft", tool.soft, t("Soft edge")) : "") + (slide ? "" : rangeHtml(controller, values)),
       outline: () => check("cut", tool.cut, t("Cut out instead of filling")),
-      grow: () => slider("spread", Math.round(tool.spread * 200), t("Alike"), spreadText(controller), !tool.isByRange) + check("through", tool.through, t("Through the slices too")) + rangeHtml(controller, values),
+      grow: () => slider("spread", Math.round(tool.spread * 200), t("Alike"), spreadText(controller), !tool.isByRange) + check("through", tool.through, t("Through the slices too"), isStack) + rangeHtml(controller, values),
     }[name === "grow" ? "grow" : name === "freehand" || name === "polygon" ? "outline" : "brush"];
     const kinds = isShape ? `<div class="btn-group btn-group-xs" role="group" aria-label="${esc(t("Shape"))}">${DV.shapeNames().map((n) => `<button type="button" class="btn btn-default${n.id === tool.shape ? " active" : ""}" data-segment-shape="${n.id}" aria-pressed="${n.id === tool.shape}">${esc(n.label)}</button>`).join("")}</div>` : "";
     const clean = isShape || isOff("segment-cleanup") ? "" : button("islands", t("Keep the largest piece"), !!found) + button("holes", t("Fill holes"), !!found) + button("smooth", t("Smooth"), !!found) + (isPlane || slide ? "" : check("isHere", tool.isHere, t("Only on this image"), !!found));

@@ -54,17 +54,18 @@
         return isOwn || isIn(record, other) ? [[record, isOwn]] : [];
       });
     };
+    const seriesOf = (isOwn) => (isOwn ? [studyEntry, selectedSeries] : [overlay.studyEntry, overlay.seriesInfo]);
     const maps = [];
     for (const [record, isOwn] of shownOf(DV.parametricMaps)) {
       const [map, style] = [DV.parametricMaps.mapOf(record), DV.parametricMaps.styleOf(record)];
       const volume = map && DV.parametricMaps.volumeOf(record, nearestPlane(record, isOwn ? mpr.origin : null), DV.mapPlanesOnGpu(mpr.gpuRenderer, record));
-      if (volume && style) maps.push({ record, map, style, volume, matrix: isOwn ? null : fusion.overlay.matrix, known: DV.parametricMaps.placesOfSource(record) });
+      if (volume && style) maps.push({ record, map, style, volume, matrix: isOwn ? null : fusion.overlay.matrix, known: DV.parametricMaps.placesOfSource(record), without: DV.parametricMaps.outsideVolume(record, ...seriesOf(isOwn)) });
     }
     const items = [];
     for (const [record, isOwn] of shownOf(store)) {
       const { isSurfaces } = record.model;
       if (!isSurfaces) store.want(record, nearestPlane(record, isOwn ? mpr.origin : null));
-      items.push({ model: record.model, matrix: isOwn ? null : fusion.overlay.matrix, known: isSurfaces ? [] : store.placesOfSource(record) });
+      items.push({ model: record.model, matrix: isOwn ? null : fusion.overlay.matrix, known: isSurfaces ? [] : store.placesOfSource(record), without: isSurfaces ? null : store.outsideVolume(record, ...seriesOf(isOwn)) });
     }
     if (!items.length && !maps.length) return null;
     return { items, maps, style: store.style, only: show === "only" };

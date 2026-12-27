@@ -6,6 +6,8 @@
 //! "Write a parametric map" in `docs/cli.md` lists them. Where the frames lie is written as in a
 //! segmentation ([`super::placed_frames_write`]).
 
+use std::collections::{HashMap, HashSet};
+
 use dcmnorm_core::{DataElement, PrimitiveValue, Tag, VR};
 use dcmnorm_dictionary::tags;
 use dcmnorm_object::DefaultDicomObject;
@@ -38,15 +40,49 @@ fn cut(text: &str, most: usize) -> String {
     clean.take(most).collect::<String>().trim().to_owned()
 }
 
-fn unused(label: String, known: &[NewMap]) -> String {
-    let is_known = |label: &str| known.iter().any(|map| map.label == label);
-    if !is_known(&label) {
-        return label;
+/// The labels of the maps so far.
+#[derive(Default)]
+struct Labels {
+    used: HashSet<String>,
+    /// The last number that was put behind a label.
+    last: HashMap<String, usize>,
+}
+
+impl Labels {
+    /// `label`, with a number behind it when it is there already.
+    fn unused(&mut self, label: String) -> String {
+        if self.used.insert(label.clone()) {
+            return label;
+        }
+        let last = self.last.entry(label.clone()).or_insert(1);
+        loop {
+            *last += 1;
+            let new = format!("{} {last}", cut(&label, 15 - last.to_string().len()));
+            if self.used.insert(new.clone()) {
+                return new;
+            }
+        }
     }
-    (2..)
-        .map(|n| format!("{} {n}", cut(&label, 15 - n.to_string().len())))
-        .find(|label| !is_known(label))
-        .unwrap_or(label)
+}
+
+/// The ends of a window that shows all of `low` to `high`, which its centre and its width can say: also
+/// of a single value, and of the largest that there are.
+fn window_of([low, high]: [f64; 2]) -> [f64; 2] {
+    // Short of the largest number, which a decimal string would round up to infinity.
+    const MOST: f64 = 1.7e308;
+    let (low, high) = (low.clamp(-MOST, MOST), high.clamp(-MOST, MOST));
+    let largest = low.abs().max(high.abs());
+    // Also a width that is a number still, and none any more once it is written.
+    if high - low > MOST {
+        return [low / 4.0, high / 4.0];
+    }
+    if high - low > 1e-9 * largest {
+        return [low, high];
+    }
+    // A decimal string has about nine digits of such a number.
+    let half = (1e-6 * largest).max(0.5);
+    let middle = low + (high - low) / 2.0;
+    [middle - half, middle + half]
 }
 
 /// The member `maps`, and which map each of `count` frames is of, from 1.
@@ -59,6 +95,7 @@ fn maps_of(spec: &Spec, count: usize) -> SpecResult<(Vec<NewMap>, Vec<u16>)> {
         return Err(format!("{} maps are too many", parts.len()));
     }
     let mut maps: Vec<NewMap> = Vec::new();
+    let mut labels = Labels::default();
     let mut of_frame = vec![0u16; count];
     for (at, map) in parts.iter().enumerate() {
         let number = at as u16 + 1;
@@ -107,7 +144,7 @@ fn maps_of(spec: &Spec, count: usize) -> SpecResult<(Vec<NewMap>, Vec<u16>)> {
         let given = map.line("label", 16)?;
         let label = match given {
             // Of several maps of one quantity the file may have said it otherwise.
-            Some(given) if distinction.is_empty() || maps.iter().all(|m| m.label != given) => {
+            Some(given) if distinction.is_empty() || !labels.used.contains(given) => {
                 given.to_owned()
             }
             _ if !distinction.is_empty() => cut(&distinction, 16),
@@ -121,7 +158,7 @@ fn maps_of(spec: &Spec, count: usize) -> SpecResult<(Vec<NewMap>, Vec<u16>)> {
             ));
         }
         maps.push(NewMap {
-            label: unused(label, &maps),
+            label: labels.unused(label),
             explanation,
             quantity,
             unit: map
@@ -135,8 +172,12 @@ fn maps_of(spec: &Spec, count: usize) -> SpecResult<(Vec<NewMap>, Vec<u16>)> {
             "frame {frame} is of no map: maps[].frames has to name it"
         ));
     }
-    if let Some(empty) = (1..=maps.len()).find(|&n| !of_frame.contains(&(n as u16))) {
-        return Err(format!("maps[{}].frames is empty", empty - 1));
+    let mut has_frame = vec![false; maps.len()];
+    for &map in &of_frame {
+        has_frame[usize::from(map) - 1] = true;
+    }
+    if let Some(empty) = has_frame.iter().position(|has| !has) {
+        return Err(format!("maps[{empty}].frames is empty"));
     }
     Ok((maps, of_frame))
 }
@@ -162,10 +203,7 @@ impl NewMap {
         put_str(&mut mapping, tags::LUT_LABEL, VR::SH, &self.label);
         let extent = extent.unwrap_or([0.0, 0.0]);
         // A window has a width.
-        let [low, high] = self.range.unwrap_or(match extent {
-            [low, high] if low < high => [low, high],
-            [only, _] => [only - 0.5, only + 0.5],
-        });
+        let [low, high] = self.range.unwrap_or_else(|| window_of(extent));
         // The mapping is for all that the window shows, too.
         let (first, last) = (low.min(extent[0]), high.max(extent[1]));
         for (tag, value) in [

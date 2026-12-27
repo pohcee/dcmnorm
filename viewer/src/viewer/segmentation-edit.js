@@ -244,7 +244,7 @@
 
     /** The planes that a ball of `radius` columns reaches. */
     reachedBy(radius) {
-      const mm = this.image.geometry && this.record.model.grid.kind === "planes" ? radius * this.image.geometry.spacing[1] : 0;
+      const mm = this.image.geometry && M.isVolume(this.record.model.grid) ? radius * this.image.geometry.spacing[1] : 0;
       return mm > 0 ? this._reached(mm).map((p) => p.plane) : [this.place.plane];
     }
 
@@ -275,7 +275,7 @@
       if (this.record.slide) return this._lineOnSlide(from, to, radius, isSoft);
       const mmColumn = this.image.geometry && this.image.geometry.spacing[1];
       const mm = radius * mmColumn;
-      const isBall = ball && this.record.model.grid.kind === "planes" && mm > 0;
+      const isBall = ball && M.isVolume(this.record.model.grid) && mm > 0;
       for (const plane of isBall ? this._reached(mm) : this.planes) {
         const r = isBall ? Math.sqrt(mm * mm - plane.away * plane.away) / mmColumn : radius;
         this._paint(plane.plane, Masks.strokeCrop(from, to, { radius: r, ratio: this.ratio, soft: isSoft ? { radius, lift: isBall ? plane.away / mmColumn : 0 } : null }, plane), isSoft);
@@ -701,7 +701,7 @@
     // What a new one is saved as: contours only where a place in the patient is known.
     _encodingOn(grid) {
       const wanted = this.config.encoding || "binary";
-      return wanted === "rtstruct" && !hasPlace(grid) ? "binary" : wanted;
+      return wanted === "rtstruct" && !(hasPlace(grid) && M.isVolume(grid)) ? "binary" : wanted;
     }
 
     /** The record of a new segmentation, not in the store yet. */
@@ -794,6 +794,11 @@
 
     // ---- strokes ----
 
+    /** Whether its planes are the slices of one volume. */
+    isVolume(record) {
+      return M.isVolume(record.model.grid);
+    }
+
     /** Why the reader can't draw there, as text; "" when they can. */
     whyNot(at, options) {
       try {
@@ -810,11 +815,13 @@
       const { store } = this;
       const { view = null } = at;
       if (store.bytes() > DV.SEGMENTATION_MAX_BYTES) throw segError("DV_SEG_LIMIT", t("There is no room for more segments: save or remove some"));
-      const isHere = (record) => !record.model.isShapes && !!this._placeAt(record, at) && (!view || record.model.grid.kind === "planes");
+      const isHere = (record) => !record.model.isShapes && !!this._placeAt(record, at) && (!view || M.isVolume(record.model.grid));
       const isMine = (r) => r.isOwn && r.state === "ready" && !r.model.readOnly && (!label || (r.model.extension || null) === extension);
       const has = (s) => !label || (!!s.label && s.label.id === label.id);
       const found = this.activeFound;
       let target = { record: null, segment: null };
+      // Which of the images at one place a plane through them all is of isn't the reader's choice.
+      if (view && found && M.sharedPlanes(found.record.model.grid).size) throw segError("DV_SEG_GRID", t("These images are not slices of one volume"));
       if (found && isHere(found.record)) {
         if (!label && !isMine(found.record)) throw segError("DV_SEG_LOCKED", t("{title} can't be changed. Edit a copy of it in the Segments tab.", { title: found.record.title }));
         if (isMine(found.record) && has(found.segment)) target = found;
@@ -830,6 +837,7 @@
       }
       if (erase && !target.segment) throw segError("DV_SEG_LOCKED", t("There is no segment of yours on this image to erase"));
       if (target.segment && target.segment.locked) throw segError("DV_SEG_LOCKED", t("{name} is locked", { name: target.segment.name }));
+      if (view && !target.record && !M.isVolume(this.gridFor(at.entry, at).grid)) throw segError("DV_SEG_GRID", t("These images are not slices of one volume"));
       return { record: target.record, segment: target.segment };
     }
 
@@ -1008,7 +1016,7 @@
         const [from, to] = range || [around - spread, around + spread];
         const only = at.view && !through ? new Map(Space.cut(grid, at.view, [-1e5, -1e5, 1e5, 1e5], () => 1).map(({ plane, crop }) => [plane, crop])) : null;
         const crops = await Space.grow({
-          grid, seed, through: grid.kind === "planes" && (through || !!at.view),
+          grid, seed, through: M.isVolume(grid) && (through || !!at.view),
           wanted: async (plane) => {
             const whole = only ? only.get(plane) : { x: 0, y: 0, w: columns, h: rows, data: new Uint8Array(rows * columns).fill(1) };
             if (!whole) return null;
@@ -1121,7 +1129,7 @@
       const of = this._whole();
       const { segment, model } = of;
       const { grid } = model;
-      if (grid.kind !== "planes") throw segError("DV_SEG_GRID", t("These images are not slices of one volume"));
+      if (!M.isVolume(grid)) throw segError("DV_SEG_GRID", t("These images are not slices of one volume"));
       const used = [...model.pixelsByPlane(segment.slot).keys()].sort((a, b) => a - b);
       const [first, last] = [used[0], used[used.length - 1]];
       if (used.length < 2 || last - first + 1 === used.length) return this.setStatus(t("{name} has no empty slices between drawn ones", { name: segment.name })) || false;
@@ -1148,7 +1156,7 @@
         planes = planes.filter((p) => place && p === place.plane);
       }
       if (!planes.length) return this.setStatus(at ? t("{name} is not on this image", { name: segment.name }) : t("Nothing to change in {name}", { name: segment.name })) || false;
-      const flat = grid.kind !== "planes" || !!(at && !at.isVolume);
+      const flat = !M.isVolume(grid) || !!(at && !at.isVolume);
       if (!flat) {
         const [first, last] = [Math.max(0, planes[0] - 2), Math.min(grid.planes.length - 1, planes[planes.length - 1] + 2)];
         planes = Array.from({ length: last - first + 1 }, (_, i) => first + i);
@@ -1168,6 +1176,8 @@
     /** Why a segmentation can't be saved as `encoding`; "" when it can. */
     whyNotAs(record, encoding) {
       if (encoding === "rtstruct" && !hasPlace(record.model.grid)) return t("Contours need images with a place in the patient");
+      // A contour lies in the patient: over images at one place nothing would tell whose it is.
+      if (encoding === "rtstruct" && !M.isVolume(record.model.grid)) return t("These images are not slices of one volume");
       return encoding === "labelmap" && record.model.hasOverlap ? t("In a label map a pixel can be of one segment only, and here some are of two") : "";
     }
 
@@ -1325,8 +1335,9 @@
       for (const segment of model.segments) {
         this.setStatus(t("Working on {name}...", { name: segment.name }));
         const meshes = [];
+        const used = [...model.pixelsByPlane(segment.slot).keys()];
+        if (!M.isOneStack(model.grid, used)) throw segError("DV_SEG_GRID", t("Surfaces need slices of one volume"));
         for (const stack of stacks) {
-          const used = [...model.pixelsByPlane(segment.slot).keys()];
           const [first, last] = [stack.entries.findIndex((e) => used.includes(e.plane)), stack.entries.findLastIndex((e) => used.includes(e.plane))];
           if (first < 0) continue;
           const part = { ...stack, entries: stack.entries.slice(Math.max(0, first - 1), last + 2) };
@@ -1366,6 +1377,7 @@
       const copy = this.newRecord(record.studyUid, { grid: own.grid, on, ...given });
       const wanted = mine || ["fractional", "rtstruct"].includes(record.kind) ? record.kind : this._encodingOn(own.grid);
       copy.model.encoding = copy.kind = wanted === "fractional" && record.kind !== "fractional" ? "binary" : wanted; // its pixels are yes or no
+      if (from.fractionalType) copy.model.fractionalType = from.fractionalType;
       copy.model.copyFrom(from, own.planeOf, own.by);
       if (copy.model.encoding === "labelmap" && copy.model.hasOverlap) copy.model.encoding = copy.kind = "binary";
       return copy;

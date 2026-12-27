@@ -205,3 +205,27 @@ test("on a slide that is no DICOM file it has a place of its own; without the pi
   const [plane] = slideGrid().planes;
   assert.throws(() => build(onSlide("binary", slideGrid({ planes: [{ ...plane, spacing: null }] })).model, { headerOf: plain }), /seg_slide/);
 });
+
+test("fractions keep what they say they are, also through a draft", () => {
+  const Pack = require("../src/viewer/segmentation-pack.js");
+  const { model } = drawn(stack(), { encoding: "fractional" });
+  assert.equal(read(build(model)).d.fractionalType, "PROBABILITY");
+  model.fractionalType = "OCCUPANCY";
+  assert.equal(read(build(model)).d.fractionalType, "OCCUPANCY");
+  const again = Pack.unpack(Pack.pack({ id: model.id, studyUid: STUDY, title: "", model }));
+  assert.equal(again.model.fractionalType, "OCCUPANCY");
+});
+
+test("a tombstone needs no image where none is left, as long as it takes the place of something", () => {
+  const without = { headerOf: () => null, empty: true };
+  for (const grid of [stack(), clip()]) {
+    const { model } = drawn(grid);
+    const { d } = read(build(model, without));
+    assert.deepEqual([d.numberOfFrames, d.references.length, d.layout, d.patientId], [1, 0, "planes", "SYN-SEG"]);
+    assert.throws(() => build(model, { ...without, supersedes: [] }), { code: "not_in_study" });
+    assert.throws(() => build(model, { headerOf: () => null }), { code: "not_in_study" });
+  }
+  // One that is still there is named.
+  const some = build(drawn(stack()).model, { empty: true, headerOf: (sop) => (sop === "2.25.5003" ? headerOf()(sop) : null) });
+  assert.deepEqual(read(some).d.references.map((r) => r.sopInstanceUid), ["2.25.5003"]);
+});

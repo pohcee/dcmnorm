@@ -373,16 +373,26 @@ pub(super) fn references_of(spec: &Spec, sources: &[Item]) -> SpecResult<Vec<Ima
             .uid("sopInstanceUid")?
             .ok_or_else(|| item.missing("sopInstanceUid"))?;
         let source = known.get(sop);
-        let owned = |text: Option<&str>| text.map(str::to_owned);
+        // The image itself knows better, where it is at hand.
+        let uid = |key: &str, own: Option<&String>| match (item.uid(key)?, own) {
+            (Some(given), Some(own)) if given != own => Err(format!(
+                "{} is {given}, but the image {sop} has {own}",
+                item.name(key)
+            )),
+            (given, own) => Ok(given.map(str::to_owned).or_else(|| own.cloned())),
+        };
         references.push(ImageReference {
-            sop_class_uid: owned(item.uid("sopClassUid")?)
-                .or_else(|| Some(source?.sop_class_uid.clone()))
+            sop_class_uid: uid("sopClassUid", source.map(|source| &source.sop_class_uid))?
                 .ok_or_else(|| item.missing("sopClassUid"))?,
             sop_instance_uid: sop.to_owned(),
-            series_instance_uid: owned(item.uid("seriesInstanceUid")?)
-                .or_else(|| source?.series_instance_uid.clone()),
-            study_instance_uid: owned(item.uid("studyInstanceUid")?)
-                .or_else(|| source?.study_instance_uid.clone()),
+            series_instance_uid: uid(
+                "seriesInstanceUid",
+                source.and_then(|source| source.series_instance_uid.as_ref()),
+            )?,
+            study_instance_uid: uid(
+                "studyInstanceUid",
+                source.and_then(|source| source.study_instance_uid.as_ref()),
+            )?,
             multi_frame: source.and_then(|source| source.multi_frame),
         });
     }
@@ -544,6 +554,21 @@ impl NewObject {
                 "the source images are of another study than {study_instance_uid}"
             ));
         }
+        // An object is of one patient, and of one study: what was made of another's images isn't filed here.
+        for (at, source) in sources.iter().enumerate().skip(1) {
+            for (tag, what) in [
+                (tags::PATIENT_ID, "patient"),
+                (tags::STUDY_INSTANCE_UID, "study"),
+            ] {
+                let (own, first) = (text_of(source, tag), of_first(tag));
+                if own.is_some() && first.is_some() && own != first {
+                    return Err(format!(
+                        "source image {} is of another {what} than the first",
+                        at + 1
+                    ));
+                }
+            }
+        }
         let date = spec.text("contentDate")?.unwrap_or(&env.date).to_owned();
         let time = spec.text("contentTime")?.unwrap_or(&env.time).to_owned();
         if !is_date(&date) {
@@ -656,6 +681,13 @@ impl NewObject {
         let Some(attributes) = self.attributes.take() else {
             return Ok(self.object);
         };
+        // The patient, when the images or the description say who that is. Of the name, how it is written
+        // in letters counts: it may have another script beside.
+        const PATIENT: [Tag; 2] = [tags::PATIENT_ID, tags::PATIENT_NAME];
+        let letters = |text: &str| {
+            let name = text.split('=').next().unwrap_or("");
+            name.trim().trim_end_matches('^').to_owned()
+        };
         const IDENTITY: [Tag; 5] = [
             tags::SOP_CLASS_UID,
             tags::SOP_INSTANCE_UID,
@@ -682,6 +714,21 @@ impl NewObject {
                     ));
                 }
                 continue;
+            }
+            if PATIENT.contains(&tag) {
+                let given = element.to_str().unwrap_or_default().to_string();
+                let same = match text_of(&self.object, tag) {
+                    None => true,
+                    Some(wanted) if tag == tags::PATIENT_NAME => {
+                        letters(&given) == letters(&wanted)
+                    }
+                    Some(wanted) => given.trim_matches(['\0', ' ']) == wanted,
+                };
+                if !same {
+                    return Err(format!(
+                        "attributes have another {tag} than the source images: a correction goes into the description's patient"
+                    ));
+                }
             }
             self.object.put(element.clone());
         }

@@ -7,7 +7,7 @@
 //!
 //! Rows, columns, tiles and frames count from 0 here.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read, Seek, SeekFrom};
 
 use dcmnorm_core::Tag;
@@ -583,6 +583,78 @@ impl PlacedFrames {
         Ok(())
     }
 
+    /// Gives each source image a plane of its own where one plane holds several: the moments of a 4D
+    /// scan, which lie in one place. That is so when two frames of one segment name different images, or
+    /// two frames different images of one series; images of two series can well share their segments.
+    /// Frames that name no image stay together, on a plane that is of none.
+    pub(super) fn split_moments(&mut self) {
+        if self.layout != Some(FrameLayout::Planes) {
+            return;
+        }
+        let first = |frame: &PlacedFrame| frame.sources.first().copied();
+        let series = |(image, _): (u32, u32)| {
+            let named = &self.references[image as usize];
+            named.series_instance_uid.as_deref()
+        };
+        let is_moment = |a: (u32, u32), b: (u32, u32)| {
+            a != b && (a.0 == b.0 || (series(a).is_some() && series(a) == series(b)))
+        };
+        // The images of each plane, in the order of the frames.
+        let mut images: Vec<Vec<Option<(u32, u32)>>> = vec![Vec::new(); self.planes.len()];
+        let mut of_segment: HashMap<(u32, Option<u16>), (u32, u32)> = HashMap::new();
+        let mut known: HashSet<(u32, Option<(u32, u32)>)> = HashSet::new();
+        let mut one_of: HashMap<(u32, Option<&str>), (u32, u32)> = HashMap::new();
+        let mut several = vec![false; self.planes.len()];
+        for frame in &self.frames {
+            let Some(plane) = frame.plane else { continue };
+            let image = first(frame);
+            if known.insert((plane, image)) {
+                images[plane as usize].push(image);
+            }
+            let Some(image) = image else { continue };
+            let other = *of_segment.entry((plane, frame.segment)).or_insert(image);
+            let same_series = *one_of.entry((plane, series(image))).or_insert(image);
+            if other != image || is_moment(same_series, image) {
+                several[plane as usize] = true;
+            }
+        }
+        if !several.contains(&true) {
+            return;
+        }
+        let mut planes = Vec::with_capacity(self.planes.len());
+        let mut places: HashMap<(u32, Option<(u32, u32)>), u32> = HashMap::new();
+        let mut kept = vec![0; self.planes.len()];
+        for (at, plane) in self.planes.iter().enumerate() {
+            kept[at] = planes.len() as u32;
+            if !several[at] {
+                planes.push(*plane);
+                continue;
+            }
+            for image in &images[at] {
+                places.insert((at as u32, *image), planes.len() as u32);
+                planes.push(*plane);
+            }
+        }
+        let mut unnamed = 0;
+        for frame in &mut self.frames {
+            let Some(plane) = frame.plane else { continue };
+            let image = frame.sources.first().copied();
+            if several[plane as usize] && image.is_none() {
+                unnamed += 1;
+            }
+            frame.plane = places
+                .get(&(plane, image))
+                .copied()
+                .or(Some(kept[plane as usize]));
+        }
+        self.planes = planes;
+        if unnamed > 0 {
+            self.warnings.push(format!(
+                "{unnamed} frames lie where there are several images, and don't say which of them they are of"
+            ));
+        }
+    }
+
     fn lay_out_images(&mut self, placing: Placing) -> Result<(), String> {
         if self.frame_of_reference_uid.is_some() && !placing.always_in_a_frame {
             // A.51.5.1 wants planes then; without them only the images can say where the pixels are.
@@ -782,6 +854,30 @@ impl PlacedFrames {
         Ok(())
     }
 
+    /// What an object that is made from this one can't say otherwise in its description.
+    pub(super) fn known_geometry(&self) -> Json {
+        let mut told = self.to_json();
+        let mut known = json!({});
+        for key in [
+            "layout",
+            "rows",
+            "columns",
+            "pixelSpacing",
+            "spacingBetweenSlices",
+            "frameOfReferenceUid",
+            "totalPixelMatrix",
+        ] {
+            known[key] = told[key].take();
+        }
+        known
+    }
+
+    /// The SOP Instance UIDs of its `references`.
+    pub(super) fn images(&self) -> Vec<Option<String>> {
+        let uid = |image: &NamedImage| Some(image.sop_instance_uid.clone());
+        self.references.iter().map(uid).collect()
+    }
+
     /// The bytes that hold frame `frame`: `(offset, length)`.
     pub(super) fn span_of(&self, frame: usize) -> Result<(u64, u64), FrameError> {
         self.check_frame(frame)?;
@@ -933,6 +1029,11 @@ impl PlacedFrames {
             heights.push(dot(from, normal));
         }
         let gaps = || heights.windows(2).map(|pair| pair[1] - pair[0]);
+        if gaps().any(|gap| gap < 1e-3) {
+            return refuse(
+                "several of its images lie in one place, as the moments of a 4D scan do: they are no one volume",
+            );
+        }
         let smallest = gaps().fold(f64::INFINITY, f64::min);
         // Empty slices may be missing, so that a gap is a multiple of the step. The step that then fits
         // all slices is taken, not the one stated, whose error would add up from slice to slice.
@@ -955,8 +1056,22 @@ impl PlacedFrames {
             let stated = self.spacing_between_slices.or(self.slice_thickness);
             (stated.unwrap_or(1.0), vec![0])
         } else {
-            let fitting = self.spacing_between_slices.into_iter().chain([smallest]);
-            match fitting.filter(|&step| step > 0.0).find_map(fit) {
+            // Slices as thick as they are far apart, of which the empty ones are left out: when the file
+            // doesn't say the step, only the thickness tells that they are missing.
+            let thin = |thickness: &f64| {
+                let near = |(step, _): (f64, _)| (step / thickness - 1.0).abs() < 0.05;
+                self.spacing_between_slices.is_none()
+                    && *thickness < 0.95 * smallest
+                    && fit(*thickness).is_some_and(near)
+            };
+            let thickness = self.slice_thickness.filter(thin);
+            let stated = self.spacing_between_slices.or(thickness);
+            match stated
+                .into_iter()
+                .chain([smallest])
+                .filter(|&step| step > 0.0)
+                .find_map(fit)
+            {
                 Some(found) => found,
                 None => return refuse("its slices aren't evenly spaced"),
             }

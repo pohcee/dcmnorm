@@ -10,6 +10,7 @@ use serde_json::{json, Value as Json};
 use super::derived_object::ObjectBuildEnv;
 use super::parametric_map::{ParametricMap, ParametricMapError};
 use super::parametric_map_write::build_parametric_map;
+use super::placed_frames_write::{geometry_of, name_sources_by_references, put_changes};
 use super::spatial_registration::Item;
 use super::volume_export::VolumeGeometry;
 use super::volume_file::*;
@@ -85,7 +86,7 @@ impl ParametricMap {
 #[derive(Clone, Debug, PartialEq)]
 pub enum ValueSamples {
     Float(Vec<f32>),
-    /// Of a file whose numbers don't fit in 32 bits with all their digits.
+    /// Of a file whose numbers, as it stores or as it scales them, may not fit in 32 bits.
     Double(Vec<f64>),
 }
 
@@ -120,7 +121,7 @@ impl From<VolumeFileError> for ParametricMapError {
 pub fn read_value_volume(path: impl AsRef<Path>) -> Result<ValueVolume, ParametricMapError> {
     let take = |source: &mut dyn Read, numbers: Numbers| {
         // Not at once: a file may say that it is far larger than it is.
-        if numbers.stored.fits_f32() {
+        if numbers.fit_f32() {
             let mut values = Vec::new();
             numbers.each(source, |value| values.push(value as f32))?;
             Ok(ValueSamples::Float(values))
@@ -155,6 +156,11 @@ pub fn build_parametric_map_from_volume(
         dims: volume.dims,
         to_patient: volume.to_patient,
     };
+    let samples = match &volume.samples {
+        ValueSamples::Float(values) => values.len(),
+        ValueSamples::Double(values) => values.len(),
+    };
+    grid.check(samples, "map").map_err(invalid)?;
     // Around the images other programs have 0 as well as nothing.
     let holds = |at: usize| {
         let value = volume.value(at);
@@ -173,9 +179,7 @@ pub fn build_parametric_map_from_volume(
     }
 
     let mut spec = json!({});
-    for (key, value) in changes.as_object().into_iter().flatten() {
-        spec[key.as_str()] = value.clone();
-    }
+    put_changes(&mut spec, changes, &geometry_of(sources, placed.layout())).map_err(invalid)?;
     let mut map = match spec.get("maps").and_then(Json::as_array).map(Vec::as_slice) {
         None => json!({}),
         Some([map]) if map.is_object() => map.clone(),
@@ -188,7 +192,7 @@ pub fn build_parametric_map_from_volume(
     };
     map["frames"] = Json::Null;
     spec["maps"] = json!([map]);
-    spec["layout"] = json!(placed.layout());
+    spec["layout"] = json!(placed.layout().name());
     spec["rows"] = json!(placed.size[1]);
     spec["columns"] = json!(placed.size[0]);
     spec["planes"] = slices
@@ -196,6 +200,7 @@ pub fn build_parametric_map_from_volume(
         .map(|(source, frame, _)| json!({ "source": source, "sourceFrame": frame }))
         .collect();
     spec["frames"] = json!({ "plane": (0..slices.len()).collect::<Vec<_>>() });
+    name_sources_by_references(&mut spec, sources).map_err(invalid)?;
     build_parametric_map(&spec, sources, env, |at| {
         Ok(voxels_of(slices[at].2, placed.size)
             .map(|at| volume.value(at))
