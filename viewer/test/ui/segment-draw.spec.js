@@ -260,6 +260,32 @@ test("the Segments tab: a list that is drawn again while a name is being typed k
   expect(await page.evaluate(() => DV.segmentations.all()[0].model.segments.map((s) => [s.type.value, s.category.value]))).toEqual([["39607008", "91723000"]]);
 });
 
+test("the Segments tab: a list that is drawn again keeps what hasn't changed, so that a click on it isn't lost", async ({ page }, testInfo) => {
+  await open(page, testInfo, "ct", []);
+  await setBrush(page, 6);
+  await press(page, "b");
+  await stroke(page, [[10.2, 10.3]]);
+  await page.getByRole("tab", { name: "Segments" }).click();
+  const size = row(page, "Segment 1").locator(".seg-size");
+  await expect(size).toHaveText(/\d/);
+  const before = await size.textContent();
+  const eye = row(page, "Segment 1").locator(".seg-eye");
+  await eye.evaluate((el) => { window.__eye = el; });
+  const box = await eye.boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  // Another size, which is what comes a moment after something was painted.
+  await page.evaluate(() => {
+    const { model } = DV.segmentations.all()[0];
+    model.measure = () => ({ pixels: 1, volumeMl: 77, areaMm2: null });
+    DV.segmentationPanel.refresh();
+  });
+  await expect(size).not.toHaveText(before);
+  expect(await page.evaluate(() => window.__eye.isConnected)).toBe(true);
+  await page.mouse.up();
+  await expect(eye).toHaveAttribute("aria-pressed", "false");
+});
+
 test("a file's segmentation is changed in a copy, which has the same pixels and can be copied to the next image", async ({ page }, testInfo) => {
   const S = await open(page, testInfo, "ct", ["binary"]);
   await page.evaluate(() => DV.segmentations.goTo({ segmentation: DV.segmentations.all()[0].id }));

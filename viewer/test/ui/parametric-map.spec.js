@@ -280,3 +280,28 @@ test("a map in the study with another patient's ID is drawn, and the tab says bo
   });
   await expect(page.locator("#maps-list .seg-warning")).toHaveText(["It says patient ID <b>OTHER</b>, the study SYN-SEG: check whose it is"]);
 });
+
+test("a press on a button of a map outlives its list being drawn again, and so does an open note", async ({ page }, testInfo) => {
+  await open(page, testInfo, ["two"]);
+  await drawn(page);
+  await page.locator("#sidebar-tab-segments").click();
+  await page.evaluate(() => {
+    DV.parametricMaps.all()[0].warnings = ["One", "Two"];
+    DV.parametricMapPanel.refresh();
+  });
+  const note = page.locator("#maps-list details");
+  await note.locator("summary").click();
+  const eye = page.locator("#maps-list .seg-eye");
+  const box = await eye.boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.evaluate(() => {
+    const [record] = DV.parametricMaps.all();
+    DV.parametricMaps.setStyle(record.id, { opacity: 0.25 });
+    DV.parametricMapPanel.refresh();
+  });
+  await expect(page.locator("#maps-list .seg-value")).toHaveText("25%");
+  await expect(note).toHaveAttribute("open", "");
+  await page.mouse.up();
+  await expect(eye).toHaveAttribute("aria-pressed", "false");
+});

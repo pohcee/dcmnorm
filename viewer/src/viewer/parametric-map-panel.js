@@ -91,15 +91,13 @@
     if (!box || ctx.isHeld || !DV.segmentationPanel.isOpen()) return;
     for (const record of list) if (record.state === "listed") ctx.store.describe(record);
     const focused = box.contains(document.activeElement) && document.activeElement.getAttribute("data-map-key");
-    const open = new Set([...box.querySelectorAll("details[open]")].map((el) => el.closest("[data-map-record]").getAttribute("data-map-record")));
-    box.innerHTML = list.map(recordHtml).join("");
+    DV.segmentationPanel.redraw(box, list.map(recordHtml).join(""));
     // By script: the page's policy may allow no style in the HTML.
     for (const el of box.querySelectorAll(".map-ramp")) {
       const record = ctx.store.record(idOf(el));
       const colors = ctx.store.colormapOf(record, ctx.store.styleOf(record));
       el.style.background = DV.cmCssGradient(colors, colors.id === "file" ? 64 : 16).replace("to top", "to right");
     }
-    for (const el of box.querySelectorAll("details")) el.open = open.has(el.closest("[data-map-record]").getAttribute("data-map-record"));
     const again = focused && [...box.querySelectorAll("[data-map-key]")].find((el) => el.getAttribute("data-map-key") === focused);
     if (again) again.focus();
   }
