@@ -260,7 +260,11 @@ impl Places {
             pixel_for_pixel: Vec::new(),
             spacing: spec.numbers("pixelSpacing")?.or(first.spacing),
             thickness: spec.number("sliceThickness")?.or(first.thickness),
-            between: spec.number("spacingBetweenSlices")?.or(first.between),
+            // Where the images lie counts more than what the first says of it.
+            between: spec
+                .number("spacingBetweenSlices")?
+                .or_else(|| step_of(sources).filter(|_| layout == FrameLayout::Planes))
+                .or(first.between),
             frame_of_reference: spec
                 .uid("frameOfReferenceUid")?
                 .map(str::to_owned)
@@ -349,7 +353,7 @@ impl Places {
             return Err("planes is missing or empty".to_owned());
         }
         match layout {
-            FrameLayout::Planes => places.check_planes(sources)?,
+            FrameLayout::Planes => places.check_planes()?,
             FrameLayout::Image => places.check_images(spec, &of_reference)?,
             FrameLayout::Slide => places.check_slide(spec, sources)?,
         }
@@ -413,7 +417,7 @@ impl Places {
             && near(&spacing, &step, 1e-5 * step[0].min(step[1]))
     }
 
-    fn check_planes(&mut self, sources: &[Item]) -> SpecResult<()> {
+    fn check_planes(&self) -> SpecResult<()> {
         if self.frame_of_reference.is_none() {
             return Err("frameOfReferenceUid is missing: planes in the patient need it".to_owned());
         }
@@ -430,7 +434,6 @@ impl Places {
                 ));
             }
         }
-        self.between = self.between.or_else(|| step_of(sources));
         Ok(())
     }
 

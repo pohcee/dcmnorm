@@ -203,7 +203,8 @@ pub fn build_parametric_map_from_volume(
     name_sources_by_references(&mut spec, sources).map_err(invalid)?;
     build_parametric_map(&spec, sources, env, |at| {
         Ok(voxels_of(slices[at].2, placed.size)
-            .map(|at| volume.value(at))
+            .map(|at| Some(volume.value(at)).filter(|value| value.is_finite()))
+            .map(|value| value.unwrap_or(f64::NAN))
             .collect())
     })
 }
