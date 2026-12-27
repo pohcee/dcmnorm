@@ -190,7 +190,7 @@
       writeTab(tab);
     }
     if (tab === "findings") render();
-    if (tab === "segments" && DV.segmentationPanel) DV.segmentationPanel.refresh();
+    if (tab === "segments") for (const panel of [DV.segmentationPanel, DV.parametricMapPanel]) if (panel) panel.refresh();
   }
 
   function store() {

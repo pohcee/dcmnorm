@@ -114,6 +114,11 @@
     return groups;
   }
 
+  /** Whether one of several planes at a place names no image: which moment it is of isn't known. */
+  function hasUnknownMoment(grid) {
+    return grid.kind === "planes" && [...sharedPlanes(grid).keys()].some((plane) => !grid.planes[plane].sources.length);
+  }
+
   /** Whether planes are each at a place of their own: those of several moments are no one volume. */
   function isOneStack(grid, planes) {
     const groups = [...planes].map((plane) => sharedPlanes(grid).get(plane)).filter((g) => g !== undefined);
@@ -1044,11 +1049,8 @@
   const codeOf = (c) => (c && c.codeValue ? { value: c.codeValue, scheme: c.codingSchemeDesignator || "", meaning: c.codeMeaning || "" } : null);
   const SOURCE_KINDS = { MANUAL: "manual", SEMIAUTOMATIC: "semiautomatic", AUTOMATIC: "automatic" };
 
-  /**
-   * The empty model of a file's description (dcmnorm-wasm readSegmentation().describe()), and what its frames are:
-   * {model, frames: [{index, plane, slot | null (a label map), x, y (where it goes on a slide)}], values: Map(value -> slot) | null}.
-   */
-  function fromDescription(d, { id, title }) {
+  /** The grid of a file's description: of a segmentation, or of a parametric map, whose frames lie in the same ways. */
+  function gridOf(d) {
     const refs = d.references || [];
     const sourcesOf = new Map(); // plane -> [{sop, frame}]
     const { frames } = d;
@@ -1073,11 +1075,21 @@
       return plane;
     });
     const isStated = d.spacingBetweenSlices > 0 || d.sliceThickness > 0;
-    const grid = {
+    return {
       kind: d.layout, planes, frameOfReference: d.frameOfReferenceUid || null, matrix: matrix || null,
       stepMm: d.layout === "planes" ? stepOf(planes, d.spacingBetweenSlices || 0, d.sliceThickness || 0) : null,
       ...(d.layout === "planes" && !isStated ? { isStepGuessed: true } : {}),
     };
+  }
+
+  /**
+   * The empty model of a file's description (dcmnorm-wasm readSegmentation().describe()), and what its frames are:
+   * {model, frames: [{index, plane, slot | null (a label map), x, y (where it goes on a slide)}], values: Map(value -> slot) | null}.
+   */
+  function fromDescription(d, { id, title }) {
+    const refs = d.references || [];
+    const { frames } = d;
+    const grid = gridOf(d);
     const series = refs.find((r) => r.seriesInstanceUid);
     const model = new Segmentation({
       id, title, grid, readOnly: true, encoding: d.type,
@@ -1121,11 +1133,9 @@
     const guessed = grid.isStepGuessed ? seriesStep() : 0;
     const half = (guessed > 0 ? Math.min(guessed, grid.stepMm || guessed) : grid.stepMm || 0) / 2;
     let best = null;
-    let isShared = false;
     const take = (i, most, isOut) => {
       const g = toGrid(image.geometry, grid.planes[i].geometry);
       if (!g || g.away > most || (best && g.away > best.away + PLANE_TOLERANCE_MM) || (isOut && isOut(grid.planes[i], g.away))) return;
-      isShared = !!best && Math.abs(g.away - best.away) <= PLANE_TOLERANCE_MM && sharedPlanes(grid).has(i) && sharedPlanes(grid).get(i) === sharedPlanes(grid).get(best.plane);
       if (!best || g.away < best.away) best = { plane: i, matrix: g.matrix, away: g.away };
     };
     for (const [i, plane] of grid.planes.entries()) {
@@ -1136,8 +1146,8 @@
     if (best) return { plane: best.plane, matrix: best.matrix };
     if (grid.kind !== "planes" || !image.geometry || !grid.frameOfReference || grid.frameOfReference !== image.frameOfReference) return null;
     grid.planes.forEach((_, i) => take(i, half + PLANE_TOLERANCE_MM, isOfAnother));
-    return best && !isShared ? { plane: best.plane, matrix: best.matrix } : null;
+    return best && !sharedPlanes(grid).has(best.plane) ? { plane: best.plane, matrix: best.matrix } : null;
   }
 
-  return { TILE, HALF, COLORS, Segmentation, Edit, extendGrid, fromDescription, planeFor, sharedPlanes, isOneStack, isVolume, toGrid, invert, apply, patientPoint, imagePoint, stepOf, thicknessOf, hexToRgb, rgbToHex };
+  return { TILE, HALF, COLORS, Segmentation, Edit, extendGrid, gridOf, fromDescription, planeFor, sharedPlanes, hasUnknownMoment, isOneStack, isVolume, toGrid, invert, apply, patientPoint, imagePoint, stepOf, thicknessOf, hexToRgb, rgbToHex };
 });

@@ -305,6 +305,7 @@ test.describe("Save Movie", () => {
 
     // Saving: Cancel has the focus.
     await openDialog(page);
+    await expect.poll(focused).toBe("movie-save-rate"); // it is all in: it takes the focus then, and a space below would press Cancel
     const [download] = await Promise.all([
       page.waitForEvent("download", { timeout: 60000 }),
       (async () => {

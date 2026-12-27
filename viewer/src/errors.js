@@ -39,8 +39,19 @@ export const SEG_LOCKED = "DV_SEG_LOCKED";
 /** There is no room in memory for more. */
 export const SEG_LIMIT = "DV_SEG_LIMIT";
 
+// Of the calls that make and show parametric maps, likewise.
+/** The size, the frames or the images don't fit, or there is no such map. */
+export const PM_GRID = "DV_PM_GRID";
+/** The values, or what is said of them, can't be used, or can't be read. */
+export const PM_VALUES = "DV_PM_VALUES";
+/** It is an object of the study, or another extension's. */
+export const PM_LOCKED = "DV_PM_LOCKED";
+/** There is no room in memory for more. */
+export const PM_LIMIT = "DV_PM_LIMIT";
+
 export const ERROR_CODES = Object.freeze([
   CONTRACT_MISMATCH, UNSUPPORTED, STUDY_NOT_FOUND, ACCESS_DENIED, STORAGE_FAILED, DATA_PENDING, DATA_DAMAGED,
   CODEC_UNSUPPORTED, LOAD_FAILED, WORKERS_UNAVAILABLE, PLAN_MISMATCH, ASSET_INVALID,
   SEG_GRID, SEG_ENCODING, SEG_LABEL, SEG_LOCKED, SEG_LIMIT,
+  PM_GRID, PM_VALUES, PM_LOCKED, PM_LIMIT,
 ]);

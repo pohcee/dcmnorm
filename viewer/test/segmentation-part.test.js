@@ -195,10 +195,15 @@ test("a draft isn't there before the bytes of the version that it names, also wh
   v.paint(record);
   // The first version's bytes take their time.
   let arrive;
+  let isAsked;
+  const asked = new Promise((resolve) => (isAsked = resolve));
   const { saveDraftData } = sink;
-  sink.saveDraftData = (uid, key, bytes) => (arrive || !bytes ? saveDraftData(uid, key, bytes) : new Promise((resolve) => (arrive = () => resolve(saveDraftData(uid, key, bytes)))));
+  sink.saveDraftData = (uid, key, bytes) => (arrive || !bytes ? saveDraftData(uid, key, bytes) : new Promise((resolve) => {
+    arrive = () => resolve(saveDraftData(uid, key, bytes));
+    isAsked(key);
+  }));
   const drafted = part.draft();
-  await tick(5);
+  assert.equal(await asked, drafted.list[0].key);
   v.paint(record, 12);
   part.draft();
   let isDone = false;
@@ -248,6 +253,42 @@ test("a deletion that isn't saved yet is in the draft", async () => {
   await v.SS.save();
   const marker = markerOf(lastSent(sink)[0]);
   assert.deepEqual([marker.empty, marker.supersedes], [true, stored]);
+  v.end();
+});
+
+test("contours that are deleted after their images have left are asked for, and sent, as the kind that says so", async () => {
+  const wasTaken = async (kinds) => {
+    const sink = segSink({ takes: false });
+    for (const kind of kinds) sink.capabilities.add(kind);
+    const v = await open({ sink });
+    const record = v.make();
+    v.paint(record);
+    v.segs.setSaved(record, "2.25.901", { version: record.model.version });
+    record.model.encoding = record.kind = "rtstruct";
+    v.editor.remove({ segmentation: record.id });
+    const { findInstanceMetadataInStudy } = globalThis.DV;
+    globalThis.DV.findInstanceMetadataInStudy = (m, series, sop) => ([SOP().ct1, SOP().ct2].includes(sop) ? null : findInstanceMetadataInStudy(m, series, sop));
+    try {
+      const { stored, skipped } = await v.SS.save();
+      return { sent: stored.length ? lastSent(sink).map((o) => o.kind) : [], skipped: skipped.map((s) => s.reason) };
+    } finally {
+      globalThis.DV.findInstanceMetadataInStudy = findInstanceMetadataInStudy;
+      v.end();
+    }
+  };
+  assert.deepEqual(await wasTaken(["seg"]), { sent: ["seg"], skipped: [] });
+  assert.deepEqual(await wasTaken(["rtstruct"]), { sent: [], skipped: ["no_seg_sink"] });
+});
+
+test("of two kinds a sink is sent only the one that it takes", async () => {
+  const sink = segSink();
+  const v = await open({ sink });
+  v.paint(v.make());
+  const other = v.make("Contours");
+  v.paint(other);
+  other.model.encoding = other.kind = "rtstruct";
+  const { stored, skipped } = await v.SS.save();
+  assert.deepEqual([stored.length, lastSent(sink).map((o) => o.kind), skipped.map((s) => [s.id, s.reason])], [1, ["seg"], [[other.id, "no_seg_sink"]]]);
   v.end();
 });
 
@@ -304,4 +345,42 @@ test("merging: what one was made from is replaced, two that don't know of each o
   assert.deepEqual(merged(of(e("b", ["a"])), of(...both)), both, "merged again it stays the same");
   assert.deepEqual(merged(of(e("a", ["a"], { gone: true })), of(e("a"))).map((x) => x.gone), [true]);
   assert.deepEqual(merged({ parts: {} }, of(e("a")), [{ id: "2.25.1", sums: ["a"] }]), []);
+});
+
+test("one deleted while its first save is on its way: the object that arrives is still to go", async () => {
+  const sink = segSink();
+  const v = await open({ sink });
+  const record = v.make();
+  v.paint(record);
+  const { store } = sink;
+  let release;
+  const gate = new Promise((resolve) => (release = resolve));
+  sink.store = async (...args) => {
+    sink.store = store;
+    await gate;
+    return store.apply(sink, args);
+  };
+  const saving = v.SS.save();
+  await tick(20);
+  v.editor.remove({ segmentation: record.id });
+  release();
+  const { stored } = await saving;
+  assert.equal(stored.length, 1);
+  await tick(20);
+  assert.equal(v.SS.state().dirty.segmentations, 1);
+  await v.SS.save();
+  assert.deepEqual([markerOf(lastSent(sink)[0]).empty, markerOf(lastSent(sink)[0]).supersedes], [true, stored]);
+  assert.equal(v.SS.state().dirty.segmentations, 0);
+  v.end();
+});
+
+test("a draft with segments in it is of a version that a viewer without them leaves alone", async () => {
+  const sink = segSink();
+  const v = await open({ sink });
+  v.paint(v.make());
+  await v.SS.flushDraft();
+  assert.equal(sink.draft.v, 3);
+  await v.SS.save();
+  assert.equal(sink.draft, null);
+  v.end();
 });

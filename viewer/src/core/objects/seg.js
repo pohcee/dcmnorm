@@ -111,12 +111,12 @@ function slideOf(grid, { rows, columns, spacing }) {
 }
 
 // What an object of either kind has beside its own: when it was made, which of the reader's segmentations it is, and what it is a copy of.
-export function markOf(dataset, { facts, model, user, by, supersedes = [], empty = false, sum = "", copyOf = null, when }) {
+export function markOf(dataset, { facts, model, prefix = "seg:", user, by, supersedes = [], empty = false, sum = "", copyOf = null, when }) {
   for (const tag of ["00020001", "00020002", "00020003"]) delete dataset[tag]; // the writer's
   dataset["00080023"] = el("DA", daOf(when, facts)); // ContentDate
   dataset["00080033"] = el("TM", tmOf(when, facts));
   privateMarker(dataset, {
-    user: String(user || by || ""), set: `seg:${model.id}`, supersedes: [...new Set(supersedes.filter(isUid))], savedAt: when.toISOString(), empty, sum,
+    user: String(user || by || ""), set: `${prefix}${model.id}`, supersedes: [...new Set(supersedes.filter(isUid))], savedAt: when.toISOString(), empty, sum,
   });
   if (copyOf && isUid(copyOf.sop) && isUid(copyOf.sopClass)) {
     // The one that it is a copy of, which stays as it is.
@@ -128,7 +128,8 @@ export function markOf(dataset, { facts, model, user, by, supersedes = [], empty
 export const isWithoutImages = ({ empty, model, headerOf, supersedes = [] }) => !!empty && supersedes.length > 0 && !model.grid.planes.some(({ sources: [source] }) => source && headerOf(source.sop));
 
 const NOWHERE = { position: [0, 0, 0], row: [1, 0, 0], column: [0, 1, 0], spacing: [1, 1] };
-function gridOfNone({ planes, frameOfReference }) {
+// The grid of a tombstone that is of none of the images.
+export function gridOfNone({ planes, frameOfReference }) {
   const own = planes.find((p) => p.geometry);
   const [rows, columns] = own ? [own.rows, own.columns] : [16, 16];
   return { kind: "planes", planes: [{ rows, columns, sources: [], geometry: own ? own.geometry : NOWHERE }], frameOfReference: own && isUid(frameOfReference) ? frameOfReference : randomUid(), stepMm: null };

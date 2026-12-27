@@ -2,7 +2,7 @@
 // whose slices are unevenly far apart (test/segmentation-fixtures.mjs). It is 1000 in the images and -200 around it, so where the segment has
 // to be is read from the picture alone, in every plane.
 const { test, expect } = require("./fixtures");
-const { PET, addBall, c, openBall, settle, view } = require("./segment-helpers");
+const { PET, addBall, agrees, c, coverage, openBall, pixels, settle, view } = require("./segment-helpers");
 
 test.beforeEach(() => test.slow());
 
@@ -11,44 +11,10 @@ const window2 = (page) => c(page, (c) => c.mprController.setWindowLevel(400, 120
 const style = (page, change) => page.evaluate((s) => DV.segmentations.setStyle(s), change);
 const visible = (page, on) => page.evaluate((v) => DV.segmentations.all().forEach((r) => DV.segmentations.setVisible({ segmentation: r.id }, v)), on);
 
-// The pane's canvas: its pixels as the page sees them.
-async function pixels(page, name) {
-  await settle(page);
-  await page.evaluate((key) => {
-    const from = DV.viewportGrid.activeController.mprController.gpuRenderer.canvas;
-    const canvas = Object.assign(document.createElement("canvas"), { width: from.width, height: from.height });
-    const ctx = canvas.getContext("2d");
-    ctx.drawImage(from, 0, 0);
-    (window.__p ||= {})[key] = ctx.getImageData(0, 0, from.width, from.height);
-  }, name);
-}
-
-// Of the pixels that are the ball's in the bare picture, how many have the segment's colour, and how many of the others.
-async function compare(page) {
-  await visible(page, false);
-  await pixels(page, "bare");
-  await visible(page, true);
-  await style(page, { mode: "fill", opacity: 1 });
-  await pixels(page, "over");
-  return page.evaluate(([r, g, b]) => {
-    const { bare, over } = window.__p;
-    const out = { ball: 0, covered: 0, missing: 0, extra: 0 };
-    for (let i = 0; i < bare.data.length; i += 4) {
-      const isBall = bare.data[i] >= 128;
-      const isSegment = Math.abs(over.data[i] - r) < 4 && Math.abs(over.data[i + 1] - g) < 4 && Math.abs(over.data[i + 2] - b) < 4;
-      if (isBall) out.ball += 1;
-      if (isSegment) out.covered += 1;
-      if (isBall && !isSegment) out.missing += 1;
-      if (!isBall && isSegment) out.extra += 1;
-    }
-    return out;
-  }, RED);
-}
-
-const agrees = ({ ball, missing, extra }, share = 0.02) => {
-  expect(ball).toBeGreaterThan(3000);
-  expect((missing + extra) / ball, JSON.stringify({ ball, missing, extra })).toBeLessThan(share);
-};
+const compare = (page) => coverage(page, RED, async (on) => {
+  await visible(page, on);
+  if (on) await style(page, { mode: "fill", opacity: 1 });
+});
 
 test("MPR: the segment is where the images have the ball, in every plane", async ({ page }, testInfo) => {
   const S = await openBall(page, testInfo);

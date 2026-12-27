@@ -33,18 +33,19 @@ const settle = (page) => page.evaluate(() => new Promise((resolve) => requestAni
 
 const PET = "1.2.826.0.1.3680043.10.1561.90.7";
 
-// structures: true, or options of ballStructures: with the ball as an RT Structure Set. -> the fixtures, with what ballStructures gives as `structures`
-async function openBall(page, testInfo, { pet = null, structures = null, surfaces = false, part = null, moments = null, twice = !!moments } = {}) {
+// structures: true, or options of ballStructures: with the ball as an RT Structure Set. maps(S, wasm): parametric maps, as bytes. before(page): once the viewer is there, before the files are. -> the fixtures, with what ballStructures gives as `structures`
+async function openBall(page, testInfo, { pet = null, structures = null, surfaces = false, part = null, moments = null, twice = !!moments, maps = null, before = null, across = undefined } = {}) {
   const S = await load();
   const wasm = await (await import(path.join(__dirname, "../fixtures.mjs"))).loadWasm();
-  const given = [...S.ballImages(wasm, { isEven: !!pet }), ...(twice ? S.ballImages(wasm, { first: S.BALL.z.length + 1 }) : []), ...(pet ? S.ballImages(wasm, { series: PET, name: "pet", every: 2, modality: "PT", isEven: true, ...pet }) : [])];
+  const given = [...S.ballImages(wasm, { isEven: !!pet, across }), ...(twice ? S.ballImages(wasm, { first: S.BALL.z.length + 1 }) : []), ...(pet ? S.ballImages(wasm, { series: PET, name: "pet", every: 2, modality: "PT", isEven: true, ...pet }) : [])];
   const made = structures ? S.ballStructures(wasm, structures === true ? {} : structures) : null;
-  const files = [...given, ...(part ? [{ name: "part.dcm", bytes: S.ballPart(wasm, part) }] : []), ...(moments ? [{ name: "moments.dcm", bytes: S.ballMoments(wasm, moments) }] : []), ...(surfaces ? [{ name: "surfaces.dcm", bytes: S.ballSurfaces(wasm) }] : []), ...(made ? [{ name: "structures.dcm", bytes: made.bytes }] : [])].map(({ name, bytes }) => {
+  const files = [...given, ...(part ? [{ name: "part.dcm", bytes: S.ballPart(wasm, part) }] : []), ...(moments ? [{ name: "moments.dcm", bytes: S.ballMoments(wasm, moments) }] : []), ...(maps ? maps(S, wasm).map((bytes, i) => ({ name: `map${i}.dcm`, bytes })) : []), ...(surfaces ? [{ name: "surfaces.dcm", bytes: S.ballSurfaces(wasm) }] : []), ...(made ? [{ name: "structures.dcm", bytes: made.bytes }] : [])].map(({ name, bytes }) => {
     const file = testInfo.outputPath(name);
     fs.writeFileSync(file, bytes);
     return file;
   });
   await page.goto(`${process.env.DV_UITEST_WEB}/${process.env.DV_UITEST_PAGE}`);
+  if (before) await before(page);
   await openFiles(page, files);
   await expect(pane(page)).toHaveAttribute("data-picture", /./, { timeout: 30000 });
   return made ? { ...S, structures: made } : S;
@@ -91,6 +92,62 @@ async function view(page, name) {
   await settle(page);
 }
 
+// The pane's canvas: its pixels as the page sees them.
+async function pixels(page, name) {
+  await settle(page);
+  await page.evaluate((key) => {
+    const from = DV.viewportGrid.activeController.mprController.gpuRenderer.canvas;
+    const canvas = Object.assign(document.createElement("canvas"), { width: from.width, height: from.height });
+    const ctx = canvas.getContext("2d");
+    ctx.drawImage(from, 0, 0);
+    (window.__p ||= {})[key] = ctx.getImageData(0, 0, from.width, from.height);
+  }, name);
+}
+
+// Of the pixels that are the ball's in the bare picture, how many have the colour of what `show(true)` puts over it, and how many of the others.
+async function coverage(page, color, show) {
+  await show(false);
+  await pixels(page, "bare");
+  await show(true);
+  await pixels(page, "over");
+  return page.evaluate(([r, g, b]) => {
+    const { bare, over } = window.__p;
+    const out = { ball: 0, covered: 0, missing: 0, extra: 0 };
+    for (let i = 0; i < bare.data.length; i += 4) {
+      const isBall = bare.data[i] >= 128;
+      const isOver = Math.abs(over.data[i] - r) < 4 && Math.abs(over.data[i + 1] - g) < 4 && Math.abs(over.data[i + 2] - b) < 4;
+      if (isBall) out.ball += 1;
+      if (isOver) out.covered += 1;
+      if (isBall && !isOver) out.missing += 1;
+      if (!isBall && isOver) out.extra += 1;
+    }
+    return out;
+  }, color);
+}
+
+const agrees = ({ ball, missing, extra }, share = 0.02) => {
+  expect(ball).toBeGreaterThan(3000);
+  expect((missing + extra) / ball, JSON.stringify({ ball, missing, extra })).toBeLessThan(share);
+};
+
+// A region of the reader's on what the active pane shows, in the pixels of its image (of an MPR those of the pane). -> the lines of its label
+async function region(page, type, points) {
+  await page.evaluate(([type, points]) => {
+    const c = DV.viewportGrid.activeController;
+    const { measureOverlay } = c;
+    const store = DV.studyStore.getMeasurementStore();
+    for (const { id } of store.list()) store.remove(id);
+    store.add(measureOverlay._newRecord(measureOverlay.context(), type, points));
+    c._renderMeasurements();
+  }, [type, points]);
+  return regionLines(page);
+}
+async function regionLines(page) {
+  const read = () => page.evaluate(() => DV.viewportGrid.activeController.measureOverlay.groups.flatMap((g) => (g.label ? g.label.lines : [])));
+  await expect.poll(async () => (await read()).join()).not.toContain("…");
+  return read();
+}
+
 // Every pixel that a segment has: {name: ["<slice>/<x>/<y>"]}.
 const masks = (page) => page.evaluate(async () => {
   const api = DV.viewerExtensions.segmentations;
@@ -126,4 +183,4 @@ async function openFresh(page, files) {
   return there;
 }
 
-module.exports = { masks, openFresh, saveAs,  PET, addBall, c, open, openBall, pane, load, read, settle, view };
+module.exports = { masks, openFresh, saveAs, PET, addBall, agrees, c, coverage, pixels, region, regionLines, open, openBall, pane, load, read, settle, view };

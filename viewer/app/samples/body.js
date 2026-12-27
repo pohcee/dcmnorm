@@ -1,5 +1,6 @@
-// The made-up body of two samples: a trunk of ellipsoids in slices, written as DICOM. Nobody was scanned. "organs" has six organs
-// and a mass as a segmentation, "plan" the targets and organs of a radiotherapy plan as a structure set. The same comes out each time.
+// The made-up body of three samples: a trunk of ellipsoids in slices, written as DICOM. Nobody was scanned. "organs" has six organs
+// and a mass as a segmentation, "plan" the targets and organs of a radiotherapy plan as a structure set, "flow" the blood flow and the transit time
+// as a parametric map. The same comes out each time.
 import { ROOT, dice, element as el, file } from "./write.js";
 
 const SIZE = 256;
@@ -75,9 +76,10 @@ function slice(k, hasTumor) {
   return new Uint8Array(px.buffer);
 }
 
-const NAMES = { organs: "Made-up organs", plan: "Made-up treatment plan" };
+const NAMES = { organs: "Made-up organs", plan: "Made-up treatment plan", flow: "Made-up perfusion" };
+const STUDIES = { organs: 1, plan: 2, flow: 4 }; // 3 is the slide
 const uids = (kind) => {
-  const study = `${ROOT}.${kind === "plan" ? 2 : 1}`;
+  const study = `${ROOT}.${STUDIES[kind]}`;
   return { study, series: `${study}.1`, frame: `${study}.2`, sop: (k) => `${study}.1.${k + 1}` };
 };
 
@@ -180,10 +182,52 @@ function plan(wasm) {
   }, sources("plan"), Float64Array.from(lines.flatMap((l) => l.points.flat())), offsets);
 }
 
-/** kind: "organs" | "plan" -> [{name, bytes}] */
+// Blood flow and mean transit time of the organs, those that lie over others first. What is none of them has no value.
+const FLOWS = [
+  { part: mass, flow: (d) => 25 + 95 * d ** 3, time: 11 }, // hardly any in its middle
+  { part: kidneyRight, flow: () => 260, time: 4 }, { part: kidneyLeft, flow: () => 260, time: 4 },
+  { part: stomach, flow: () => 38, time: 8 }, { part: spleen, flow: () => 160, time: 5 }, { part: liver, flow: () => 95, time: 9 },
+];
+const COARSE = 2; // pixels of the image in one of the map, each way
+
+function flow(wasm) {
+  const uid = uids("flow");
+  const size = SIZE / COARSE;
+  const random = dice(5);
+  const planes = Array.from({ length: COUNT }, (_, k) => k).filter((k) => FLOWS.some(({ part: { at, r } }) => Math.abs(heightOf(k) - at[2]) < r[2]));
+  const values = new Float32Array(planes.length * size * size * 2).fill(NaN);
+  planes.forEach((k, plane) => {
+    for (let i = 0; i < size * size; i += 1) {
+      const at = [((i % size) + 0.5) * COARSE * PIXEL - HALF, (Math.floor(i / size) + 0.5) * COARSE * PIXEL - HALF, heightOf(k)];
+      const organ = FLOWS.find(({ part }) => inside(part, ...at));
+      if (!organ) continue;
+      const noise = 1 + (random() + random() - 1) * 0.12;
+      values[plane * size * size + i] = organ.flow(far(organ.part, ...at)) * noise;
+      values[(planes.length + plane) * size * size + i] = organ.time / noise;
+    }
+  });
+  const corner = 0.5 * COARSE * PIXEL - HALF;
+  const each = (from) => planes.map((_, i) => from + i);
+  const unit = (codeValue, codeMeaning) => ({ codeValue, codingSchemeDesignator: "UCUM", codeMeaning });
+  return wasm.writeParametricMap({
+    layout: "planes", rows: size, columns: size, pixelSpacing: [PIXEL * COARSE, PIXEL * COARSE], sliceThickness: STEP, studyInstanceUid: uid.study, seriesInstanceUid: `${uid.study}.3`,
+    sopInstanceUid: `${uid.study}.3.1`, seriesNumber: 2, seriesDescription: "Perfusion maps", contentLabel: "PERFUSION", contentCreator: "DEMO^NOBODY", contentDate: DATE, contentTime: "110000",
+    frameOfReferenceUid: uid.frame,
+    maps: [
+      { name: "Blood flow", unit: unit("mL/min/(100.g)", "mL/min/100 g"), range: [0, 300], frames: each(0) },
+      { name: "Mean transit time", unit: unit("s", "s"), range: [0, 12], frames: each(planes.length) },
+    ],
+    planes: planes.map((k) => ({ position: [corner, corner, heightOf(k)], orientation: [1, 0, 0, 0, 1, 0] })),
+    frames: { plane: [...each(0), ...each(0)], source: [...planes, ...planes] },
+  }, sources("flow"), values);
+}
+
+const OBJECTS = { organs, plan, flow };
+
+/** kind: "organs" | "plan" | "flow" -> [{name, bytes}] */
 export function makeBody(wasm, kind) {
   return [
     ...Array.from({ length: COUNT }, (_, k) => image(wasm, kind, k)),
-    kind === "plan" ? { name: "structures.dcm", bytes: plan(wasm) } : { name: "organs.dcm", bytes: organs(wasm) },
+    { name: `${kind}.dcm`, bytes: OBJECTS[kind](wasm) },
   ];
 }

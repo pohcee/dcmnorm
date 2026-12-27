@@ -3407,6 +3407,15 @@
 .dv-viewer:not(#_) #segment-tool-panel .seg-value { flex-basis: 76px; }
 .dv-viewer:not(#_) .seg-saved-as { display: flex; align-items: center; gap: 6px; margin: 0; padding: 2px 4px; font-weight: normal; color: var(--text-muted, #999); }
 .dv-viewer:not(#_) .seg-saved-as .form-control { flex: 1 1 0; min-width: 0; height: 24px; padding: 2px 6px; font-size: 12px; }
+.dv-viewer:not(#_) .map-ramp { height: 10px; margin: 4px 4px 2px; border: 1px solid rgba(255, 255, 255, 0.35); border-radius: 2px; }
+.dv-viewer:not(#_) .map-range { display: flex; align-items: center; gap: 6px; padding: 0 4px 2px; }
+.dv-viewer:not(#_) .map-range .form-control { flex: 1 1 0; min-width: 0; height: 24px; padding: 2px 6px; font-size: 12px; }
+.dv-viewer:not(#_) .map-range span { flex: 0 1 auto; color: var(--text-muted, #999); white-space: nowrap; }
+.dv-viewer:not(#_) .map-pick { height: 24px; margin: 3px 0; padding: 2px 6px; font-size: 12px; }
+.dv-viewer:not(#_) #maps-list .seg-range, .dv-viewer:not(#_) #maps-list .seg-check { padding: 2px 4px; }
+.dv-viewer:not(#_) #maps-list details summary { cursor: pointer; }
+.dv-viewer:not(#_) .viewer-map-bar { right: calc(22px + var(--map-bar, 0) * 48px); cursor: move; touch-action: none; }
+.dv-viewer:not(#_) .viewport-area:has(> .fusion-colorbar:not(.viewer-map-bar):not([hidden])) > .viewer-map-bar { right: calc(70px + var(--map-bar, 0) * 48px); }
 /* app/css/phone.css */
 .dv-viewer:not(#_).dv-phone { --dv-safe-top: env(safe-area-inset-top, 0px); --dv-safe-right: env(safe-area-inset-right, 0px); --dv-safe-bottom: env(safe-area-inset-bottom, 0px); --dv-safe-left: env(safe-area-inset-left, 0px); --dv-phone-row: 44px; --dv-phone-bar: 48px; --dv-phone-bar-h: calc(var(--dv-phone-bar) + var(--dv-safe-bottom)); --dv-phone-sheet-bg: #1c2129; }
 .dv-viewer:not(#_).dv-phone.dv-phone-land { --dv-phone-row: 40px; --dv-phone-bar: 42px; }

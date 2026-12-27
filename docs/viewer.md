@@ -18,6 +18,7 @@ It shows:
 - fusion, [hanging protocols](#hanging-protocols-and-saved-states) and measurements;
 - key images, SR, KOS and PDF documents;
 - segmentations over the images they were made from, and tools to draw and change them;
+- parametric maps (ADC, Ktrans, T1, a model's attention) in colors over their images, with their values and units;
 - whole slide images, DICOM or in the scanners' own file formats, in a deep-zoom viewport;
 - the patient's prior studies from the same files.
 
@@ -443,8 +444,8 @@ screen. There `window.DcmnormViewer` has the same API, with `start(options)`, wh
 To have that page wait for your `DcmnormViewer.start(options)`, set `data-dv-autostart="false"` on `<html>` or `<body>`,
 or `window.DV_AUTOSTART = false` before `page.js` runs.
 
-**The samples** of that page are three made-up studies with segments, linked on its start screen: `?sample=organs` (a CT with six segments,
-shown on a slice, in two planes and in 3D; on a computer without a graphics card on the slice alone), `?sample=plan` (a CT with a radiotherapy [structure set](#contours-rt-structure-sets)) and `?sample=slide` (a small
+**The samples** of that page are four made-up studies, linked on its start screen: `?sample=organs` (a CT with six segments,
+shown on a slice, in two planes and in 3D; on a computer without a graphics card on the slice alone), `?sample=flow` (the CT with blood flow and transit time as a [parametric map](#parametric-maps)), `?sample=plan` (a CT with a radiotherapy [structure set](#contours-rt-structure-sets)) and `?sample=slide` (a small
 [slide](#segmentations-on-slides) with a tiled segmentation and its nuclei as [annotations](#shapes-on-slides-annotations)). A bar above the viewer says what to try. Drawing works as on
 any study, and Save downloads what was drawn. The studies are made in the browser by `viewer/app/samples/`, so nothing but that code is loaded for them. They aren't offered with a `DV_BRANDING`, on a patient disc, or
 when the page is started by `DcmnormViewer.start(options)`, and aren't a part of the npm package.
@@ -485,7 +486,7 @@ when the page is started by `DcmnormViewer.start(options)`, and aren't a part of
 
 ```ts
 interface StoredObject {
-  kind: "gsps" | "kos" | "reg" | "sr" | "sc" | "pdf" | "seg" | "rtstruct" | "ann" | "surface";
+  kind: "gsps" | "kos" | "reg" | "sr" | "sc" | "pdf" | "seg" | "rtstruct" | "ann" | "surface" | "pm";
   sopInstanceUid: string; studyUid: string; seriesUid: string;
   bytes: Uint8Array;        // a DICOM Part 10 file, built in the browser
   suggestedPath: string;    // "dcmnorm-viewer/<SeriesInstanceUID>/<SOPInstanceUID>.dcm"; "" for an unsafe UID
@@ -538,7 +539,7 @@ interface StudySink {
     failed while the viewer was closed is offered again the next time.
 - `capabilities` is a set, tested with `sink.capabilities.has("kos")`. A kind the sink lacks hides its UI: no `kos`, no
   key images; no `sc`, no Save as DICOM; no `reg`, no "Save registration to study" (unless the host has a
-  `registrationStore`); no `sr`, no Report tab; no `pdf`, no "Also save a PDF". Without `seg` (`rtstruct` for contours, `ann` for shapes on a slide, `surface` for surfaces) segments can still be drawn: they count as
+  `registrationStore`); no `sr`, no Report tab; no `pdf`, no "Also save a PDF". Without `pm` a map that code made can't be saved. Without `seg` (`rtstruct` for contours, `ann` for shapes on a slide, `surface` for surfaces) segments can still be drawn: they count as
   unsaved, and the Segments tab offers them as a download.
 - `otherStudies: true` says that `store()` takes an object of another study of the patient than the open one, by its `studyUid`.
   Only an image (`sc`) is ever that ([which study it goes to](#saving)). Without it every object is of the open study, and
@@ -873,7 +874,7 @@ resolves when the study has been asked for already, so a new listener first hear
 study, if that is still so (not `study-changed`). Listeners that are added together hear those in the order in which
 they happened.
 
-**What the reader does.** Four more tell of the study that is open what an [extension](#extensions) can read, with extensions or
+**What the reader does.** These tell of the study that is open what an [extension](#extensions) can read, with extensions or
 without, and have all of it, so nothing has to be asked for:
 
 | `name` | With |
@@ -882,6 +883,7 @@ without, and have all of it, so nothing has to be asked for:
 | `key-images-changed` | `{ study, keyImages }` |
 | `segmentations-changed` | `{ study, segmentations, changes }`: the list as `segmentations.list()` gives it, and what was done since the last time, `[{ segmentation, segment?, what, by }]`: `what` is `"added"`, `"removed"`, `"mask"`, `"properties"` or `"visible"`, and `by` is `"reader"` or `"code"` |
 | `active-segment-changed` | `{ segmentation, segment }`, what the reader draws now, or `null` |
+| `parametric-maps-changed` | `{ study, parametricMaps }`: the list as [`parametricMaps.list()`](#maps-from-code) gives it |
 | `tool-changed` | What the left button does in the active pane: `{ study, tool }`, as an extension's `tools.current()` |
 | `view-changed` | What the active pane shows: `{ pane, study, series, sop, frame, window, layout, view }`, as `view.state()` |
 
@@ -1463,13 +1465,14 @@ and open `examples/extension/`.
 | `view.capture(pane?)` | What a pane shows, as a PNG `Blob`, without the text in its corners: the active one, the one with that number, or a place as `view.state()` or `text` gave it. `null` without an image, when the pane doesn't show that image any more, and when the image or the patient's details were replaced, corrected or withdrawn before the picture was made, or may have been (the host told of a change and didn't say within 5 s what it is). |
 | `annotations.list()`, `keyImages.list()` | The measurements, with their [values](#measurements-as-values), and the key images of the opened study. |
 | `segmentations` | `list()`, `setVisible({ segmentation, segment? }, visible)`, `goTo({ segmentation, segment? })`: the [segmentations](#segmentations) of the study and of the priors that are open; and `create`, `add`, `update`, `remove`, `mask`, `setActive`, `importObject` ([Segments from code](#segments-from-code)). The page around the viewer has the same as `session.segmentations`. |
+| `parametricMaps` | `list()`, `setVisible`, `setStyle`, `valueAt`, `goTo`, `create`, `remove`: the [parametric maps](#parametric-maps) of the study and of the priors that are open, and [maps from code](#maps-from-code). The page has the same as `session.parametricMaps`. |
 | `annotations.add({ type, sop, frame?, points, label?, id?, readOnly? })` | Puts a shape of [the extension's own](#own-annotations) on an image, and gives its id; `null` when the image isn't in the study. `update(id, { points?, label? })` and `remove(id)` change and take away its own ones. |
 | `tools.use(tool, { label? })` | Gives the left button a drawing tool: what the reader draws with it is the extension's, until the reader takes another tool. `use(null)` gives it back. `tools.current()` is the active pane's tool. |
 | `tools.use("segment-brush", { label?, keep? })` | The same with a tool that draws [segments](#drawing-segments), by its ID in `config.tools`. What is painted goes to the extension's segment with that `label` (as in [`add`](#segments-from-code)), a new one if there is none, and the reader can go on to the eraser or another of these tools with the same label. Without a `label` it is the reader's own work. `keep: false`: as with `create`. |
 | `images.list()` | The images of the opened study: `{ study, series, sop, frames, columns, rows, modality, description, number, burnedIn, here, slide?, version? }`. `burnedIn` is what the header says about text in the pixels, `null` when it says nothing. |
 | `images.render({ sop, frame? }, { maxSize?, format?, window?, signal? })` | A frame as a small picture, `{ blob, width, height, columns, rows, burnedIn }`, whether a pane shows it or not, after everything that a pane waits for. Its longer side is `maxSize` (64 to 4096, default 1024) or the image's own. `null` when the image isn't here, for a slide, and while `allow.exportImage` is false. |
 | `images.render({ sop, region, focalPlane?, opticalPath? }, …)` | A part of a slide. `region` is `[x, y, width, height]` in pixels of its largest level, whose instance `sop` is. It is drawn from the smallest level that has the detail, at most from 1024 tiles. The picture also has `region`, the part that was drawn (cut to the slide), and `micronsPerPixel` when the slide's spacing is known. |
-| `on(event, listener)` | Calls `listener({ changes })` after `"segmentations-changed"`, `listener({ segmentation, segment } \| null)` after `"active-segment-changed"`, `listener()` after `"annotations-changed"`, `"key-images-changed"`, `"tool-changed"` or `"view-changed"` (another active pane, image or plane, or another look of it), and `listener({ studyUid })` after `"study-opened"`. Gives the function that ends it. |
+| `on(event, listener)` | Calls `listener({ changes })` after `"segmentations-changed"`, `listener({ segmentation, segment } \| null)` after `"active-segment-changed"`, `listener()` after `"annotations-changed"`, `"key-images-changed"`, `"parametric-maps-changed"`, `"tool-changed"` or `"view-changed"` (another active pane, image or plane, or another look of it), and `listener({ studyUid })` after `"study-opened"`. Gives the function that ends it. |
 | `before("close" \| "change-study", answer)` | Asked before the viewer closes, and before `session.openStudy` or "Open..." leaves the study. `answer()` gives true, or `false` or a reason (or a promise of it): then the reader is asked, and can stay. |
 
 A pane is `{ pane, study, series, sop, frame }`: its number, and what is in it. `frame` counts from 1 and is null for an
@@ -2124,6 +2127,7 @@ re-opens it as editable work.
 | Segments saved as contours | RT Structure Set | 9911 "Structure Sets" |
 | Segments made into surfaces | Surface Segmentation | 9912 "Surface Segmentations" |
 | Shapes on a slide | Microscopy Bulk Simple Annotations (ANN) | 9913 "Slide Annotations" |
+| A map that [code made](#maps-from-code) | Parametric Map | 9914 "Parametric Maps" |
 
 A picture that is saved (Save as DICOM, Save Image, Save Movie) is of the images as they are when it is stored. Over a host's
 storage one of them can be replaced, withdrawn or corrected while you give your name or the picture is made, or before
@@ -2163,9 +2167,9 @@ which is not a DICOM file and is what a failed earlier write can leave.
 
 **Drafts.** (With `persistence: "none"` the drafts of the folder and download sinks are kept in the page's memory instead:
 they count as nothing kept, so leaving the study or the page asks first, as without drafts.) Work not saved yet is kept in localStorage under `dv-draft-v2:<StudyInstanceUID>` and restored when the same
-study opens again. Each user's work is kept under their own name (`{v: 2, users: {<user key>: {parts, changedAt, gone?,
+study opens again. Each user's work is kept under their own name (`{v, users: {<user key>: {parts, changedAt, gone?,
 previousReport?, downloaded?}}}`, where `<user key>` is the identity's `(id || name).toLowerCase()`: an identity with an
-`id` is kept under its id), so several people can leave unsaved work on one study in the same browser. A draft holds, per
+`id` is kept under its id; `v` is 3 with segments or parametric maps in it, else 2), so several people can leave unsaved work on one study in the same browser. A draft holds, per
 part: your measurements (with the objects they were saved in), the key image list and its title, and the Report tab's text,
 measurement choice and PDF box; plus `downloaded: true` after a download. Your part of it is removed once everything is
 saved into the study. A draft over about 2 million characters, or one the browser's storage can't take, is not kept and the
@@ -2175,9 +2179,10 @@ overwritten:
 - Changing the name in the Save menu moves the previous name's unsaved work into that name's draft and takes it off the
   page (their saved measurements stay, read-only), but only once that draft has been written. If it can't be written (no
   draft storage, storage full, the draft too large), their measurements stay on the page, read-only, and the status line
-  says so; while their unsaved key images or report can't be kept, the name change is refused until they are saved. The
+  says so; while their unsaved key images, report, segments or parametric maps can't be kept, the name change is refused until they are saved, or downloaded or deleted
+  where they can't be. The
   new name's own draft, if any, comes back.
-- A name the host changes can't be refused: then the previous user's unsaved key images and report stay on the page,
+- A name the host changes can't be refused: then the previous user's unsaved key images, report, segments and parametric maps stay on the page,
   held for them. While someone else is the user they are not that user's work: never saved, never in that user's draft,
   and a Save with nothing else to store is refused. The held work is kept as it was when the hold began, and the held
   fields (the report's text and ticks, the key image list and its title) are read-only meanwhile, so nothing typed there
@@ -2255,7 +2260,7 @@ If the draft is too large with the objects, this page's images, registrations an
 others, whose measurements, key images and text are in the draft anyway. If one that is in no draft is on its way, or no draft can be
 written at all, the save goes on and the status line says to keep the viewer open until it is saved. A `saveDraft` or `loadDraft` that
 doesn't answer is waited for at most 5 seconds: the save goes on and ends, and the status line says that no copy is kept on this
-computer. What the store does when it answers later still counts. A draft of a newer version of the viewer (`v` above 2) is neither read, replaced nor
+computer. What the store does when it answers later still counts. A draft of a newer version of the viewer (`v` above 3) is neither read, replaced nor
 removed: the status line says so, and unsaved work lasts only for the page.
 The status line says "Saved" only once the whole save is done, the draft written last included: from then on closing the
 viewer asks nothing about that save.
@@ -2956,7 +2961,7 @@ An RT Structure Set of the study is in the Segments tab too, each region of inte
   of the pixels, so filling them again gives the same pixels. Probabilities are cut at one half. Contours are only on slices that were drawn on; nothing
   is made up between them.
 - **Regions of another frame of reference** than the images aren't drawn, as their positions mean nothing there; the tab says how many. Over a series with several images at one place, as a
-  4D scan has, no contours are drawn, and segments on one can't be saved as contours.
+  4D scan has, no contours are drawn and the tab says why, and segments on one can't be saved as contours.
 - A structure set that comes before its images says that they aren't here, and is placed when they come.
 
 ### Surfaces
@@ -2999,7 +3004,7 @@ stack) and `segmentation-values.js`.
 - **Copy to next image** and **previous**: the segment as it is on this image, and the image after it is shown.
 - **Fill between slices** draws the empty slices between those that have the segment, by the shapes on both sides. **Keep the largest piece**, **Fill holes**
   (those closed on all sides) and **Smooth** work on the whole segment, or "Only on this image". What they add never takes a pixel from another segment.
-- **Saved as**, in the Segments tab: yes or no for each pixel (a binary segmentation), a label map (one segment for a pixel; not while two overlap),
+- **Saved as**, in the Segments tab: yes or no for each pixel (a binary segmentation), a label map (one segment for a pixel; not while two overlap, nor with frames of a 4D scan that don't say which image they are of),
   [contours](#contours-rt-structure-sets), or probabilities (fractional). Probabilities give the brush a **Soft edge**: less and less from half its radius on. Back to yes or no, a pixel is in from one half.
 - **Undo** (Ctrl+Z) and Redo go through the last 100 changes, or 128 MB of them, whoever made them: the reader's, those in the tab, and a call from code each count as one.
 - **What a file has can't be changed.** "Edit a copy" in the tab takes the place of it, and the original is hidden, not lost. One that you saved yourself has "Edit":
@@ -3065,8 +3070,8 @@ await session.segmentations.add(id, { label, source: { kind: "automatic", name: 
 
 What a kind can't do is with it above. In short:
 
-- **Objects.** Shown and saved are SEG (binary, fractional), Label Map Segmentation, Surface Segmentation, RT Structure Set and slide annotations (ANN). Height maps, parametric maps and
-  the dose of a radiotherapy plan aren't drawn over images. What a file from elsewhere has is changed only in a copy. Saved masks are written without compression.
+- **Objects.** Shown and saved are SEG (binary, fractional), Label Map Segmentation, Surface Segmentation, RT Structure Set and slide annotations (ANN). Height maps and
+  the dose of a radiotherapy plan aren't drawn over images; [parametric maps](#parametric-maps) are. What a file from elsewhere has is changed only in a copy. Saved masks are written without compression.
 - **One kind into another.** Pixels become contours, surfaces, a label map or probabilities. Contours become pixels in "Edit a copy", without their open lines and points. Surfaces and slide
   annotations don't become pixels, and pixels don't become annotations.
 - **A copy of a file whose pixels aren't the images' own** (another size or direction) keeps the file's pixels and can only be drawn on where these are; elsewhere on the image a stroke says so. Frames that are only a cut-out of the images grow
@@ -3083,6 +3088,84 @@ What a kind can't do is with it above. In short:
 - **Labeling.** A task's masks are given to the page as JSON, not as DICOM. Suggestions put in with `apply` aren't PNG, and on a slide are in tiles; masks of two levels of a slide are never one finding; nothing is
   painted on MPR planes. See [Masks in a task](#masks-in-a-task).
 - **Drafts.** The last half second of a stroke may be missing from the draft when the browser is closed by force.
+
+## Parametric maps
+
+A DICOM Parametric Map of the study (`1.2.840.10008.5.1.4.1.1.30`: an ADC, Ktrans, T1, a fat fraction, the attention of a model) is drawn in colors over the images it was made from,
+with a scale in its unit and the value under the pointer. Which images those are, and of which patient, is decided as for [segmentations](#segmentations): CT, MR and PET stacks, single
+X-rays, frames of a loop, [whole slides](#parametric-maps-on-slides). `dcmnorm-wasm` reads it in the decode workers. An ADC series of plain MR images stays what it is: images, to be
+fused or shown in colors.
+
+- **Over a 4D scan**, with several images at one place, a map is on the image that its frame names and on the others there that the file names as what it was made from, but not on
+  one that another map of the file is of. A frame that names no image is on all of them. In MPR and 3D the first image at each place decides.
+- **Its own pixels.** A pixel of the map is one block of one color, at every zoom: what is between two values isn't measured. "Smooth between pixels" draws what lies between them.
+- **The scale** is a bar at the right of the pane with the two ends of the color range and the unit, or "no unit" when the file gives none. Dragging it across changes how wide the range is,
+  dragging it up and down where it lies, the wheel on it the opacity; a click opens the map in the sidebar.
+- **Under the pointer** is the map's own value with its name and unit, beside the image's. Outside the map, and where it has no value (padding, NaN, a number that the file gives no meaning), there is none.
+  Where the values come from a table, or the file has several ways to read one quantity, the name says which one is shown.
+- **The color range** is the one that the file names, else its window, else that of most of its values (the 2nd to the 98th percentile). It is one for the whole map, so colors can be compared from
+  slice to slice. What is at the lower end or below it isn't drawn, unless "Color values below the range too" is on.
+- **Colors**: the file's own palette, or the standard one that it names; else hot iron, or blue, white and red around 0 when the range has both signs. Others are in the tab.
+- **In the Segments tab** the maps are above the segments: the eye, the colors, the two ends of the range, the opacity, "Go to". A file with several maps (quantities, times, b-values, two units) has a
+  choice of which one is shown. One map is shown at first; more can be, one over the other.
+- **Keys**: H hides the maps of the pane and shows them again, [ and ] change the opacity, as for a fused series.
+- **A region** (rectangle, ellipse, freehand) has the mean, SD, lowest and highest value and the number of pixels of each map that is shown, in its unit, beside those of the image. They are of the map's
+  own pixels whose centers are in the region.
+- **In MPR** a map is at its place in the patient, in every plane, looked up in its own pixels. In a slab it is the value nearest to the middle of the slab, never a mean.
+  Over a fused series of another frame of reference it follows the registration once somebody has confirmed that.
+- **In 3D** the highest value along each ray is shown over the tissue, or of a map around 0 the one farthest from it. The lower half of the range fades out. The crop box and the clip plane cut maps too.
+- **In the series list** a map has its own icon. A click shows it on its images. When they aren't in the study it is shown as the images that it has.
+- A saved picture of a pane (Save Image, Save to study, `view.capture`) and a movie have the maps that are shown, with their scale.
+- Up to 512 MB of values are held, as 32-bit numbers. Of a larger map the images in view and some around them are read; it isn't in MPR and 3D, and the tab says so.
+- A `source` of the host's own shows maps when it has the capability `parametricMaps` (`studies.parametricMap` and `studies.parametricMapFrames`; see `viewer/src/viewer/study-source.js`); the package's own do.
+
+### Parametric maps on slides
+
+A map of a slide is tiled as a segmentation is, or one picture of the whole slide or a part of it. Only the tiles in view are read. Zoomed out, blocks of values are drawn as their mean; the pointer reads the
+pixel itself once it is there. A single picture that names the slide's own matrix, as some public maps do, is laid where its pixel spacing says and not in the slide's first corner; the tab notes it.
+
+### Maps from code
+
+`ctx.session.parametricMaps` of an [extension](#extensions), and `session.parametricMaps` for the page (feature `parametric-maps`):
+
+| Call | What it does |
+| --- | --- |
+| `list()` | The maps that were read or made: `{ id, title, on, visible, shown, extension, saved, source, maps, style }`. `maps` are those of the file, each with `name`, `quantity`, `unit` and how many `frames`; `shown` is which of them is drawn. An object of the study is read when it is first shown |
+| `setVisible(id, visible)`, `goTo(id)` | Shows or hides one; shows the middle of it in the active pane, without the other maps |
+| `setStyle(id, { map?, colormap?, range?, opacity?, below?, smooth? })` | How it is drawn. `colormap` is an ID such as `"hot-iron"`, `"blue-white-red"` or `"grayscale"`, or `"file"` for the file's own colors; `range` is `[lowest, highest]` in the map's unit |
+| `valueAt(id, { on: { sop, frame }, at: [x, y] })` | `{ value, unit }`: the map's own value at a point of an image, in the image's pixels from the outer corner of the first one. `value` is `null` where there is none |
+| `create({ on, name, unit, source, size, planes, quantity?, range?, title?, level?, anyAspect?, keep? })` | A new map, which is shown alone. Gives its id |
+| `remove(id)` | Takes away one that the caller made |
+
+```js
+const id = await session.parametricMaps.create({
+  on: { series },                                    // with `sop` for one image of it
+  name: "Attention", unit: null,                     // or a UCUM code: "mm2/s", "ms", "%"
+  source: { kind: "automatic", name: "Lung model", version: "2.1" },
+  range: [0, 1],
+  size: [64, 64],                                    // rows, columns of each plane's data
+  planes: [{ on: { sop, frame: 0 }, data }],         // a Float32Array by rows; NaN: no value
+});
+```
+
+- **The unit has to be said**, and `null` says that the values have none. A code of another scheme is `{ value, scheme, meaning }`, and so is `quantity`.
+- **`size`** can be smaller than the image: the map lies over all of it, one value over many pixels. It needs the image's proportions, unless `anyAspect: true` says that others are meant.
+- **On a slide** a plane needs no `on`. With `level: { totalRows, totalColumns }`, how large all of the map is, and `tile: { row, column }`, where a plane begins in it, a map comes in parts.
+- **It is saved** with the reader's own work as a Parametric Map object of 32-bit values, with what made it, and is in the draft until then. `keep: false`: you keep it yourself, so it is in no draft
+  and no save. A sink takes it with the capability `pm`; without it the tab says that this storage takes none.
+- **Its ID** is the one that `create` gave as long as the page is open, also after a save. When the study is opened again, the saved map is an object of the study: its ID is the SOP Instance UID,
+  `source` is `null`, and it is drawn as any map is at first.
+- The maps that code made have at most 256 MB together (`DV_PM_LIMIT`). A call that is refused has changed nothing; the codes are `DV_PM_GRID`, `DV_PM_VALUES`, `DV_PM_LOCKED` and `DV_PM_LIMIT`.
+- An extension removes only what it made, the page what no extension has, and the reader can delete those of the page or of an extension that has ended. Objects of the study are removed by nobody here.
+- While the page holds the unsaved maps of another user (see Drafts under [Saving](#saving)), none is made or removed: `DV_PM_LOCKED`. One with `keep: false` still is. The same is true of segmentations, with `DV_SEG_LOCKED`.
+- `parametric-maps-changed` tells the page of every change; `ctx.session.on("parametric-maps-changed", listener)` an extension.
+
+### What parametric maps can't do
+
+- The reader can't draw or correct a map, only choose how it is shown.
+- The colors and the range that the reader sets aren't written into the file.
+- A slide's map is on its slide only, not in the MPR of anything. A saved picture of a slide has no maps.
+- Height maps and the dose of a radiotherapy plan aren't shown over images.
 
 ## Registering a prior
 
@@ -3208,7 +3291,7 @@ Save Movie writes an MP4 file (H.264), which is downloaded. The viewer's own ren
   FrameTimeVector included), or at the pane's cine rate if the file has none. One difference: a FrameTimeVector stored as UN,
   which is how one over 64 KB is written, is not read here, so the rate is then the video stream's or the cine rate. A movie has 0.1 to 120 frames per second; the
   dialog says so if the file's own rate is outside that. The movie has every frame, in order, whole and at the image's own
-  size, in the pane's colours, inverted if the pane is, with the [segments](#segmentations) that are shown. A window that was set in the pane, or that a presentation state
+  size, in the pane's colours, inverted if the pane is, with the [segments](#segmentations) and [parametric maps](#parametric-maps) that are shown; when one of those can't be read any more, no movie is saved and the dialog says why. A window that was set in the pane, or that a presentation state
   gives, is for all frames; otherwise each frame has its own, as with the `dcmnorm` command. The pane's zoom, pan, rotation and flips are not applied, and measurements and
   annotations are not drawn. Text that is part of the image, such as names and dates, is in the movie.
 - **A 3D pane**: the dialog asks for the axis (vertical or horizontal on the screen), the seconds for one turn and the
@@ -3222,7 +3305,7 @@ Save Movie writes an MP4 file (H.264), which is downloaded. The viewer's own ren
   that can't be played, or has not been read yet, the button is hidden.
 
 A host source with the `movie` capability makes a multi-frame image's movie itself, at the chosen rate (`studies.movie`),
-unless the pane is inverted. From a source without it, and in 3D, the browser encodes.
+unless the pane is inverted or shows segments or parametric maps over the image. Then, from a source without it, and in 3D, the browser encodes.
 
 The encoder is behind `viewer/src/core/movie/movie-writer.js`, the only file that knows `MovieWriter`.
 

@@ -40,6 +40,10 @@
 
   const MAX_WHOLE_FRAMES = 4096; // of a slide's segmentation that is read whole when the panel wants its sizes
 
+  const whyNoImages = (record) => record.whyNot || t("The images it belongs to are not in this study");
+  // What goTo gives where the reader has chosen another series for the pane before the images were there: that one stays, and it is no failure.
+  const MOVED_ON = "moved on";
+  const isOther = (pane, series) => !!pane.selectedSeries && pane.selectedSeries.seriesInstanceUID !== series.seriesInstanceUID;
   const SAME_MM = 0.05; // how much further from a plane an image may be and count as at the same place
 
   const ROOM = 50; // pixels of a slide around its shapes, when they are gone to: a point has no size
@@ -92,6 +96,7 @@
       this._studies = new Map(); // study uid -> [record]
       this._listed = new Set(); // the studies whose series list was gone through
       this._listeners = new Set();
+      this._waiting = new Set(); // who waits for the next change
       this._changes = [];
       this._telling = false;
       this.closed = false;
@@ -109,6 +114,19 @@
       if (typeof document !== "undefined") document.removeEventListener("dv:study-metadata-changed", this._onStudy);
       this._listeners.clear();
       this._studies.clear();
+      for (const go of this._waiting) go(); // each looks whether it is closed
+      this._waiting.clear();
+    }
+
+    /** The kind of instance (study-store.js classifyInstanceKind) that this is the store of. parametric-map-store.js has another. */
+    get kind() {
+      return "segmentation";
+    }
+
+    // Also one that is shown as the plain frames that it has.
+    _isMine(inst) {
+      const isPlain = DV.plainSegmentations && DV.plainSegmentations.has(inst.sopInstanceUID);
+      return inst.kind === this.kind || (isPlain && DV.classifyInstanceKind({ SOPClassUID: inst.sopClassUID }) === this.kind);
     }
 
     get canRead() {
@@ -156,6 +174,7 @@
       const list = this._listOf(record.studyUid);
       if (!list.includes(record)) list.push(record);
       this.deleted.delete(record);
+      record.isRemoved = false;
       if (this.baseOf(record)) this.refresh(record.studyUid);
     }
 
@@ -164,7 +183,15 @@
       const list = this._listOf(record.studyUid);
       if (list.includes(record)) list.splice(list.indexOf(record), 1);
       if (isDeleted && this.baseOf(record)) this.deleted.add(record);
+      record.isRemoved = isDeleted;
       if (this.baseOf(record)) this.refresh(record.studyUid);
+    }
+
+    /** The extension is gone: what it made is the reader's from now on. */
+    releaseOwner(owner) {
+      const its = this.all().filter((r) => r.model && r.model.extension === owner);
+      for (const record of its) record.model.extension = null;
+      if (its.length) this._tell();
     }
 
     /** The object that the next save of a record replaces: what it was saved as last, or was made from. "" none. */
@@ -220,8 +247,7 @@
       const replaced = this._replaced();
       for (const series of (entry && entry.seriesList) || []) {
         for (const inst of series.instances || []) {
-          const isPlain = DV.plainSegmentations && DV.plainSegmentations.has(inst.sopInstanceUID);
-          if (inst.kind !== "segmentation" && !isPlain) continue;
+          if (!this._isMine(inst)) continue;
           const id = inst.sopInstanceUID;
           if (replaced.has(id) || this._joined.has(id)) continue;
           list.push(known.get(id) || this._newRecord(studyUid, series, inst));
@@ -244,7 +270,7 @@
       this._imagesSeen = of;
       for (const record of this.all()) {
         if (!record.structures || record.isOwn) continue;
-        if (record.imagesSeen !== images && !this._takeStructures(record, record.structures) && !record.model) record.state = "failed";
+        if (record.imagesSeen !== images && !this._takeStructures(record, record.structures) && !record.model) Object.assign(record, { state: "failed", problem: whyNoImages(record) });
       }
     }
 
@@ -300,7 +326,7 @@
         const files = [record.sop, ...((record.slide && record.slide.levels) || []).map((l) => l.sop)];
         if (record.isOwn || !files.some((sop) => sops.has(sop)) || record.state === "unshown") continue;
         if (record.slide) this._leaveSlide(record);
-        Object.assign(record, { model: null, state: "listed", problem: "", loading: null, contours: null, structures: null });
+        Object.assign(record, { model: null, state: "listed", problem: "", loading: null, contours: null, structures: null, unknown: null });
         any = true;
       }
       if (any) this._tell();
@@ -353,7 +379,7 @@
         .then((d) => {
           if (this.closed || record.describing !== mine) return record;
           if (record.isStructures) {
-            if (!this._takeStructures(record, d)) Object.assign(record, { state: "failed", problem: t("The images it belongs to are not in this study") });
+            if (!this._takeStructures(record, d)) Object.assign(record, { state: "failed", problem: whyNoImages(record) });
             this._tell(record.state === "ready" ? [{ segmentation: record.id, what: "added", by: "code" }] : []);
             return record;
           }
@@ -386,7 +412,7 @@
 
     // ---- RT Structure Sets ----
 
-    // The images that a structure set was drawn on: {grid, on, count} or null. The series that it names most, else one in its frame of reference.
+    // The images that a structure set was drawn on: {grid, on, count}, or null and record.whyNot says why. The series that it names most, else one in its frame of reference.
     _gridOfStructures(record, { description: d, points, offsets }) {
       const entries = [record.studyUid, ...this._studies.keys()].filter((uid, i, all) => all.indexOf(uid) === i).map((uid) => this.studyStore.getEntry(uid)).filter((e) => e && e.seriesList);
       const named = new Set(d.references.map((r) => r.sopInstanceUid));
@@ -396,14 +422,20 @@
       })).filter((s) => s.instances.length && (s.hits || s.entry.studyInstanceUID === record.studyUid));
       const frames = new Set([d.frameOfReferenceUid, ...d.rois.map((r) => r.frameOfReferenceUid)].filter(Boolean));
       let best = null;
+      record.whyNot = "";
       for (const { entry, series, instances, hits } of all.sort((a, b) => b.hits - a.hits)) {
         if (best && hits < best.hits) break;
         const images = instances.flatMap((inst) => {
           const metadata = DV.findInstanceMetadataInStudy(entry.metadata, inst.seriesInstanceUID, inst.sopInstanceUID);
           return Array.from({ length: DV.getFrameCountForInstance(inst) }, (_, frame) => imageOf(inst.sopInstanceUID, frame, metadata));
-        }).filter((image) => image.geometry && frames.has(image.frameOfReference));
-        const grid = DV.segmentationGridOf(images);
-        if (!grid || grid.kind !== "planes") continue;
+        }).filter((image) => image.geometry);
+        const inFrame = images.filter((image) => frames.has(image.frameOfReference));
+        const grid = DV.segmentationGridOf(inFrame);
+        if (!grid || grid.kind !== "planes") {
+          if (M.sharedPlanes({ planes: inFrame }).size) record.whyNot ||= t("Its images are of a series with several at one place, as a 4D scan has: contours aren't shown on those");
+          else if (hits && images.length && !inFrame.length) record.whyNot ||= t("The images that it names are in another frame of reference: its contours aren't shown on them");
+          continue;
+        }
         const contours = DVSegmentationContours.fromStructureSet({ description: d, points, offsets }, { id: record.id, title: "", grid }); // eslint-disable-line no-undef
         const found = { hits, off: contours.off, elsewhere: contours.elsewhere, grid, on: { study: entry.studyInstanceUID, series: series.seriesInstanceUID } };
         // Of several in one frame of reference, that with the most contours on its images.
@@ -422,11 +454,11 @@
       if (!at) return false;
       const lies = at.grid.planes.map((p) => p.sources.map((s) => `${s.sop}/${s.frame}`).join()).join();
       if (record.model && record.liesOn === lies) return true;
-      const looks = new Map(record.model ? record.model.segments.map(({ slot, color, opacity, visible }) => [slot, { color, opacity, visible }]) : []);
+      const looks = new Map(record.model ? record.model.segments.map(({ number, color, opacity, visible }) => [number, { color, opacity, visible }]) : []);
       record.liesOn = lies;
       const title = this._nameOf({ ...record, title: record.seriesTitle }, d, d.structureSetName || d.contentDescription);
       const { model, contours, off, elsewhere } = DVSegmentationContours.fromStructureSet(structures, { id: record.id, title, grid: at.grid, on: at.on }); // eslint-disable-line no-undef
-      for (const segment of model.segments) Object.assign(segment, looks.get(segment.slot));
+      for (const segment of model.segments) Object.assign(segment, looks.get(segment.number));
       const problem = [
         elsewhere ? tn("{n} region is in another frame of reference than the images and isn't shown", "{n} regions are in another frame of reference than the images and aren't shown", elsewhere) : "",
         off ? tn("{n} contour is on none of the images", "{n} contours are on none of the images", off) : "",
@@ -473,6 +505,7 @@
     _take(record, d) {
       const name = this._nameOf(record, d, d.contentDescription);
       const { model, frames, values } = M.fromDescription(d, { id: record.id, title: name });
+      record.unknown = null; // of what was read before
       if (model.grid.kind === "slide") return this._takeSlide(record, d, { model, frames, values, name });
       const byPlane = new Map();
       for (const frame of frames) {
@@ -755,9 +788,10 @@
       const { entry, seriesIndex, series } = found;
       const isThere = pane.studyEntry === entry && pane.selectedSeries === series && pane.slideViewport && pane.slideViewport.active;
       if (!isThere) {
-        await this.grid.activateSeriesInPane(this.grid.controllers.indexOf(pane), entry.studyInstanceUID, seriesIndex);
+        if (await this._isLeft(pane, entry, series, seriesIndex)) return MOVED_ON;
         for (let i = 0; i < 200 && !this.closed && !pane.destroyed && pane.selectedSeries === series && !(pane.slideViewport && pane.slideViewport.active); i++) await new Promise((r) => setTimeout(r, 50));
       }
+      if (!isThere && isOther(pane, series)) return MOVED_ON;
       if (this.closed || pane.destroyed || !record.slide || !pane.slideViewport || !pane.slideViewport.active) return false;
       const place = this.placeOnSlide(record, DV.segmentationSlideOf(pane));
       if (!place) return false;
@@ -952,7 +986,7 @@
       return record.places.get(key);
     }
 
-    // What planeFor asks of the series that an image is of. Looked up when it does.
+    // What planeFor asks of the series that an image is of, for a plane that doesn't name it. Looked up when it does.
     _seriesOf(image) {
       let of;
       const series = () => (of === undefined ? (of = this._framesWith(image.sop)) : of);
@@ -1004,11 +1038,14 @@
 
     // The next time anything is told.
     _change() {
+      if (this.closed) return Promise.resolve();
       return new Promise((resolve) => {
         const off = this.on(() => {
           off();
+          this._waiting.delete(resolve);
           resolve();
         });
+        this._waiting.add(resolve);
       });
     }
 
@@ -1272,7 +1309,8 @@
       if (this.closed || !found || record.state !== "ready") return false;
       if (record.slide) {
         const pane = controller && !controller.destroyed ? controller : this.grid.activeController;
-        if (!pane || !(await this._goToOnSlide(record, found.segment, pane))) return false;
+        const isShown = !!pane && (await this._goToOnSlide(record, found.segment, pane));
+        if (!isShown || isShown === MOVED_ON) return isShown;
         this.setVisible({ segmentation: record.id }, true, by);
         if (found.segment) this.setVisible(ref, true, by);
         return true;
@@ -1328,7 +1366,7 @@
     async _showImage(pane, { entry, seriesIndex, series, instance, frame }) {
       const studyUid = entry.studyInstanceUID;
       const isThere = pane.studyEntry && pane.studyEntry.studyInstanceUID === studyUid && pane.selectedSeries === series;
-      if (!isThere) await this.grid.activateSeriesInPane(this.grid.controllers.indexOf(pane), studyUid, seriesIndex);
+      if (!isThere && (await this._isLeft(pane, entry, series, seriesIndex))) return MOVED_ON;
       if (this.closed || pane.destroyed) return false;
       if (series.slide) return true;
       const now = pane.getViewState && isThere ? pane.getViewState({}) : null;
@@ -1337,7 +1375,15 @@
         frameIndex: frame, frameCount: DV.getFrameCountForInstance(instance), seriesNumber: series.seriesNumber, instanceNumber: instance.InstanceNumber,
         view: now && !now.mpr ? now : undefined,
       });
-      return !!(await pane.applyViewState(ref, { byReader: true }));
+      return !!(await pane.applyViewState(ref, { byReader: true })) || (isOther(pane, series) && MOVED_ON);
+    }
+
+    // Shows a series in a pane -> whether the reader has chosen something else for the pane before it was there.
+    async _isLeft(pane, entry, series, seriesIndex) {
+      const loading = this.grid.activateSeriesInPane(this.grid.controllers.indexOf(pane), entry.studyInstanceUID, seriesIndex);
+      const attempt = pane._readerAttempt; // the one that this load has claimed
+      await loading;
+      return !pane.destroyed && pane._readerAttempt !== attempt && isOther(pane, series);
     }
 
     /**
@@ -1346,14 +1392,16 @@
      */
     async openSeries(controller, entry, seriesIndex) {
       const series = entry.seriesList[seriesIndex];
-      if (!series || !series.representative || series.representative.kind !== "segmentation") return false;
+      if (!series || !series.representative || series.representative.kind !== this.kind) return false;
       const own = this.records(entry.studyInstanceUID).filter((r) => (series.instances || []).some((inst) => inst.sopInstanceUID === r.sop));
       const attempt = controller._readerAttempt;
       for (const record of own) {
         await this.describe(record);
         if (this.closed || controller.destroyed || controller._readerAttempt !== attempt) return true; // the reader went on to something else
         if (record.state !== "ready") continue;
-        if (await this.goTo({ segmentation: record.id }, { controller, by: "reader" })) {
+        const isShown = await this.goTo({ segmentation: record.id }, { controller, by: "reader" });
+        if (isShown === MOVED_ON) return true;
+        if (isShown) {
           this.setStatus(t("{title} is shown on its images", { title: record.title }));
           return true;
         }
@@ -1365,7 +1413,7 @@
 
     /** Why a segmentation series shows nothing, for the pane; "" for another series. */
     reasonOf(series) {
-      if (!series || !series.representative || series.representative.kind !== "segmentation") return "";
+      if (!series || !series.representative || series.representative.kind !== this.kind) return "";
       const own = this.all().filter((r) => (series.instances || []).some((inst) => inst.sopInstanceUID === r.sop));
       return own.map((r) => r.problem).find(Boolean) || t("The images it belongs to are not in this study");
     }
@@ -1377,7 +1425,7 @@
     return encoding === "rtstruct" || (["ann", "surface"].includes(encoding) && !isEmpty) ? encoding : "seg";
   };
 
-  Object.assign(DV, { segmentationKindOf: kindOf, SEGMENTATION_MAX_BYTES: MAX_BYTES, SegmentationStore, segmentationImageOf: imageOf, segmentationDate: dateOf, SEGMENTATION_STYLE: DEFAULT_STYLE });
+  Object.assign(DV, { segmentationKindOf: kindOf, SEGMENTATION_MAX_BYTES: MAX_BYTES, SEGMENTATION_MOVED_ON: MOVED_ON, SegmentationStore, segmentationImageOf: imageOf, segmentationDate: dateOf, SEGMENTATION_STYLE: DEFAULT_STYLE });
   if (DV.studyViews) {
     DV.studyViews.register({
       name: "the segmentations",

@@ -32,7 +32,32 @@ const CM_COLORMAPS = Object.freeze([
     id: "jet", get label() { return t("Rainbow (jet)"); },
     points: [[0, 0, 0, 0.5], [0.11, 0, 0, 1], [0.36, 0, 1, 1], [0.62, 1, 1, 0], [0.87, 1, 0, 0], [1, 0.5, 0, 0]],
   }),
+  // For values on both sides of 0, with 0 in the middle.
+  Object.freeze({
+    id: "blue-white-red", get label() { return t("Blue, white, red"); },
+    points: [[0, 0.02, 0.19, 0.58], [0.25, 0.26, 0.58, 0.86], [0.5, 1, 1, 1], [0.75, 0.9, 0.38, 0.3], [1, 0.55, 0, 0.1]],
+  }),
 ]);
+
+const cmOfBytes = (rows) => rows.map(([at, ...rgb]) => [at / 255, ...rgb.map((v) => v / 255)]);
+// The palettes of PS3.6 Annex B that a file can name (Palette Color Lookup Table UID): [entry, red, green, blue].
+const CM_DICOM_PALETTES = Object.freeze({
+  HOT_IRON: () => cmFindColormap("hot-iron").points,
+  PET: () => cmOfBytes([[0, 0, 0, 0], [63, 0, 128, 125], [128, 128, 0, 255], [192, 255, 128, 0], [255, 255, 255, 255]]),
+  HOT_METAL_BLUE: () => cmOfBytes([
+    [0, 0, 0, 0], [85, 0, 0, 167], [102, 50, 0, 200], [119, 90, 0, 150], [136, 140, 32, 50], [153, 190, 64, 0], [170, 255, 96, 0], [244, 255, 235, 219], [255, 255, 255, 255],
+  ]),
+  // Steps: each colour goes on to where the next begins.
+  PET_20_STEP: () => cmOfBytes([
+    [0, 0, 0, 0], [13, 96, 0, 80], [26, 48, 48, 80], [39, 48, 48, 112], [51, 80, 80, 128], [64, 96, 96, 176], [77, 112, 112, 192], [90, 128, 128, 224], [102, 48, 96, 48], [115, 48, 144, 48],
+    [128, 80, 192, 80], [141, 64, 224, 64], [153, 224, 224, 80], [166, 208, 208, 96], [179, 208, 176, 64], [192, 208, 144, 0], [204, 192, 96, 0], [217, 176, 48, 0], [230, 255, 0, 0], [243, 255, 255, 255],
+  ].flatMap((step, i, all) => [step, [(all[i + 1] || [255.001])[0] - 0.001, ...step.slice(1)]])),
+  SPRING: () => [[0, 1, 0, 1], [1, 1, 1, 0]],
+  SUMMER: () => [[0, 0, 1, 0], [0.5, 0, 0.75, 0], [1, 0, 0.5, 1]],
+  FALL: () => [[0, 1, 1, 0], [1, 1, 0, 0]],
+  WINTER: () => [[0, 0, 0, 1], [0.5, 0, 0.5, 0.75], [1, 0.5, 1, 0.5]],
+});
+const cmDicomPalette = (name) => (Object.hasOwn(CM_DICOM_PALETTES, name || "") ? CM_DICOM_PALETTES[name]() : null);
 
 const CM_IDS = Object.freeze(CM_COLORMAPS.map((c) => c.id));
 
@@ -104,10 +129,11 @@ function cmCssGradient(colormap, steps = 16) {
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     CM_LUT_SIZE, CM_COLORMAPS, CM_IDS, cmFindColormap, cmDefaultColormap, cmTransparentBelowDefault, cmEvaluate, cmBuildLookupTable, cmCssGradient,
+    cmDicomPalette,
   };
 }
 
 // What other files use.
 Object.assign(DV, { CM_COLORMAPS, cmFindColormap, cmDefaultColormap, cmTransparentBelowDefault, cmBuildLookupTable,
-  cmCssGradient });
+  cmCssGradient, cmDicomPalette });
 })((globalThis.DV = globalThis.DV || {}));

@@ -33,10 +33,18 @@ export type ErrorCode =
   | "DV_SEG_ENCODING"
   /** The label or the source of a segment can't be used. */
   | "DV_SEG_LABEL"
-  /** It is read-only, locked or another extension's. */
+  /** It is read-only, locked or another extension's, or the page holds another user's unsaved segments. */
   | "DV_SEG_LOCKED"
   /** There is no room in memory for more. */
-  | "DV_SEG_LIMIT";
+  | "DV_SEG_LIMIT"
+  /** Of the calls that make and show parametric maps, likewise. The size, the frames or the images don't fit, or there is no such map. */
+  | "DV_PM_GRID"
+  /** The values, or what is said of them, can't be used, or can't be read. */
+  | "DV_PM_VALUES"
+  /** It is an object of the study, or another extension's, or the page holds another user's unsaved maps. */
+  | "DV_PM_LOCKED"
+  /** There is no room in memory for more. */
+  | "DV_PM_LIMIT";
 
 /** Codes of files opened from disk, which the contract doesn't have (docs/viewer.md "Errors"). */
 export type LocalErrorCode =
@@ -509,6 +517,8 @@ export interface ExtensionSession {
   readonly keyImages: { list(): KeyImageSummary[] };
   /** Feature "segmentations". */
   readonly segmentations: Segmentations;
+  /** Feature "parametric-maps". */
+  readonly parametricMaps: ParametricMaps;
   /**
    * Calls `listener` with what was done to the segmentations since the last time, once for all changes of a turn. Else as below.
    */
@@ -518,11 +528,11 @@ export interface ExtensionSession {
    */
   on(event: "active-segment-changed", listener: (active: Required<SegmentRef> | null) => void): () => void;
   /**
-   * Calls `listener`, once for all changes of a turn, when annotations.list(), keyImages.list(), tools.current() or view.state() of the
+   * Calls `listener`, once for all changes of a turn, when annotations.list(), keyImages.list(), parametricMaps.list(), tools.current() or view.state() of the
    * active pane gives something else than before: they can be read in it. -> ends it. It also ends when the viewer closes
    * and when another study is opened: for the next one, listen again, in the listener of "study-opened".
    */
-  on(event: "annotations-changed" | "key-images-changed" | "view-changed" | "tool-changed", listener: () => void): () => void;
+  on(event: "annotations-changed" | "key-images-changed" | "parametric-maps-changed" | "view-changed" | "tool-changed", listener: () => void): () => void;
   /**
    * A study is open, the first one or the next, and what is read is of it. The only subscription that goes on with the next
    * study: subscribe to the others in its listener. Not told to who subscribes after it.
@@ -683,6 +693,79 @@ export interface SegmentationChange {
 }
 
 export type SegmentTool = "segment-brush" | "segment-eraser" | "segment-freehand" | "segment-polygon" | "segment-grow" | "segment-shape";
+/**
+ * The parametric maps of the study and of the priors that are open: objects of the study, and those that code made here. Each pixel is a number in a unit. A
+ * call that can't be done rejects with a `code` (DV_PM_...) and has changed nothing. How one is shown anybody may change; an extension removes only what it
+ * made itself, the page what no extension has.
+ */
+export interface ParametricMaps {
+  /** Those that are read; an object of the study is read when it is first shown. */
+  list(): ParametricMapSummary[];
+  setVisible(id: string, visible: boolean): Promise<void>;
+  /** `map`: which one of the file, from 0; the rest is of that one. What isn't named stays. */
+  setStyle(id: string, change: Partial<ParametricMapStyle> & { map?: number }): Promise<void>;
+  /** The map's own value at a point of an image, in the image's pixels from the outer corner of its first one. */
+  valueAt(id: string, where: { on: FrameRef; at: [x: number, y: number] }): Promise<{ value: number | null; unit: Code | null }>;
+  /** Shows the middle of it in the active pane, and no other map. -> whether it is shown: `false` when the images aren't there. */
+  goTo(id: string): Promise<boolean>;
+  /** A new one, which is shown alone. It is saved with the reader's own work as a Parametric Map. -> its id */
+  create(options: NewParametricMap): Promise<string>;
+  remove(id: string): Promise<void>;
+}
+
+export interface NewParametricMap {
+  /** A series, or with `sop` one instance of it. */
+  on: { study?: string; series: string; sop?: string };
+  title?: string;
+  /** What the values are, "ADC" or "Attention", and the code of it. */
+  name: string;
+  quantity?: Code;
+  /** A UCUM code ("mm2/s", "ms"), another code, or null: they have none. */
+  unit: string | Code | null;
+  /** What made it. */
+  source: { kind: "manual" | "semiautomatic" | "automatic"; name: string; version?: string };
+  /** What its colors span at first; else what most of its values are in. */
+  range?: [lowest: number, highest: number];
+  /** Of the data of each plane. It lies over the whole image, also when it has fewer pixels. */
+  size: [rows: number, columns: number];
+  /** On a slide: how large all of the map is, when `planes` are tiles of it. Any size up to the slide's own. */
+  level?: SlideLevel;
+  /** Takes data with other proportions than the image. */
+  anyAspect?: boolean;
+  /** `on`: the image; a slide needs none. `tile`: on a slide, where in the map its first value is, from 0. */
+  planes: { on?: FrameRef; tile?: { row: number; column: number }; data: Float32Array | Float64Array | ArrayLike<number> }[]; // by rows; NaN: no value
+  /** false: its maker keeps it, and it is in no draft and no save. */
+  keep?: boolean;
+}
+
+export interface ParametricMapStyle {
+  /** An id of the viewer's color maps ("hot-iron", "blue-white-red", "grayscale"), or "file": the file's own colors. */
+  colormap: string;
+  range: [lowest: number, highest: number];
+  opacity: number;
+  /** Whether values at the lower end and below it have a color too. */
+  below: boolean;
+  smooth: boolean;
+}
+
+export interface ParametricMapSummary {
+  id: string;
+  title: string;
+  on: { study: string; series: string };
+  visible: boolean;
+  /** Which of `maps` is shown. */
+  shown: number;
+  /** The extension whose code made it; null: the page or a file. */
+  extension: string | null;
+  /** An object of the study, or saved as it is now. */
+  saved: boolean;
+  /** Of one that code made here. */
+  source: NewParametricMap["source"] | null;
+  maps: { name: string; quantity: Code | null; unit: Code | null; frames: number }[];
+  /** null until its range is known. */
+  style: ParametricMapStyle | null;
+}
+
 /** A shape of an extension's own. "rect" and "ellipse" are two opposite corners, of an "arrow" the tip comes first. */
 export type OwnShape = "length" | "angle" | "cobb" | "ellipse" | "rect" | "freehand" | "polygon" | "arrow";
 export interface AnnotationLabel {
@@ -1147,7 +1230,7 @@ export interface ProtocolWindow {
 
 // ---- 10. Saving -----------------------------------------------------------------------------------------------------
 
-export type StoredObjectKind = "gsps" | "kos" | "reg" | "sr" | "sc" | "pdf" | "seg" | "rtstruct" | "ann" | "surface"; // 1.4: "seg", a Segmentation or a Label Map Segmentation; "rtstruct", an RT Structure Set; "ann", Microscopy Bulk Simple Annotations; "surface", a Surface Segmentation
+export type StoredObjectKind = "gsps" | "kos" | "reg" | "sr" | "sc" | "pdf" | "seg" | "rtstruct" | "ann" | "surface" | "pm"; // 1.4: "seg", a Segmentation or a Label Map Segmentation; "rtstruct", an RT Structure Set; "ann", Microscopy Bulk Simple Annotations; "surface", a Surface Segmentation; "pm", a Parametric Map
 
 export interface StoredObject {
   kind: StoredObjectKind;
@@ -1210,7 +1293,7 @@ export interface StudySink {
    */
   loadDraft?(studyUid: string): Promise<unknown | null>;
   /**
-   * 1.4: what a draft names and doesn't fit in it (the pixels of drawn segments), by a key of up to 100 characters: digits, letters, dots and a
+   * 1.4: what a draft names and doesn't fit in it (the pixels of drawn segments, the values of parametric maps), by a key of up to 100 characters: digits, letters, dots and a
    * slash. A key is never given other bytes. `null` removes them, which the viewer asks for once no draft of its own names the key. Both or
    * neither: without them segments are in no draft, and leaving the study asks first.
    */
@@ -1245,4 +1328,4 @@ export type Feature =
   | "save" | "document-titles" | "layout-4x4" | "persistence" | "playback" | "mpr-volumes"
   | "compact-chrome" | "status-slot" | "linked-windows" | "quiet-open" | "touch-input" | "phone-layout" | "tablet-layout"
   | "languages" | "ranged-reads" | "paired-protocols" | "saved-states" | "protocol-files" | "protocol-changes"
-  | "own-annotations" | "image-renders" | "labeling" | "model-runs" | "label-reviews" | "segmentations" | "slide-regions";
+  | "own-annotations" | "image-renders" | "labeling" | "model-runs" | "label-reviews" | "segmentations" | "slide-regions" | "parametric-maps";

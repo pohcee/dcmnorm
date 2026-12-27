@@ -720,7 +720,9 @@ class MprController {
     if (!renderer || !renderer.volumeMeta || !this.vrPreset) return;
     if (!this._holdsSelectedVolume()) return this._reloadSelectedVolume();
     this._takeVolumeWindow();
-    renderer.drawVolume(this._volumeDraw(quality === "interactive"));
+    const draw = this._volumeDraw(quality === "interactive");
+    renderer.drawVolume(draw);
+    if (DV.tellMapsInVolume) DV.tellMapsInVolume(this.controller, draw.segments);
     this.controller.showGpuCanvas();
   }
 
@@ -772,6 +774,7 @@ class MprController {
     return {
       width,
       height,
+      maps: (view.segments && view.segments.maps) || [],
       draw: (axis, degrees) => {
         if (!held()) throw new Error("The volume is no longer shown, so no movie was saved.");
         if (canvas.width !== width || canvas.height !== height) Object.assign(canvas, { width, height });
@@ -1058,6 +1061,7 @@ class MprController {
     this.spacingMm = this._computeFitSpacingMm(this.rowDir, this.colDir) || this.nativeSpacingMm;
 
     this.active = true;
+    if (DV.parametricMapPanel) DV.parametricMapPanel.viewChanged();
     if (DV.studyArrival) DV.studyArrival.viewChanged();
     controller.stopMultiframePlayback();
     controller.setViewerToolMode("mpr-rotate");
@@ -1224,6 +1228,7 @@ class MprController {
     if (!this.active && !this.buildingVolume) return;
     this._releaseVolumeSpare();
     this.active = false;
+    if (DV.parametricMapPanel) DV.parametricMapPanel.viewChanged();
     this.buildingVolume = false;
     if (DV.studyArrival) DV.studyArrival.viewChanged();
     this.gpuMode = false;
@@ -1271,6 +1276,7 @@ class MprController {
     if (!this.active) return;
     this._releaseVolumeSpare();
     this.active = false;
+    if (DV.parametricMapPanel) DV.parametricMapPanel.viewChanged();
     this.controller._contentGone = false; // of the volume: the stack sees to its own images
     this._shownPlane = null;
     this.buildingVolume = false;
@@ -1914,6 +1920,19 @@ class MprController {
     return this.active && !this.isVolumeRendering() && this._fillsSelectedVolume();
   }
 
+  // Whether what the pane shows is drawn from the volume by the GPU: the segmentations and maps are in that picture itself. Not only
+  // in gpuMode: also a plane that is there while the volume still goes up.
+  showsVolume() {
+    return this.active && (this.gpuMode || (this.fillingPlanes() && !!this._fillingDrawn && this._fillingDrawn.meta === this._filling.meta));
+  }
+
+  // What is drawn over the images changed while the volume goes up: a plane that was drawn whole is drawn again with what comes next,
+  // at the latest once the volume is whole.
+  drawAgainWhileFilling() {
+    this._lastPlaneDraw = null;
+    if (this._fillingDrawn) this._fillingDrawn.partial = true;
+  }
+
   // Whether the plane can't be moved, scrolled, thickened or windowed now: its volume is built or still going up.
   planesLocked() {
     return this.buildingVolume || this.fillingPlanes();
@@ -2009,6 +2028,7 @@ class MprController {
     }
     const view = this.controller.getViewportSize();
     const fusion = this._fusionParams();
+    const segments = DV.segmentsForVolume ? DV.segmentsForVolume(this.controller, fusion) : null;
     this.gpuRenderer.drawPlane({
       origin: this.origin,
       rowDir: this.rowDir,
@@ -2021,8 +2041,9 @@ class MprController {
       slabThicknessMm: this.slabThicknessMm,
       slabProjection: this.slabProjection,
       fusion,
-      segments: DV.segmentsForVolume ? DV.segmentsForVolume(this.controller, fusion) : null,
+      segments,
     });
+    if (DV.tellMapsInVolume) DV.tellMapsInVolume(this.controller, segments);
     // What the pane shows now: _applyGpuVolumeTexture doesn't draw it again when it is this volume's, whole.
     const canvas = this.gpuRenderer.canvas;
     this._lastPlaneDraw = { meta: this.gpuRenderer.volumeMeta, whole: !this.showsPartialPlane(), width: canvas && canvas.width, height: canvas && canvas.height };

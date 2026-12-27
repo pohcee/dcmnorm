@@ -201,10 +201,25 @@
     </section>`;
   }
 
+  // The tab is there once a study has something for it: segmentations, or parametric maps (parametric-map-panel.js).
+  const has = { segments: false, maps: false };
+  function showTab(what) {
+    const tab = DV.byId("sidebar-tab-segments");
+    Object.assign(has, what);
+    if (!tab) return;
+    const name = has.segments || !has.maps ? t("Segments") : t("Maps");
+    if (tab.textContent.trim() !== name) tab.textContent = name;
+    if (!tab.hidden) return;
+    tab.hidden = false;
+    if (typeof DVFindingsPanel !== "undefined") DVFindingsPanel.enableTab("segments"); // eslint-disable-line no-undef
+    if (DV.viewerConfig && DV.viewerConfig.paint) DV.viewerConfig.paint(); // the sidebar has something in it now
+  }
+
   // What an element is of: two that are of the same thing are one, drawn again.
-  const OF = ["data-seg-key", "data-seg-record", "data-seg-segment", "type"];
+  const OF = ["data-seg-key", "data-seg-record", "data-seg-segment", "data-map-key", "data-map-record", "type"];
   const isSame = (a, b) => a.nodeName === b.nodeName && (a.nodeType !== 1 || OF.every((name) => a.getAttribute(name) === b.getAttribute(name)));
   function take(old, fresh) {
+    const { value, checked } = fresh; // before its children go to `old`
     if (old.nodeType !== 1) {
       if (old.nodeValue !== fresh.nodeValue) old.nodeValue = fresh.nodeValue;
       return;
@@ -213,8 +228,8 @@
     for (const { name, value } of fresh.attributes) if (old.getAttribute(name) !== value) old.setAttribute(name, value);
     takeChildren(old, fresh);
     // What a field shows is no attribute once somebody has changed it.
-    if (old.nodeName === "INPUT" && old.checked !== fresh.checked) old.checked = fresh.checked;
-    if ((old.nodeName === "INPUT" || old.nodeName === "SELECT") && old.value !== fresh.value) old.value = fresh.value;
+    if (old.nodeName === "INPUT" && old.checked !== checked) old.checked = checked;
+    if ((old.nodeName === "INPUT" || old.nodeName === "SELECT") && old.value !== value) old.value = value;
   }
   function takeChildren(old, fresh) {
     const nodes = [...fresh.childNodes]; // those that are put into `old` leave `fresh`
@@ -237,12 +252,7 @@
   function render() {
     if (!ctx) return;
     const list = records();
-    const tab = DV.byId("sidebar-tab-segments");
-    if (tab && list.length && tab.hidden) {
-      tab.hidden = false;
-      if (typeof DVFindingsPanel !== "undefined") DVFindingsPanel.enableTab("segments"); // eslint-disable-line no-undef
-      if (DV.viewerConfig && DV.viewerConfig.paint) DV.viewerConfig.paint(); // the sidebar has something in it now
-    }
+    if (list.length) showTab({ segments: true });
     const box = host();
     if (!box || !isOpen() || ctx.isHeld) return;
     for (const record of list) if (record.state === "listed") ctx.store.describe(record);
@@ -254,7 +264,7 @@
     const at = before && before.hasAttribute("data-seg-name") ? [before.selectionStart, before.selectionEnd, before.selectionDirection] : null;
     const isAll = at && at[0] === 0 && at[1] === before.value.length;
     const names = `<datalist id="seg-names">${DV.segmentCodes.names().map((name) => `<option value="${esc(name)}"></option>`).join("")}</datalist>`;
-    redraw(box, list.length ? styleHtml(ctx.store.style) + heldHtml() + list.map(recordHtml).join("") + names : `<div class="fm-hint">${esc(t("No segmentations in this study."))}</div>`);
+    redraw(box, list.length ? styleHtml(ctx.store.style) + heldHtml() + list.map(recordHtml).join("") + names : has.maps ? "" : `<div class="fm-hint">${esc(t("No segmentations in this study."))}</div>`);
     if (focused) {
       const again = [...box.querySelectorAll("[data-seg-key]")].find((el) => el.getAttribute("data-seg-key") === focused);
       if (again) again.focus();
@@ -450,8 +460,9 @@
     ctx.off();
     if (ctx.end) ctx.end.abort();
     ctx = null;
+    Object.assign(has, { segments: false, maps: false });
   }
 
-  Object.assign(DV, { segmentSize, segmentationPanel: { init, close, render: schedule, refresh: render } });
+  Object.assign(DV, { segmentSize, segmentationPanel: { init, close, render: schedule, refresh: render, showTab, isOpen, redraw } });
   if (typeof module !== "undefined" && module.exports) module.exports = { segmentSize };
 })((globalThis.DV = globalThis.DV || {}));

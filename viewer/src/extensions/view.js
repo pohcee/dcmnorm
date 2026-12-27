@@ -12,6 +12,7 @@
 //
 // open() shows studies the reader can open here, no others: a reference that names another patient's finds nothing.
 import { createAnnotations } from "./annotation-values.js";
+import { createParametricMaps } from "./parametric-maps.js";
 import { createSegmentations } from "./segmentations.js";
 import { createOwnAnnotations } from "./own-annotations.js";
 import { createPictures } from "./pictures.js";
@@ -320,5 +321,5 @@ export function createView({ DV, placeOf, live }) {
   };
 
   const context = { DV, live, allowed };
-  return { state, open, capture, annotations, keyImages, ...createSegmentations(context), ...createOwnAnnotations(context), ...createPictures(context) };
+  return { state, open, capture, annotations, keyImages, ...createSegmentations(context), ...createParametricMaps(context), ...createOwnAnnotations(context), ...createPictures(context) };
 }

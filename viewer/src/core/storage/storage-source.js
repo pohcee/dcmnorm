@@ -1592,7 +1592,7 @@ export class StorageStudySource extends WasmStudySource {
     let series = null;
     if (action === "studies.render" || action === "studies.imageTexture" || action === "studies.wsiTile") entries = of(sopOf(payload), one(payload.frameIndex));
     else if (action === "studies.histogram") entries = of(sopOf(payload), payload.frameIndex == null ? null : one(payload.frameIndex));
-    else if (action === "studies.pdf" || action === "studies.videoInfo" || action === "studies.segmentation" || action === "studies.segmentationFrames" || action === "studies.structureSet" || action === "studies.annotations" || action === "studies.surfaces") entries = of(sopOf(payload), null);
+    else if (action === "studies.pdf" || action === "studies.videoInfo" || action === "studies.segmentation" || action === "studies.segmentationFrames" || action === "studies.parametricMap" || action === "studies.parametricMapFrames" || action === "studies.structureSet" || action === "studies.annotations" || action === "studies.surfaces") entries = of(sopOf(payload), null);
     else if (action === "studies.imageStackTexture") {
       const start = Number(payload.frameStart);
       const size = Number(payload.frameCount);
@@ -2348,6 +2348,16 @@ export class StorageStudySource extends WasmStudySource {
   async _segmentationFrames(entry, payload, job) {
     await this._openAsked(payload);
     return super._segmentationFrames(entry, payload, job);
+  }
+
+  async _parametricMap(entry, payload) {
+    await this._openAsked(payload);
+    return super._parametricMap(entry, payload);
+  }
+
+  async _parametricMapFrames(entry, payload) {
+    await this._openAsked(payload);
+    return super._parametricMapFrames(entry, payload);
   }
 
   async _openAsked(payload) {

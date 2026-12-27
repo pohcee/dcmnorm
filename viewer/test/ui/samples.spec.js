@@ -17,7 +17,7 @@ async function open(page, id, query = "") {
   // It says so until the images and the segments are there: a few seconds, and more without a graphics card.
   await expect(bar(page).getByRole("status")).not.toContainText(/being made|Création/, { timeout: 60000 });
   await page.waitForFunction(() => window.DV && DV.segmentations, null, { timeout: 30000 });
-  await expect.poll(() => page.evaluate(() => DV.segmentations.all().length), { timeout: 30000 }).toBeGreaterThan(0);
+  await expect.poll(() => page.evaluate(() => DV.segmentations.all().length + DV.parametricMaps.all().length), { timeout: 30000 }).toBeGreaterThan(0);
 }
 // A computer with a graphics card, by what it says: the one that runs this may have none, and gets the slice alone then.
 const withCard = (page) => page.addInitScript(() => {
@@ -56,7 +56,7 @@ async function save(page, testInfo, name) {
 test("the start screen offers the samples, and a link opens one", async ({ page }) => {
   await page.goto(PAGE());
   const offer = page.locator("#local-start .page-samples");
-  await expect(offer.getByRole("link")).toHaveText(["Body CT with organs", "Radiotherapy contours", "Tissue slide"]);
+  await expect(offer.getByRole("link")).toHaveText(["Body CT with organs", "Perfusion maps", "Radiotherapy contours", "Tissue slide"]);
   await offer.getByRole("link", { name: "Radiotherapy contours" }).click();
   await expect(bar(page)).toContainText("Nobody was scanned", { timeout: 40000 });
   await expect(panes(page).first()).toHaveAttribute("data-picture", /./, { timeout: 30000 });
@@ -96,6 +96,18 @@ test("the plan shows its contours, and a copy of them is saved as a structure se
   await expect.poll(() => page.evaluate(() => DV.segmentations.all().some((r) => r.isOwn))).toBe(true);
   const { wasm, bytes } = await save(page, testInfo, "plan.dcm");
   expect(wasm.readStructureSet(bytes).description.rois.map((roi) => roi.label)).toContain("GTV");
+});
+
+test("the perfusion maps show in color with their scale, and the pointer reads a value", async ({ page }) => {
+  test.setTimeout(90000);
+  await withoutCard(page);
+  await open(page, "flow");
+  await expect.poll(() => colored(page, 0), { timeout: 30000 }).toBeGreaterThan(5000);
+  await expect(panes(page).first().locator(".viewer-map-bar .fusion-colorbar-unit")).toHaveText("mL/min/(100 g)");
+  await expect(bar(page).getByRole("listitem")).toHaveCount(3);
+  const box = await panes(page).first().locator(".viewport-area").boundingBox();
+  await page.mouse.move(box.x + box.width * 0.4, box.y + box.height / 2);
+  await expect(panes(page).first().locator(".viewport-probe-value")).toHaveText(/Blood flow (8|9|10)\d(\.\d+)? mL\/min\/\(100 g\)$/);
 });
 
 test("the slide shows its areas and nuclei", async ({ page }) => {

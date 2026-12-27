@@ -56,12 +56,16 @@ export function createSegmentations({ DV, live }) {
     return owner === undefined ? one : mine(one, owner);
   }
 
+  // While the page holds the unsaved work of another user none is made, changed or removed; what its maker keeps isn't such work.
+  const needFree = ({ isKeptElsewhere, readOnly }) => need(isKeptElsewhere || readOnly || !editor().heldFor, "DV_SEG_LOCKED", "the page holds another user's unsaved segments");
+
   // Read-only is for the reader; of an object that was handed over it is for all.
   function mine(one, owner) {
     const { record, segment } = one;
     need(record.isOwn && !(record.model.readOnly && record.isGiven), "DV_SEG_LOCKED", "it is read-only");
     need((record.model.extension || null) === owner, "DV_SEG_LOCKED", record.model.extension ? `it belongs to the extension "${record.model.extension}"` : "no extension made it");
     need(!segment || !segment.locked, "DV_SEG_LOCKED", "the segment is locked");
+    needFree(record.model);
     return one;
   }
 
@@ -146,6 +150,7 @@ export function createSegmentations({ DV, live }) {
       need(on && typeof on.series === "string", "DV_SEG_GRID", "on must be { series }, with `sop` for one image of it");
       need(encoding === undefined || ["binary", "labelmap", "fractional", "rtstruct"].includes(encoding), "DV_SEG_ENCODING", 'encoding must be "binary", "labelmap", "fractional" or "rtstruct"');
       const e = editor();
+      needFree({ isKeptElsewhere: keep === false, readOnly });
       room();
       const entry = DV.studyStore.getEntry(on.study || DV.getStudyUid());
       const series = ((entry && entry.seriesList) || []).find((s) => s.seriesInstanceUID === on.series && (!on.sop || s.slide || DV.getSeriesImageInstances(s).some((i) => i.sopInstanceUID === on.sop)));
@@ -170,6 +175,7 @@ export function createSegmentations({ DV, live }) {
       need(!(model.isShapes || model.isSurfaces) || !mask, "DV_SEG_ENCODING", SHAPES);
       const planes = mask === undefined || mask === null ? [] : await readMask(mask, model, isFraction);
       need(store().record(id) === record, "DV_SEG_GRID", "the segmentation is gone");
+      mine({ record }, owner); // the user may be another one by now
       const e = editor();
       return e.change("code", (step) => {
         const segment = step.addSegment(record, e.segmentProps({ label, source }), { fraction: isFraction });
@@ -261,6 +267,7 @@ export function createSegmentations({ DV, live }) {
       const record = await store().readGiven(new Blob([given]), { studyUid: DV.getStudyUid(), extension: owner });
       const image = record.slide ? store()._slideSeriesOf(record) : store().imagesOfGrid(record).next().value;
       need(image, "DV_SEG_GRID", "the images it belongs to are not in the studies that are open");
+      needFree(record.model);
       record.studyUid = image.entry.studyInstanceUID;
       editor().change("code", (step) => step.addRecord(record));
       return record.id;
@@ -270,7 +277,7 @@ export function createSegmentations({ DV, live }) {
     labelOf: (label) => readLabel(label),
 
     release(owner) {
-      for (const record of DV.segmentations ? DV.segmentations.all() : []) if (record.model && record.model.extension === owner) record.model.extension = null;
+      if (DV.segmentations) DV.segmentations.releaseOwner(owner);
     },
   };
 
@@ -285,7 +292,7 @@ export function createSegmentations({ DV, live }) {
     return null;
   };
   const activeSegment = () => (live() && DV.segmentationEditor ? DV.segmentationEditor.active : null);
-  const goToSegment = async (ref) => live() && !!DV.segmentations && DV.segmentations.goTo(ref);
+  const goToSegment = async (ref) => live() && !!DV.segmentations && (await DV.segmentations.goTo(ref)) === true;
   return { segmentations, showSegment, goToSegment, activeSegment, segments };
 }
 

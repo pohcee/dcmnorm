@@ -40,8 +40,27 @@
   const isLocal = (controller) => controller.drawsStoredImageDirectly();
   // The pane gives each frame an automatic window of its own.
   const autoWindow = (controller) => !!controller.autoWindowLevelActive && !controller.seriesWindowLevelOverride;
-  // A server renders the stored image in one window or the file's own, without the pane's inversion: anything else is drawn here.
-  const serverMakes = (controller, what) => what === "frames" && !isLocal(controller) && controller.sourceCan("movie") && !controller.viewerImageState.invert && !autoWindow(controller);
+  // A server renders the stored image in one window or the file's own, without the pane's inversion and without what lies over it: anything else is drawn here.
+  const serverMakes = (controller, what) => what === "frames" && !isLocal(controller) && controller.sourceCan("movie") && !controller.viewerImageState.invert && !autoWindow(controller) && !hasOver(controller);
+
+  // Whether a map or a segmentation is shown over any frame of the image, or may be: one that isn't read yet.
+  function hasOver(controller) {
+    const selected = controller.getSelectedImageInstance();
+    if (![DV.parametricMaps, DV.segmentations].some((of) => of && of.records(selected.studyInstanceUID).some((r) => r.visible))) return false;
+    return overlaysOf(selected, controller.findInstanceMetadataBySop(selected.seriesInstanceUID, selected.sopInstanceUID) || {}, controller.getSelectedImageFrameCount())
+      .some(({ record, isOver }) => record.state !== "ready" || isOver());
+  }
+
+  // Those of the study that are shown: {record, isOver(): whether it is on a frame of the image, asked while it is ready}.
+  function overlaysOf(selected, metadata, count) {
+    const isOver = (of, record) => {
+      for (let frame = 0; frame < count; frame++) if (of.isOnImage(record, selected.studyInstanceUID, DV.segmentationImageOf(selected.sopInstanceUID, frame, metadata))) return true;
+      return false;
+    };
+    return [DV.parametricMaps, DV.segmentations].flatMap((of) => (of ? of.records(selected.studyInstanceUID) : [])
+      .filter((record) => record.visible && record.state !== "failed" && record.state !== "unshown")
+      .map((record) => ({ record, of, isOver: () => isOver(of, record) })));
+  }
 
   const videoStatus = (controller, selected) => controller.source.videoStatus(selected.studyInstanceUID, selected.sopInstanceUID);
 
@@ -149,16 +168,36 @@
     };
   }
 
-  // Draws the segments that are shown over a frame of the image: (ctx, frame) -> whether there are any; ready(frame): once they are read.
-  function segmentsOver(selected, metadata, size) {
+  // Draws the parametric maps and the segments that are shown over a frame of the image: (ctx, frame) -> whether there are any; ready(frame): once they are read.
+  function segmentsOver(selected, metadata, size, count) {
     const store = DV.segmentations;
-    const itemsOf = (frame) => (store ? store.shownFor(selected.studyInstanceUID, DV.segmentationImageOf(selected.sopInstanceUID, frame, metadata)) : []);
+    const maps = DV.parametricMaps;
+    const imageOf = (frame) => DV.segmentationImageOf(selected.sopInstanceUID, frame, metadata);
+    const itemsOf = (of, frame) => (of ? of.shownFor(selected.studyInstanceUID, imageOf(frame)) : []);
     const over = (ctx, frame) => {
-      const items = itemsOf(frame);
-      return items.length > 0 && DV.drawSegments(ctx, items, { toScreen: [1, 0, 0, 1, 0, 0], image: { columns: size.width, rows: size.height }, style: store.style });
+      const [under, items] = [itemsOf(maps, frame), itemsOf(store, frame)];
+      const where = { toScreen: [1, 0, 0, 1, 0, 0], image: { columns: size.width, rows: size.height } };
+      const hasMaps = under.length > 0 && DV.drawMaps(ctx, under, where);
+      const hasSegments = items.length > 0 && DV.drawSegments(ctx, items, { ...where, style: store.style });
+      return (hasMaps && DV.drawMapScales(ctx, under, size)) || hasSegments || hasMaps;
     };
+    // Those that are in the movie: known once one is read.
+    let unread = overlaysOf(selected, metadata, count);
+    const wanted = [];
+    const look = () => {
+      unread = unread.filter((one) => {
+        if (one.record.state === "ready" && one.isOver()) wanted.push(one.record);
+        return one.record.state === "listed" || one.record.state === "reading";
+      });
+    };
+    look();
     over.ready = async (frame) => {
-      if (store) await store.readyFor(selected.studyInstanceUID, DV.segmentationImageOf(selected.sopInstanceUID, frame, metadata));
+      await Promise.all(unread.map(({ of, record }) => of.describe(record)));
+      look();
+      for (const of of [maps, store]) if (of) await of.readyFor(selected.studyInstanceUID, imageOf(frame));
+      // It would go from the picture in the middle of the movie.
+      const lost = wanted.find((r) => r.visible && r.state === "failed");
+      if (lost) throw new Error(t("{name} could not be read, so no movie was saved.", { name: lost.title || t("Parametric map") }));
     };
     return over;
   }
@@ -183,7 +222,7 @@
       return answered;
     };
     let read = null;
-    const over = segmentsOver(selected, metadata, size);
+    const over = segmentsOver(selected, metadata, size, count);
     const drawn = (canvas, frameIndex) => {
       if (!read) read = reader(size.width, size.height, invert, over);
       return read(canvas, frameIndex);
@@ -246,7 +285,7 @@
   function turnFrames(view, invert, { seconds, rate, axis }) {
     const { width, height } = view;
     const count = turnPlan(seconds, rate);
-    const read = reader(width, height, invert);
+    const read = reader(width, height, invert, (ctx) => DV.drawMapScales(ctx, view.maps, { width, height }));
     return { count, width, height, frame: async (index) => read(view.draw(axis, turnAngle(index, count))), close: () => view.restore() };
   }
 

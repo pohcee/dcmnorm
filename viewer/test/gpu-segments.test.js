@@ -2,7 +2,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 globalThis.DV = { GpuVolumeRenderer: class {} };
-const { stacksOf, tableOf, boxOf } = require("../src/viewer/gpu-segments.js");
+const { stacksOf, tableOf, boxOf, SegmentTextures } = require("../src/viewer/gpu-segments.js");
 
 const plane = (z, more = {}) => ({ rows: 10, columns: 20, geometry: { position: [0, 0, z], row: [1, 0, 0], column: [0, 1, 0], spacing: [2, 1], ...more } });
 const at = (stack) => stack.entries.map((e) => [e.s, e.plane]);
@@ -60,4 +60,17 @@ test("boxOf: where a tile has anything", () => {
   v[5 * 256 + 7] = 1;
   v[9 * 256 + 3] = 2;
   assert.deepEqual(boxOf(v), [3, 5, 8, 10]);
+});
+
+test("two panes that leave out other planes of one segmentation don't gather its bounds", () => {
+  const gl = new Proxy({}, { get: (_, name) => (/^[A-Z]/.test(name) ? 1 : () => ({})) });
+  const textures = new SegmentTextures(gl, 0);
+  const model = { grid: { planes: [plane(0), plane(2)], stepMm: 2 } };
+  const held = { stacks: [], rows: new Map([[0, new Map([[0, { slot: 0, rev: 1, box: [3, 5, 8, 10] }]])]]), box: null, grid: model.grid, planes: 2, knownAt: -1 };
+  for (let i = 0; i < 6; i++) {
+    textures._takePlanes(held, model, [], new Set([1]));
+    const [stack] = held.stacks;
+    assert.deepEqual(textures.boxOf(held, stack).max.slice(0, 2), [8.5, 10.5]);
+    assert.equal(held.box.size, 1);
+  }
 });

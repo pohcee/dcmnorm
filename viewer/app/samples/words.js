@@ -1,7 +1,7 @@
 // The samples' texts. The names of the viewer's own buttons are those of its message catalogs (src/messages).
 const WORDS = {
   en: {
-    offer: "No study at hand? Open a made-up one with segments:",
+    offer: "No study at hand? Open a made-up one with segments or a map:",
     making: "The images are being made...",
     failed: "The sample could not be made",
     about: "Made up in your browser. Nobody was scanned.",
@@ -14,6 +14,14 @@ const WORDS = {
         "Segments (left): hide, color and measure each organ.",
         "MPR / 3D: the same organs in every plane and in 3D.",
         "Segment (toolbar), Brush: paint on the image. Save downloads it as DICOM.",
+      ],
+    },
+    flow: {
+      name: "Perfusion maps",
+      tips: [
+        "The colors are blood flow, the bar their scale. Point at an organ to read its value.",
+        "Maps (left): show the transit time in its place, or change colors, range and opacity.",
+        "MPR / 3D: the map in every plane and in 3D. Measure an ellipse for the mean of a region.",
       ],
     },
     plan: {
@@ -34,7 +42,7 @@ const WORDS = {
     },
   },
   es: {
-    offer: "¿No tiene un estudio a mano? Abra uno inventado con segmentos:",
+    offer: "¿No tiene un estudio a mano? Abra uno inventado con segmentos o un mapa:",
     making: "Creando las imágenes...",
     failed: "No se pudo crear el ejemplo",
     about: "Creado en su navegador. No se examinó a nadie.",
@@ -47,6 +55,14 @@ const WORDS = {
         "Segmentos (izquierda): oculte, coloree y mida cada órgano.",
         "MPR / 3D: los mismos órganos en cada plano y en 3D.",
         "Segmento (barra de herramientas), Pincel: pinte sobre la imagen. Guardar lo descarga como DICOM.",
+      ],
+    },
+    flow: {
+      name: "Mapas de perfusión",
+      tips: [
+        "Los colores son el flujo sanguíneo; la barra, su escala. Señale un órgano para leer su valor.",
+        "Mapas (izquierda): muestre el tiempo de tránsito en su lugar o cambie colores, rango y opacidad.",
+        "MPR / 3D: el mapa en cada plano y en 3D. Mida una elipse para la media de una región.",
       ],
     },
     plan: {
@@ -67,7 +83,7 @@ const WORDS = {
     },
   },
   fr: {
-    offer: "Pas d'examen sous la main? Ouvrez-en un fictif avec des segments\u00a0:",
+    offer: "Pas d'examen sous la main? Ouvrez-en un fictif avec des segments ou une carte\u00a0:",
     making: "Création des images...",
     failed: "L'exemple n'a pas pu être créé",
     about: "Créé dans votre navigateur. Personne n'a été examiné.",
@@ -80,6 +96,14 @@ const WORDS = {
         "Segments (à gauche)\u00a0: masquez, colorez et mesurez chaque organe.",
         "MPR / 3D\u00a0: les mêmes organes dans chaque plan et en 3D.",
         "Segment (barre d'outils), Pinceau\u00a0: peignez sur l'image. Enregistrer télécharge le tout en DICOM.",
+      ],
+    },
+    flow: {
+      name: "Cartes de perfusion",
+      tips: [
+        "Les couleurs sont le débit sanguin, la barre leur échelle. Pointez un organe pour lire sa valeur.",
+        "Cartes (à gauche)\u00a0: affichez le temps de transit à la place, ou changez couleurs, plage et opacité.",
+        "MPR / 3D\u00a0: la carte dans chaque plan et en 3D. Mesurez une ellipse pour la moyenne d'une région.",
       ],
     },
     plan: {
@@ -100,7 +124,7 @@ const WORDS = {
     },
   },
   pt: {
-    offer: "Sem um estudo à mão? Abra um inventado com segmentos:",
+    offer: "Sem um estudo à mão? Abra um inventado com segmentos ou um mapa:",
     making: "Criando as imagens...",
     failed: "Não foi possível criar o exemplo",
     about: "Criado no seu navegador. Ninguém foi examinado.",
@@ -113,6 +137,14 @@ const WORDS = {
         "Segmentos (à esquerda): oculte, colora e meça cada órgão.",
         "MPR / 3D: os mesmos órgãos em cada plano e em 3D.",
         "Segmento (barra de ferramentas), Pincel: pinte sobre a imagem. Salvar baixa em DICOM.",
+      ],
+    },
+    flow: {
+      name: "Mapas de perfusão",
+      tips: [
+        "As cores são o fluxo sanguíneo; a barra, a escala. Aponte para um órgão para ler seu valor.",
+        "Mapas (à esquerda): mostre o tempo de trânsito no lugar ou altere cores, faixa e opacidade.",
+        "MPR / 3D: o mapa em cada plano e em 3D. Meça uma elipse para a média de uma região.",
       ],
     },
     plan: {

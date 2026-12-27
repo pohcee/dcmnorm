@@ -197,6 +197,9 @@ test("the moments of a 4D scan: each image has its own plane, and an image that 
   const grid = moments();
   for (const [i, t, z] of [[1, 0, 5], [4, 1, 5], [5, 1, 10]]) assert.equal(M.planeFor(grid, slice(`${t}.${z}`, z)).plane, i);
   assert.equal(M.planeFor(grid, slice("2.5", 5)), null, "a third moment");
+  const lost = { ...grid, planes: grid.planes.map((p, i) => (i === 4 ? { ...p, sources: [] } : p)) };
+  const isOfNamed = (plane) => plane.sources.length > 0;
+  assert.equal(M.planeFor(lost, slice("1.5", 5), { isOfAnother: isOfNamed }), null, "a plane there that says nothing isn't the one that is left over");
   assert.equal(M.sharedPlanes(grid).size, 6);
   assert.equal(M.sharedPlanes({ ...grid, planes: grid.planes.slice(0, 3) }).size, 0);
   // Only the second moment has anything there: it is no other moment's all the same.

@@ -6,6 +6,8 @@ import type {
   HostStation,
   Identity,
   KeyImageSummary,
+  ParametricMapSummary,
+  ParametricMaps,
   SegmentationChange,
   SegmentationSummary,
   Segmentations,
@@ -180,6 +182,8 @@ export interface ViewerSession {
   };
   /** The segmentations of the study and of the priors that are open, as an extension has them. Feature "segmentations". */
   readonly segmentations: Segmentations;
+  /** The parametric maps, likewise. Feature "parametric-maps". */
+  readonly parametricMaps: ParametricMaps;
   /** Changes the config: what `partial` names, the rest stays. `null` puts the viewer's own back (ViewerConfig). */
   configure(partial: ViewerConfig): void;
   readonly hanging: {
@@ -327,6 +331,7 @@ export interface WorkEventMap {
   "segmentations-changed": { study: string | null; segmentations: SegmentationSummary[]; changes: SegmentationChange[] };
   /** What the reader draws now, or null. */
   "active-segment-changed": { segmentation: string; segment: string } | null;
+  "parametric-maps-changed": { study: string | null; parametricMaps: ParametricMapSummary[] };
   /** The active pane: another one, another image or plane, or another look of it. */
   "view-changed": ViewPlace;
   /** What the left button does in the active pane, as an extension's tools.current(). */

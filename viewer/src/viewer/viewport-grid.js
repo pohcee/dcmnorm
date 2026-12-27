@@ -765,6 +765,13 @@ class ViewportGrid {
         return;
       }
 
+      // The same keys for a parametric map on the pane.
+      const { segmentationLayer } = this.activeController || {};
+      if (segmentationLayer && segmentationLayer.maps && segmentationLayer.maps.key(event)) {
+        event.preventDefault();
+        return;
+      }
+
       // V: 3D on / off for the active pane (no toolbar button of its own, it is a view of MPR / 3D).
       if (event.key.toLowerCase() === "v" && !event.shiftKey) {
         dispatch((c) => { c.toggleVolumeRendering().catch((error) => console.warn("[viewer] 3D", error)); });
@@ -1461,6 +1468,7 @@ class ViewportGrid {
       if (typeof controller.setDisplayRule === "function") controller.setDisplayRule((options && options.display) || null);
       // A segmentation the reader chose is shown on its images.
       if (!byProtocol && DV.segmentations && (await DV.segmentations.openSeries(controller, entry, seriesIndex))) return;
+      if (!byProtocol && DV.parametricMaps && (await DV.parametricMaps.openSeries(controller, entry, seriesIndex))) return;
       await controller.loadStudySeries(entry, seriesIndex);
     } catch (error) {
       if (claim && claim.attempt === controller._readerAttempt && !controller.destroyed) {

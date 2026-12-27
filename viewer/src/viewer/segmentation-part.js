@@ -14,7 +14,8 @@
  *   gone   it was deleted, and its object is still to be                 prev   the last version whose bytes are surely there: {key, sum}
  *
  * Global `DVSegmentationPart` (classic script, after segmentation-pack.js, before study-save.js; module.exports in node):
- *   create(host) -> the part. host: what study-save.js gives its parts (`host` there). Beyond what every part has:
+ *   create(host, of = SEGMENTATIONS) -> the part. host: what study-save.js gives its parts (`host` there). of: whose; the parametric maps that code made
+ *   (parametric-map-own.js PART) are saved and drafted just so. Beyond what every part has:
  *     flush(draft) -> Promise<{draft, error}>   the bytes that the draft names are stored: what can be written now, and why not all of it
  *     written(entries)   the stored draft is this now: bytes that it named and doesn't any more go
  *     loaded() -> Promise   what a draft had is here        close()
@@ -35,10 +36,32 @@
   const tokenOf = (e) => `${e.gone ? "-" : ""}${e.sum}`;
   const last = (list) => list[list.length - 1];
 
-  function create(host) {
+  const editor = () => DV.segmentationEditor;
+  const SEGMENTATIONS = Object.freeze({
+    name: "segmentations",
+    prefix: "seg:", // of the marker's set
+    store: () => (DV.segmentationEditor ? DV.segmentations : null),
+    pack: Pack.pack,
+    unpack: Pack.unpack,
+    recordOf(studyUid, { model, title, copyOf }, { id }) {
+      model.id = id;
+      const record = editor().newRecord(studyUid, { grid: model.grid, on: model.on, title, extension: model.extension, id });
+      return Object.assign(record, { model, title, copyOf, kind: model.encoding });
+    },
+    kindOf: (record, isEmpty) => DV.segmentationKindOf(record, isEmpty),
+    builderOf: (kind) => ({ rtstruct: "buildStructureSet", ann: "buildAnnotations", surface: "buildSurfaces" })[kind] || "buildSegmentation",
+    noSink: "no_seg_sink",
+    refOf: (id) => ({ segmentation: id }),
+    isBusy: ({ id }) => !!editor() && !!editor().active && editor().active.segmentation === id,
+    forget: (record) => editor() && editor().forget(record),
+    hold: (name) => editor() && editor().setHeld(name),
+    damaged: () => t("A segmentation of your unsaved work could not be read back: it is damaged, or gone from this browser"),
+    unread: () => t("Your unsaved segmentations could not be read back from this browser now; open the study again to try once more"),
+  });
+
+  function create(host, of = SEGMENTATIONS) {
     const { sink, studyUid } = host.ctx();
-    const store = () => DV.segmentations;
-    const editor = () => DV.segmentationEditor;
+    const { store, prefix } = of;
     const me = () => (host.ctx() ? host.ctx().me : "");
     const hasData = typeof sink.saveDraftData === "function" && typeof sink.loadDraftData === "function";
 
@@ -55,7 +78,7 @@
     // ---- the versions ----
 
     function stateOf(record) {
-      if (!states.has(record)) states.set(record, { version: null, sum: "", key: "", tokens: [], bytes: null, isStored: false, storing: null, prev: null, savedSum: "" });
+      if (!states.has(record)) states.set(record, { version: null, extension: null, sum: "", key: "", tokens: [], bytes: null, isStored: false, storing: null, prev: null, savedSum: "" });
       return states.get(record);
     }
 
@@ -71,10 +94,12 @@
     // The bytes of a record as it is now, and what they are.
     function versionOf(record, { gone = false } = {}) {
       const s = stateOf(record);
-      if (s.version !== record.model.version) {
-        const bytes = Pack.pack(record);
+      const { version, extension = null } = record.model;
+      // Whose it is is in the bytes too. What is saved isn't work again because its extension has gone.
+      if (s.version !== version || (s.extension !== extension && store().needsSave(record))) {
+        const bytes = of.pack(record);
         const sum = Pack.sumOf(bytes);
-        s.version = record.model.version;
+        Object.assign(s, { version, extension });
         if (sum !== s.sum) {
           if (s.isStored) s.prev = { key: s.key, sum: s.sum };
           Object.assign(s, { sum, key: `${record.id}/${sum}`, bytes, isStored: false, storing: null });
@@ -112,12 +137,36 @@
 
     const isWork = (r) => r.isOwn && !!r.model && !r.model.readOnly && !r.model.isKeptElsewhere;
     const own = () => (store() ? store().all().filter(isWork) : []);
-    const deleted = () => (store() ? [...store().deleted].filter(isWork) : []);
+    const underWay = new Map(); // record -> {sop, user} of the object that it was last built as
+    // Deleted before its first object was known to have arrived: that one is to go, also when the study is closed before.
+    function claimDeleted() {
+      for (const [record, { sop, user }] of underWay) {
+        if (!record.isRemoved || store().deleted.has(record) || store().baseOf(record) || user !== me()) continue;
+        if (!host.sentSet(user, `${prefix}${record.id}`).some((item) => item.sop === sop)) continue;
+        record.from = sop;
+        store().deleted.add(record);
+      }
+    }
+    const deleted = () => {
+      if (!store()) return [];
+      claimDeleted();
+      return [...store().deleted].filter(isWork);
+    };
     const changed = () => [...own(), ...deleted()].filter((r) => store().needsSave(r));
-    const kindOf = (r) => DV.segmentationKindOf(r, store().deleted.has(r) || !store().hasPixels(r));
-    const reasonOf = (r) => (r.studyUid !== studyUid ? "other_study" : host.can(kindOf(r)) ? "" : "no_seg_sink");
+    // What a record is replaced by, and of which kind that is. Contours need an image: with nothing left of them, and no image left either, it is a SEG that says so.
+    function planOf(record, { metadata, user, headerOf = (sop) => DV.findInstanceMetadataInStudy(metadata, null, sop) }) {
+      const isEmpty = store().deleted.has(record) || !store().hasPixels(record);
+      const base = store().baseOf(record);
+      const supersedes = host.withHidden([...(base ? [base] : []), ...(user ? host.sentSet(user, `${prefix}${record.id}`).map((item) => item.sop) : [])]);
+      const kind = of.kindOf(record, isEmpty);
+      const O = host.objectsApi();
+      const isAlone = kind === "rtstruct" && metadata && O && O.isWithoutImages({ empty: isEmpty, model: record.model, headerOf, supersedes });
+      return { isEmpty, supersedes, kind: isAlone ? "seg" : kind };
+    }
+    const kindOf = (r) => planOf(r, { metadata: host.currentMetadata(), user: me() }).kind;
+    const reasonOf = (r) => (r.studyUid !== studyUid ? "other_study" : host.can(kindOf(r)) ? "" : of.noSink);
     const byId = (id) => [...own(), ...deleted()].find((r) => r.id === id) || null;
-    const signature = () => changed().map((r) => `${r.id}:${r.model.version}`).join();
+    const signature = () => changed().map((r) => `${r.id}:${r.model.version}:${r.model.extension || ""}`).join();
 
     function onStore() {
       if (isQuiet || !host.ctx()) return;
@@ -142,7 +191,7 @@
     function takeOut(record) {
       store().removeOwn(record);
       store().deleted.delete(record);
-      if (editor()) editor().forget(record);
+      of.forget(record);
       states.delete(record);
       asSaved.delete(record);
     }
@@ -155,9 +204,9 @@
         const small = await sink.loadDraftData(studyUid, at.key);
         try {
           const bytes = small && (await Pack.inflate(small instanceof Uint8Array ? small : new Uint8Array(small)));
-          if (bytes && Pack.sumOf(bytes) === at.sum) return { ...Pack.unpack(bytes), sum: at.sum, key: at.key };
+          if (bytes && Pack.sumOf(bytes) === at.sum) return { ...of.unpack(bytes), sum: at.sum, key: at.key };
         } catch (error) {
-          if (root.console) root.console.warn(`[save] the drafted segmentation ${at.key} is damaged:`, error && error.message);
+          if (root.console) root.console.warn(`[save] what was drafted as ${at.key} is damaged:`, error && error.message);
         }
       }
       return null;
@@ -173,30 +222,30 @@
           if (found) take(entry, found);
           else {
             ledger.set(entry.id, new Set([...(ledger.get(entry.id) || []), tokenOf(entry)]));
-            host.say(t("A segmentation of your unsaved work could not be read back: it is damaged, or gone from this browser"));
+            host.say(of.damaged());
           }
         },
         (error) => {
           if (mine !== turn) return;
           coming.delete(entry.id); // it stays in the stored draft
-          if (root.console) root.console.warn("[save] a drafted segmentation could not be read:", error);
-          host.say(t("Your unsaved segmentations could not be read back from this browser now; open the study again to try once more"));
+          if (root.console) root.console.warn(`[save] a part of the draft (${of.name}) could not be read:`, error);
+          host.say(of.unread());
         },
       ).finally(() => mine === turn && host.notify());
       loads.push(done);
       done.finally(() => (loads = loads.filter((l) => l !== done)));
     }
 
-    function take(entry, { model, studyUid: of, title, copyOf, sum, key }) {
+    function take(entry, { sum, key, ...found }) {
       quietly(() => {
         const old = byId(entry.id);
         const isOut = !!old && !old.visible;
         if (old) takeOut(old);
-        model.id = entry.id;
-        const record = editor().newRecord(of, { grid: model.grid, on: model.on, title, extension: model.extension, id: entry.id });
-        Object.assign(record, { model, title, copyOf, kind: model.encoding, visible: !isOut, from: entry.base || "", savedIsEmpty: !!entry.empty, past: Array.isArray(entry.past) ? entry.past : [] });
+        const record = of.recordOf(found.studyUid, found, entry);
+        const { model } = record;
+        Object.assign(record, { visible: !isOut, from: entry.base || "", savedIsEmpty: !!entry.empty, past: Array.isArray(entry.past) ? entry.past : [] });
         const s = stateOf(record);
-        Object.assign(s, { version: model.version, sum, key, isStored: true });
+        Object.assign(s, { version: model.version, extension: model.extension || null, sum, key, isStored: true });
         for (const token of [...(Array.isArray(entry.was) ? entry.was : []), `${entry.gone ? "-" : ""}${sum}`]) note(record, String(token));
         listed.add(key);
         if (entry.saved && sum === entry.sum) {
@@ -206,8 +255,8 @@
         }
         if (entry.gone) store().deleted.add(record);
         else store().addOwn(record);
-        for (const item of host.sentSet(me(), `seg:${record.id}`)) part.sent(item);
-        store().changed([{ segmentation: record.id, what: "added", by: "code" }]);
+        for (const item of host.sentSet(me(), `${prefix}${record.id}`)) part.sent(item);
+        store().changed([{ ...of.refOf(record.id), what: "added", by: "code" }]);
       });
     }
 
@@ -230,12 +279,12 @@
     function compare(metadata) {
       const O = host.objectsApi();
       const user = me();
-      const all = metadata && user ? O.ownObjects(metadata, user, "seg:") : [];
+      const all = metadata && user ? O.ownObjects(metadata, user, prefix) : [];
       const replaced = metadata && user ? host.replacedIn(metadata, user) : new Map();
       const inForce = all.filter((o) => !replaced.has(o.sop));
       const has = new Set(all.map((o) => o.sop));
       for (const o of inForce) {
-        const record = byId(o.set.slice(4));
+        const record = byId(o.set.slice(prefix.length));
         if (record && record.savedAs !== o.sop) known(record, o.sop, o.marker);
       }
       for (const record of [...own(), ...deleted()]) {
@@ -246,16 +295,15 @@
           // The study has it: the draft's copy goes, unless the reader is at it.
           if (has.has(sop)) {
             asSaved.delete(record);
-            const { active } = editor() || {};
-            if (!active || active.segmentation !== record.id) takeOut(record);
+            if (!of.isBusy(record)) takeOut(record);
           }
-          else if (!host.sentSet(user, `seg:${record.id}`).some((item) => item.sop === sop)) {
+          else if (!host.sentSet(user, `${prefix}${record.id}`).some((item) => item.sop === sop)) {
             record.savedVersion = null; // it never got there
             asSaved.delete(record);
           }
         }
       }
-      store().setMine(new Map(inForce.filter((o) => !o.marker.empty).map((o) => [o.sop, o.set.slice(4)])));
+      store().setMine(new Map(inForce.filter((o) => !o.marker.empty).map((o) => [o.sop, o.set.slice(prefix.length)])));
       store().refresh(studyUid);
     }
 
@@ -272,7 +320,7 @@
     }
 
     const part = {
-      name: "segmentations",
+      name: of.name,
       dirty() {
         if (!store()) return { savable: 0, unsavable: 0 };
         const all = changed();
@@ -300,16 +348,15 @@
             continue;
           }
           const isGone = store().deleted.has(record);
-          const isEmpty = isGone || !store().hasPixels(record);
           const { sum } = versionOf(record, { gone: isGone });
           const token = `${isGone ? "-" : ""}${sum}`;
-          const base = store().baseOf(record);
-          const sent = host.sentSet(c.user, `seg:${record.id}`).map((item) => item.sop);
           try {
-            const supersedes = host.withHidden([...(base ? [base] : []), ...sent]);
-            // Contours need an image; with nothing left of them, and no image left either, it is a SEG that says so.
-            const kind = O.isWithoutImages({ empty: isEmpty, model: record.model, headerOf, supersedes }) ? "seg" : DV.segmentationKindOf(record, isEmpty);
-            const built = O[{ rtstruct: "buildStructureSet", ann: "buildAnnotations", surface: "buildSurfaces" }[kind] || "buildSegmentation"]({
+            const { isEmpty, supersedes, kind } = planOf(record, { metadata: c.metadata, user: c.user, headerOf });
+            if (c.can && !c.can(kind)) {
+              skipped.push({ id: record.id, reason: of.noSink });
+              continue;
+            }
+            const built = O[of.builderOf(kind)]({
               facts: c.facts, metadata: c.metadata, model: record.model, title: record.title, headerOf, by: c.by, user: c.user, now: c.now, empty: isEmpty, sum: token,
               supersedes, number: objects.length, copyOf: record.copyOf || null,
               ...(series[kind] ? { seriesInstanceUid: series[kind] } : {}),
@@ -318,6 +365,7 @@
             objects.push(built);
             kept[built.sopInstanceUid] = { sum: token };
             made.set(built.sopInstanceUid, { record, version: record.model.version, sum, isEmpty });
+            underWay.set(record, { sop: built.sopInstanceUid, user: c.user });
           } catch (error) {
             if (!error.code) throw error;
             skipped.push({ id: record.id, reason: error.code });
@@ -330,8 +378,11 @@
               for (const sop of stored) {
                 const { record, version, sum, isEmpty } = made.get(sop) || {};
                 if (!record) continue;
+                underWay.delete(record);
                 store().setSaved(record, sop, { version, isEmpty });
                 stateOf(record).savedSum = sum;
+                // Deleted while it was being saved for the first time: its object is there now, and is still to go.
+                if (record.isRemoved && c.user === me()) store().deleted.add(record);
               }
               store().refresh(studyUid);
             });
@@ -340,8 +391,8 @@
       },
       // An object of an earlier session that is on its way.
       sent(item) {
-        const id = /^seg:(.*)$/.exec(String((item.marker && item.marker.set) || ""));
-        const record = id && byId(id[1]);
+        const set = String((item.marker && item.marker.set) || "");
+        const record = set.startsWith(prefix) ? byId(set.slice(prefix.length)) : null;
         if (record && record.savedAs !== item.sop && item.kept) known(record, item.sop, { sum: item.kept.sum, supersedes: item.supersedes });
       },
       hydrate(metadata) {
@@ -369,7 +420,7 @@
           if (coming.has(record.id)) continue;
           const isGone = store().deleted.has(record);
           const isOpen = store().needsSave(record);
-          const waits = () => !!record.savedAs && host.sentSet(me(), `seg:${record.id}`).length > 0;
+          const waits = () => !!record.savedAs && host.sentSet(me(), `${prefix}${record.id}`).length > 0;
           if (!isOpen && !(record.savedAs && downloaded) && !waits()) continue;
           const s = versionOf(record, { gone: isGone });
           keep(s);
@@ -383,7 +434,7 @@
         return { list };
       },
       restore(d) {
-        if (!store() || !editor() || !hasData) return;
+        if (!store() || !hasData) return;
         for (const entry of listOf(d)) {
           listed.add(entry.key);
           if (byId(entry.id)) takeLater(entry);
@@ -396,6 +447,7 @@
         let error = list.length && !hasData ? Object.assign(new Error("the sink keeps no segments"), { code: "DV_DRAFT_SEGMENTS" }) : null;
         for (const entry of error ? [] : list) {
           listed.add(entry.key);
+          for (const s of states.values()) if (s.key === entry.key) keep(s); // once more, where that failed
           try {
             await writing.get(entry.key);
             const { prev, ...rest } = entry; // eslint-disable-line no-unused-vars
@@ -423,7 +475,7 @@
         while (loads.length) await Promise.all(loads);
       },
       onHeld(hold) {
-        if (editor()) editor().setHeld(hold ? hold.name : "");
+        of.hold(hold ? hold.name : "");
       },
       // The user became known, or is another one: what the one before made is in their own draft.
       onUser(key, previous) {
@@ -432,6 +484,7 @@
           if (previous) {
             turn += 1;
             coming.clear();
+            underWay.clear();
             for (const record of [...own(), ...deleted()]) takeOut(record);
             ledger.clear();
           }

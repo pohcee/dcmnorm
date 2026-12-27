@@ -1,7 +1,10 @@
 // Which images a segment is on: those of a 4D scan, whose moments lie at one place, those between the slices that a file has something on, and regions of
 // another frame of reference (src/viewer/segmentation-model.js planeFor, segmentation-store.js).
+const path = require("node:path");
 const { test, expect } = require("./fixtures");
-const { addBall, c, masks, openBall, pane, read, settle, view } = require("./segment-helpers");
+const { PET, addBall, c, masks, openBall, pane, read, settle, view } = require("./segment-helpers");
+
+const loadWasm = async () => (await import(path.join(__dirname, "../fixtures.mjs"))).loadWasm();
 
 test.beforeEach(() => test.slow());
 
@@ -115,7 +118,9 @@ test("what is drawn on a copy of a 4D scan's segments stays on the moment that i
   const { on } = await ball();
   expect(on).toBe("16");
   const after = await shown(page);
-  expect(after[on].length).toBeGreaterThan(20);
+  // The rectangle of the moment is there already: the ball adds to it, and takes nothing away.
+  expect(after[on].length).toBeGreaterThan(before[on].length);
+  expect(after[on]).toEqual(expect.arrayContaining(before[on]));
   expect({ ...after, [on]: null }).toEqual({ ...before, [on]: null });
   // Shapes go through the slices of a volume, and these are of two.
   const failed = await page.evaluate(async () => {
@@ -159,6 +164,74 @@ test("in MPR nothing is drawn on a series of several moments", async ({ page }, 
   expect(drawn).toEqual({ isBegun: false, records: 0, planes: [] });
 });
 
+test("in MPR of another series is drawn as ever while a segmentation of a 4D scan is the active one", async ({ page }, testInfo) => {
+  await openBall(page, testInfo, { moments: { coarse: 2 }, pet: {} });
+  await read(page);
+  await page.getByRole("tab", { name: "Segments" }).click();
+  await page.getByRole("button", { name: "Edit a copy" }).click();
+  await expect.poll(() => page.evaluate(() => DV.segmentations.all().filter((r) => r.isOwn).length)).toBe(1);
+  await page.evaluate(async (pet) => {
+    const record = DV.segmentations.all().find((r) => r.isOwn);
+    DV.segmentationEditor.setActive({ segmentation: record.id, segment: record.model.segments[0].uid });
+    const entry = DV.studyStore.getEntry(DV.getStudyUid());
+    await DV.viewportGrid.activateSeriesInPane(0, entry.studyInstanceUID, entry.seriesList.findIndex((s) => s.seriesInstanceUID === pet));
+  }, PET);
+  await expect.poll(() => c(page, (c) => c.selectedSeries.seriesInstanceUID)).toBe(PET);
+  await view(page, "coronal");
+  const box = await pane(page).boundingBox();
+  const drawn = await c(page, (c, [clientX, clientY]) => {
+    const middle = c.measureOverlay._local({ clientX, clientY });
+    const ctx = c.segmentTool._context(middle);
+    const e = DV.segmentationEditor;
+    const p = c.segmentTool._point(ctx, middle);
+    const at = c.segmentTool._on(ctx);
+    const why = e.whyNot(at, {});
+    const stroke = e.beginStroke(at, {});
+    if (stroke) {
+      stroke.line(p, p, { radius: 6, ball: false });
+      stroke.end();
+    }
+    const { record } = e.activeFound;
+    return { why, on: record.model.on.series, isDrawn: DV.segmentations.hasPixels(record) };
+  }, [box.x + box.width / 2, box.y + box.height / 2]);
+  expect(drawn).toEqual({ why: "", on: PET, isDrawn: true });
+});
+
+test("frames that don't say which moment they are of are on no image, and a copy with them is no label map", async ({ page }, testInfo) => {
+  const S = await openBall(page, testInfo, { moments: { hasLost: true } });
+  await read(page);
+  expect(await shown(page)).toEqual(wantedOf(S, [0]));
+  await page.getByRole("tab", { name: "Segments" }).click();
+  await page.getByRole("button", { name: "Edit a copy" }).click();
+  await expect.poll(() => page.evaluate(() => DV.segmentations.all().filter((r) => r.isOwn).length)).toBe(1);
+  const option = page.locator('[data-seg-encoding] option[value="labelmap"]');
+  await expect(option).toHaveAttribute("disabled", "");
+  await expect(option).toHaveAttribute("title", /doesn't say which of several images at one place/);
+  const refused = await page.evaluate(() => {
+    try {
+      DV.segmentationEditor.setEncoding(DV.segmentations.all().find((r) => r.isOwn).id, "labelmap");
+      return "";
+    } catch (error) {
+      return error.code;
+    }
+  });
+  expect(refused).toBe("DV_SEG_ENCODING");
+});
+
+test("what was said of a file's pixels goes with the file that had them", async ({ page }, testInfo) => {
+  await openBall(page, testInfo, { moments: { type: "labelmap" } });
+  await read(page);
+  const notes = await page.evaluate(() => {
+    const store = DV.segmentations;
+    const [record] = store.all();
+    const own = () => store.notesOf(record).filter((n) => n.startsWith("Pixels with values"));
+    const before = own();
+    store.replaced(new Set([record.sop]));
+    return [before.length, own().length];
+  });
+  expect(notes).toEqual([1, 0]);
+});
+
 test("a segment on the second moment alone isn't on the first one's images", async ({ page }, testInfo) => {
   const S = await openBall(page, testInfo, { moments: { moments: [1] } });
   await read(page);
@@ -168,8 +241,13 @@ test("a segment on the second moment alone isn't on the first one's images", asy
 test("images between the slices that a file has something on have nothing, whatever the file leaves out", async ({ page }, testInfo) => {
   // Two slices of thirty are in it, five others lie between them, and it doesn't always say how thick or how far apart slices are.
   const slices = [10, 16];
-  for (const thickness of [undefined, 2]) {
-    const S = await openBall(page, testInfo, { moments: { moments: [0], thickness, slices }, twice: false });
+  for (const [thickness, hasStep] of [[null, false], [2, false], [null, true], [2, true]]) {
+    const options = { moments: [0], thickness, slices, hasStep };
+    const S = await openBall(page, testInfo, { moments: options, twice: false });
+    // The stack goes along z, and its slices are tilted.
+    const apart = (S.BALL.z[slices[1]] - S.BALL.z[slices[0]]) * S.BALL.column[1];
+    const seg = (await loadWasm()).readSegmentation(S.ballMoments(await loadWasm(), options)).describe();
+    expect([seg.sliceThickness, seg.spacingBetweenSlices]).toEqual([thickness, hasStep ? expect.closeTo(apart, 3) : null]);
     await read(page);
     expect(await shown(page)).toEqual(wantedOf(S, [0], slices));
   }

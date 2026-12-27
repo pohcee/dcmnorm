@@ -81,8 +81,9 @@ export const ballPoint = (k, x, y, isEven = false) => {
 export const inBall = (p) => Math.hypot(...p.map((v, i) => v - BALL.centre[i])) <= BALL.radius;
 
 /** The slices: 1000 in the ball, -200 around it. `every`: only every so many of them; `shift`: mm that they lie elsewhere, as in a `frame` of their own; `first`: the number of the first. -> [{name, bytes, sop}] */
-export function ballImages(wasm, { first = 1, series = BALL.series, frame = `${BALL_ROOT}.3`, name = "ball", every = 1, modality = "CT", shift = [0, 0, 0], isEven = false } = {}) {
-  const { rows, columns, spacing, z, row, column } = BALL;
+export function ballImages(wasm, { first = 1, series = BALL.series, frame = `${BALL_ROOT}.3`, name = "ball", every = 1, modality = "CT", shift = [0, 0, 0], isEven = false, across = BALL.spacing[1] } = {}) {
+  const { rows, columns, z, row, column } = BALL;
+  const spacing = [BALL.spacing[0], across]; // how wide a pixel is said to be
   const text = (v) => v.map((n) => String(Number(n.toFixed(6))));
   return z.map((_, k) => k).filter((k) => k % every === 0).map((k) => {
     const px = new Int16Array(rows * columns);
@@ -101,6 +102,29 @@ export function ballImages(wasm, { first = 1, series = BALL.series, frame = `${B
       ].sort((a, b) => a.tag - b.tag),
     }, {});
     return { name: `${name}${String(k + first - 1).padStart(2, "0")}.dcm`, sop, bytes };
+  });
+}
+
+/**
+ * A parametric map on the images of ballImages, on every `every`th of them. `value(k, x, y, point)`: what it is at a pixel of slice k; NaN: nothing.
+ * `maps`: how many, the next one a million higher than the one before. `moments`: for each map the moment, 0 or 1, whose images its frames name, when ballImages is there
+ * twice; `named`: of how many moments the file names the images. `size`: {rows, columns, spacing} of its own. -> bytes
+ */
+export function ballMap(wasm, value, { series = BALL.series, frame = `${BALL_ROOT}.3`, every = 1, isEven = false, shift = [0, 0, 0], maps = 1, moments = null, named = 1, unit = UCUM("mm2/s"), sop = `${BALL_ROOT}.23.1`, size = BALL, more = {} } = {}) {
+  const { z } = BALL;
+  const { rows, columns, spacing } = size;
+  const slices = z.map((_, k) => k).filter((k) => k % every === 0);
+  const frames = Array.from({ length: maps }, (_, map) => slices.map((k, i) => ({ map, k, plane: (moments ? map * slices.length : 0) + i }))).flat();
+  const places = moments ? frames.map(({ map, k }) => ({ k, source: moments[map] * slices.length + slices.indexOf(k) })) : slices.map((k, source) => ({ k, source }));
+  const sources = Array.from({ length: named }, (_, moment) => slices.map((k) => k + 1 + moment * z.length)).flat().map((number) => ({ SOPClassUID: "1.2.840.10008.5.1.4.1.1.2", SOPInstanceUID: `${series}.${number}`, StudyInstanceUID: BALL.study, SeriesInstanceUID: series, Rows: BALL.rows, Columns: BALL.columns, PatientID: "SYN-BALL", PatientName: "SYNTHETIC^BALL" }));
+  return wasm.writeParametricMap({
+    layout: "planes", rows, columns, studyInstanceUid: BALL.study, seriesInstanceUid: sop.slice(0, sop.lastIndexOf(".")), sopInstanceUid: sop, seriesNumber: 15, seriesDescription: "Ball map",
+    maps: Array.from({ length: maps }, (_, m) => ({ name: ["Diffusion", "Perfusion"][m] || `Map ${m + 1}`, unit, frames: frames.flatMap((f, i) => (f.map === m ? [i] : [])) })),
+    planes: places.map(({ k, source }) => ({ position: ballPoint(k, 0, 0, isEven).map((v, j) => v + shift[j]), orientation: [...BALL.row, ...BALL.column], source })),
+    frameOfReferenceUid: frame, pixelSpacing: spacing, sliceThickness: 2, frames: { plane: frames.map((f) => f.plane) }, ...more,
+  }, sources, (i) => {
+    const { map, k } = frames[i];
+    return Float32Array.from({ length: rows * columns }, (_, p) => value(k, p % columns, Math.floor(p / columns), ballPoint(k, p % columns, Math.floor(p / columns), isEven)) + 1e6 * map);
   });
 }
 
@@ -131,11 +155,13 @@ export const inMoment = (moment, k, x, y, slices = [14, 15, 16]) => slices.inclu
 
 /**
  * One segment on both moments of a 4D scan (ballImages, and again with `first` behind them), at another place in each. type "labelmap": also with pixels of a value, 5, that
- * the file describes no segment for. coarse: how many of the images' pixels one of its own is wide and high. -> bytes
+ * the file describes no segment for. coarse: how many of the images' pixels one of its own is wide and high.
+ * hasStep: whether the file says how far apart its slices are. hasLost: the last moment's frames name no image, only their place. -> bytes
  */
-export function ballMoments(wasm, { type = "binary", moments = [0, 1], thickness = 2, slices = [14, 15, 16], coarse = 1 } = {}) {
+export function ballMoments(wasm, { type = "binary", moments = [0, 1], thickness = 2, slices = [14, 15, 16], coarse = 1, hasStep = true, hasLost = false } = {}) {
   const [rows, columns] = [BALL.rows / coarse, BALL.columns / coarse];
   const middle = (coarse - 1) / 2;
+  const isLost = (moment) => hasLost && moment === moments[moments.length - 1];
   const at = moments.flatMap((moment) => slices.map((k) => ({ moment, k })));
   const data = new Uint8Array(at.length * rows * columns);
   at.forEach(({ moment, k }, i) => {
@@ -147,9 +173,12 @@ export function ballMoments(wasm, { type = "binary", moments = [0, 1], thickness
   }));
   const bytes = wasm.writeSegmentation({
     type, layout: "planes", rows, columns, studyInstanceUid: BALL.study, seriesInstanceUid: `${BALL_ROOT}.23`, sopInstanceUid: `${BALL_ROOT}.23.1`, seriesNumber: 5, seriesDescription: "Beating",
-    segments: [{ number: 1, label: "Heart", color: "#ff0000" }, ...(type === "labelmap" ? [{ number: 5, label: "Vessel" }] : [])], planes: at.map(({ k }, i) => ({ source: i, ...(coarse > 1 ? { position: ballPoint(k, middle, middle), orientation: [...BALL.row, ...BALL.column] } : {}) })),
+    segments: [{ number: 1, label: "Heart", color: "#ff0000" }, ...(type === "labelmap" ? [{ number: 5, label: "Vessel" }] : [])], planes: at.map(({ moment, k }, i) => ({ ...(isLost(moment) ? {} : { source: i }), ...(coarse > 1 || isLost(moment) ? { position: ballPoint(k, middle, middle), orientation: [...BALL.row, ...BALL.column] } : {}) })),
     frameOfReferenceUid: `${BALL_ROOT}.3`, pixelSpacing: BALL.spacing.map((v) => v * coarse), sliceThickness: thickness, frames: { plane: at.map((_, i) => i), ...(type === "labelmap" ? {} : { segment: at.map(() => 1) }) },
   }, sources, data);
+  // The writer always says it: Spacing Between Slices (0018,0088) becomes Magnetic Field Strength (0018,0087).
+  const step = [0x18, 0, 0x88, 0, 0x44, 0x53];
+  for (let i = 0; !hasStep && i + step.length <= bytes.length; i++) if (step.every((v, k) => bytes[i + k] === v)) bytes[i + 2] = 0x87;
   // Segment Number 5 becomes 9: the writer takes no value without a segment.
   const number = [0x62, 0, 4, 0, 0x55, 0x53, 2, 0, 5, 0];
   const found = type === "labelmap" ? bytes.findIndex((_, i) => number.every((v, k) => bytes[i + k] === v)) : -1;
@@ -281,6 +310,40 @@ export function slideMask(wasm, { columns, rows, tile = 256, slide = null, type 
     totalPixelMatrix: { columns, rows, origin: [at(0), at(1)], orientation: o },
     frames: { ...(type === "labelmap" ? {} : { segment: frames.map((f) => f.segment) }), plane: frames.map(() => 0), column: frames.map((f) => f.column), row: frames.map((f) => f.row) },
   }, sources, data);
+}
+
+// ---- parametric maps ----
+
+const UCUM = (codeValue, codeMeaning = codeValue) => ({ codeValue, codingSchemeDesignator: "UCUM", codeMeaning });
+
+/** The value of slideMap at a point of the base level; NaN: none. It goes up evenly, so the mean of a few pixels is the value in their middle. */
+export const slideValueAt = (x, y) => (x < 600 && y < 500 ? NaN : (x + 2 * y) / 1000);
+
+/** That as a parametric map of the slide of slideMask, of a matrix as there; or, isOne, in one frame. `maps`: how many, the next one 10 higher than the one before. */
+export function slideMap(wasm, { columns, rows, tile = 256, slide = null, from = null, step = null, isOne = false, maps = 1, sop = `${ROOT}.98.1`, series = `${ROOT}.98`, study, more = {} }) {
+  const [sx, sy] = from ? [step, step] : [SLIDE.columns / columns, SLIDE.rows / rows];
+  const [x0, y0] = from || [0, 0];
+  const [wide, high] = isOne ? [columns, rows] : [tile, tile];
+  const frames = [];
+  for (let map = 0; map < maps; map++) for (let row = 0; row < rows; row += high) for (let column = 0; column < columns; column += wide) frames.push({ map, row, column });
+  const { corner, orientation: o, frameOfReference } = SLIDE.place;
+  const mm = SLIDE.pixelSpacingMm;
+  const at = (i) => corner[i] + (x0 + 0.5 * sx) * mm * o[i] + (y0 + 0.5 * sy) * mm * o[3 + i];
+  const header = { StudyInstanceUID: study, PatientID: "SYN-SLIDE", PatientName: "SYNTHETIC^SLIDE" };
+  const sources = (slide || [{ sop: "2.25.1" }]).map((f) => ({ ...header, SOPClassUID: "1.2.840.10008.5.1.4.1.1.77.1.6", SOPInstanceUID: f.sop, SeriesInstanceUID: `${study}.1` }));
+  return wasm.writeParametricMap({
+    layout: "slide", rows: high, columns: wide, studyInstanceUid: study, seriesInstanceUid: series, sopInstanceUid: sop, seriesNumber: 14, seriesDescription: "Slide map",
+    maps: Array.from({ length: maps }, (_, m) => ({ name: ["Attention", "Stiffness"][m] || `Map ${m + 1}`, unit: m ? UCUM("kPa") : null, range: [0, 10], frames: frames.flatMap((f, i) => (f.map === m ? [i] : [])) })),
+    planes: [{ zOffset: 0 }], frameOfReferenceUid: frameOfReference, pixelSpacing: [mm * sy, mm * sx], totalPixelMatrix: { columns, rows, origin: [at(0), at(1)], orientation: o },
+    frames: { plane: frames.map(() => 0), column: frames.map((f) => f.column), row: frames.map((f) => f.row) }, ...more,
+  }, sources, (i) => {
+    const { map, row, column } = frames[i];
+    const values = new Float32Array(wide * high).fill(NaN);
+    for (let y = 0; y < high; y++) for (let x = 0; x < wide; x++) {
+      if (column + x < columns && row + y < rows) values[y * wide + x] = slideValueAt(x0 + (column + x + 0.5) * sx, y0 + (row + y + 0.5) * sy) + 10 * map;
+    }
+    return values;
+  });
 }
 
 /**

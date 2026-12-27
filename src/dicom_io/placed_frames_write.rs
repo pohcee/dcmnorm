@@ -293,7 +293,8 @@ impl Places {
             spec.whole("columns", 65535)?
                 .or_else(|| number_of(sources.first()?, tags::COLUMNS)),
         ];
-        let mut placed_by: Option<&Item> = None;
+        // The first that a plane has its place from: the header, and the spacing of that frame.
+        let mut placed_by: Option<(&Item, Option<[f64; 2]>)> = None;
         for plane in spec.parts("planes")? {
             let source = index_of(&plane, "source", count, "references")?;
             // The images of a slide are its level.
@@ -318,7 +319,7 @@ impl Places {
                     let position = plane.numbers("position")?;
                     let orientation = plane.numbers("orientation")?;
                     if let (None, Some(header), Some(geometry)) = (position, header, &geometry) {
-                        let first = *placed_by.get_or_insert(header);
+                        let first = *placed_by.get_or_insert((header, geometry.spacing));
                         places
                             .check_plane_of(header, geometry, first)
                             .map_err(|why| format!("{}: the image {why}", plane.name("source")))?;
@@ -366,7 +367,7 @@ impl Places {
         &self,
         header: &Item,
         geometry: &SourceGeometry,
-        first: &Item,
+        (first, spacing): (&Item, Option<[f64; 2]>),
     ) -> SpecResult<()> {
         let differs = |tag| {
             let [own, wanted] = [header, first].map(|header| number_of::<u32>(header, tag));
@@ -375,8 +376,7 @@ impl Places {
         if differs(tags::ROWS) || differs(tags::COLUMNS) {
             return Err("has another size than the first".to_owned());
         }
-        let wanted = SourceGeometry::of(first, 0).spacing;
-        if let (Some(own), Some(wanted)) = (geometry.spacing, wanted) {
+        if let (Some(own), Some(wanted)) = (geometry.spacing, spacing) {
             if own
                 .iter()
                 .zip(wanted)

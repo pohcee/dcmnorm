@@ -1084,6 +1084,46 @@ fn frames_that_name_no_image_are_not_mixed() {
     assert!(problem.contains("which image each is of"), "{problem}");
 }
 
+/// Alone on its plane it is still of no known moment, also when it shares no pixel with the others.
+#[test]
+fn a_frame_of_no_known_moment_gets_into_no_label_map() {
+    let mut spec = small();
+    let place = json!({ "position": [-10.5, 20.25, 102.5], "orientation": [1, 0, 0, 0, 1, 0] });
+    spec["planes"] = json!([{ "source": 1 }, { "source": 6 }, place]);
+    spec["frames"] = json!({ "segment": [1, 1, 2], "plane": [0, 1, 2] });
+    for third in [square(4), square(12)] {
+        let written = write(&spec, &moments(), &[square(4), square(9), third]).unwrap();
+        let json = read(&written).to_json();
+        assert_eq!(json["frames"]["plane"], json!([0, 1, 2]));
+        assert_eq!(json["frames"]["source"], json!([1, 6, -1]));
+        let warning = json["warnings"][0].as_str().unwrap();
+        assert!(warning.contains("which image they are of"), "{warning}");
+        let made = converted(&written, SegmentationKind::LabelMap).map(|_| "a label map");
+        let problem = made.unwrap_err();
+        assert!(problem.contains("which image they are of"), "{problem}");
+        // Yes or no for each pixel keeps them apart, as the file does.
+        assert!(converted(&written, SegmentationKind::Binary).is_ok());
+    }
+}
+
+/// Of two frames of one segment in one place the one that names no image isn't of the other's.
+#[test]
+fn a_frame_without_an_image_is_not_the_others() {
+    let mut spec = small();
+    let place = json!({ "position": [-10.5, 20.25, 102.5], "orientation": [1, 0, 0, 0, 1, 0] });
+    spec["planes"] = json!([{ "source": 1 }, place]);
+    spec["frames"] = json!({ "segment": [1, 1], "plane": [0, 1] });
+    let written = write(&spec, &ct(true), &[square(4), square(9)]).unwrap();
+    let json = read(&written).to_json();
+    assert_eq!(json["frames"]["plane"], json!([0, 1]));
+    let made = converted(&written, SegmentationKind::LabelMap).map(|_| "a label map");
+    assert!(made.unwrap_err().contains("which image they are of"));
+    // Two segments of one place are of one image as long as nothing speaks against it.
+    spec["frames"] = json!({ "segment": [1, 2], "plane": [0, 1] });
+    let written = write(&spec, &ct(true), &[square(4), square(9)]).unwrap();
+    assert_eq!(read(&written).to_json()["frames"]["plane"], json!([0, 0]));
+}
+
 /// Two segments of one place that were drawn on images of two series are on both.
 #[test]
 fn images_of_two_series_share_a_plane() {
@@ -1155,6 +1195,45 @@ fn images_that_do_not_belong_together_are_refused() {
     let mut sources = ct(true);
     put_str(&mut sources[1], tags::PIXEL_SPACING, VR::DS, "0.4\\0.35");
     let found = problem_of(&spec, &sources, &[square(4), square(9)]);
+    assert!(found.contains("another Pixel Spacing"), "{found}");
+}
+
+/// Planes of a later frame go by that frame, not by the first one of the file.
+#[test]
+fn planes_of_a_later_frame_have_its_spacing() {
+    let mut image = ct(true).remove(1);
+    let measures = |spacing: &str| {
+        let mut item = InMemDicomObject::new_empty();
+        put_str(&mut item, tags::PIXEL_SPACING, VR::DS, spacing);
+        let mut frame = InMemDicomObject::new_empty();
+        put_sequence(&mut frame, tags::PIXEL_MEASURES_SEQUENCE, vec![item]);
+        frame
+    };
+    image.remove_element(tags::PIXEL_SPACING);
+    put_str(&mut image, tags::NUMBER_OF_FRAMES, VR::IS, "3");
+    let groups = ["1\\1", "2\\2", "3\\3"].map(measures).to_vec();
+    put_sequence(
+        &mut image,
+        tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE,
+        groups,
+    );
+    let on = |frames: &[u32]| {
+        let mut spec = small();
+        spec["planes"] = frames
+            .iter()
+            .map(|f| json!({ "source": 0, "sourceFrame": f }))
+            .collect();
+        spec["frames"] = json!({ "segment": vec![1; frames.len()], "plane": (0..frames.len()).collect::<Vec<_>>() });
+        spec["pixelSpacing"] = json!([2, 2]);
+        write(
+            &spec,
+            std::slice::from_ref(&image),
+            &vec![square(4); frames.len()],
+        )
+    };
+    let written = on(&[1]).unwrap();
+    assert_eq!(read(&written).pixel_spacing, Some([2.0, 2.0]));
+    let found = on(&[1, 2]).unwrap_err().to_string();
     assert!(found.contains("another Pixel Spacing"), "{found}");
 }
 
