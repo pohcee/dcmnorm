@@ -16,6 +16,7 @@ export const SOP_CLASS = Object.freeze({
   LABELMAP: "1.2.840.10008.5.1.4.1.1.66.7",
   RTSTRUCT: "1.2.840.10008.5.1.4.1.1.481.3",
   ANN: "1.2.840.10008.5.1.4.1.1.91.1",
+  PM: "1.2.840.10008.5.1.4.1.1.30",
 });
 
 // One series per object kind of the viewer's own objects.
@@ -31,6 +32,7 @@ export const SERIES = Object.freeze({
   rtstruct: Object.freeze({ number: 9911, description: "Structure Sets", modality: "RTSTRUCT" }),
   surface: Object.freeze({ number: 9912, description: "Surface Segmentations", modality: "SEG" }),
   ann: Object.freeze({ number: 9913, description: "Slide Annotations", modality: "ANN" }),
+  pm: Object.freeze({ number: 9914, description: "Parametric Maps", modality: "OT" }),
 });
 
 // The private block: creator at (0099,0020), so records at (0099,2010) and the supersede marker at (0099,2011).

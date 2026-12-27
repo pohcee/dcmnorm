@@ -2,7 +2,7 @@
 import { checkedObjectPath } from "./path.js";
 import { localDrafts } from "./drafts.js";
 
-export const SINK_CAPABILITIES = ["gsps", "kos", "reg", "sr", "sc", "pdf", "seg", "rtstruct", "ann", "surface", "draft"];
+export const SINK_CAPABILITIES = ["gsps", "kos", "reg", "sr", "sc", "pdf", "seg", "rtstruct", "ann", "surface", "pm", "draft"];
 
 const notFound = (e) => e && (e.name === "NotFoundError" || e.code === 8);
 

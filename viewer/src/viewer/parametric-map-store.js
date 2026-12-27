@@ -185,16 +185,22 @@
     }
 
     _forget(record) {
-      for (const [key, one] of this.held) {
-        if (!key.startsWith(`${record.id}/`)) continue;
-        this.held.delete(key);
-        this.bytesHeld -= one.bytes;
-      }
+      for (const key of [...this.held.keys()]) if (key.startsWith(`${record.id}/`)) this._drop(key);
       Object.assign(record, { styles: [], wanted: null, running: 0, frames: null });
+    }
+
+    _drop(key) {
+      this.bytesHeld -= this.held.get(key).bytes;
+      this.held.delete(key);
     }
 
     _bytes() {
       return this.bytesHeld;
+    }
+
+    // One that code made is there until it is removed.
+    hasPixels() {
+      return true;
     }
 
     // ---- reading ----
@@ -316,15 +322,18 @@
     _trim(but) {
       for (const [key, one] of this.held) {
         if (this.bytesHeld <= MAX_BYTES) break;
-        if (one === but) continue;
-        this.held.delete(key);
-        this.bytesHeld -= one.bytes;
+        if (one !== but) this._drop(key);
       }
     }
 
     // Reads frames and holds them. -> [{values, width, height}]
     async _ask(record, at, frames, shrink, priority = "texture") {
       const { model } = record;
+      const { made } = model; // by code: all of it is here
+      if (made) {
+        const { rows: height, columns: width } = record.size;
+        return frames.map((index) => this._hold(this._key(record, at, index, shrink), shrink ? DVValueBlocks.shrunk(made.values[index], width, height, 2 ** shrink) : { values: made.values[index], width, height })); // eslint-disable-line no-undef
+      }
       const keys = frames.map((index) => this._key(record, at, index, shrink));
       const missing = frames.filter((_, i) => !this.held.has(keys[i]));
       for (const key of keys) this.asked.add(key);
@@ -624,13 +633,63 @@
       return !!usual && this.setStyle(id, { low: usual[0], high: usual[1] }, by);
     }
 
+    /** Of all maps of its study it alone is shown. */
+    showOnly(record, by = "code") {
+      for (const other of this.records(record.studyUid)) if (other !== record) this.setVisible(other.id, false, by);
+      this.setVisible(record.id, true, by);
+    }
+
+    /** One that code made goes; what it was saved as is replaced with the next save. */
+    remove(record, by = "code") {
+      this.removeOwn(record, { isDeleted: true });
+      for (const key of [...this.held.keys()]) if (key.startsWith(`${record.id}/`)) this._drop(key);
+      this._tell([{ parametricMap: record.id, what: "removed", by }]);
+    }
+
+    /** Resolves once the range of the map that is shown is known. */
+    async styled(record) {
+      while (!this.closed && record.state === "ready" && !this.styleOf(record)) await this._change();
+    }
+
+    /** The next time that anything is told. */
+    told() {
+      return this._change();
+    }
+
+    /** Where a point of an image is on a map: {plane, at: [x, y] in its own pixels}, or null. */
+    placeOf(record, { sop, frame }, point) {
+      for (const { studyInstanceUID: uid, metadata, seriesList } of this._entriesFor(record)) {
+        for (const series of seriesList) {
+          const slide = record.slide && series.slide ? DV.segmentationSlideOfSeries({ studyInstanceUID: uid, metadata }, series) : null;
+          if (slide && slide.sops.has(sop)) {
+            const { base } = slide;
+            const level = slide.levels.find((l) => l.sop === sop) || base;
+            const place = this.placeOnSlide(record, slide);
+            return place && { plane: place.plane, at: M.apply(place.matrix, [(point[0] * base.columns) / level.columns, (point[1] * base.rows) / level.rows]) };
+          }
+          if (record.slide || series.slide || !(series.instances || []).some((i) => i.sopInstanceUID === sop)) continue;
+          const image = DV.segmentationImageOf(sop, frame, DV.findInstanceMetadataInStudy(metadata, null, sop));
+          const place = this.isOnImage(record, uid, image) ? this.placeOn(record, image) : null;
+          return place && { plane: place.plane, at: M.apply(place.matrix, point) };
+        }
+      }
+      return null;
+    }
+
+    _entriesFor(record) {
+      const uids = new Set([record.studyUid, ...this._studies.keys()]);
+      return [...uids].map((uid) => this.studyStore.getEntry(uid)).filter((e) => e && e.seriesList);
+    }
+
     list(studyUid) {
       const records = studyUid ? this.records(studyUid) : this.all();
       return records.filter((r) => r.state === "ready").map((record) => {
         const style = this.styleOf(record);
-        const { study, series } = record.model.on || {};
+        const { on, extension = null, made } = record.model;
+        const { study, series } = on || {};
         return {
           id: record.id, title: record.title, on: { study: study || record.studyUid, series: series || "" }, visible: record.visible, shown: record.at,
+          extension, saved: !this.needsSave(record), source: made ? made.source : null,
           maps: record.maps.map((map) => ({ name: mapName(record, map), quantity: map.quantity, unit: map.unit, frames: map.frames.length })),
           style: style && { colormap: style.colormap, range: [style.low, style.high], opacity: style.opacity, below: style.below, smooth: style.smooth },
         };
@@ -655,8 +714,7 @@
         }
       }
       // The one that was asked for, and not another on top of it.
-      for (const other of this.records(record.studyUid)) if (other !== record) this.setVisible(other.id, false, by);
-      this.setVisible(record.id, true, by);
+      this.showOnly(record, by);
       return true;
     }
   }

@@ -19,6 +19,7 @@
 import { viewerConfig } from "../config/apply.js";
 import { keyOfEvent } from "../config/schema.js";
 import { createRegistry, OPENED } from "./registry.js";
+import { mapCalls } from "./parametric-maps.js";
 import { segmentCalls } from "./segmentations.js";
 import { clearCorners, cut, make, setBadges, setCorners } from "./texts.js";
 import { createView, placeIn } from "./view.js";
@@ -305,7 +306,7 @@ function paint() {
 
 // ---- events ----
 
-const READS = { "annotations-changed": "annotations", "key-images-changed": "keyImages", "segmentations-changed": "segmentations", "active-segment-changed": "activeSegment", "view-changed": "state", "tool-changed": "tool" };
+const READS = { "annotations-changed": "annotations", "key-images-changed": "keyImages", "segmentations-changed": "segmentations", "active-segment-changed": "activeSegment", "parametric-maps-changed": "parametricMaps", "view-changed": "state", "tool-changed": "tool" };
 const SEGMENTS = "segmentations-changed"; // told with what was done, `changes`, since it was told last
 const reads = (mine, event) => JSON.stringify(mine.view[READS[event]]());
 
@@ -395,6 +396,8 @@ function endEvents(mine) {
   mine.segments();
   mine.segments = () => {};
   mine.segmentChanges = [];
+  mine.maps();
+  mine.maps = () => {};
 }
 
 function switchedOff(id, what, error) {
@@ -534,6 +537,10 @@ const pageSegments = () => {
   if (!session || !session.grid) throw Object.assign(new Error("no study is open"), { code: "DV_SEG_GRID" });
   return session.view.segments;
 };
+const pageMaps = () => {
+  if (!session || !session.grid) throw Object.assign(new Error("no study is open"), { code: "DV_PM_GRID" });
+  return session.view.maps;
+};
 
 const api = {
   /** A session's extensions; nothing of them runs before start(). */
@@ -567,6 +574,7 @@ const api = {
       records: () => {}, // ends following the study's measurements
       segmentChanges: [], // what was done to the segmentations and isn't told yet
       segments: () => {}, // ends following them
+      maps: () => {}, // and the parametric maps
     };
     // What is asked of a study that is left has no answer any more.
     const ofStudy = async (none, ask) => {
@@ -619,6 +627,7 @@ const api = {
         mayHaveChanged(SEGMENTS);
       });
     }
+    if (DV.parametricMaps) mine.maps = DV.parametricMaps.on(({ changes }) => changes.length && mayHaveChanged("parametric-maps-changed"));
     if (!mine.followed) {
       mine.followed = true;
       // They may be allowed now, or not any more.
@@ -682,6 +691,12 @@ const api = {
     goTo: async (ref) => !!session && session.view.goToSegment(ref),
     ...segmentCalls(async (fn) => fn(pageSegments(), null)),
     setActive: (ref) => pageSegments().setActive(null, ref),
+  }),
+
+  /** The parametric maps for the page (session.parametricMaps), as ctx.session.parametricMaps. */
+  parametricMaps: Object.freeze({
+    list: () => (session && session.grid ? structuredClone(session.view.parametricMaps()) : []),
+    ...mapCalls(async (fn) => fn(pageMaps(), null)),
   }),
 
   activeSegmentChanged: () => mayHaveChanged("active-segment-changed"),

@@ -9,7 +9,7 @@
 //
 //   createRegistry({ view, viewerKey, warn, onFail, onLate, onChange, onRemove, onHear, beforeMs,
 //                  now }) -> registry
-//     view       { state, open, capture, annotations, keyImages, segmentations, showSegment, goToSegment, segments, annotate, change, remove,
+//     view       { state, open, capture, annotations, keyImages, segmentations, showSegment, goToSegment, segments, parametricMaps, maps, annotate, change, remove,
 //                use, tool, images, render }: what ctx.session asks the viewer; the ids of an extension go with what it changes;
 //                open(reference, signal, onMissing): the signal says that the one who asked is gone; onMissing(parts):
 //                what of a saved view couldn't be restored
@@ -34,6 +34,7 @@
 //   registry.close()
 import { CORNERS, MEASURE_TOOLS, SEGMENT_TOOLS, readKey } from "../config/schema.js";
 import { readAnnotation, readChange, readLabel } from "./own-annotations.js";
+import { mapCalls } from "./parametric-maps.js";
 import { segmentCalls } from "./segmentations.js";
 
 /** How long an extension has for its answer to `before`. */
@@ -49,7 +50,7 @@ export const MOMENTS = Object.freeze(["close", "change-study"]);
  * study is open. Only who listens to the last one still does in the next study.
  */
 export const OPENED = "study-opened";
-export const EVENTS = Object.freeze(["annotations-changed", "key-images-changed", "segmentations-changed", "active-segment-changed", "view-changed", "tool-changed", OPENED]);
+export const EVENTS = Object.freeze(["annotations-changed", "key-images-changed", "segmentations-changed", "active-segment-changed", "parametric-maps-changed", "view-changed", "tool-changed", OPENED]);
 /** What tools.use takes: the measuring tools but the text, which is typed, and the count, which has classes of its own. */
 export const DRAWING_TOOLS = Object.freeze(MEASURE_TOOLS.filter((name) => name !== "text" && name !== "count"));
 /** And those that draw segments, by the IDs that config.tools has for them. */
@@ -139,6 +140,7 @@ export function createRegistry({
     owner.end.abort();
     gone.forEach(onRemove);
     if (view.segments) view.segments.release(owner.id);
+    if (view.maps) view.maps.release(owner.id);
     onChange();
     return true;
   }
@@ -393,6 +395,13 @@ export function createRegistry({
           need(isOn(owner), "the extension is switched off");
           view.segments.setActive(owner.id, copy(ref));
         },
+      },
+      parametricMaps: {
+        list: () => listed("parametricMaps"),
+        ...mapCalls(async (fn) => {
+          need(isOn(owner), "the extension is switched off");
+          return fn(view.maps, owner.id);
+        }),
       },
       on: (event, listener) => {
         if (!isOn(owner)) return nothing;

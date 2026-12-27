@@ -433,6 +433,7 @@ export async function mount(element, options = {}) {
       return () => listeners.delete(fn);
     };
     session.segmentations = viewerExtensions.segmentations;
+    session.parametricMaps = viewerExtensions.parametricMaps;
     session.configure = (partial) => {
       if (!closing) viewerConfig.configure(partial);
     };

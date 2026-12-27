@@ -15,7 +15,7 @@ export async function initObjects(module) {
  *   with {spec, sources, data} for writeSegmentation (seg.js), where `dataset` is only what isn't of its pixels, and of a
  *   structure set with {spec, sources, trace} for writeStructureSet (rtstruct.js), and of
  *   slide annotations with {spec, sources, shapes} for writeAnnotations (ann.js), and of surfaces with {spec, sources, surfaces} for
- *   writeSurfaceSegmentation (surface.js)
+ *   writeSurfaceSegmentation (surface.js), and of a parametric map with {spec, sources, data} for writeParametricMap (pm.js)
  * @returns {{kind, sopInstanceUid, studyUid, seriesUid, bytes: Uint8Array, suggestedPath: string}} suggestedPath is "" for an
  *   unsafe UID: the sink fails it.
  */
@@ -27,6 +27,7 @@ export function encodeObject({ kind, dataset, sopInstanceUid, seriesInstanceUid,
     return stored({ kind, dataset, sopInstanceUid, seriesInstanceUid }, wasm.writeStructureSet({ ...spec, contours }, sources, points, offsets));
   }
   if (kind === "ann") return stored({ kind, dataset, sopInstanceUid, seriesInstanceUid }, wasm.writeAnnotations(spec, sources, shapes.points, shapes.offsets));
+  if (kind === "pm") return stored({ kind, dataset, sopInstanceUid, seriesInstanceUid }, wasm.writeParametricMap(spec, sources, data));
   if (kind === "surface") return stored({ kind, dataset, sopInstanceUid, seriesInstanceUid }, wasm.writeSurfaceSegmentation(spec, sources, surfaces.points, surfaces.triangles));
   let json = dataset;
   if (bulk) {

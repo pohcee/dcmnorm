@@ -41,22 +41,28 @@
       <div class="seg-actions">${button("go", record.id, t("Go to"))}${button("reset", record.id, t("Reset range"))}</div>`;
   }
 
+  const canSave = () => typeof DVStudySave !== "undefined" && DVStudySave.can("pm"); // eslint-disable-line no-undef
+
   function noteOf(record) {
     if (record.state === "listed" || record.state === "reading") return t("Reading...");
     if (record.problem) return record.problem;
-    if (record.state !== "ready" || !record.visible) return "";
+    if (record.state !== "ready") return "";
+    const isUnsaved = record.isOwn && ctx.store.needsSave(record) ? (canSave() ? t("Not saved") : t("Not saved: this storage takes no parametric maps")) : "";
+    if (!record.visible) return isUnsaved;
     const { isShort } = ctx.store.progressOf(record);
     if (isShort) return t("Not all of it can be shown at once: zoom in");
     const { isTooLarge, isReading } = record.model.grid.kind === "planes" ? ctx.store.inVolumes(record) : {};
     if (isTooLarge) return t("Too large for MPR and 3D: it is shown on its images only");
-    return ctx.store.styleOf(record) && !isReading ? "" : t("Reading...");
+    return ctx.store.styleOf(record) && !isReading ? isUnsaved : t("Reading...");
   }
+
+  const madeBy = ({ model: { made: { source } } }) => [source.name, source.version].filter(Boolean).join(" ");
 
   function recordHtml(record) {
     const { store } = ctx;
     const map = store.mapOf(record);
     const name = map ? DV.mapName(record, map) : record.title || t("Parametric map");
-    const about = [record.title !== name && record.title, map && DV.mapUnitText(map), DV.segmentationDate(record)].filter(Boolean).join(" · ");
+    const about = [record.title !== name && record.title, map && DV.mapUnitText(map), DV.segmentationDate(record), record.isOwn && t("Made by {name}", { name: madeBy(record) })].filter(Boolean).join(" · ");
     const label = record.visible ? t("Hide {name}", { name }) : t("Show {name}", { name });
     const style = record.state === "ready" && record.visible ? store.styleOf(record) : null;
     const other = record.model && store.otherPatientOf(record);
@@ -70,6 +76,7 @@
       ${other ? `<div class="seg-note seg-warning" dir="auto" role="alert">${esc(t("It says patient ID {patient}, the study {study}: check whose it is", other))}</div>` : ""}
       ${pick}
       ${style ? styleHtml(record, map, style) : ""}
+      ${record.isOwn && !record.model.extension ? `<div class="seg-actions">${button("delete", record.id, t("Delete"))}</div>` : ""}
       ${record.visible && record.warnings.length ? `<details class="seg-note"><summary>${esc(t("Notes on the file"))}</summary>${record.warnings.map((w) => `<div>${esc(w)}</div>`).join("")}</details>` : ""}
     </section>`;
   }
@@ -118,6 +125,7 @@
     const act = el.getAttribute("data-map-act");
     if (act === "eye") store.setVisible(id, !store.record(id).visible, "reader");
     else if (act === "reset") store.resetRange(id, "reader");
+    else if (act === "delete") store.remove(store.record(id), "reader");
     else store.goTo({ parametricMap: id }, { by: "reader" }).then((isShown) => {
       if (!isShown && ctx) DV.setStatusText(t("The images it belongs to are not in this study"));
     });

@@ -12,6 +12,7 @@ import { buildSegmentation } from "./seg.js";
 import { buildStructureSet } from "./rtstruct.js";
 import { buildAnnotations } from "./ann.js";
 import { buildSurfaces } from "./surface.js";
+import { buildParametricMap } from "./pm.js";
 import { buildReportSr } from "./sr.js";
 import { buildSlideSr, slideMeasurementSkip, countsIn, regionContains, SLIDE_SET } from "./slide-sr.js";
 import { buildHangingProtocol, parseHangingProtocol } from "./hanging-protocol.js";
@@ -20,7 +21,7 @@ import { renderReportPdf, buildEncapsulatedPdf } from "./pdf.js";
 globalThis.DVObjects = {
   initObjects, encodeObject, readDataset, studyFacts, latestOwn, ownInForce, ownObjects, replacedOwn, forgetScan, markerOf,
   recordsOf, seriesUidFor, nextInstanceNumber, planMeasurementGsps, measurementGspsSkip, measurementShapes,
-  measurementText, buildKos, resolveKosReferences, buildSecondaryCapture, buildRegistration, regSetOf, buildSegmentation, buildStructureSet, buildAnnotations, buildSurfaces, buildReportSr, renderReportPdf,
+  measurementText, buildKos, resolveKosReferences, buildSecondaryCapture, buildRegistration, regSetOf, buildSegmentation, buildStructureSet, buildAnnotations, buildSurfaces, buildParametricMap, buildReportSr, renderReportPdf,
   buildEncapsulatedPdf, buildSlideSr, slideMeasurementSkip, countsIn, regionContains, SLIDE_SET,
   buildHangingProtocol, parseHangingProtocol,
 };
@@ -28,7 +29,7 @@ globalThis.DVObjects = {
 export {
   initObjects, encodeObject, readDataset, studyFacts, latestOwn, ownInForce, ownObjects, replacedOwn, forgetScan, markerOf,
   recordsOf, seriesUidFor, nextInstanceNumber, planMeasurementGsps, measurementGspsSkip, measurementShapes,
-  measurementText, buildKos, resolveKosReferences, buildSecondaryCapture, buildRegistration, regSetOf, buildSegmentation, buildStructureSet, buildAnnotations, buildSurfaces, buildReportSr, renderReportPdf,
+  measurementText, buildKos, resolveKosReferences, buildSecondaryCapture, buildRegistration, regSetOf, buildSegmentation, buildStructureSet, buildAnnotations, buildSurfaces, buildParametricMap, buildReportSr, renderReportPdf,
   buildEncapsulatedPdf, buildSlideSr, slideMeasurementSkip, countsIn, regionContains, SLIDE_SET,
   buildHangingProtocol, parseHangingProtocol,
 };

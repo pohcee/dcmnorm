@@ -110,12 +110,12 @@ function slideOf(grid, { rows, columns, spacing }) {
 }
 
 // What an object of either kind has beside its own: when it was made, which of the reader's segmentations it is, and what it is a copy of.
-export function markOf(dataset, { facts, model, user, by, supersedes = [], empty = false, sum = "", copyOf = null, when }) {
+export function markOf(dataset, { facts, model, prefix = "seg:", user, by, supersedes = [], empty = false, sum = "", copyOf = null, when }) {
   for (const tag of ["00020001", "00020002", "00020003"]) delete dataset[tag]; // the writer's
   dataset["00080023"] = el("DA", daOf(when, facts)); // ContentDate
   dataset["00080033"] = el("TM", tmOf(when, facts));
   privateMarker(dataset, {
-    user: String(user || by || ""), set: `seg:${model.id}`, supersedes: [...new Set(supersedes.filter(isUid))], savedAt: when.toISOString(), empty, sum,
+    user: String(user || by || ""), set: `${prefix}${model.id}`, supersedes: [...new Set(supersedes.filter(isUid))], savedAt: when.toISOString(), empty, sum,
   });
   if (copyOf && isUid(copyOf.sop) && isUid(copyOf.sopClass)) {
     // The one that it is a copy of, which stays as it is.

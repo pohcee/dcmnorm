@@ -1,0 +1,204 @@
+// Parametric maps that code makes (src/extensions/parametric-maps.js): on every kind of image, in as many pixels as the image or fewer, on a slide in tiles;
+// shown, read by the pointer's point, saved as a DICOM object and read back with the same values.
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { test, expect } = require("./fixtures");
+const { open, load, pane, settle } = require("./segment-helpers");
+const { openFiles, openFolder, writeSlideFiles } = require("./write-helpers");
+
+test.beforeEach(({ page }) => page.addInitScript(() => localStorage.setItem("dv-identity-name", "Ana")));
+
+const ATTENTION = { title: "Attention", name: "Attention", unit: null, source: { kind: "automatic", name: "Mapnet", version: "1.4" } };
+const unsaved = (page) => page.evaluate(() => DVStudySave.state().dirty.parametricMaps);
+const list = (page) => page.evaluate(() => DV.viewerExtensions.parametricMaps.list());
+const codeOf = (page, fn, arg) => page.evaluate(async ([source, a]) => {
+  try {
+    return await new Function("api", "a", `return (${source})(api, a)`)(DV.viewerExtensions.parametricMaps, a);
+  } catch (error) {
+    return error.code || String(error);
+  }
+}, [String(fn), arg]);
+
+// A map on all frames of the first series, `of` pixels of the image being one of the map; its values say where they are.
+const make = (page, more = {}, of = 1) => page.evaluate(async ([more, of, base]) => {
+  const { studyEntry: entry, selectedSeries: series } = DV.viewportGrid.activeController;
+  const images = DV.getSeriesImageInstances(series).flatMap((i) => Array.from({ length: DV.getFrameCountForInstance(i) }, (_, frame) => ({ sop: i.sopInstanceUID, frame })));
+  const m = DV.findInstanceMetadataInStudy(entry.metadata, null, images[0].sop);
+  const [rows, columns] = [Math.ceil(m.Rows / of), Math.ceil(m.Columns / of)];
+  const planes = images.map((on, k) => ({ on, data: Float32Array.from({ length: rows * columns }, (_, i) => (i === 0 ? NaN : (i % columns) / 2 + 40 * Math.floor(i / columns) + 5000 * k)) }));
+  const id = await DV.viewerExtensions.parametricMaps.create({ ...base, on: { series: series.seriesInstanceUID }, size: [rows, columns], planes, ...more });
+  return { id, images, rows, columns, image: { rows: m.Rows, columns: m.Columns } };
+}, [more, of, ATTENTION]);
+const values = (page, id, points) => codeOf(page, async (api, [id, points]) => {
+  const out = [];
+  for (const [on, x, y] of points) out.push((await api.valueAt(id, { on, at: [x, y] })).value);
+  return out;
+}, [id, points]);
+
+async function save(page, testInfo) {
+  const [download] = await Promise.all([page.waitForEvent("download"), page.locator("#dv-btn-save").click()]);
+  const file = testInfo.outputPath("saved.dcm");
+  await download.saveAs(file);
+  await expect.poll(() => unsaved(page)).toBe(0);
+  return file;
+}
+async function reload(page) {
+  await page.evaluate(() => DVStudySave.drafted());
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.reload();
+}
+const inputs = (testInfo) => fs.readdirSync(testInfo.outputDir).filter((f) => /\.dcm$/.test(f)).map((f) => testInfo.outputPath(f));
+const reopen = async (page, testInfo, files = inputs(testInfo)) => {
+  await reload(page);
+  await openFiles(page, files);
+  await expect(pane(page)).toHaveAttribute("data-picture", /./, { timeout: 30000 });
+};
+// The one that is read from the file; what a draft still had of it goes when the study has it.
+const readBack = async (page) => {
+  await page.evaluate(() => DVStudySave.ready());
+  await expect.poll(async () => (await list(page)).map((m) => !!m.style && m.source === null), { timeout: 15000 }).toEqual([true]);
+};
+const ready = (page) => expect.poll(async () => (await list(page)).filter((m) => m.style).length, { timeout: 15000 }).toBe(1);
+
+for (const kind of ["ct", "dx", "us", "color"]) {
+  test(`on ${kind}: shown, its values where they were given, saved, and the same when the file is opened`, async ({ page }, testInfo) => {
+    await open(page, testInfo, kind, []);
+    const { id, images, rows, columns } = await make(page);
+    const last = images.length - 1;
+    const points = [[images[0], 0.5, 0.5], [images[0], 3.9, 0.1], [images[last], columns - 0.5, rows - 0.5], [images[last >> 1], 7.2, 9.8]];
+    const wanted = [null, 1.5, (columns - 1) / 2 + 40 * (rows - 1) + 5000 * last, 3.5 + 360 + 5000 * (last >> 1)];
+    expect(await values(page, id, points)).toEqual(wanted);
+    await ready(page);
+    const [made] = await list(page);
+    expect(made).toMatchObject({ id, title: "Attention", visible: true, extension: null, saved: false, source: ATTENTION.source, maps: [{ name: "Attention", unit: { value: "1", scheme: "UCUM", meaning: "no units" }, frames: images.length }] });
+    expect(await unsaved(page)).toBe(1);
+    await expect(page.locator("#dv-save-badge")).toHaveText("1");
+    await page.locator("#sidebar-tab-segments").click();
+    await expect(page.locator("[data-map-record]")).toContainText("Made by Mapnet 1.4");
+    await expect(page.locator("[data-map-record]")).toContainText("Not saved");
+    await expect(page.locator("[data-map-record]")).toContainText("no unit");
+    const file = await save(page, testInfo);
+    expect((await list(page)).map((m) => [m.id, m.saved]), "the study's copy isn't beside it").toEqual([[id, true]]);
+
+    await reopen(page, testInfo);
+    await readBack(page);
+    const [read] = await list(page);
+    expect(read).toMatchObject({ title: expect.any(String), extension: null, saved: true, source: null, maps: [{ name: "Attention", frames: images.length }] });
+    expect(read.id).not.toBe(id);
+    expect(await values(page, read.id, points)).toEqual(wanted);
+    expect(await codeOf(page, (api, id) => api.remove(id), read.id)).toBe("DV_PM_LOCKED");
+    expect(fs.statSync(file).size).toBeGreaterThan(rows * columns * 4 * images.length);
+  });
+}
+
+for (const kind of ["ct", "us"]) {
+  test(`a map of fewer pixels lies over the whole image: ${kind}`, async ({ page }, testInfo) => {
+    await open(page, testInfo, kind, []);
+    const { id, images, columns, rows, image } = await make(page, {}, 3);
+    const [sx, sy] = [image.columns / columns, image.rows / rows];
+    const points = [[images[0], 1.4 * sx, 0.6 * sy], [images[0], (columns - 0.5) * sx, (rows - 0.5) * sy], [images[1], 0.5 * sx, 4.5 * sy]];
+    const wanted = [0.5, (columns - 1) / 2 + 40 * (rows - 1), 160 + 5000];
+    expect(await values(page, id, points)).toEqual(wanted);
+    await save(page, testInfo);
+    await reopen(page, testInfo);
+    await readBack(page);
+    expect(await values(page, (await list(page))[0].id, points)).toEqual(wanted);
+  });
+}
+
+test("how it is shown is changed by code, and what can't be done is refused with nothing changed", async ({ page }, testInfo) => {
+  await open(page, testInfo, "ct", []);
+  const first = await make(page, { range: [0, 1000] });
+  const second = await make(page, { title: "Other", unit: "ms", quantity: { value: "113063", scheme: "DCM", meaning: "T1" } });
+  expect((await list(page)).map((m) => [m.id, m.visible])).toEqual([[first.id, false], [second.id, true]]);
+  const change = { colormap: "grayscale", range: [10, 20], opacity: 0.3, below: true, smooth: true };
+  await codeOf(page, (api, [id, change]) => api.setStyle(id, change), [first.id, change]);
+  expect((await list(page))[0].style).toEqual(change);
+  await codeOf(page, (api, id) => api.goTo(id), first.id);
+  expect((await list(page)).map((m) => m.visible)).toEqual([true, false]);
+  const before = await list(page);
+  const base = await page.evaluate(() => ({ series: DV.viewportGrid.activeController.selectedSeries.seriesInstanceUID }));
+  const given = { ...ATTENTION, on: base, size: [2, 2], anyAspect: true, planes: [{ on: first.images[0], data: [1, 2, 3, 4] }] };
+  for (const [wrong, code] of [
+    [{ on: { series: "1.2.3" } }, "DV_PM_GRID"],
+    [{ size: [2, 9], anyAspect: false, planes: [{ on: first.images[0], data: Array(18).fill(1) }] }, "DV_PM_GRID"],
+    [{ planes: [] }, "DV_PM_GRID"],
+    [{ planes: [...given.planes, ...given.planes] }, "DV_PM_GRID"],
+    [{ planes: [{ on: { sop: "1.2.3", frame: 0 }, data: [1, 2, 3, 4] }] }, "DV_PM_GRID"],
+    [{ planes: [{ ...given.planes[0], tile: { row: 0, column: 0 } }] }, "DV_PM_GRID"],
+    [{ planes: [{ on: first.images[0], data: [1, 2, 3] }] }, "DV_PM_VALUES"],
+    [{ planes: [{ on: first.images[0], data: ["x", "x", "x", "x"] }] }, "DV_PM_VALUES"],
+    [{ isUnitless: true }, "DV_PM_VALUES"],
+    [{ name: "" }, "DV_PM_VALUES"],
+    [{ source: { kind: "automatic" } }, "DV_PM_VALUES"],
+    [{ range: [3, 3] }, "DV_PM_VALUES"],
+  ]) {
+    const got = await page.evaluate(async ([given, wrong]) => DV.viewerExtensions.parametricMaps.create({ ...given, ...wrong, ...("isUnitless" in wrong ? { unit: undefined } : {}) }).catch((e) => e.code || String(e)), [given, wrong]);
+    expect(got, JSON.stringify(wrong)).toBe(code);
+  }
+  expect(await codeOf(page, (api, id) => api.setStyle(id, { range: [2, 1] }), first.id)).toBe("DV_PM_VALUES");
+  expect(await codeOf(page, (api, id) => api.setStyle(id, { map: 4 }), first.id)).toBe("DV_PM_GRID");
+  expect(await codeOf(page, (api) => api.remove("1.2.3"))).toBe("DV_PM_GRID");
+  expect(await list(page)).toEqual(before);
+  // An event tells of another list; what was made goes.
+  await page.evaluate(() => {
+    window.__told = [];
+    DV.viewerExtensions.hear("parametric-maps-changed", ({ parametricMaps }) => window.__told.push(parametricMaps.length));
+  });
+  await codeOf(page, (api, id) => api.remove(id), second.id);
+  await expect.poll(() => page.evaluate(() => window.__told.at(-1))).toBe(1);
+  await page.locator("#sidebar-tab-segments").click();
+  await page.locator("[data-map-record]").getByRole("button", { name: "Delete" }).click();
+  await expect.poll(() => list(page)).toEqual([]);
+  expect(await unsaved(page)).toBe(0);
+});
+
+test("an unsaved map is there again after the page was loaded again", async ({ page }, testInfo) => {
+  await open(page, testInfo, "ct", []);
+  const { id, images } = await make(page);
+  await reopen(page, testInfo);
+  await expect.poll(async () => (await list(page)).map((m) => [m.id, m.saved, m.source])).toEqual([[id, false, ATTENTION.source]]);
+  expect(await values(page, id, [[images[1], 4.5, 2.5]])).toEqual([5082]);
+});
+
+test("on a slide, whole and in tiles: values lie where they were given, are saved and read back", async ({ page }, testInfo) => {
+  test.slow();
+  const F = await import(path.join(__dirname, "../fixtures.mjs"));
+  const S = await load();
+  const wasm = await F.loadWasm();
+  const slide = F.syntheticSlide(wasm, { ...S.SLIDE, tile: 256, levels: [1, 3, 11], objectiveLensPower: 20 });
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "dv-map-code-"));
+  try {
+    const openSlide = async (name, more = []) => {
+      await page.goto(`${process.env.DV_UITEST_WEB}/${process.env.DV_UITEST_PAGE}`);
+      await openFolder(page, writeSlideFiles(tmp, name, [...slide, ...more]));
+      await expect.poll(() => page.evaluate(() => { const c = DV.viewportGrid && DV.viewportGrid.activeController; return !!(c && c.slideViewport && c.slideViewport.isDrawn); }), { timeout: 30000 }).toBe(true);
+    };
+    await openSlide("one");
+    // One value for each 50 pixels of the slide, in three tiles of 30 x 41 values, of which one reaches over the end. The fourth isn't there.
+    const id = await page.evaluate(async (base) => {
+      const { selectedSeries: series } = DV.viewportGrid.activeController;
+      const tile = (row, column) => ({ tile: { row, column }, data: Float64Array.from({ length: 40 * 41 }, (_, i) => (row + Math.floor(i / 41)) * 100 + column + (i % 41)) });
+      return DV.viewerExtensions.parametricMaps.create({ ...base, on: { series: series.seriesInstanceUID }, level: { totalRows: 61, totalColumns: 82 }, size: [40, 41], planes: [tile(0, 0), tile(0, 41), tile(40, 41)] });
+    }, ATTENTION);
+    expect(id).toMatch(/^2\.25\./);
+    await ready(page);
+    const base = { sop: slide[0].sop, frame: 0 };
+    const [px, py] = [S.SLIDE.columns / 82, S.SLIDE.rows / 61];
+    const small = { sop: await page.evaluate(() => { const { studyEntry: e, selectedSeries: s } = DV.viewportGrid.activeController; return DV.segmentationSlideOfSeries(e, s).levels.at(-1).sop; }), frame: 0 };
+    const points = [[base, 0.5 * px, 0.5 * py], [base, 81.5 * px, 60.5 * py], [base, 45.2 * px, 12.7 * py], [base, 3 * px, 50 * py]];
+    expect(await values(page, id, points)).toEqual([0, 6081, 1245, null]);
+    if (small.sop !== base.sop) expect(await values(page, id, [[small, 1, 1]])).toEqual([0]);
+    await settle(page);
+    const file = await save(page, testInfo);
+    await reload(page);
+    await openSlide("two", [{ name: "MAP/1", bytes: fs.readFileSync(file) }]);
+    await readBack(page);
+    const [read] = await list(page);
+    expect(read.saved).toBe(true);
+    expect(await values(page, read.id, points)).toEqual([0, 6081, 1245, null]);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

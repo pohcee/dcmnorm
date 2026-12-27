@@ -10,7 +10,7 @@
  *     studies() -> [{studyInstanceUID, studyDate, studyTime?, studyDescription, modalities, refusal?}]: the patient's studies as
  *     the series panel lists them, the open one too; refusal: why no pane may show that one, or "".
  *   ready() -> Promise       the draft restored and the first hydration started (tests wait for it)
- *   state() -> {dirty: {measurements: number, keyImages: boolean, report: boolean, segmentations?: number, objects?: number}, unsavable, saving,
+ *   state() -> {dirty: {measurements: number, keyImages: boolean, report: boolean, segmentations?: number, parametricMaps?: number, objects?: number}, unsavable, saving,
  *               queued, queuedParts, failures, discardable, lastError: {kind, error} | null, downloadFallback, downloaded, status, statusSeq}
  *     queued: how many objects are on their way to the server (safe on this computer: not in `dirty`); queuedParts: the part
  *     names of the current user's. failures: [{sopInstanceUid, kind, part, error}], what of theirs failed after it was sent,
@@ -98,7 +98,7 @@
  *     entry and leaves the session; the new user's stored work, and their own draft entry, come in.
  *     optional, for bytes that a draft only names (segmentation-part.js): flush(draft) -> Promise<{draft, error}> before it is written,
  *     written(entries) after it, loaded() -> Promise.
- *     This file registers "measurements", "segmentations" and, when key images are active, "keyImages"; the Report tab registers reportPart.
+ *     This file registers "measurements", "segmentations", "parametricMaps" and, when key images are active, "keyImages"; the Report tab registers reportPart.
  *
  * Drafts: DVHooks onMeasurementsChanged / onKeyImagesChanged and changed() debounce 500 ms into sink.saveDraft(studyUid,
  * {v: 2, users: {"<user key>": {parts: {name: part.draft()}, changedAt, gone?: {name: notes}, previousReport?: [text],
@@ -158,6 +158,7 @@
   const MeasurementPart = inNode ? require("./measurement-part.js") : root.DVMeasurementPart;
   const KeyImagePart = inNode ? require("./key-image-part.js") : root.DVKeyImagePart;
   const ReportPart = inNode ? require("./report-part.js") : root.DVReportPart;
+  const ParametricMapOwn = inNode ? require("./parametric-map-own.js") : root.DVParametricMapOwn;
   const SegmentationPart = inNode ? require("./segmentation-part.js") : root.DVSegmentationPart;
   const { hasWork } = DraftMerge;
 
@@ -182,6 +183,7 @@
       case "not_image": return t("not an image");
       case "bad_frame": return t("no such frame");
       case "no_seg_sink": return t("this storage takes no segmentations");
+      case "no_pm_sink": return t("this storage takes no parametric maps");
       case "seg_overlap": return t("segments overlap, which a label map can't have");
       case "seg_no_place": return t("contours need images with a place in the patient");
       case "seg_slide": return t("on a slide that doesn't say how large its pixels are");
@@ -195,6 +197,7 @@
     if (name === "measurements") return tn("{n} measurement not saved ({reasons})", "{n} measurements not saved ({reasons})", n, { reasons });
     if (name === "keyImages") return tn("{n} key image not saved ({reasons})", "{n} key images not saved ({reasons})", n, { reasons });
     if (name === "segmentations") return tn("{n} segmentation not saved ({reasons})", "{n} segmentations not saved ({reasons})", n, { reasons });
+    if (name === "parametricMaps") return tn("{n} parametric map not saved ({reasons})", "{n} parametric maps not saved ({reasons})", n, { reasons });
     if (name === "report") return tn("{n} report item not saved ({reasons})", "{n} report items not saved ({reasons})", n, { reasons });
     return tn("{n} item not saved ({reasons})", "{n} items not saved ({reasons})", n, { reasons });
   }
@@ -585,10 +588,10 @@
 
   const nameOf = (c, key) => (c.names.get(key) || key);
   // The parts whose work stays on the page, held for its user, when no draft can take it.
-  const HOLDABLE = ["keyImages", "report", "segmentations"];
+  const HOLDABLE = ["keyImages", "report", "segmentations", "parametricMaps"];
   function partsText(names) {
-    if (names.length === 2 && !names.includes("segmentations")) return t("key images and report");
-    const one = { keyImages: () => t("key images"), report: () => t("report"), segmentations: () => t("segmentations") };
+    if (names.length === 2 && names.includes("keyImages") && names.includes("report")) return t("key images and report");
+    const one = { keyImages: () => t("key images"), report: () => t("report"), segmentations: () => t("segmentations"), parametricMaps: () => t("parametric maps") };
     return HOLDABLE.filter((n) => names.includes(n)).map((n) => one[n]()).reduce((a, b) => t("{a} and {b}", { a, b }));
   }
   // "Ana's unsaved report could not be kept as a draft (why): ..." of held parts, and of measurements.
@@ -704,6 +707,7 @@
     if (b.measurements) out.push(tn("{n} measurement", "{n} measurements", b.measurements));
     if (b.keyImages) out.push(tn("{n} key image", "{n} key images", b.keyImages));
     if (b.segmentations) out.push(tn("{n} segmentation", "{n} segmentations", b.segmentations));
+    if (b.parametricMaps) out.push(tn("{n} parametric map", "{n} parametric maps", b.parametricMaps));
     if (b.report) out.push(t("the report"));
     return out.join(", ");
   }
@@ -762,6 +766,7 @@
       measurements: sent.has("measurements") ? 0 : info.measurements,
       keyImages: keepLive.has("keyImages") || sent.has("keyImages") ? 0 : info.keyImages,
       segmentations: keepLive.has("segmentations") || sent.has("segmentations") ? 0 : info.segmentations,
+      parametricMaps: keepLive.has("parametricMaps") || sent.has("parametricMaps") ? 0 : info.parametricMaps,
       report: keepLive.has("report") || sent.has("report") ? false : info.report,
       reportKept: keepLive.has("report") ? false : info.reportKept,
     };
@@ -867,6 +872,7 @@
     if (p.name === "keyImages") return t("key images");
     if (p.name === "report") return t("report");
     if (p.name === "segmentations") return t("segmentations");
+    if (p.name === "parametricMaps") return t("parametric maps");
     return t("other work");
   }
   // A part that a save leaves out because of an error, for the save's answer and the status line. why: UNTOLD (it can't
@@ -3980,6 +3986,10 @@
       const part = register(SegmentationPart.create(host));
       ctx.offs.push(() => part.close());
     }
+    if (DV.parametricMaps) {
+      const part = register(SegmentationPart.create(host, ParametricMapOwn.PART));
+      ctx.offs.push(() => part.close());
+    }
     const hooks = hooksApi();
     if (hooks && typeof hooks.add === "function") {
       for (const name of ["onMeasurementsChanged", "onKeyImagesChanged"]) ctx.offs.push(hooks.add(name, () => { scheduleDraft(true); notify(); }));
@@ -4027,7 +4037,7 @@
     for (const p of parts.values()) {
       const d = dirtyOf(p);
       unsavable += d.unsavable;
-      if (p.name === "measurements" || p.name === "segmentations") dirty[p.name] = d.savable + d.unsavable;
+      if (["measurements", "segmentations", "parametricMaps"].includes(p.name)) dirty[p.name] = d.savable + d.unsavable;
       else dirty[p.name] = !!(d.savable || d.unsavable);
     }
     const c = ctx;
