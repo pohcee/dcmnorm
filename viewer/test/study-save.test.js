@@ -2280,7 +2280,7 @@ test("a store that gives a draft that can't be written as JSON: drafts are kept 
 
 test("a newer viewer's draft is stored: no last draft is handed over, and leaving asks", async () => {
   for (const unread of [false, true]) {
-    const store = draftStore([{ v: 3, users: {} }]);
+    const store = draftStore([{ v: 4, users: {} }]);
     const win = new EventTarget();
     const v = await viewer({ sink: store.sinkFor(), win, ...SLOW });
     v.add(ct("a"));
@@ -2290,7 +2290,7 @@ test("a newer viewer's draft is stored: no last draft is handed over, and leavin
     v.close();
     await tick(20);
     win.dispatchEvent(new Event("pagehide"));
-    assert.deepEqual([store.calls.length, store.drafts], [0, [{ v: 3, users: {} }]]);
+    assert.deepEqual([store.calls.length, store.drafts], [0, [{ v: 4, users: {} }]]);
     assert.equal(await v.SS.drafted(), false);
   }
 });
@@ -5326,7 +5326,7 @@ test("a draft without room for the queued objects keeps the work itself", async 
 });
 
 test("a draft from a newer viewer is left alone: not read, not written over, not cleared, and the reader is told", async () => {
-  const draft = { v: 3, users: { ana: { parts: { measurements: { records: [{ id: "z" }] } } } } };
+  const draft = { v: 4, users: { ana: { parts: { measurements: { records: [{ id: "z" }] } } } } };
   const v = await viewer({ sink: queueSink({ draft }) });
   assert.match(v.status.at(-1), /newer version/);
   v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
@@ -7771,6 +7771,25 @@ test("the host's save of a mark that the reader deletes while its store fails: s
   v.store.remove("a");
   open();
   assert.deepEqual(await asked, NOTHING);
+  v.close();
+});
+
+test("a measurement deleted while its first save is on its way: the object that arrives is replaced by the next save", async () => {
+  const sink = fakeSink();
+  let open;
+  sink.gate = new Promise((resolve) => (open = resolve));
+  const v = await viewer({ sink });
+  v.add({ id: "a", sop: SOP().ct1, series: SER().ct });
+  const saving = v.SS.save();
+  while (!sink.calls.length) await tick(1);
+  v.store.remove("a");
+  open();
+  const { stored } = await saving;
+  await tick(20);
+  assert.equal(stored.length, 1);
+  assert.equal(v.SS.state().dirty.measurements, 1);
+  await v.SS.save();
+  assert.deepEqual([sink.calls.length, v.SS.state().dirty.measurements], [2, 0]);
   v.close();
 });
 

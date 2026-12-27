@@ -1670,6 +1670,10 @@ globalThis.DVI18n.add("es-419", {
   "one of two versions": "una de dos versiones",
   "These segments are {name}'s unsaved work, held on this page: they can't be changed": "Estos segmentos son trabajo sin guardar de {name}, retenido en esta página: no se pueden cambiar",
   "Discard {name}'s unsaved segments? They are not kept anywhere else and can't be brought back.": "¿Descartar los segmentos sin guardar de {name}? No se conservan en ningún otro lugar y no se pueden recuperar.",
+  "These parametric maps are {name}'s unsaved work, held on this page: they can't be changed": "Estos mapas paramétricos son trabajo sin guardar de {name}, retenido en esta página: no se pueden cambiar",
+  "Discard {name}'s unsaved parametric maps? They are not kept anywhere else and can't be brought back.": "¿Descartar los mapas paramétricos sin guardar de {name}? No se conservan en ningún otro lugar y no se pueden recuperar.",
+  "The name was not changed: {name}'s unsaved {parts} could not be kept as a draft ({why}), and can't be saved here; download or delete them first": "No se cambió el nombre: no se pudo conservar como borrador el trabajo sin guardar de {name} ({parts}) ({why}), y no se puede guardar aquí; descárguelo o elimínelo primero",
+  "{name} could not be read, so no movie was saved.": "No se pudo leer {name}, así que no se guardó ninguna película.",
   // Segmentations
   "{n} image": {"one": "{n} imagen", "other": "{n} imágenes"},
   "A mask could not be shown: {problem}": "No se pudo mostrar una máscara: {problem}",

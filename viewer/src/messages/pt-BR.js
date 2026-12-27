@@ -1670,6 +1670,10 @@ globalThis.DVI18n.add("pt-BR", {
   "one of two versions": "uma de duas versões",
   "These segments are {name}'s unsaved work, held on this page: they can't be changed": "Estes segmentos são trabalho não salvo de {name}, retido nesta página: não podem ser alterados",
   "Discard {name}'s unsaved segments? They are not kept anywhere else and can't be brought back.": "Descartar os segmentos não salvos de {name}? Eles não são mantidos em nenhum outro lugar e não podem ser recuperados.",
+  "These parametric maps are {name}'s unsaved work, held on this page: they can't be changed": "Estes mapas paramétricos são trabalho não salvo de {name}, retido nesta página: não podem ser alterados",
+  "Discard {name}'s unsaved parametric maps? They are not kept anywhere else and can't be brought back.": "Descartar os mapas paramétricos não salvos de {name}? Eles não são mantidos em nenhum outro lugar e não podem ser recuperados.",
+  "The name was not changed: {name}'s unsaved {parts} could not be kept as a draft ({why}), and can't be saved here; download or delete them first": "O nome não foi alterado: não foi possível manter como rascunho o trabalho não salvo de {name} ({parts}) ({why}), e ele não pode ser salvo aqui; baixe-o ou exclua-o primeiro",
+  "{name} could not be read, so no movie was saved.": "Não foi possível ler {name}, por isso nenhum vídeo foi salvo.",
   // Segmentations
   "{n} image": {"one": "{n} imagem", "other": "{n} imagens"},
   "A mask could not be shown: {problem}": "Não foi possível mostrar uma máscara: {problem}",

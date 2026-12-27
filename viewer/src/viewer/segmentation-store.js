@@ -41,6 +41,9 @@
   const MAX_WHOLE_FRAMES = 4096; // of a slide's segmentation that is read whole when the panel wants its sizes
 
   const whyNoImages = (record) => record.whyNot || t("The images it belongs to are not in this study");
+  // What goTo gives where the reader has chosen another series for the pane before the images were there: that one stays, and it is no failure.
+  const MOVED_ON = "moved on";
+  const isOther = (pane, series) => !!pane.selectedSeries && pane.selectedSeries.seriesInstanceUID !== series.seriesInstanceUID;
   const SAME_MM = 0.05; // how much further from a plane an image may be and count as at the same place
 
   const ROOM = 50; // pixels of a slide around its shapes, when they are gone to: a point has no size
@@ -93,6 +96,7 @@
       this._studies = new Map(); // study uid -> [record]
       this._listed = new Set(); // the studies whose series list was gone through
       this._listeners = new Set();
+      this._waiting = new Set(); // who waits for the next change
       this._changes = [];
       this._telling = false;
       this.closed = false;
@@ -110,6 +114,8 @@
       if (typeof document !== "undefined") document.removeEventListener("dv:study-metadata-changed", this._onStudy);
       this._listeners.clear();
       this._studies.clear();
+      for (const go of this._waiting) go(); // each looks whether it is closed
+      this._waiting.clear();
     }
 
     /** The kind of instance (study-store.js classifyInstanceKind) that this is the store of. parametric-map-store.js has another. */
@@ -168,6 +174,7 @@
       const list = this._listOf(record.studyUid);
       if (!list.includes(record)) list.push(record);
       this.deleted.delete(record);
+      record.isRemoved = false;
       if (this.baseOf(record)) this.refresh(record.studyUid);
     }
 
@@ -176,7 +183,15 @@
       const list = this._listOf(record.studyUid);
       if (list.includes(record)) list.splice(list.indexOf(record), 1);
       if (isDeleted && this.baseOf(record)) this.deleted.add(record);
+      record.isRemoved = isDeleted;
       if (this.baseOf(record)) this.refresh(record.studyUid);
+    }
+
+    /** The extension is gone: what it made is the reader's from now on. */
+    releaseOwner(owner) {
+      const its = this.all().filter((r) => r.model && r.model.extension === owner);
+      for (const record of its) record.model.extension = null;
+      if (its.length) this._tell();
     }
 
     /** The object that the next save of a record replaces: what it was saved as last, or was made from. "" none. */
@@ -773,9 +788,10 @@
       const { entry, seriesIndex, series } = found;
       const isThere = pane.studyEntry === entry && pane.selectedSeries === series && pane.slideViewport && pane.slideViewport.active;
       if (!isThere) {
-        await this.grid.activateSeriesInPane(this.grid.controllers.indexOf(pane), entry.studyInstanceUID, seriesIndex);
+        if (await this._isLeft(pane, entry, series, seriesIndex)) return MOVED_ON;
         for (let i = 0; i < 200 && !this.closed && !pane.destroyed && pane.selectedSeries === series && !(pane.slideViewport && pane.slideViewport.active); i++) await new Promise((r) => setTimeout(r, 50));
       }
+      if (!isThere && isOther(pane, series)) return MOVED_ON;
       if (this.closed || pane.destroyed || !record.slide || !pane.slideViewport || !pane.slideViewport.active) return false;
       const place = this.placeOnSlide(record, DV.segmentationSlideOf(pane));
       if (!place) return false;
@@ -1022,11 +1038,14 @@
 
     // The next time anything is told.
     _change() {
+      if (this.closed) return Promise.resolve();
       return new Promise((resolve) => {
         const off = this.on(() => {
           off();
+          this._waiting.delete(resolve);
           resolve();
         });
+        this._waiting.add(resolve);
       });
     }
 
@@ -1290,7 +1309,8 @@
       if (this.closed || !found || record.state !== "ready") return false;
       if (record.slide) {
         const pane = controller && !controller.destroyed ? controller : this.grid.activeController;
-        if (!pane || !(await this._goToOnSlide(record, found.segment, pane))) return false;
+        const isShown = !!pane && (await this._goToOnSlide(record, found.segment, pane));
+        if (!isShown || isShown === MOVED_ON) return isShown;
         this.setVisible({ segmentation: record.id }, true, by);
         if (found.segment) this.setVisible(ref, true, by);
         return true;
@@ -1346,7 +1366,7 @@
     async _showImage(pane, { entry, seriesIndex, series, instance, frame }) {
       const studyUid = entry.studyInstanceUID;
       const isThere = pane.studyEntry && pane.studyEntry.studyInstanceUID === studyUid && pane.selectedSeries === series;
-      if (!isThere) await this.grid.activateSeriesInPane(this.grid.controllers.indexOf(pane), studyUid, seriesIndex);
+      if (!isThere && (await this._isLeft(pane, entry, series, seriesIndex))) return MOVED_ON;
       if (this.closed || pane.destroyed) return false;
       if (series.slide) return true;
       const now = pane.getViewState && isThere ? pane.getViewState({}) : null;
@@ -1355,7 +1375,15 @@
         frameIndex: frame, frameCount: DV.getFrameCountForInstance(instance), seriesNumber: series.seriesNumber, instanceNumber: instance.InstanceNumber,
         view: now && !now.mpr ? now : undefined,
       });
-      return !!(await pane.applyViewState(ref, { byReader: true }));
+      return !!(await pane.applyViewState(ref, { byReader: true })) || (isOther(pane, series) && MOVED_ON);
+    }
+
+    // Shows a series in a pane -> whether the reader has chosen something else for the pane before it was there.
+    async _isLeft(pane, entry, series, seriesIndex) {
+      const loading = this.grid.activateSeriesInPane(this.grid.controllers.indexOf(pane), entry.studyInstanceUID, seriesIndex);
+      const attempt = pane._readerAttempt; // the one that this load has claimed
+      await loading;
+      return !pane.destroyed && pane._readerAttempt !== attempt && isOther(pane, series);
     }
 
     /**
@@ -1371,7 +1399,9 @@
         await this.describe(record);
         if (this.closed || controller.destroyed || controller._readerAttempt !== attempt) return true; // the reader went on to something else
         if (record.state !== "ready") continue;
-        if (await this.goTo({ segmentation: record.id }, { controller, by: "reader" })) {
+        const isShown = await this.goTo({ segmentation: record.id }, { controller, by: "reader" });
+        if (isShown === MOVED_ON) return true;
+        if (isShown) {
           this.setStatus(t("{title} is shown on its images", { title: record.title }));
           return true;
         }
@@ -1395,7 +1425,7 @@
     return encoding === "rtstruct" || (["ann", "surface"].includes(encoding) && !isEmpty) ? encoding : "seg";
   };
 
-  Object.assign(DV, { segmentationKindOf: kindOf, SEGMENTATION_MAX_BYTES: MAX_BYTES, SegmentationStore, segmentationImageOf: imageOf, segmentationDate: dateOf, SEGMENTATION_STYLE: DEFAULT_STYLE });
+  Object.assign(DV, { segmentationKindOf: kindOf, SEGMENTATION_MAX_BYTES: MAX_BYTES, SEGMENTATION_MOVED_ON: MOVED_ON, SegmentationStore, segmentationImageOf: imageOf, segmentationDate: dateOf, SEGMENTATION_STYLE: DEFAULT_STYLE });
   if (DV.studyViews) {
     DV.studyViews.register({
       name: "the segmentations",

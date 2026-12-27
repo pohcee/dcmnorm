@@ -544,7 +544,7 @@
       if (!store || !overlay || !c.studyEntry || !c.selectedSeries || c.destroyed) return [];
       const mpr = c.mprController && c.mprController.active;
       // In MPR and 3D they are in the picture itself (segmentation-volume.js), except while the image stands in for the plane.
-      if (mpr && (c.mprController.gpuMode || !c.mprController._stackShowsPlane())) return [];
+      if (mpr && (c.mprController.showsVolume() || !c.mprController._stackShowsPlane())) return [];
       if (c.slideViewport && c.slideViewport.active) return [];
       if (!c.isImageSelectionActive()) return [];
       const tiles = c.tileMode && c.tileMode.active ? c.tileMode : null;
@@ -605,7 +605,7 @@
       const onSlide = this._onSlide();
       const parts = (onSlide ? [onSlide] : this._parts()).filter((p) => p.items.length || p.maps.length);
       const { mprController: mpr } = c;
-      if (!(mpr && mpr.active && mpr.gpuMode)) this.maps.update(parts); // else tellMapsInVolume does
+      if (!(mpr && mpr.showsVolume())) this.maps.update(parts); // else tellMapsInVolume does
       const shapes = onSlide ? onSlide.items.filter((i) => i.shapes) : [];
       if (shapes.length && !this.tip) this.tip = new DV.ShapeTip(c);
       if (this.tip) this.tip.update(shapes, onSlide && onSlide.toScreen);

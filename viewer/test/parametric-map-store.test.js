@@ -99,3 +99,52 @@ test("only a map that there is can be shown", async () => {
   assert.equal(record.at, 0);
   store.close();
 });
+
+test("replaced while its description is on its way: the old answer isn't taken", async () => {
+  const { store, record } = open();
+  const calls = [];
+  const { source } = store;
+  const real = source.wsRequest;
+  source.wsRequest = (action, args) => (action === "studies.parametricMap" ? new Promise((resolve) => calls.push(resolve)) : real(action, args));
+  const first = store.describe(record);
+  store.replaced(new Set([SOP]));
+  calls[0](await real("studies.parametricMap", {}));
+  await first;
+  assert.deepEqual([record.state, record.model], ["listed", null]);
+  store.close();
+});
+
+test("who waits for a map is answered when the study is closed", async () => {
+  const { store, record } = open();
+  await store.describe(record);
+  const waits = [store.styled(record), store.told()];
+  await tick();
+  store.close();
+  const late = new Promise((resolve) => setTimeout(resolve, 200, "late"));
+  assert.notEqual(await Promise.race([Promise.all(waits), late]), "late");
+  assert.notEqual(await Promise.race([store.told(), late]), "late", "nor does one begin to wait then");
+});
+
+test("a map that fails after it was listed is told of as a change of the list", async () => {
+  const { store, record, asked } = open();
+  await store.describe(record);
+  store.styleOf(record);
+  const told = [];
+  store.on(({ changes }) => told.push(...changes));
+  const { warn } = console;
+  console.warn = () => {};
+  try {
+    for (const call of asked.splice(0)) call.reject(new Error("gone"));
+    await tick();
+  } finally {
+    console.warn = warn;
+  }
+  assert.deepEqual([store.list(STUDY), told.map((c) => c.parametricMap)], [[], [record.id]]);
+  store.close();
+});
+
+test("the coarsest that a map may be asked for: one value for all of the largest that there is", async () => {
+  const { WasmStudySource } = await import("../src/core/decode/wasm-source.js");
+  const asked = (shrink) => WasmStudySource.prototype._parametricMapFrames.call({ _segmentationFile: () => 0, _job: async (entry, kind, given) => given.shrink }, null, { map: 0, frames: [0], shrink });
+  assert.deepEqual([await asked(13), await asked(16), await asked(99), await asked(-1)], [13, 16, 16, 0]);
+});

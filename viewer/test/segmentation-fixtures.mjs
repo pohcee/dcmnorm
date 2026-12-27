@@ -81,8 +81,9 @@ export const ballPoint = (k, x, y, isEven = false) => {
 export const inBall = (p) => Math.hypot(...p.map((v, i) => v - BALL.centre[i])) <= BALL.radius;
 
 /** The slices: 1000 in the ball, -200 around it. `every`: only every so many of them; `shift`: mm that they lie elsewhere, as in a `frame` of their own; `first`: the number of the first. -> [{name, bytes, sop}] */
-export function ballImages(wasm, { first = 1, series = BALL.series, frame = `${BALL_ROOT}.3`, name = "ball", every = 1, modality = "CT", shift = [0, 0, 0], isEven = false } = {}) {
-  const { rows, columns, spacing, z, row, column } = BALL;
+export function ballImages(wasm, { first = 1, series = BALL.series, frame = `${BALL_ROOT}.3`, name = "ball", every = 1, modality = "CT", shift = [0, 0, 0], isEven = false, across = BALL.spacing[1] } = {}) {
+  const { rows, columns, z, row, column } = BALL;
+  const spacing = [BALL.spacing[0], across]; // how wide a pixel is said to be
   const text = (v) => v.map((n) => String(Number(n.toFixed(6))));
   return z.map((_, k) => k).filter((k) => k % every === 0).map((k) => {
     const px = new Int16Array(rows * columns);
@@ -107,19 +108,20 @@ export function ballImages(wasm, { first = 1, series = BALL.series, frame = `${B
 /**
  * A parametric map on the images of ballImages, on every `every`th of them. `value(k, x, y, point)`: what it is at a pixel of slice k; NaN: nothing.
  * `maps`: how many, the next one a million higher than the one before. `moments`: for each map the moment, 0 or 1, whose images its frames name, when ballImages is there
- * twice; `named`: of how many moments the file names the images. -> bytes
+ * twice; `named`: of how many moments the file names the images. `size`: {rows, columns, spacing} of its own. -> bytes
  */
-export function ballMap(wasm, value, { series = BALL.series, frame = `${BALL_ROOT}.3`, every = 1, isEven = false, shift = [0, 0, 0], maps = 1, moments = null, named = 1, unit = UCUM("mm2/s"), sop = `${BALL_ROOT}.23.1`, more = {} } = {}) {
-  const { rows, columns, z } = BALL;
+export function ballMap(wasm, value, { series = BALL.series, frame = `${BALL_ROOT}.3`, every = 1, isEven = false, shift = [0, 0, 0], maps = 1, moments = null, named = 1, unit = UCUM("mm2/s"), sop = `${BALL_ROOT}.23.1`, size = BALL, more = {} } = {}) {
+  const { z } = BALL;
+  const { rows, columns, spacing } = size;
   const slices = z.map((_, k) => k).filter((k) => k % every === 0);
   const frames = Array.from({ length: maps }, (_, map) => slices.map((k, i) => ({ map, k, plane: (moments ? map * slices.length : 0) + i }))).flat();
   const places = moments ? frames.map(({ map, k }) => ({ k, source: moments[map] * slices.length + slices.indexOf(k) })) : slices.map((k, source) => ({ k, source }));
-  const sources = Array.from({ length: named }, (_, moment) => slices.map((k) => k + 1 + moment * z.length)).flat().map((number) => ({ SOPClassUID: "1.2.840.10008.5.1.4.1.1.2", SOPInstanceUID: `${series}.${number}`, StudyInstanceUID: BALL.study, SeriesInstanceUID: series, Rows: rows, Columns: columns, PatientID: "SYN-BALL", PatientName: "SYNTHETIC^BALL" }));
+  const sources = Array.from({ length: named }, (_, moment) => slices.map((k) => k + 1 + moment * z.length)).flat().map((number) => ({ SOPClassUID: "1.2.840.10008.5.1.4.1.1.2", SOPInstanceUID: `${series}.${number}`, StudyInstanceUID: BALL.study, SeriesInstanceUID: series, Rows: BALL.rows, Columns: BALL.columns, PatientID: "SYN-BALL", PatientName: "SYNTHETIC^BALL" }));
   return wasm.writeParametricMap({
     layout: "planes", rows, columns, studyInstanceUid: BALL.study, seriesInstanceUid: sop.slice(0, sop.lastIndexOf(".")), sopInstanceUid: sop, seriesNumber: 15, seriesDescription: "Ball map",
     maps: Array.from({ length: maps }, (_, m) => ({ name: ["Diffusion", "Perfusion"][m] || `Map ${m + 1}`, unit, frames: frames.flatMap((f, i) => (f.map === m ? [i] : [])) })),
     planes: places.map(({ k, source }) => ({ position: ballPoint(k, 0, 0, isEven).map((v, j) => v + shift[j]), orientation: [...BALL.row, ...BALL.column], source })),
-    frameOfReferenceUid: frame, pixelSpacing: BALL.spacing, sliceThickness: 2, frames: { plane: frames.map((f) => f.plane) }, ...more,
+    frameOfReferenceUid: frame, pixelSpacing: spacing, sliceThickness: 2, frames: { plane: frames.map((f) => f.plane) }, ...more,
   }, sources, (i) => {
     const { map, k } = frames[i];
     return Float32Array.from({ length: rows * columns }, (_, p) => value(k, p % columns, Math.floor(p / columns), ballPoint(k, p % columns, Math.floor(p / columns), isEven)) + 1e6 * map);

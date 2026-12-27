@@ -140,6 +140,7 @@
       super(given);
       this.held = new Map(); // "id/map/frame/shrink" -> {values, width, height, bytes, picture}, the one used last at the end
       this.bytesHeld = 0;
+      this.heldFor = "";
       this.asked = new Map(); // key -> the model that it is on its way for
     }
 
@@ -187,7 +188,7 @@
 
     _forget(record) {
       for (const key of [...this.held.keys()]) if (key.startsWith(`${record.id}/`)) this._drop(key);
-      Object.assign(record, { styles: [], usual: null, finding: null, wanted: null, running: 0, frames: null });
+      Object.assign(record, { styles: [], usual: null, finding: null, wanted: null, running: 0, frames: null, describing: null });
     }
 
     _drop(key) {
@@ -224,9 +225,10 @@
     }
 
     _fail(record, error) {
+      const wasListed = record.state === "ready";
       console.warn(`[viewer] the parametric map ${record.sop} could not be read`, error && error.message ? error.message : error);
       Object.assign(record, { state: "failed", model: null, problem: t("It can't be shown: {reason}", { reason: (error && error.message) || String(error) }) });
-      this._tell();
+      this._tell(wasListed ? [{ parametricMap: record.id, what: "properties", by: "code" }] : []);
     }
 
     _take(record, d) {
@@ -726,9 +728,23 @@
 
     /** One that code made goes; what it was saved as is replaced with the next save. */
     remove(record, by = "code") {
+      if (this.isHeld(record)) return false;
       this.removeOwn(record, { isDeleted: true });
       for (const key of [...this.held.keys()]) if (key.startsWith(`${record.id}/`)) this._drop(key);
       this._tell([{ parametricMap: record.id, what: "removed", by }]);
+      return true;
+    }
+
+    /** The maps on the page are the unsaved work of `name`, who isn't the user any more (study-save.js): none is made or removed. "" ends that. */
+    setHeld(name) {
+      if (name === this.heldFor) return;
+      this.heldFor = name;
+      this._tell();
+    }
+
+    /** Whether the record is such work. What its maker keeps is nobody's. */
+    isHeld(record) {
+      return !!this.heldFor && record.isOwn && !record.model.isKeptElsewhere;
     }
 
     /** Resolves once the range of the map that is shown is known. */
@@ -788,14 +804,16 @@
       const pane = controller && !controller.destroyed ? controller : this.grid.activeController;
       if (this.closed || record.state !== "ready" || !pane) return false;
       if (record.slide) {
-        if (!(await this._goToOnSlide(record, null, pane))) return false;
+        const isShown = await this._goToOnSlide(record, null, pane);
+        if (!isShown || isShown === DV.SEGMENTATION_MOVED_ON) return isShown;
       } else {
         const planes = [...record.frames[record.at].keys()].sort((a, b) => a - b);
         const plane = planes[planes.length >> 1];
         if (plane === undefined) return false;
         if (!(DV.showSegmentInVolume && DV.showSegmentInVolume(pane, record, plane))) {
           const image = this.imageOfPlane(record, plane);
-          if (!image || !(await this._showImage(pane, image))) return false;
+          const isShown = !!image && (await this._showImage(pane, image));
+          if (!isShown || isShown === DV.SEGMENTATION_MOVED_ON) return isShown;
         }
       }
       // The one that was asked for, and not another on top of it.

@@ -2167,9 +2167,9 @@ which is not a DICOM file and is what a failed earlier write can leave.
 
 **Drafts.** (With `persistence: "none"` the drafts of the folder and download sinks are kept in the page's memory instead:
 they count as nothing kept, so leaving the study or the page asks first, as without drafts.) Work not saved yet is kept in localStorage under `dv-draft-v2:<StudyInstanceUID>` and restored when the same
-study opens again. Each user's work is kept under their own name (`{v: 2, users: {<user key>: {parts, changedAt, gone?,
+study opens again. Each user's work is kept under their own name (`{v, users: {<user key>: {parts, changedAt, gone?,
 previousReport?, downloaded?}}}`, where `<user key>` is the identity's `(id || name).toLowerCase()`: an identity with an
-`id` is kept under its id), so several people can leave unsaved work on one study in the same browser. A draft holds, per
+`id` is kept under its id; `v` is 3 with segments or parametric maps in it, else 2), so several people can leave unsaved work on one study in the same browser. A draft holds, per
 part: your measurements (with the objects they were saved in), the key image list and its title, and the Report tab's text,
 measurement choice and PDF box; plus `downloaded: true` after a download. Your part of it is removed once everything is
 saved into the study. A draft over about 2 million characters, or one the browser's storage can't take, is not kept and the
@@ -2179,9 +2179,10 @@ overwritten:
 - Changing the name in the Save menu moves the previous name's unsaved work into that name's draft and takes it off the
   page (their saved measurements stay, read-only), but only once that draft has been written. If it can't be written (no
   draft storage, storage full, the draft too large), their measurements stay on the page, read-only, and the status line
-  says so; while their unsaved key images or report can't be kept, the name change is refused until they are saved. The
+  says so; while their unsaved key images, report, segments or parametric maps can't be kept, the name change is refused until they are saved, or downloaded or deleted
+  where they can't be. The
   new name's own draft, if any, comes back.
-- A name the host changes can't be refused: then the previous user's unsaved key images and report stay on the page,
+- A name the host changes can't be refused: then the previous user's unsaved key images, report, segments and parametric maps stay on the page,
   held for them. While someone else is the user they are not that user's work: never saved, never in that user's draft,
   and a Save with nothing else to store is refused. The held work is kept as it was when the hold began, and the held
   fields (the report's text and ticks, the key image list and its title) are read-only meanwhile, so nothing typed there
@@ -2259,7 +2260,7 @@ If the draft is too large with the objects, this page's images, registrations an
 others, whose measurements, key images and text are in the draft anyway. If one that is in no draft is on its way, or no draft can be
 written at all, the save goes on and the status line says to keep the viewer open until it is saved. A `saveDraft` or `loadDraft` that
 doesn't answer is waited for at most 5 seconds: the save goes on and ends, and the status line says that no copy is kept on this
-computer. What the store does when it answers later still counts. A draft of a newer version of the viewer (`v` above 2) is neither read, replaced nor
+computer. What the store does when it answers later still counts. A draft of a newer version of the viewer (`v` above 3) is neither read, replaced nor
 removed: the status line says so, and unsaved work lasts only for the page.
 The status line says "Saved" only once the whole save is done, the draft written last included: from then on closing the
 viewer asks nothing about that save.
@@ -3156,6 +3157,7 @@ const id = await session.parametricMaps.create({
   `source` is `null`, and it is drawn as any map is at first.
 - The maps that code made have at most 256 MB together (`DV_PM_LIMIT`). A call that is refused has changed nothing; the codes are `DV_PM_GRID`, `DV_PM_VALUES`, `DV_PM_LOCKED` and `DV_PM_LIMIT`.
 - An extension removes only what it made, the page what no extension has, and the reader can delete those of the page or of an extension that has ended. Objects of the study are removed by nobody here.
+- While the page holds the unsaved maps of another user (see Drafts under [Saving](#saving)), none is made or removed: `DV_PM_LOCKED`. One with `keep: false` still is. The same is true of segmentations, with `DV_SEG_LOCKED`.
 - `parametric-maps-changed` tells the page of every change; `ctx.session.on("parametric-maps-changed", listener)` an extension.
 
 ### What parametric maps can't do
@@ -3289,7 +3291,7 @@ Save Movie writes an MP4 file (H.264), which is downloaded. The viewer's own ren
   FrameTimeVector included), or at the pane's cine rate if the file has none. One difference: a FrameTimeVector stored as UN,
   which is how one over 64 KB is written, is not read here, so the rate is then the video stream's or the cine rate. A movie has 0.1 to 120 frames per second; the
   dialog says so if the file's own rate is outside that. The movie has every frame, in order, whole and at the image's own
-  size, in the pane's colours, inverted if the pane is, with the [segments](#segmentations) and [parametric maps](#parametric-maps) that are shown. A window that was set in the pane, or that a presentation state
+  size, in the pane's colours, inverted if the pane is, with the [segments](#segmentations) and [parametric maps](#parametric-maps) that are shown; when one of those can't be read any more, no movie is saved and the dialog says why. A window that was set in the pane, or that a presentation state
   gives, is for all frames; otherwise each frame has its own, as with the `dcmnorm` command. The pane's zoom, pan, rotation and flips are not applied, and measurements and
   annotations are not drawn. Text that is part of the image, such as names and dates, is in the movie.
 - **A 3D pane**: the dialog asks for the axis (vertical or horizontal on the screen), the seconds for one turn and the

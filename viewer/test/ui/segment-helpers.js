@@ -33,11 +33,11 @@ const settle = (page) => page.evaluate(() => new Promise((resolve) => requestAni
 
 const PET = "1.2.826.0.1.3680043.10.1561.90.7";
 
-// structures: true, or options of ballStructures: with the ball as an RT Structure Set. maps(S, wasm): parametric maps, as bytes. -> the fixtures, with what ballStructures gives as `structures`
-async function openBall(page, testInfo, { pet = null, structures = null, surfaces = false, part = null, moments = null, twice = !!moments, maps = null } = {}) {
+// structures: true, or options of ballStructures: with the ball as an RT Structure Set. maps(S, wasm): parametric maps, as bytes. before(page): once the viewer is there, before the files are. -> the fixtures, with what ballStructures gives as `structures`
+async function openBall(page, testInfo, { pet = null, structures = null, surfaces = false, part = null, moments = null, twice = !!moments, maps = null, before = null, across = undefined } = {}) {
   const S = await load();
   const wasm = await (await import(path.join(__dirname, "../fixtures.mjs"))).loadWasm();
-  const given = [...S.ballImages(wasm, { isEven: !!pet }), ...(twice ? S.ballImages(wasm, { first: S.BALL.z.length + 1 }) : []), ...(pet ? S.ballImages(wasm, { series: PET, name: "pet", every: 2, modality: "PT", isEven: true, ...pet }) : [])];
+  const given = [...S.ballImages(wasm, { isEven: !!pet, across }), ...(twice ? S.ballImages(wasm, { first: S.BALL.z.length + 1 }) : []), ...(pet ? S.ballImages(wasm, { series: PET, name: "pet", every: 2, modality: "PT", isEven: true, ...pet }) : [])];
   const made = structures ? S.ballStructures(wasm, structures === true ? {} : structures) : null;
   const files = [...given, ...(part ? [{ name: "part.dcm", bytes: S.ballPart(wasm, part) }] : []), ...(moments ? [{ name: "moments.dcm", bytes: S.ballMoments(wasm, moments) }] : []), ...(maps ? maps(S, wasm).map((bytes, i) => ({ name: `map${i}.dcm`, bytes })) : []), ...(surfaces ? [{ name: "surfaces.dcm", bytes: S.ballSurfaces(wasm) }] : []), ...(made ? [{ name: "structures.dcm", bytes: made.bytes }] : [])].map(({ name, bytes }) => {
     const file = testInfo.outputPath(name);
@@ -45,6 +45,7 @@ async function openBall(page, testInfo, { pet = null, structures = null, surface
     return file;
   });
   await page.goto(`${process.env.DV_UITEST_WEB}/${process.env.DV_UITEST_PAGE}`);
+  if (before) await before(page);
   await openFiles(page, files);
   await expect(pane(page)).toHaveAttribute("data-picture", /./, { timeout: 30000 });
   return made ? { ...S, structures: made } : S;

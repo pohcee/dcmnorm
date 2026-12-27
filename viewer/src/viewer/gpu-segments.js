@@ -28,6 +28,7 @@
   const PARALLEL = 0.99995; // of one group of planes: under 0.6 degrees apart
   const MAX_BINS = 4096;
   const MAX_SAMPLES = 128;
+  const MAX_STEPS = 32768; // along a ray of 3D, of 0.05 mm at least: 1.6 m, more than anybody
   const POOL = 512; // a layer of the pool has four tiles
   const MAX_LINE = 6; // device pixels to each side of an edge
 
@@ -397,7 +398,7 @@ void main() {
 
   uint slot = 0u;
   float t = tNear + uStepMm * 0.01;
-  for (int i = 0; i < 4096; i++) {
+  for (int i = 0; i < ${MAX_STEPS}; i++) {
     if (t > tFar) break;
     slot = nearestAt(start + dir * t);
     if (slot != 0u) break;
@@ -986,7 +987,7 @@ void main() { fragColor = texelFetch(uPicture, ivec2(gl_FragCoord.xy), 0); }
   }
 
   DV.segmentStacksOf = stacksOf;
-  DV.segmentGpu = { GRID_GLSL, GRID_UNIFORMS, VIEW_GLSL, VIEW_UNIFORMS, MAX_SAMPLES, bindGrid, over, stackStep };
+  DV.segmentGpu = { GRID_GLSL, GRID_UNIFORMS, VIEW_GLSL, VIEW_UNIFORMS, MAX_SAMPLES, MAX_STEPS, bindGrid, over, stackStep };
 
   /** Frees the textures of segmentations that aren't there any more, in the context that `renderer` draws with. */
   DV.pruneSegmentTextures = (renderer, isHeld) => {

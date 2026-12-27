@@ -14,7 +14,7 @@
  */
 (function (DV) {
   "use strict";
-  const { GRID_GLSL, GRID_UNIFORMS, VIEW_GLSL, VIEW_UNIFORMS, MAX_SAMPLES, bindGrid, over, stackStep } = DV.segmentGpu;
+  const { GRID_GLSL, GRID_UNIFORMS, VIEW_GLSL, VIEW_UNIFORMS, MAX_SAMPLES, MAX_STEPS, bindGrid, over, stackStep } = DV.segmentGpu;
   const NONE = -3.4e38; // in the texture: there is no value. A driver may take NaN for a number
   const COLORS = 256;
 
@@ -124,7 +124,7 @@ void main() {
   float best = 0.0;
   float most = -3.3e38;
   float t = tNear + uStepMm * 0.01;
-  for (int i = 0; i < 4096; i++) {
+  for (int i = 0; i < ${MAX_STEPS}; i++) {
     if (t > tFar) break;
     float value;
     if (mapAt(start + dir * t, value)) {

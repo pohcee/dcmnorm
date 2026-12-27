@@ -162,8 +162,13 @@
       const hasSegments = items.length > 0 && DV.drawSegments(ctx, items, { ...where, style: store.style });
       return (hasMaps && DV.drawMapScales(ctx, under, size)) || hasSegments || hasMaps;
     };
+    const shownNow = () => [maps, store].flatMap((of) => (of ? of.records(selected.studyInstanceUID).filter((r) => r.visible && r.state !== "failed" && r.state !== "unshown") : []));
+    const wanted = shownNow();
     over.ready = async (frame) => {
       for (const of of [maps, store]) if (of) await of.readyFor(selected.studyInstanceUID, imageOf(frame));
+      // It would go from the picture in the middle of the movie.
+      const lost = wanted.find((r) => r.visible && r.state === "failed");
+      if (lost) throw new Error(t("{name} could not be read, so no movie was saved.", { name: lost.title || t("Parametric map") }));
     };
     return over;
   }

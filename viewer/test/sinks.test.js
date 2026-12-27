@@ -313,7 +313,7 @@ test("localDrafts: per-user drafts live under their own key; a v1 draft is read,
 test("localDrafts: a newer viewer's draft is handed over as it is, and neither replaced nor removed", async () => {
   const st = memStorage();
   const d = S.localDrafts(st);
-  const newer = { v: 3, users: { ana: { things: [1] } } };
+  const newer = { v: 4, users: { ana: { things: [1] } } };
   st.setItem("dv-draft-v2:1.2", JSON.stringify(newer));
   st.setItem("dv-draft-v1:1.2", JSON.stringify({ v: 1, user: "Bo", parts: { m: 2 } }));
   assert.deepEqual(await d.loadDraft("1.2"), newer, "an old draft isn't folded into a format this viewer doesn't know");

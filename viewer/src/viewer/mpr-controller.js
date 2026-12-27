@@ -1920,6 +1920,19 @@ class MprController {
     return this.active && !this.isVolumeRendering() && this._fillsSelectedVolume();
   }
 
+  // Whether what the pane shows is drawn from the volume by the GPU: the segmentations and maps are in that picture itself. Not only
+  // in gpuMode: also a plane that is there while the volume still goes up.
+  showsVolume() {
+    return this.active && (this.gpuMode || (this.fillingPlanes() && !!this._fillingDrawn && this._fillingDrawn.meta === this._filling.meta));
+  }
+
+  // What is drawn over the images changed while the volume goes up: a plane that was drawn whole is drawn again with what comes next,
+  // at the latest once the volume is whole.
+  drawAgainWhileFilling() {
+    this._lastPlaneDraw = null;
+    if (this._fillingDrawn) this._fillingDrawn.partial = true;
+  }
+
   // Whether the plane can't be moved, scrolled, thickened or windowed now: its volume is built or still going up.
   planesLocked() {
     return this.buildingVolume || this.fillingPlanes();

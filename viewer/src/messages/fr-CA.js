@@ -1670,6 +1670,10 @@ globalThis.DVI18n.add("fr-CA", {
   "one of two versions": "une de deux versions",
   "These segments are {name}'s unsaved work, held on this page: they can't be changed": "Ces segments sont le travail non enregistré de {name}, retenu sur cette page\u00a0: ils ne peuvent pas être modifiés",
   "Discard {name}'s unsaved segments? They are not kept anywhere else and can't be brought back.": "Supprimer les segments non enregistrés de {name}? Ils ne sont conservés nulle part ailleurs et ne peuvent pas être récupérés.",
+  "These parametric maps are {name}'s unsaved work, held on this page: they can't be changed": "Ces cartes paramétriques sont le travail non enregistré de {name}, retenu sur cette page\u00a0: elles ne peuvent pas être modifiées",
+  "Discard {name}'s unsaved parametric maps? They are not kept anywhere else and can't be brought back.": "Supprimer les cartes paramétriques non enregistrées de {name}? Elles ne sont conservées nulle part ailleurs et ne peuvent pas être récupérées.",
+  "The name was not changed: {name}'s unsaved {parts} could not be kept as a draft ({why}), and can't be saved here; download or delete them first": "Le nom n'a pas été changé\u00a0: le travail non enregistré de {name} ({parts}) n'a pas pu être conservé comme brouillon ({why}) et ne peut pas être enregistré ici; téléchargez-le ou supprimez-le d'abord",
+  "{name} could not be read, so no movie was saved.": "{name} n'a pas pu être lu; aucun film n'a donc été enregistré.",
   // Segmentations
   "{n} image": {"one": "{n} image", "other": "{n} images"},
   "A mask could not be shown: {problem}": "Un masque n'a pas pu être affiché\u00a0: {problem}",

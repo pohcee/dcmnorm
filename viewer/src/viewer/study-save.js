@@ -101,7 +101,7 @@
  *     This file registers "measurements", "segmentations", "parametricMaps" and, when key images are active, "keyImages"; the Report tab registers reportPart.
  *
  * Drafts: DVHooks onMeasurementsChanged / onKeyImagesChanged and changed() debounce 500 ms into sink.saveDraft(studyUid,
- * {v: 2, users: {"<user key>": {parts: {name: part.draft()}, changedAt, gone?: {name: notes}, previousReport?: [text],
+ * {v: 2 (3 with segments or maps in it), users: {"<user key>": {parts: {name: part.draft()}, changedAt, gone?: {name: notes}, previousReport?: [text],
  * downloaded?, outbox?, clean?}}}): one draft per study with each user's work under their own key ("" for work made
  * before any name was known), the current user's entry holding every part that has dirt (none: their entry is removed;
  * no entry left: saveDraft(uid, null)). A DV_DRAFT_TOO_LARGE or DV_DRAFT_QUOTA rejection is put on the status line and
@@ -469,7 +469,7 @@
       // Dirty key images or report missing from what was written (their draft() threw, so the snapshot left them out):
       // not kept either. Held as the unkept ones are, or the change refused.
       const dropped = unkept === null && !c.restoring
-        ? HOLDABLE.filter((n) => parts.has(n) && !c.held.has(n) && savableOrUnknown(parts.get(n)) &&
+        ? HOLDABLE.filter((n) => parts.has(n) && !c.held.has(n) && unsavedOrUnknown(parts.get(n)) &&
           !(wrote && wrote.parts && wrote.parts[n] !== undefined))
         : [];
       if (dropped.length) {
@@ -482,9 +482,12 @@
         setStatus(c, heldUnkept(prevName, dropped, why));
       }
       if (unkept !== null) {
-        const others = HOLDABLE.filter((n) => parts.has(n) && savableOrUnknown(parts.get(n)));
+        const others = HOLDABLE.filter((n) => parts.has(n) && unsavedOrUnknown(parts.get(n)));
         if (others.length && refuseUnkept) {
-          setStatus(c, t("The name was not changed: {name}'s unsaved {parts} could not be kept as a draft ({why}); save them first", { name: prevName, parts: partsText(others), why: unkept }));
+          const said = { name: prevName, parts: partsText(others), why: unkept };
+          setStatus(c, others.some((n) => savableOrUnknown(parts.get(n)))
+            ? t("The name was not changed: {name}'s unsaved {parts} could not be kept as a draft ({why}); save them first", said)
+            : t("The name was not changed: {name}'s unsaved {parts} could not be kept as a draft ({why}), and can't be saved here; download or delete them first", said));
           return { refused: true };
         }
         hold(others);
@@ -853,6 +856,12 @@
     return !!(d.savable || d.error);
   };
 
+  // Also what can't be saved here: with the user it would leave the page.
+  const unsavedOrUnknown = (p) => {
+    const d = dirtyOf(p);
+    return !!(d.savable || d.unsavable || d.error);
+  };
+
   // A part's changes since its last save: what a save builds. Of the current user: a part held for another user has none (see
   // heldOf).
   function changedOf(p) {
@@ -1065,7 +1074,11 @@
   // A dictionary of user key -> entry without inherited keys: a user named "__proto__" is an entry like any other.
   const dict = () => Object.create(null);
 
-  const DRAFT_VERSION = 2;
+  // 3: with segments or parametric maps in it. A viewer that doesn't know these parts (up to 0.47) would write the draft without them, and leaves one
+  // of a later version alone. Without them it is 2, which such a viewer goes on with.
+  const DRAFT_VERSION = 3;
+  const isDraftVersion = (v) => v === 2 || v === DRAFT_VERSION;
+  const hasLaterParts = ({ parts: p }) => ["segmentations", "parametricMaps"].some((name) => isObj(p) && isObj(p[name]) && Array.isArray(p[name].list) && p[name].list.length > 0);
 
   // What a store gave: one draft, or a list of the stored one and those that were kept beside it (handOver).
   function draftEntries(raw) {
@@ -1094,7 +1107,7 @@
     if (raw.v > DRAFT_VERSION) throw Object.assign(new Error("a newer version of the viewer wrote it"), { code: "DV_DRAFT_NEWER" });
     if (raw.v === 1 && isObj(raw.parts)) {
       out[typeof raw.user === "string" ? raw.user.toLowerCase() : ""] = { parts: raw.parts, ...(raw.downloaded ? { downloaded: true } : {}) };
-    } else if (raw.v === 2 && isObj(raw.users)) {
+    } else if (isDraftVersion(raw.v) && isObj(raw.users)) {
       for (const [key, e] of Object.entries(raw.users)) if (isObj(e) && isObj(e.parts)) out[key] = e;
       // A v1 draft an older tab wrote for a user with an entry here (drafts.js `legacy`): merged into it, not dropped.
       const old = raw.legacy;
@@ -1252,6 +1265,8 @@
       const hold = heldOf(p);
       // No frozen copy (it could not be made): nothing to write, and the hold stays until its owner is back or Discard.
       if (!hold || !hold.draft) continue;
+      // Nor before the bytes that it names are stored (flushHeld): without them the draft has nothing of it.
+      if (typeof p.flush === "function" && !hold.isFlushed) continue;
       const part = JSON.parse(JSON.stringify(hold.draft)); // as it was when the hold began
       const h = out.get(hold.key) || { name: hold.name, hold, entry: { parts: {}, changedAt: Date.now() }, parts: [] };
       h.entry.parts[p.name] = part;
@@ -1285,6 +1300,7 @@
   // -> true once written; false when the write failed (c.lastDraftError; `quiet`: no status line, the caller says it).
   async function persistDraft(c, snap, opts = {}) {
     const problem = await flushSnap(snap);
+    if (ctx === c) await flushHeld();
     const written = await underLock(c, () => persistDraftNow(c, snap, opts));
     if (!problem || !written) return written;
     // The rest of the work is in the draft; not all of the segments are.
@@ -1304,6 +1320,15 @@
     snap.flushes = [];
     snap.isFlushed = !problem;
     return problem;
+  }
+
+  // The same of the held work. What can't be stored stays held; the reader was told so when the hold began.
+  async function flushHeld() {
+    for (const p of parts.values()) {
+      const hold = heldOf(p);
+      if (typeof p.flush !== "function" || !hold || !hold.draft || hold.isFlushed) continue;
+      hold.isFlushed = !(await p.flush(hold.draft)).error;
+    }
   }
 
   // write() while no other tab of this browser updates the same draft: its read-modify-write and this one never interleave. The
@@ -2824,7 +2849,7 @@
     return Outbox.mergeOutboxes(entries, stored, items, (sop) => c.settled.has(sop) || c.dropped.has(sop));
   }
 
-  const draftOf = (entries) => (Object.keys(entries).length ? { v: DRAFT_VERSION, users: entries } : null);
+  const draftOf = (entries) => (Object.keys(entries).length ? { v: Object.values(entries).some(hasLaterParts) ? DRAFT_VERSION : 2, users: entries } : null);
 
   // The entries written. Without room for everything on its way, this session's images, registrations and host's objects are left out,
   // then all of this session's: the work itself is in the parts, so only what has no part is lost with the page (see loose).
@@ -2866,7 +2891,7 @@
         for (let tries = 1; said.size; tries += 1) {
           const given = await loadStored(c);
           const raw = Array.isArray(given) ? draftOf(draftEntries(given)) : given;
-          if (!isObj(raw) || raw.v !== DRAFT_VERSION || !isObj(raw.users)) return;
+          if (!isObj(raw) || !isDraftVersion(raw.v) || !isObj(raw.users)) return;
           const next = Outbox.applyToDraft(raw, said);
           if (next === undefined) return;
           try {

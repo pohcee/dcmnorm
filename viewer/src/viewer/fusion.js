@@ -750,7 +750,8 @@ class PaneFusion {
     const mpr = c.mprController;
     if (!mpr || !mpr.gpuRenderer || c.destroyed || c.waitsForImage) return;
     if (mpr.active) {
-      if (mpr.gpuMode && !mpr.isVolumeRendering() && this._baseIsCurrent()) mpr._drawGpuPlane();
+      if (!mpr.gpuMode) mpr.drawAgainWhileFilling();
+      else if (!mpr.isVolumeRendering() && this._baseIsCurrent()) mpr._drawGpuPlane();
       return;
     }
     const last = mpr.gpuRenderer._lastDraw;

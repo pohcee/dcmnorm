@@ -86,7 +86,7 @@
     refOf: (id) => ({ parametricMap: id }),
     isBusy: () => false,
     forget: () => {},
-    hold: () => {},
+    hold: (name) => DV.parametricMaps && DV.parametricMaps.setHeld(name),
     damaged: () => t("A parametric map of your unsaved work could not be read back: it is damaged, or gone from this browser"),
     unread: () => t("Your unsaved parametric maps could not be read back from this browser now; open the study again to try once more"),
   });

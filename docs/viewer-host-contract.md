@@ -1060,6 +1060,7 @@ finish(session);
 
 `saveDraft` / `loadDraft`: work not yet saved, per user and study. The host treats a draft as opaque, so its format has a
 version, and a newer viewer can read an older one. An older viewer leaves a newer draft alone.
+With segments or parametric maps in it a draft has version 3, else 2: an older viewer that knows neither would write it again without them.
 
 **Bytes beside the draft** (1.4). The pixels of drawn segments and the values of unsaved parametric maps don't fit in a draft. A sink with `saveDraftData(studyUid, key, bytes)` and
 `loadDraftData(studyUid, key)` keeps them, and the draft names them by `key`, which holds digits, letters, dots and one slash and has
@@ -1206,11 +1207,11 @@ dcmnorm-viewer/testing    conformance kit
 | `DV_SEG_GRID` | Of the calls that change segmentations (§9.3): the sizes, frames or images don't fit, or there is no such segment |
 | `DV_SEG_ENCODING` | The same: the data isn't what its encoding says, or can't be read |
 | `DV_SEG_LABEL` | The same: the label or the source of a segment can't be used |
-| `DV_SEG_LOCKED` | The same: it is read-only, locked or another extension's |
+| `DV_SEG_LOCKED` | The same: it is read-only, locked or another extension's, or the page holds another user's unsaved segments |
 | `DV_SEG_LIMIT` | The same: there is no room in memory for more |
 | `DV_PM_GRID` | Of the calls that make and show parametric maps (§9.3): the size, the frames or the images don't fit, or there is no such map |
 | `DV_PM_VALUES` | The same: the values, or what is said of them, can't be used, or can't be read |
-| `DV_PM_LOCKED` | The same: it is an object of the study, or another extension's |
+| `DV_PM_LOCKED` | The same: it is an object of the study, or another extension's, or the page holds another user's unsaved maps |
 | `DV_PM_LIMIT` | The same: there is no room in memory for more |
 
 ### Conformance kit

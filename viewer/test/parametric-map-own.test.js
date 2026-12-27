@@ -180,3 +180,146 @@ test("merging two windows' drafts keeps the maps of both", () => {
   assert.deepEqual(merged.parts.parametricMaps.list.map((x) => x.id).sort(), ["2.25.1", "2.25.2"]);
   assert.equal(merged._merge.parametricMaps, 1);
 });
+
+// The sink holds the next store() until release().
+function slowly(sink) {
+  const { store } = sink;
+  let release;
+  const gate = new Promise((resolve) => (release = resolve));
+  sink.store = async (...args) => {
+    sink.store = store;
+    await gate;
+    return store.apply(sink, args);
+  };
+  return release;
+}
+
+test("one removed while its first save is on its way: the object that arrives is still to go, and the next save says so", async () => {
+  const sink = pmSink();
+  const v = await open({ sink });
+  const record = v.make();
+  const release = slowly(sink);
+  const saving = v.SS.save();
+  await tick(20);
+  v.store.remove(record);
+  release();
+  const { stored } = await saving;
+  assert.equal(stored.length, 1);
+  await tick(20);
+  assert.equal(unsaved(v), 1, "the removal is unsaved work");
+  assert.deepEqual(v.store.records(F.STUDY_A1).map((r) => r.id), [], "what arrived isn't shown as a map of the study");
+  await v.SS.save();
+  const { marker } = read(sent(sink));
+  assert.deepEqual([marker.empty, marker.supersedes], [true, stored]);
+  assert.equal(unsaved(v), 0);
+  v.end();
+});
+
+const pages = () => {
+  const who = { name: "Ana" };
+  const identity = { current: () => ({ name: who.name }), set: (name) => ((who.name = name), { name }) };
+  return { who, identity, identityApi: { ensure: async ({ set }) => (await set("Bo"), { name: "Bo", key: "bo" }) } };
+};
+
+test("a map that can be neither saved nor drafted isn't lost with the name: the change is refused, or it is held", async () => {
+  for (const has of ["no drafts", "no bytes"]) {
+    const sink = pmSink({ takes: false });
+    if (has === "no drafts") delete sink.saveDraft;
+    delete sink.saveDraftData;
+    delete sink.loadDraftData;
+    const { who, ...given } = pages();
+    const v = await open({ sink, ...given });
+    const record = v.make();
+    assert.equal(await v.SS.changeName(), null, has);
+    assert.deepEqual([v.SS.user(), who.name], ["ana", "Ana"]);
+    assert.match(v.status.at(-1), /name was not changed: Ana's unsaved parametric maps could not be kept as a draft .*download or delete them first/);
+    assert.deepEqual(v.store.records(F.STUDY_A1), [record]);
+    // The host changes the user, which can't be refused: the map is Ana's, and nobody else removes it.
+    who.name = "Bo";
+    await v.studyStore.reloadStudyMetadata();
+    await tick(60);
+    assert.equal(v.SS.user(), "bo");
+    assert.deepEqual([v.SS.state().held.parametricMaps, v.store.heldFor, v.store.isHeld(record)], ["Ana", "Ana", true]);
+    assert.equal(v.store.remove(record), false);
+    assert.deepEqual(v.store.records(F.STUDY_A1), [record]);
+    who.name = "Ana";
+    await v.studyStore.reloadStudyMetadata();
+    await tick(60);
+    assert.deepEqual([v.SS.user(), v.store.heldFor, unsaved(v)], ["ana", "", 1]);
+    assert.equal(v.store.remove(record), true);
+    v.end();
+  }
+});
+
+test("held work whose bytes the draft store doesn't take stays held, and is let go once it has them", async () => {
+  const sink = pmSink({ takes: false });
+  const put = sink.saveDraftData;
+  sink.saveDraftData = async () => { throw new Error("no room"); };
+  const { who, ...given } = pages();
+  const v = await open({ sink, ...given });
+  const record = v.make();
+  who.name = "Bo";
+  await v.studyStore.reloadStudyMetadata();
+  await tick(60);
+  await v.SS.flushDraft();
+  assert.deepEqual([v.SS.state().held.parametricMaps, v.store.records(F.STUDY_A1)], ["Ana", [record]]);
+  sink.saveDraftData = put;
+  await v.SS.flushDraft();
+  assert.deepEqual([v.store.heldFor, v.store.records(F.STUDY_A1), sink.data.size], ["", [], 1]);
+  assert.match(v.status.at(-1), /Ana's unsaved parametric maps were kept in Ana's draft/);
+  who.name = "Ana";
+  await v.studyStore.reloadStudyMetadata();
+  await tick(60);
+  assert.deepEqual(v.store.records(F.STUDY_A1).map((r) => r.id), [record.id]);
+  v.end();
+});
+
+test("Discard held work drops another user's maps, and the maps can be changed again", async () => {
+  const sink = pmSink({ takes: false });
+  delete sink.saveDraft;
+  const { who, ...given } = pages();
+  const v = await open({ sink, ...given });
+  v.make();
+  who.name = "Bo";
+  await v.studyStore.reloadStudyMetadata();
+  await tick(60);
+  assert.equal(v.SS.discardHeld(["parametricMaps"]), true);
+  assert.deepEqual([v.store.records(F.STUDY_A1), v.store.heldFor], [[], ""]);
+  v.end();
+});
+
+test("an extension that ends leaves its unsaved map to the reader, in the draft too; a saved one isn't unsaved by that", async () => {
+  const sink = pmSink();
+  let v = await open({ sink });
+  const record = v.make("Left", { extension: "mapper" });
+  await v.SS.flushDraft();
+  v.store.releaseOwner("mapper");
+  await tick(40);
+  await v.SS.flushDraft();
+  v.end();
+  v = await open({ sink });
+  const [back] = v.store.records(F.STUDY_A1);
+  assert.deepEqual([back.id, back.model.extension], [record.id, null]);
+  await v.SS.save();
+  const other = v.make("Saved", { extension: "mapper" });
+  await v.SS.save();
+  v.store.releaseOwner("mapper");
+  await tick(40);
+  assert.deepEqual([other.model.extension, unsaved(v)], [null, 0]);
+  v.end();
+});
+
+test("a draft with a map in it is of a version that a viewer without maps leaves alone; without one it is as before", async () => {
+  const sink = pmSink();
+  const v = await open({ sink });
+  v.add({ id: "m1", sop: SOP().ct1, series: SER().ct });
+  await v.SS.flushDraft();
+  assert.equal(sink.draft.v, 2);
+  const record = v.make();
+  await v.SS.flushDraft();
+  assert.deepEqual([sink.draft.v, Object.keys(entryOf(sink.draft).parts).sort()], [3, ["measurements", "parametricMaps"]]);
+  v.store.remove(record);
+  await v.SS.flushDraft();
+  assert.deepEqual([sink.draft.v, Object.keys(entryOf(sink.draft).parts)], [2, ["measurements"]]);
+  v.end();
+});

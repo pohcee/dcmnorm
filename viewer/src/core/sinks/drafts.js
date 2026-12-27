@@ -6,7 +6,7 @@
 // null when it cannot read.
 import { localDraftData, memoryDraftData } from "./draft-data.js";
 
-// Per-user drafts ({v: 2, users}) have their own key, so an older viewer tab (which reads and writes only v1 drafts, and
+// Per-user drafts ({v: 2 or 3, users}) have their own key, so an older viewer tab (which reads and writes only v1 drafts, and
 // clears its key after a save) never replaces or removes them. A v1 draft is still read: alone, as it is; next to a v2
 // one, folded in as its user's entry when that user has none, else handed along as `legacy` (the viewer merges it). A v2
 // write removes the v1 key (its work is in the v2 draft) when it still holds what the last read gave.
@@ -16,13 +16,13 @@ export const DRAFT_PREFIX_V1 = "dv-draft-v1:";
 // until a write that was made from both.
 export const DRAFT_PREFIX_LAST = "dv-draft-last-v2:";
 export const MAX_DRAFT_CHARS = 2000000;
-export const DRAFT_VERSION = 2;
+export const DRAFT_VERSION = 3; // the latest that is read. 3: with segments or parametric maps in it (study-save.js)
 
 // Whether a stored draft is one of a later version than this viewer writes.
 function isNewer(storage, key) {
   try {
     const raw = storage.getItem(key);
-    if (!raw || raw.startsWith(`{"v":${DRAFT_VERSION},`)) return false;
+    if (!raw || /^\{"v":[23],/.test(raw)) return false;
     return JSON.parse(raw).v > DRAFT_VERSION;
   } catch {
     return false; // no draft, or none that can be read: the write says what is wrong

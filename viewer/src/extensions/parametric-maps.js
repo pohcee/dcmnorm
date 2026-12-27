@@ -64,7 +64,7 @@ export function createParametricMaps({ DV, live }) {
 
   /** The numbers of a plane as 32 bit floats of their own; what isn't finite is no value. */
   function readData(data, count) {
-    const isNumbers = Array.isArray(data) || (ArrayBuffer.isView(data) && !(data instanceof DataView) && typeof data[0] !== "bigint");
+    const isNumbers = !!data && typeof data === "object" && Number.isInteger(data.length) && typeof data[0] !== "bigint"; // a DataView has no length
     need(isNumbers && data.length === count, "DV_PM_VALUES", `data must have ${count} numbers, row by row, as size says`);
     const out = Float32Array.from(data);
     let any = false;
@@ -205,6 +205,7 @@ export function createParametricMaps({ DV, live }) {
       const info = readInfo(options);
       const source = readSource(options.source);
       const s = store();
+      need(keep === false || !s.heldFor, "DV_PM_LOCKED", "the page holds another user's unsaved maps");
       const entry = DV.studyStore.getEntry(on.study || DV.getStudyUid());
       const series = ((entry && entry.seriesList) || []).find((one) => one.seriesInstanceUID === on.series);
       need(series, "DV_PM_GRID", "there is no such series in the studies that are open");
@@ -222,7 +223,7 @@ export function createParametricMaps({ DV, live }) {
       need(record.isOwn, "DV_PM_LOCKED", "it is an object of the study");
       const { extension } = record.model;
       need((extension || null) === owner, "DV_PM_LOCKED", extension ? `it belongs to the extension "${extension}"` : "no extension made it");
-      store().remove(record);
+      need(store().remove(record), "DV_PM_LOCKED", "it is another user's unsaved work, held on this page");
     },
 
     setVisible: (id, visible) => void store().setVisible(recordOf(id).id, !!visible),
@@ -236,11 +237,13 @@ export function createParametricMaps({ DV, live }) {
       need(opacity === undefined || (opacity >= 0 && opacity <= 1), "DV_PM_VALUES", "opacity must be 0 to 1");
       need(colormap === undefined || DV.cmFindColormap(colormap) || (colormap === "file" && record.palette), "DV_PM_VALUES", `there is no colormap "${colormap}"`);
       const s = store();
+      const needShown = () => need(live() && s === DV.parametricMaps && record.state === "ready", "DV_PM_VALUES", record.problem || "it can't be shown");
       await s.describe(record);
-      need(record.state === "ready", "DV_PM_VALUES", record.problem || "it can't be shown");
+      needShown();
       need(map === undefined || (Number.isInteger(map) && record.maps[map]), "DV_PM_GRID", `it has no map ${map}`);
       if (map !== undefined) s.setMap(id, map);
       await s.styled(record);
+      needShown();
       s.setStyle(id, { colormap, ...(range ? { low: range[0], high: range[1] } : {}), opacity, below, smooth });
     },
 
@@ -264,10 +267,10 @@ export function createParametricMaps({ DV, live }) {
       }
     },
 
-    goTo: async (id) => live() && !!DV.parametricMaps && DV.parametricMaps.goTo({ parametricMap: id }),
+    goTo: async (id) => live() && !!DV.parametricMaps && (await DV.parametricMaps.goTo({ parametricMap: id })) === true,
 
     release(owner) {
-      for (const record of DV.parametricMaps ? DV.parametricMaps.all() : []) if (record.model && record.model.extension === owner) record.model.extension = null;
+      if (DV.parametricMaps) DV.parametricMaps.releaseOwner(owner);
     },
   };
 

@@ -45,7 +45,7 @@
     const other = overlay ? placeOf(overlay.studyEntry, overlay.seriesInfo) : null;
     // Of a store those that belong into the volume: [record, the matrix to its frame].
     const shownOf = (from) => {
-      if (!from || !from.canRead) return [];
+      if (!from) return []; // a source that can't read any may have those that code made
       for (const uid of new Set([studyEntry.studyInstanceUID, ...(other ? [other.study] : [])])) {
         for (const record of from.records(uid)) if (record.visible && record.state === "listed") from.describe(record);
       }
@@ -72,6 +72,7 @@
   }
 
   function tellMapsInVolume(controller, segments) {
+    controller.mprController._showsSegments = !!segments;
     if (!controller.segmentationLayer) return;
     const { mprController: mpr } = controller;
     const maps = (segments && segments.maps) || [];
@@ -110,10 +111,10 @@
     mpr._segmentsQueued = true;
     (controller.win || window).requestAnimationFrame(() => {
       mpr._segmentsQueued = false;
+      if (!controller.destroyed && mpr.active && !mpr.gpuMode) mpr.drawAgainWhileFilling();
       if (controller.destroyed || !mpr.active || !mpr.gpuMode || mpr.buildingVolume || !mpr.gpuRenderer || !mpr.gpuRenderer.volumeMeta) return;
       const now = !!segmentsForVolume(controller, mpr.isVolumeRendering() ? null : mpr._fusionParams());
       if (!now && !mpr._showsSegments) return;
-      mpr._showsSegments = now;
       if (DV.pruneSegmentTextures && DV.segmentations) {
         const held = new Set([...DV.segmentations.all(), ...(DV.parametricMaps ? DV.parametricMaps.all().filter((r) => r.visible) : [])].map((r) => r.model).filter(Boolean));
         DV.pruneSegmentTextures(mpr.gpuRenderer, (model, layer) => held.has(model) && (!layer || model.layers.includes(layer)));

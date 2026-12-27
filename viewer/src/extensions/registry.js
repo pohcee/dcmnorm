@@ -139,8 +139,9 @@ export function createRegistry({
     rebind();
     owner.end.abort();
     gone.forEach(onRemove);
-    if (view.segments) view.segments.release(owner.id);
-    if (view.maps) view.maps.release(owner.id);
+    // With the viewer it is still there: its unsaved work is its own again the next time.
+    if (view.segments && !closed) view.segments.release(owner.id);
+    if (view.maps && !closed) view.maps.release(owner.id);
     onChange();
     return true;
   }

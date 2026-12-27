@@ -346,3 +346,41 @@ test("merging: what one was made from is replaced, two that don't know of each o
   assert.deepEqual(merged(of(e("a", ["a"], { gone: true })), of(e("a"))).map((x) => x.gone), [true]);
   assert.deepEqual(merged({ parts: {} }, of(e("a")), [{ id: "2.25.1", sums: ["a"] }]), []);
 });
+
+test("one deleted while its first save is on its way: the object that arrives is still to go", async () => {
+  const sink = segSink();
+  const v = await open({ sink });
+  const record = v.make();
+  v.paint(record);
+  const { store } = sink;
+  let release;
+  const gate = new Promise((resolve) => (release = resolve));
+  sink.store = async (...args) => {
+    sink.store = store;
+    await gate;
+    return store.apply(sink, args);
+  };
+  const saving = v.SS.save();
+  await tick(20);
+  v.editor.remove({ segmentation: record.id });
+  release();
+  const { stored } = await saving;
+  assert.equal(stored.length, 1);
+  await tick(20);
+  assert.equal(v.SS.state().dirty.segmentations, 1);
+  await v.SS.save();
+  assert.deepEqual([markerOf(lastSent(sink)[0]).empty, markerOf(lastSent(sink)[0]).supersedes], [true, stored]);
+  assert.equal(v.SS.state().dirty.segmentations, 0);
+  v.end();
+});
+
+test("a draft with segments in it is of a version that a viewer without them leaves alone", async () => {
+  const sink = segSink();
+  const v = await open({ sink });
+  v.paint(v.make());
+  await v.SS.flushDraft();
+  assert.equal(sink.draft.v, 3);
+  await v.SS.save();
+  assert.equal(sink.draft, null);
+  v.end();
+});

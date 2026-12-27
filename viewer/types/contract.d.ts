@@ -33,7 +33,7 @@ export type ErrorCode =
   | "DV_SEG_ENCODING"
   /** The label or the source of a segment can't be used. */
   | "DV_SEG_LABEL"
-  /** It is read-only, locked or another extension's. */
+  /** It is read-only, locked or another extension's, or the page holds another user's unsaved segments. */
   | "DV_SEG_LOCKED"
   /** There is no room in memory for more. */
   | "DV_SEG_LIMIT"
@@ -41,7 +41,7 @@ export type ErrorCode =
   | "DV_PM_GRID"
   /** The values, or what is said of them, can't be used, or can't be read. */
   | "DV_PM_VALUES"
-  /** It is an object of the study, or another extension's. */
+  /** It is an object of the study, or another extension's, or the page holds another user's unsaved maps. */
   | "DV_PM_LOCKED"
   /** There is no room in memory for more. */
   | "DV_PM_LIMIT";

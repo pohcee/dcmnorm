@@ -193,6 +193,103 @@ test("each frame of a cine has its own values, and never another frame's", async
   expect(new Set(seen.map((s) => s.frame)).size).toBe(count);
 });
 
+test("a movie stops when a map that is in it can't be read any more", async ({ page }, testInfo) => {
+  await open(page, testInfo, "us", []);
+  await make(page);
+  await save(page, testInfo);
+  await reopen(page, testInfo);
+  await readBack(page);
+  const [{ title }] = await list(page);
+  await page.evaluate(() => {
+    // From the second frame of the movie on.
+    const maps = DV.parametricMaps;
+    const ready = maps.readyFor;
+    let n = 0;
+    maps.readyFor = function (...args) {
+      n += 1;
+      if (n === 2) {
+        const ask = maps.source.wsRequest.bind(maps.source);
+        maps.source = Object.assign(Object.create(maps.source), { wsRequest: async (name, given) => {
+          if (name === "studies.parametricMapFrames") throw new Error("the disk is gone");
+          return ask(name, given);
+        } });
+        for (const key of [...maps.held.keys()]) maps._drop(key);
+      }
+      return ready.apply(this, args);
+    };
+  });
+  const downloads = [];
+  page.on("download", (d) => downloads.push(d));
+  const button = page.locator("#btn-save-movie");
+  await expect.poll(() => button.evaluate((el) => el.style.display)).not.toBe("none");
+  if (!(await button.isVisible())) await page.locator("#btn-toolbar-more").click();
+  await button.click();
+  const dialog = page.locator("#movie-save-modal");
+  await dialog.getByRole("button", { name: "Save" }).click();
+  await expect(dialog).toContainText(`${title} could not be read, so no movie was saved.`);
+  expect(downloads).toEqual([]);
+});
+
+test("numbers in anything that is like a list are taken; a map that ends while its range is worked out gets no style", async ({ page }, testInfo) => {
+  await open(page, testInfo, "ct", []);
+  const { images } = await make(page);
+  const got = await page.evaluate(async ([base, on]) => {
+    const api = DV.viewerExtensions.parametricMaps;
+    const series = DV.viewportGrid.activeController.selectedSeries.seriesInstanceUID;
+    const make = (data) => api.create({ ...base, on: { series }, size: [1, 2], anyAspect: true, planes: [{ on, data }] }).then((id) => api.valueAt(id, { on, at: [1, 1] }), (e) => e.code);
+    const like = await make({ 0: 7, 1: 9, length: 2 });
+    const wrong = [];
+    for (const data of [new BigInt64Array(2), new DataView(new ArrayBuffer(2)), "12", { length: 2 }, null]) wrong.push(await make(data));
+    const s = DV.parametricMaps;
+    const [record] = s.all();
+    const styled = s.styled;
+    s.styled = async () => s._fail(record, new Error("the disk is gone"));
+    const style = await api.setStyle(record.id, { opacity: 0.2 }).then(() => "set", (e) => e.code);
+    s.styled = styled;
+    return { like: like.value, wrong, style };
+  }, [ATTENTION, images[0]]);
+  expect(got).toEqual({ like: 7, wrong: Array(5).fill("DV_PM_VALUES"), style: "DV_PM_VALUES" });
+});
+
+test("the reader is told why a map can't be gone to", async ({ page }, testInfo) => {
+  await open(page, testInfo, "ct", []);
+  await make(page);
+  await page.locator("#sidebar-tab-segments").click();
+  await page.evaluate(() => { DV.parametricMaps.goTo = async () => { throw new Error("Not shown: it is of another patient"); }; });
+  await page.locator("[data-map-record]").getByRole("button", { name: "Go to" }).click();
+  await expect(page.locator("#status-text")).toHaveText("Not shown: it is of another patient");
+});
+
+test("another user's held maps: the tab says whose they are, nobody removes them, and Discard lets them go", async ({ page }, testInfo) => {
+  await open(page, testInfo, "ct", []);
+  const { id, images } = await make(page);
+  await page.locator("#sidebar-tab-segments").click();
+  const remove = page.locator("[data-map-record]").getByRole("button", { name: "Delete" });
+  await expect(remove).toHaveCount(1);
+  await page.evaluate(() => {
+    DV.parametricMaps.setHeld("Ana");
+    DV.segmentationEditor.setHeld("Ana");
+  });
+  await expect(remove).toHaveCount(0);
+  const notice = page.locator("#maps-list .seg-held");
+  await expect(notice).toContainText("These parametric maps are Ana's unsaved work, held on this page: they can't be changed");
+  expect(await codeOf(page, (api, id) => api.remove(id), id)).toBe("DV_PM_LOCKED");
+  const codes = await page.evaluate(async ([base, on]) => {
+    const { parametricMaps, segmentations } = DV.viewerExtensions;
+    const series = DV.viewportGrid.activeController.selectedSeries.seriesInstanceUID;
+    const map = { ...base, on: { series }, size: [1, 2], anyAspect: true, planes: [{ on, data: [1, 2] }] };
+    const code = (p) => p.then(() => "made", (e) => e.code);
+    return [await code(parametricMaps.create(map)), await code(parametricMaps.create({ ...map, keep: false })), await code(segmentations.create({ on: { series }, title: "A" })), await code(segmentations.create({ on: { series }, title: "B", keep: false }))];
+  }, [ATTENTION, images[0]]);
+  expect(codes).toEqual(["DV_PM_LOCKED", "made", "DV_SEG_LOCKED", "made"]);
+  const asked = [];
+  await page.evaluate(() => { window.__discarded = []; DVStudySave.discardHeld = (names) => { window.__discarded.push(names); return true; }; });
+  page.once("dialog", (d) => { asked.push(d.message()); void d.accept(); });
+  await notice.getByRole("button", { name: "Discard held work" }).click();
+  expect(asked[0]).toMatch(/^Discard Ana's unsaved parametric maps\?/);
+  expect(await page.evaluate(() => window.__discarded)).toEqual([["parametricMaps"]]);
+});
+
 test("an unsaved map is there again after the page was loaded again", async ({ page }, testInfo) => {
   await open(page, testInfo, "ct", []);
   const { id, images } = await make(page);

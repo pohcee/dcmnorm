@@ -78,7 +78,7 @@
     // ---- the versions ----
 
     function stateOf(record) {
-      if (!states.has(record)) states.set(record, { version: null, sum: "", key: "", tokens: [], bytes: null, isStored: false, storing: null, prev: null, savedSum: "" });
+      if (!states.has(record)) states.set(record, { version: null, extension: null, sum: "", key: "", tokens: [], bytes: null, isStored: false, storing: null, prev: null, savedSum: "" });
       return states.get(record);
     }
 
@@ -94,10 +94,12 @@
     // The bytes of a record as it is now, and what they are.
     function versionOf(record, { gone = false } = {}) {
       const s = stateOf(record);
-      if (s.version !== record.model.version) {
+      const { version, extension = null } = record.model;
+      // Whose it is is in the bytes too. What is saved isn't work again because its extension has gone.
+      if (s.version !== version || (s.extension !== extension && store().needsSave(record))) {
         const bytes = of.pack(record);
         const sum = Pack.sumOf(bytes);
-        s.version = record.model.version;
+        Object.assign(s, { version, extension });
         if (sum !== s.sum) {
           if (s.isStored) s.prev = { key: s.key, sum: s.sum };
           Object.assign(s, { sum, key: `${record.id}/${sum}`, bytes, isStored: false, storing: null });
@@ -150,7 +152,7 @@
     const kindOf = (r) => planOf(r, { metadata: host.currentMetadata(), user: me() }).kind;
     const reasonOf = (r) => (r.studyUid !== studyUid ? "other_study" : host.can(kindOf(r)) ? "" : of.noSink);
     const byId = (id) => [...own(), ...deleted()].find((r) => r.id === id) || null;
-    const signature = () => changed().map((r) => `${r.id}:${r.model.version}`).join();
+    const signature = () => changed().map((r) => `${r.id}:${r.model.version}:${r.model.extension || ""}`).join();
 
     function onStore() {
       if (isQuiet || !host.ctx()) return;
@@ -229,7 +231,7 @@
         const { model } = record;
         Object.assign(record, { visible: !isOut, from: entry.base || "", savedIsEmpty: !!entry.empty, past: Array.isArray(entry.past) ? entry.past : [] });
         const s = stateOf(record);
-        Object.assign(s, { version: model.version, sum, key, isStored: true });
+        Object.assign(s, { version: model.version, extension: model.extension || null, sum, key, isStored: true });
         for (const token of [...(Array.isArray(entry.was) ? entry.was : []), `${entry.gone ? "-" : ""}${sum}`]) note(record, String(token));
         listed.add(key);
         if (entry.saved && sum === entry.sum) {
@@ -363,6 +365,8 @@
                 if (!record) continue;
                 store().setSaved(record, sop, { version, isEmpty });
                 stateOf(record).savedSum = sum;
+                // Deleted while it was being saved for the first time: its object is there now, and is still to go.
+                if (record.isRemoved && c.user === me()) store().deleted.add(record);
               }
               store().refresh(studyUid);
             });
@@ -427,6 +431,7 @@
         let error = list.length && !hasData ? Object.assign(new Error("the sink keeps no segments"), { code: "DV_DRAFT_SEGMENTS" }) : null;
         for (const entry of error ? [] : list) {
           listed.add(entry.key);
+          for (const s of states.values()) if (s.key === entry.key) keep(s); // once more, where that failed
           try {
             await writing.get(entry.key);
             const { prev, ...rest } = entry; // eslint-disable-line no-unused-vars

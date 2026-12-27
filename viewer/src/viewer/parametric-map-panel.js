@@ -78,9 +78,21 @@
       ${other ? `<div class="seg-note seg-warning" dir="auto" role="alert">${esc(t("It says patient ID {patient}, the study {study}: check whose it is", other))}</div>` : ""}
       ${pick}
       ${style ? styleHtml(record, map, style) : ""}
-      ${record.isOwn && !record.model.extension ? `<div class="seg-actions">${button("delete", record.id, t("Delete"))}</div>` : ""}
+      ${record.isOwn && !record.model.extension && !store.isHeld(record) ? `<div class="seg-actions">${button("delete", record.id, t("Delete"))}</div>` : ""}
       ${record.visible && record.warnings.length ? `<details class="seg-note"><summary>${esc(t("Notes on the file"))}</summary>${record.warnings.map((w) => `<div>${esc(w)}</div>`).join("")}</details>` : ""}
     </section>`;
+  }
+
+  // Another user's unsaved maps, which no draft could take, stay on the page for them.
+  function heldHtml() {
+    const name = ctx.store.heldFor;
+    if (!name) return "";
+    return `<div class="seg-held" role="status">${esc(t("These parametric maps are {name}'s unsaved work, held on this page: they can't be changed", { name }))}<button type="button" class="btn btn-default btn-xs" data-map-act="discard" data-map-key="discard">${esc(t("Discard held work"))}</button></div>`;
+  }
+
+  function discard() {
+    const name = ctx.store.heldFor;
+    if (window.confirm(t("Discard {name}'s unsaved parametric maps? They are not kept anywhere else and can't be brought back.", { name }))) DVStudySave.discardHeld(["parametricMaps"]); // eslint-disable-line no-undef
   }
 
   function render() {
@@ -91,7 +103,7 @@
     if (!box || ctx.isHeld || !DV.segmentationPanel.isOpen()) return;
     for (const record of list) if (record.state === "listed") ctx.store.describe(record);
     const focused = box.contains(document.activeElement) && document.activeElement.getAttribute("data-map-key");
-    DV.segmentationPanel.redraw(box, list.map(recordHtml).join(""));
+    DV.segmentationPanel.redraw(box, heldHtml() + list.map(recordHtml).join(""));
     // By script: the page's policy may allow no style in the HTML.
     for (const el of box.querySelectorAll(".map-ramp")) {
       const record = ctx.store.record(idOf(el));
@@ -119,6 +131,7 @@
 
   function onClick(event) {
     const el = event.target.closest("[data-map-act]");
+    if (el && el.getAttribute("data-map-act") === "discard") return void discard();
     const id = el && idOf(el);
     if (!id) return;
     const { store } = ctx;
@@ -126,9 +139,10 @@
     if (act === "eye") store.setVisible(id, !store.record(id).visible, "reader");
     else if (act === "reset") store.resetRange(id, "reader");
     else if (act === "delete") store.remove(store.record(id), "reader");
-    else store.goTo({ parametricMap: id }, { by: "reader" }).then((isShown) => {
-      if (!isShown && ctx) DV.setStatusText(t("The images it belongs to are not in this study"));
-    });
+    else {
+      const failed = (error) => ctx && ctx.store === store && DV.setStatusText((error && error.message) || t("The images it belongs to are not in this study"));
+      store.goTo({ parametricMap: id }, { by: "reader" }).then((isShown) => isShown || failed(), failed);
+    }
   }
 
   function onInput(event) {

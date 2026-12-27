@@ -18,7 +18,7 @@
  *   unsure: "failed" only because the viewer was gone before store() had answered
  *   unseen: of an earlier session, not known to have arrived; shown: an unseen one that the study doesn't have, shown from the
  *     draft's copy
- * In the draft ({v: 2, users: {<user>: entry}}) an entry has its user's items as `outbox` and, as `clean`,
+ * In the draft ({v, users: {<user>: entry}}) an entry has its user's items as `outbox` and, as `clean`,
  * the names of the parts that are in it only as they were sent. Its `gone` says what was deleted (record-versions.js).
  *
  * Global `DVStudyOutbox` (classic script, before study-save.js; module.exports in node):

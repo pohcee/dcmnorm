@@ -1517,7 +1517,7 @@ export class WasmStudySource {
     const { map, frames, shrink } = payload;
     const isIndex = (v) => Number.isInteger(v) && v >= 0;
     if (!isIndex(map) || !Array.isArray(frames)) throw coded("LOCAL_FRAME_OUT_OF_RANGE", "a map and its frames are asked for by their numbers");
-    return this._job(entry, "parametricMapFrames", { file: this._segmentationFile(payload), map, frames: frames.filter(isIndex), shrink: isIndex(shrink) ? Math.min(shrink, 12) : 0 });
+    return this._job(entry, "parametricMapFrames", { file: this._segmentationFile(payload), map, frames: frames.filter(isIndex), shrink: isIndex(shrink) ? Math.min(shrink, 16) : 0 });
   }
 
   async _structureSet(entry, payload) {

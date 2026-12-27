@@ -61,6 +61,96 @@ async function probe(page, [x, y]) {
   return pane(page).locator(".viewport-probe-value").textContent();
 }
 
+// For openBall's `before`: the stack doesn't load its volume ahead of the MPR, and the first volume that goes up is all in, but not yet known as
+// whole, until release(page).
+async function holdUpload(page) {
+  await page.evaluate(() => {
+    DV.ViewportController.prototype._performGpuUpgrade = async () => {};
+    const renderer = DV.GpuVolumeRenderer.prototype;
+    const fill = renderer._fillVolumeTexture;
+    const go = new Promise((resolve) => { window.__release = resolve; });
+    renderer._fillVolumeTexture = async function (...args) {
+      renderer._fillVolumeTexture = fill;
+      const done = await fill.apply(this, args);
+      window.__isHeld = true;
+      await go;
+      return done;
+    };
+  });
+}
+const held = async (page) => {
+  await page.waitForFunction(() => window.__isHeld && DV.viewportGrid.activeController.mprController.showsVolume(), null, { timeout: 60000 });
+  await settle(page);
+  expect(await c(page, (c) => c.mprController.gpuMode)).toBe(false);
+};
+const release = async (page) => {
+  await page.evaluate(() => window.__release());
+  await page.waitForFunction(() => { const m = DV.viewportGrid.activeController.mprController; return m.gpuMode && !m.buildingVolume; }, null, { timeout: 60000 });
+  await settle(page);
+};
+// How much of the middle of the pane has the colour of a map that is all TOP.
+const covered = async (page) => {
+  await pixels(page, "now");
+  return page.evaluate(([r, g, b]) => {
+    const { data, width, height } = window.__p.now;
+    let n = 0;
+    for (let y = -10; y < 10; y++) for (let x = -10; x < 10; x++) {
+      const i = 4 * (((height >> 1) + y) * width + (width >> 1) + x);
+      n += [r, g, b].every((v, j) => Math.abs(data[i + j] - v) < 4);
+    }
+    return n / 400;
+  }, TOP);
+};
+
+for (const plane of ["axial", "coronal"]) {
+  test(`MPR: the first ${plane} plane, there before the volume is whole, keeps the scale and the values`, async ({ page }, testInfo) => {
+    await openBall(page, testInfo, { before: holdUpload, maps: (S, wasm) => [S.ballMap(wasm, numbered)] });
+    await expect(pane(page).locator(".viewer-map-bar")).toHaveCount(1);
+    await setStyle(page, { colormap: "blue-white-red", low: -1, high: 1, opacity: 1 });
+    await c(page, (c, v) => void c.setMprView(v), plane);
+    await held(page);
+    const isThere = async () => {
+      await c(page, (c) => c.segmentationLayer.render()); // as any change of a map, a tool or a measurement does
+      await expect(pane(page).locator(".viewer-map-bar")).toHaveCount(1, { timeout: 1000 });
+      const { width, height } = await c(page, (c) => c.getViewportSize());
+      expect(await probe(page, [Math.round(width / 2) + 3, Math.round(height / 2) + 2])).toMatch(/Diffusion \d+(\.\d+)? mm²\/s$/);
+      // It is in the picture of the volume, and not over it a second time.
+      expect(await pane(page).locator(".viewer-seg-canvas").evaluateAll((all) => all.filter((el) => el.style.display !== "none").length)).toBe(0);
+    };
+    await isThere();
+    // A change meanwhile isn't lost: the plane isn't left as it was drawn.
+    await setStyle(page, { colormap: "blue-white-red", low: 9e6, high: 9e7, opacity: 1, below: true });
+    await settle(page);
+    await release(page);
+    await isThere();
+    expect(await covered(page)).toBe(0);
+    await setStyle(page, { colormap: "blue-white-red", low: -1, high: 1, opacity: 1 });
+    expect(await covered(page)).toBe(1);
+  });
+}
+
+test("fused: an overlay that is ready before the volume is whole comes with its scale, and the map keeps its own", async ({ page }, testInfo) => {
+  await openBall(page, testInfo, { before: holdUpload, pet: {}, maps: (S, wasm) => [S.ballMap(wasm, numbered)] });
+  await c(page, (c) => void c.setMprView("coronal"));
+  await held(page);
+  await fuse(page);
+  await settle(page);
+  await release(page);
+  await expect(pane(page).locator(".viewer-map-bar")).toHaveCount(1);
+  expect(await c(page, (c) => !!c.mprController.gpuRenderer._lastDraw.params.fusion)).toBe(true);
+});
+
+test("MPR: a map that was there before the MPR goes from it when it is hidden, with its scale", async ({ page }, testInfo) => {
+  await openBall(page, testInfo, { maps: (S, wasm) => [S.ballMap(wasm, numbered)] });
+  await setStyle(page, { colormap: "blue-white-red", low: -1, high: 1, opacity: 1 });
+  await view(page, "coronal");
+  await there(page);
+  expect(await covered(page)).toBe(1);
+  await show(page, false);
+  expect(await covered(page)).toBe(0);
+  await expect(pane(page).locator(".viewer-map-bar")).toHaveCount(0);
+});
+
 test("MPR: a map is where the images have the ball, in every plane, turned, and in a slab", async ({ page }, testInfo) => {
   const S = await openBall(page, testInfo, { maps: (S, wasm) => [S.ballMap(wasm, ball(S))] });
   // A pixel is a block, as wide as its slice: the images are drawn evenly between theirs.
@@ -350,4 +440,64 @@ test("3D: a map is as large as the ball, cut by the crop box, and in a saved pic
   await page.locator("#vr-segments-select").selectOption("off");
   expect(await area()).toBe(0);
   await expect(pane(page).locator(".viewer-map-bar")).toHaveCount(0);
+});
+
+test("a map that code made is in MPR and in 3D also where the source can read none", async ({ page }, testInfo) => {
+  const S = await openBall(page, testInfo);
+  await page.evaluate(async ({ rows, columns, series, n }) => {
+    const { parametricMaps: s } = DV;
+    Object.defineProperty(Object.getPrototypeOf(s), "canRead", { configurable: true, get: () => false });
+    const planes = Array.from({ length: n }, (_, k) => ({ on: { sop: `${series}.${k + 1}`, frame: 0 }, data: new Float32Array(rows * columns).fill(5) }));
+    await DV.viewerExtensions.parametricMaps.create({ title: "Made", name: "Made", unit: null, source: { kind: "automatic", name: "Mapnet" }, on: { series }, size: [rows, columns], planes });
+  }, { ...S.BALL, n: S.BALL.z.length });
+  for (const name of ["coronal", "3d"]) {
+    await view(page, name);
+    await solid(page);
+    await c(page, (c) => c.mprController.settleVolume && c.mprController.settleVolume());
+    expect(await covered(page), name).toBe(1);
+  }
+});
+
+test("3D: a finely sampled map is there to the far end of a long ray", async ({ page }, testInfo) => {
+  // 400 mm in steps of a tenth of a pixel's width: values only near one end of the rows.
+  await openBall(page, testInfo, { across: 5, maps: (S, wasm) => [S.ballMap(wasm, (k, x) => (x > 3850 && x < 3950 ? 100 : NaN), { size: { rows: 8, columns: 4000, spacing: [13.5, 0.1] } })] });
+  await view(page, "3d");
+  await solid(page);
+  for (const side of ["left", "right"]) {
+    await c(page, (c, s) => c.setVolumeCameraSide(s), side);
+    await c(page, (c) => c.mprController.settleVolume());
+    expect(await covered(page), side).toBeGreaterThan(0.9);
+  }
+});
+
+test("going to a map stays with the series that the reader has chosen meanwhile, and is no failure", async ({ page }, testInfo) => {
+  await openBall(page, testInfo, { pet: {}, maps: (S, wasm) => [S.ballMap(wasm, numbered, { series: PET, every: 2, isEven: true })] });
+  await page.waitForFunction(() => DV.parametricMaps.all().length && DV.parametricMaps.all()[0].state !== "listed" || DV.parametricMaps.all().some((r) => { DV.parametricMaps.describe(r); return false; }));
+  await page.locator("#sidebar-tab-segments").click();
+  const got = await page.evaluate(async (pet) => {
+    const grid = DV.viewportGrid;
+    const pane = grid.activeController;
+    const { studyEntry: entry } = pane;
+    const other = entry.seriesList.findIndex((s) => s.modality === "CT");
+    // The images of the map load; before they are there, the reader opens the CT.
+    const load = pane.loadStudySeries.bind(pane);
+    let isFirst = true;
+    pane.loadStudySeries = async (e, i, ...rest) => {
+      if (isFirst) {
+        isFirst = false;
+        await grid.activateSeriesInPane(0, entry.studyInstanceUID, other);
+        return undefined;
+      }
+      return load(e, i, ...rest);
+    };
+    if (pane.selectedSeries.seriesInstanceUID === pet) await grid.activateSeriesInPane(0, entry.studyInstanceUID, other);
+    isFirst = true;
+    const [map] = DV.parametricMaps.all();
+    const store = await DV.parametricMaps.goTo({ parametricMap: map.id });
+    const after = pane.selectedSeries.modality;
+    isFirst = true;
+    const api = await DV.viewerExtensions.parametricMaps.goTo(map.id);
+    return { isMovedOn: store === DV.SEGMENTATION_MOVED_ON, after, api, now: pane.selectedSeries.modality };
+  }, PET);
+  expect(got).toEqual({ isMovedOn: true, after: "CT", api: false, now: "CT" });
 });
