@@ -15,12 +15,16 @@ use dcmnorm_object::DefaultDicomObject;
 use serde_json::{json, Value as Json};
 
 use super::shapes::{contours_to_mask, join_holes, mask_to_contours};
-use super::write::{color_of, laterality_of, property_type, Algorithm, SourceGeometry};
+use super::write::{color_of, laterality_of, property_type, Algorithm};
 use super::*;
 use crate::dicom_io::derived_object::{
     check_class, check_offsets, hex_color, identity_json, reference_item, references_of,
     ImageReference, NewObject, ObjectBuildEnv, ObjectKind, PointObjectError, References, Spec,
     SpecResult,
+};
+use crate::dicom_io::placed_frames_write::{
+    frame_counts, geometry_of, name_by_references, name_sources_by_references, put_changes,
+    SourceGeometry,
 };
 use crate::dicom_io::spatial_registration::{
     copy_patient_and_study, ds_value, put_sequence, put_str, put_type2,
@@ -311,12 +315,12 @@ struct ImagePlanes {
 }
 
 impl ImagePlanes {
-    fn of(sources: &[Item]) -> Self {
+    fn of(sources: &[Item]) -> SpecResult<Self> {
         let mut planes = Vec::new();
         let mut thickness = None;
-        for (source, header) in sources.iter().enumerate() {
-            let frames = number_of::<u32>(header, tags::NUMBER_OF_FRAMES).unwrap_or(1);
-            for frame in 0..frames.max(1) {
+        let counts = frame_counts(sources)?;
+        for ((source, header), frames) in sources.iter().enumerate().zip(counts) {
+            for frame in 0..frames {
                 let geometry = SourceGeometry::of(header, frame as usize);
                 thickness = thickness.or(geometry.thickness);
                 let (Some(position), Some(orientation)) = (geometry.position, geometry.orientation)
@@ -346,10 +350,10 @@ impl ImagePlanes {
         heights.sort_by(f64::total_cmp);
         let gaps = heights.windows(2).map(|pair| pair[1] - pair[0]);
         let gap = gaps.filter(|gap| *gap > 1e-3).min_by(f64::total_cmp);
-        ImagePlanes {
+        Ok(ImagePlanes {
             planes,
             reach: gap.or(thickness).unwrap_or(1.0) * 0.5001,
-        }
+        })
     }
 
     /// The nearest plane that the points lie on, and how far it is.
@@ -472,7 +476,10 @@ fn contours_of(
         };
         sources.iter().map(find).collect()
     };
-    let planes = given.is_none().then(|| ImagePlanes::of(sources));
+    let planes = match given {
+        None => Some(ImagePlanes::of(sources)?),
+        Some(_) => None,
+    };
     let mut all = Vec::with_capacity(count);
     let mut kinds_of: Vec<HashSet<&str>> = vec![HashSet::new(); numbers.len()];
     for at in 0..count {
@@ -896,12 +903,13 @@ const OF_ONE_OBJECT: [&str; 6] = [
     "seriesDescription",
 ];
 
-/// Makes the description of one object into that of another, with `changes`.
-pub(super) fn begin_new_object(spec: &mut Json, changes: &Json) {
+/// Makes the description of one object into that of another, with `changes`. `known`: what they can't
+/// contradict.
+pub(super) fn begin_new_object(spec: &mut Json, changes: &Json, known: &Json) -> SpecResult<()> {
     for key in OF_ONE_OBJECT {
         spec[key] = Json::Null;
     }
-    put_changes(spec, changes);
+    put_changes(spec, changes, known)
 }
 
 /// The patient, the study and the position reference of an object that another is made from.
@@ -912,12 +920,6 @@ pub(super) fn patient_of(header: &Item) -> Item {
         own.put(element.clone());
     }
     own
-}
-
-fn put_changes(spec: &mut Json, changes: &Json) {
-    for (key, value) in changes.as_object().into_iter().flatten() {
-        spec[key.as_str()] = value.clone();
-    }
 }
 
 /// The segments of `segmentation`, read from `source`, as regions of a structure set: their outlines along
@@ -932,7 +934,7 @@ pub fn structure_set_from_segmentation<R: Read + Seek + ?Sized>(
     env: &ObjectBuildEnv,
 ) -> Result<DefaultDicomObject, SegmentationError> {
     let invalid = |message: String| SegmentationError::Invalid(message);
-    if segmentation.layout != Some(SegmentationLayout::Planes) {
+    if segmentation.layout != Some(FrameLayout::Planes) {
         let why = segmentation.problem.as_deref();
         return Err(invalid(format!(
             "a structure set takes a segmentation of planes in the patient: {}",
@@ -954,7 +956,7 @@ pub fn structure_set_from_segmentation<R: Read + Seek + ?Sized>(
     let (mut of_roi, mut of_source, mut of_frame) = (Vec::new(), Vec::new(), Vec::new());
     for (at, frame) in segmentation.frames.iter().enumerate() {
         let plane = frame.plane.map(|plane| segmentation.planes[plane as usize]);
-        let Some(SegmentationPlane::Patient {
+        let Some(FramePlane::Patient {
             position,
             orientation,
         }) = plane
@@ -1011,7 +1013,7 @@ pub fn structure_set_from_segmentation<R: Read + Seek + ?Sized>(
     }
 
     let mut spec = segmentation.to_json();
-    begin_new_object(&mut spec, changes);
+    begin_new_object(&mut spec, changes, &segmentation.known_geometry()).map_err(invalid)?;
     // `changes` name the segments as they are here.
     let segments = spec["segments"].take();
     if spec["rois"].is_null() {
@@ -1025,6 +1027,9 @@ pub fn structure_set_from_segmentation<R: Read + Seek + ?Sized>(
             .collect();
     }
     spec["contours"] = json!({ "roi": of_roi, "source": of_source, "sourceFrame": of_frame });
+    spec["planes"] = Json::Null;
+    spec["frames"] = Json::Null;
+    name_by_references(&mut spec, &segmentation.images(), &[]).map_err(invalid)?;
     build_structure_set(&spec, &[patient_of(header)], env, &points, &offsets)
         .map_err(|error| invalid(error.to_string()))
 }
@@ -1032,7 +1037,8 @@ pub fn structure_set_from_segmentation<R: Read + Seek + ?Sized>(
 /// The closed contours of a structure set as a binary segmentation of the images `sources`: a pixel is in
 /// a region when its centre is inside. Contours are of the image that they lie on, or nearest to by less
 /// than half the way to the next one. Where one region has several lines in one image, a line inside
-/// another cuts a hole. The second value says what was left out, in words for a reader.
+/// another cuts a hole. The second value says what was left out, in words for a reader. `changes` are members
+/// of the new description; where its frames lie follows from the images.
 pub fn segmentation_from_structure_set(
     structure_set: &StructureSet,
     sources: &[Item],
@@ -1047,7 +1053,7 @@ pub fn segmentation_from_structure_set(
         .zip(number_of::<usize>(first, tags::ROWS))
         .filter(|&(columns, rows)| columns > 0 && rows > 0)
         .ok_or_else(|| invalid("the first image has no size: is it one?".to_owned()))?;
-    let planes = ImagePlanes::of(sources);
+    let planes = ImagePlanes::of(sources).map_err(invalid)?;
     if planes.planes.is_empty() {
         return Err(invalid(
             "the images don't say where they lie in the patient".to_owned(),
@@ -1152,8 +1158,6 @@ pub fn segmentation_from_structure_set(
 
     // Only the regions that hold pixels, numbered 1, 2, 3.
     let mut spec = json!({
-        "type": "binary",
-        "layout": "planes",
         "frameOfReferenceUid": frame,
         "contentDescription": description["contentDescription"],
         "contentCreator": description["contentCreator"],
@@ -1186,6 +1190,10 @@ pub fn segmentation_from_structure_set(
     let mut of_plane: Vec<usize> = masks.iter().map(|(_, plane, _)| *plane).collect();
     of_plane.sort_unstable();
     of_plane.dedup();
+    let known = geometry_of(sources, FrameLayout::Planes);
+    put_changes(&mut spec, changes, &known).map_err(invalid)?;
+    spec["type"] = json!("binary");
+    spec["layout"] = json!("planes");
     spec["planes"] = of_plane
         .iter()
         .map(|&at| json!({ "source": planes.planes[at].source, "sourceFrame": planes.planes[at].frame }))
@@ -1196,7 +1204,7 @@ pub fn segmentation_from_structure_set(
         "segment": masks.iter().map(|(roi, ..)| number(roi)).collect::<Vec<_>>(),
         "plane": masks.iter().map(|(_, plane, _)| place(plane)).collect::<Vec<_>>(),
     });
-    put_changes(&mut spec, changes);
+    name_sources_by_references(&mut spec, sources).map_err(invalid)?;
     let object = build_segmentation(&spec, sources, env, |at| {
         Ok(std::mem::take(&mut masks[at].2))
     })?;

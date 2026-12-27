@@ -994,6 +994,20 @@ export interface ReadJsonOptions {
 }
 
 /**
+ * Describes a DICOM parametric map (1.2.840.10008.5.1.4.1.1.30) from its header, as a JSON string: its
+ * maps (name, quantity, unit), the images it was made from, and the place of every frame. The same JSON
+ * as `dcmnorm --pm-info` (docs/cli.md, "Describe a parametric map"). Rejects any other object.
+ */
+export declare function readParametricMap(filePath: string): Promise<string>
+
+/**
+ * The values of `frames` (from 0) in map `map` (its number in `maps`, from 0), one frame after the other
+ * as asked for, each row by row, in the map's unit. NaN where there is no value. Only the frames' bytes
+ * are read.
+ */
+export declare function readParametricMapFrames(filePath: string, map: number, frames: Array<number>): Promise<Float32Array>
+
+/**
  * Describes a DICOM segmentation (SEG 1.2.840.10008.5.1.4.1.1.66.4 or label map .66.7) from its
  * header, as a JSON string: its segments (number, label, codes, colour), the images it was made
  * from, and the segment and place of every frame. The same JSON as `dcmnorm --seg-info` (docs/cli.md,
@@ -1811,6 +1825,15 @@ export interface WriteJsonOptions {
    */
   bulkDataSourcePath?: string
 }
+
+/**
+ * Writes a DICOM parametric map to `outputPath`, or resolves with its bytes as `data` without one.
+ * `specJson` says what it is in the words of `readParametricMap` (docs/cli.md, "Write a parametric map");
+ * the patient, the study and the geometry come from the images `sourcePaths`, of which only the headers
+ * are read. `values` is the real values, in the units that the description says, one frame after the
+ * other and each row by row; NaN is no value. UIDs that the description doesn't have are made up.
+ */
+export declare function writeParametricMap(specJson: string, sourcePaths: Array<string>, values: Float32Array | Float64Array, outputPath?: string | undefined | null): Promise<WrittenObject>
 
 /**
  * Writes a DICOM segmentation (SEG or label map) to `outputPath`, or resolves with its bytes as `data`

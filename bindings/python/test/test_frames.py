@@ -7,6 +7,7 @@ write_spatial_registration / read_spatial_registration. Each expected.json is a
 regression snapshot of dcmnorm's own output: it shows the bindings agree and don't drift, not
 that the samples match another reader (see bindings/wasm/test/frames-parity.mjs). Plain asserts,
 run as a script like smoke.py (which also runs it)."""
+import array
 import hashlib
 import json
 import math
@@ -480,6 +481,65 @@ def test_slide_annotations():
                 raise AssertionError("expected DcmnormError")
 
 
+def test_parametric_maps():
+    """Against test/files/pm/expected.json: pydicom's reading of the files there (make.py)."""
+    same = lambda a, b: len(a) == len(b) and all(x == y or (x != x and y != y) for x, y in zip(a, b))
+    nan = float("nan")
+    with open(fixture("pm/expected.json")) as f:
+        expected = json.load(f)
+    for name in ("integer", "table"):
+        path = fixture("pm/%s.dcm" % name)
+        frames = [frame[0] for frame in expected[name]["frames"]]
+        description = json.loads(dcmnorm.read_parametric_map(path))
+        assert description["numberOfFrames"] == len(frames), name
+        order = list(reversed(range(len(frames))))
+        values = dcmnorm.read_parametric_map_frames(path, 0, order)
+        assert values.typecode == "f"
+        want = [nan if v is None else v for frame in reversed(frames) for v in frame]
+        assert same(values, array.array("f", want)), name
+    assert json.loads(dcmnorm.read_parametric_map(fixture("pm/two.dcm")))["maps"][1]["name"] == "T1 Map"
+
+    image = fixture("mr_small.dcm")
+    spec = {
+        "layout": "planes", "planes": [{"source": 0}], "frames": {"plane": [0]}, "stored": "double",
+        "maps": [{"name": "Fat fraction", "unit": {
+            "codeValue": "%", "codingSchemeDesignator": "UCUM", "codeMeaning": "percent"}}],
+    }
+    values = [i / 8 - 3 for i in range(64 * 64)]
+    values[7] = nan
+    with tempfile.TemporaryDirectory() as folder:
+        out = os.path.join(folder, "pm.dcm")
+        for given in (values, array.array("d", values), array.array("f", values)):
+            dcmnorm.write_parametric_map(spec, [image], given, out)
+            assert same(dcmnorm.read_parametric_map_frames(out, 0, [0]), values)
+            assert json.loads(dcmnorm.read_parametric_map(out))["maps"][0]["unit"]["codeValue"] == "%"
+        try:
+            import numpy  # optional
+        except ImportError:
+            numpy = None
+        if numpy is not None:
+            table = numpy.array(values).reshape(64, 64)
+            for given in (table, table.astype(">f8"), table.astype(">f4"), table.T.copy().T, table[::1, ::1]):
+                dcmnorm.write_parametric_map(spec, [image], given, out)
+                assert same(dcmnorm.read_parametric_map_frames(out, 0, [0]), values), given.dtype
+            whole = numpy.arange(64 * 64, dtype=">i2").reshape(64, 64)
+            dcmnorm.write_parametric_map(spec, [image], whole, out)
+            assert same(dcmnorm.read_parametric_map_frames(out, 0, [0]), list(range(64 * 64)))
+    assert dcmnorm.write_parametric_map(json.dumps(spec), [image], values).data[128:132] == b"DICM"
+    for call, words in (
+        (lambda: dcmnorm.read_parametric_map(image), "not a parametric map"),
+        (lambda: dcmnorm.write_parametric_map(spec, [image], [1.0, 2.0]), "2 values"),
+        (lambda: dcmnorm.read_parametric_map_frames(fixture("pm/two.dcm"), 2, [0]), "no map 2"),
+        (lambda: dcmnorm.read_parametric_map_frames(fixture("pm/two.dcm"), 0, [99]), "no frame 99"),
+    ):
+        try:
+            call()
+        except dcmnorm.DcmnormError as error:
+            assert words in str(error), str(error)
+        else:
+            raise AssertionError("expected DcmnormError")
+
+
 def test_surface_segmentations():
     spec = {"segments": [{"number": 1, "label": "Body"}], "surfaces": [{"segment": 1, "points": 4, "triangles": 4}]}
     points = [0, 0, 0, 10, 0, 0, 0, 10, 0, 0, 0, 10]
@@ -576,7 +636,7 @@ def main():
     for name, test in sorted(globals().items()):
         if name.startswith("test_") and callable(test):
             test()
-    print("frame, registration, segmentation, WSI layout and slide file tests passed")
+    print("frame, registration, segmentation, parametric map, WSI layout and slide file tests passed")
 
 
 if __name__ == "__main__":

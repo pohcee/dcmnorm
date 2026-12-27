@@ -810,6 +810,7 @@ fn dicom_json_round_trips_every_file() {
                     "issues/rgb_planar_2x2.dcm",
                     "overlay.dcm",
                     "overlay_multi.dcm",
+                    "pm/table.dcm",
                     "seg/binary.dcm",
                     "seg/cine.dcm",
                     "seg/fractional.dcm",

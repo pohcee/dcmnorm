@@ -373,16 +373,26 @@ pub(super) fn references_of(spec: &Spec, sources: &[Item]) -> SpecResult<Vec<Ima
             .uid("sopInstanceUid")?
             .ok_or_else(|| item.missing("sopInstanceUid"))?;
         let source = known.get(sop);
-        let owned = |text: Option<&str>| text.map(str::to_owned);
+        // The image itself knows better, where it is at hand.
+        let uid = |key: &str, own: Option<&String>| match (item.uid(key)?, own) {
+            (Some(given), Some(own)) if given != own => Err(format!(
+                "{} is {given}, but the image {sop} has {own}",
+                item.name(key)
+            )),
+            (given, own) => Ok(given.map(str::to_owned).or_else(|| own.cloned())),
+        };
         references.push(ImageReference {
-            sop_class_uid: owned(item.uid("sopClassUid")?)
-                .or_else(|| Some(source?.sop_class_uid.clone()))
+            sop_class_uid: uid("sopClassUid", source.map(|source| &source.sop_class_uid))?
                 .ok_or_else(|| item.missing("sopClassUid"))?,
             sop_instance_uid: sop.to_owned(),
-            series_instance_uid: owned(item.uid("seriesInstanceUid")?)
-                .or_else(|| source?.series_instance_uid.clone()),
-            study_instance_uid: owned(item.uid("studyInstanceUid")?)
-                .or_else(|| source?.study_instance_uid.clone()),
+            series_instance_uid: uid(
+                "seriesInstanceUid",
+                source.and_then(|source| source.series_instance_uid.as_ref()),
+            )?,
+            study_instance_uid: uid(
+                "studyInstanceUid",
+                source.and_then(|source| source.study_instance_uid.as_ref()),
+            )?,
             multi_frame: source.and_then(|source| source.multi_frame),
         });
     }

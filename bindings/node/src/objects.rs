@@ -1,12 +1,13 @@
-//! The writers of new objects that are described by JSON (`writeSegmentation`, `writeStructureSet`), and
+//! The writers of new objects that are described by JSON (`writeSegmentation`, `writeParametricMap`,
+//! `writeStructureSet`), and
 //! the readers of those that are made of points.
 
 use std::path::PathBuf;
 
 use dcmnorm::dicom_io::{
-    build_annotations, build_segmentation_of_bytes, build_structure_set,
-    build_surface_segmentation, read_annotations as dcm_read_annotations, read_dicom_file,
-    read_source_header, read_structure_set as dcm_read_structure_set,
+    build_annotations, build_parametric_map_of_values, build_segmentation_of_bytes,
+    build_structure_set, build_surface_segmentation, read_annotations as dcm_read_annotations,
+    read_dicom_file, read_source_header, read_structure_set as dcm_read_structure_set,
     read_surface_segmentation as dcm_read_surface_segmentation, write_new_object, ObjectBuildEnv,
     PointObjectError, SurfaceSegmentation, WrittenObject as DcmWrittenObject,
 };
@@ -99,6 +100,41 @@ pub fn write_segmentation(
         move |spec, sources| {
             build_segmentation_of_bytes(spec, sources, &ObjectBuildEnv::system(), &data)
                 .map_err(to_napi_err)
+        },
+    )
+}
+
+/// Writes a DICOM parametric map to `outputPath`, or resolves with its bytes as `data` without one.
+/// `specJson` says what it is in the words of `readParametricMap` (docs/cli.md, "Write a parametric map");
+/// the patient, the study and the geometry come from the images `sourcePaths`, of which only the headers
+/// are read. `values` is the real values, in the units that the description says, one frame after the
+/// other and each row by row; NaN is no value. UIDs that the description doesn't have are made up.
+#[napi(ts_return_type = "Promise<WrittenObject>")]
+pub fn write_parametric_map(
+    spec_json: String,
+    source_paths: Vec<String>,
+    values: Either<Float32Array, Float64Array>,
+    output_path: Option<String>,
+) -> AsyncTask<WriteObjectTask> {
+    WriteObjectTask::new(
+        spec_json,
+        source_paths,
+        output_path,
+        move |spec, sources| {
+            let env = ObjectBuildEnv::system();
+            match &values {
+                Either::A(values) => {
+                    build_parametric_map_of_values(spec, sources, &env, values.len(), |at| {
+                        f64::from(values[at])
+                    })
+                }
+                Either::B(values) => {
+                    build_parametric_map_of_values(spec, sources, &env, values.len(), |at| {
+                        values[at]
+                    })
+                }
+            }
+            .map_err(to_napi_err)
         },
     )
 }

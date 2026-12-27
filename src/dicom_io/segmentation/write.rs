@@ -14,11 +14,12 @@ use serde_json::{json, Value as Json};
 
 use super::*;
 use crate::dicom_io::derived_object::{
-    derived_uid, put_at, put_instance_references, put_ul, put_us, reference_item, references_of,
-    ImageReference, NewObject, ObjectBuildEnv, ObjectKind, Spec, SpecResult,
+    derived_uid, put_instance_references, put_us, references_of, ImageReference, NewObject,
+    ObjectBuildEnv, ObjectKind, Spec, SpecResult,
 };
+use crate::dicom_io::placed_frames_write::*;
 use crate::dicom_io::spatial_registration::{
-    code_item, copy_patient_and_study, ds_value, put_sequence, put_str, put_type2,
+    code_item, copy_patient_and_study, put_sequence, put_str, put_type2,
 };
 
 /// sRGB as Recommended Display CIELab Value: what [`cielab_to_srgb`] turns back into the same colour.
@@ -58,68 +59,6 @@ pub(in crate::dicom_io) fn parse_color(text: &str) -> Option<[u8; 3]> {
         .filter(|h| h.len() == 6 && h.is_ascii())?;
     let part = |at: usize| u8::from_str_radix(&hex[at..at + 2], 16).ok();
     Some([part(0)?, part(2)?, part(4)?])
-}
-
-/// Where a frame of a source image lies, as far as its header says it.
-#[derive(Clone, Debug, Default)]
-pub(super) struct SourceGeometry {
-    pub position: Option<[f64; 3]>,
-    pub orientation: Option<[f64; 6]>,
-    pub spacing: Option<[f64; 2]>,
-    pub thickness: Option<f64>,
-    between: Option<f64>,
-}
-
-impl SourceGeometry {
-    pub fn of(source: &Item, frame: usize) -> Self {
-        let groups = Groups::new(source);
-        // A plain image has the attributes itself.
-        let item = |tag| groups.get(frame, tag).unwrap_or(source);
-        let measures = item(tags::PIXEL_MEASURES_SEQUENCE);
-        let positive = |tag| {
-            finite::<1>(measures, tag)
-                .map(|[value]| value)
-                .filter(|&value| value > 0.0)
-        };
-        SourceGeometry {
-            position: finite(
-                item(tags::PLANE_POSITION_SEQUENCE),
-                tags::IMAGE_POSITION_PATIENT,
-            ),
-            orientation: finite(
-                item(tags::PLANE_ORIENTATION_SEQUENCE),
-                tags::IMAGE_ORIENTATION_PATIENT,
-            ),
-            spacing: finite::<2>(measures, tags::PIXEL_SPACING)
-                .filter(|spacing| spacing.iter().all(|&v| v > 0.0)),
-            thickness: positive(tags::SLICE_THICKNESS),
-            between: positive(tags::SPACING_BETWEEN_SLICES),
-        }
-    }
-}
-
-/// The step between the planes of all sources, when they are parallel and evenly spaced.
-fn step_of(sources: &[Item]) -> Option<f64> {
-    let mut heights = Vec::new();
-    let mut normal = None;
-    for source in sources {
-        let frames = number_of::<usize>(source, tags::NUMBER_OF_FRAMES).unwrap_or(1);
-        for frame in 0..frames {
-            let geometry = SourceGeometry::of(source, frame);
-            let own = normal_of(geometry.orientation?)?;
-            let first = *normal.get_or_insert(own);
-            if dot(first, own) < 1.0 - 1e-4 {
-                return None;
-            }
-            heights.push(dot(geometry.position?, first));
-        }
-    }
-    heights.sort_by(f64::total_cmp);
-    heights.dedup_by(|a, b| (*a - *b).abs() < 1e-3);
-    let gaps = || heights.windows(2).map(|pair| pair[1] - pair[0]);
-    let step = (heights.last()? - heights.first()?) / gaps().count().max(1) as f64;
-    (step > 0.0 && gaps().all(|gap| (gap - step).abs() < 0.01 * step))
-        .then_some((step * 1e6).round() / 1e6)
 }
 
 /// The sides of the body, as the codes that modify a property type (CID 244).
@@ -288,633 +227,32 @@ pub(in crate::dicom_io) fn put_cielab(item: &mut Item, rgb: [u8; 3]) {
     ));
 }
 
-/// Where the planes lie, checked and completed.
-struct Places {
-    layout: SegmentationLayout,
-    planes: Vec<SegmentationPlane>,
-    /// The source and its frame that each plane is of, if it is known.
-    of_plane: Vec<Option<(u32, u32)>>,
-    /// Whether its pixels are those of that frame, one for one.
-    pixel_for_pixel: Vec<bool>,
-    spacing: Option<[f64; 2]>,
-    thickness: Option<f64>,
-    between: Option<f64>,
-    frame_of_reference: Option<String>,
-    /// `Slide`.
-    slide: Option<SlideMatrix>,
-}
-
-struct SlideMatrix {
-    columns: u32,
-    rows: u32,
-    origin: [f64; 2],
-    orientation: [f64; 6],
-}
-
-fn index_of(spec: &Spec, key: &str, count: usize, what: &str) -> SpecResult<Option<u32>> {
-    let index = spec.whole(key, u32::MAX)?;
-    match index {
-        Some(index) if index as usize >= count => Err(format!(
-            "{} is {index}, but there are {count} {what}",
-            spec.name(key)
-        )),
-        _ => Ok(index),
-    }
-}
-
-impl Places {
-    fn of(spec: &Spec, sources: &[Item], references: &[ImageReference]) -> SpecResult<Self> {
-        let of_reference: Vec<Option<&Item>> = {
-            let mut by_uid = HashMap::new();
-            for source in sources {
-                by_uid.insert(text_of(source, tags::SOP_INSTANCE_UID), source);
-            }
-            let find = |r: &ImageReference| by_uid.get(&Some(r.sop_instance_uid.clone())).copied();
-            references.iter().map(find).collect()
-        };
-        let layout = match spec.text("layout")? {
-            Some("planes") => SegmentationLayout::Planes,
-            Some("image") => SegmentationLayout::Image,
-            Some("slide") => SegmentationLayout::Slide,
-            Some(other) => {
-                return Err(format!("layout {other:?} must be planes, image or slide"));
-            }
-            None => return Err(spec.missing("layout")),
-        };
-        let first = sources
-            .first()
-            .map(|source| SourceGeometry::of(source, 0))
-            .unwrap_or_default();
-        let mut places = Places {
-            layout,
-            planes: Vec::new(),
-            of_plane: Vec::new(),
-            pixel_for_pixel: Vec::new(),
-            spacing: spec.numbers("pixelSpacing")?.or(first.spacing),
-            thickness: spec.number("sliceThickness")?.or(first.thickness),
-            between: spec.number("spacingBetweenSlices")?.or(first.between),
-            frame_of_reference: spec
-                .uid("frameOfReferenceUid")?
-                .map(str::to_owned)
-                .or_else(|| text_of(sources.first()?, tags::FRAME_OF_REFERENCE_UID)),
-            slide: None,
-        };
-        let positive = |v: &f64| v.is_finite() && *v > 0.0;
-        let measures = [places.thickness, places.between];
-        if !places.spacing.iter().flatten().all(positive)
-            || !measures.iter().flatten().all(positive)
-        {
-            return Err(
-                "pixelSpacing, sliceThickness and spacingBetweenSlices must be greater than 0"
-                    .to_owned(),
-            );
-        }
-        let count = references.len();
-        let same_pixels = match spec.get("spatialLocationsPreserved") {
-            None => None,
-            Some(Json::Bool(yes)) => Some(*yes),
-            Some(_) => return Err("spatialLocationsPreserved must be true or false".to_owned()),
-        };
-        let size = [
-            spec.whole("rows", 65535)?
-                .or_else(|| number_of(sources.first()?, tags::ROWS)),
-            spec.whole("columns", 65535)?
-                .or_else(|| number_of(sources.first()?, tags::COLUMNS)),
-        ];
-        for plane in spec.parts("planes")? {
-            let source = index_of(&plane, "source", count, "references")?;
-            // The images of a slide are its level.
-            let level = layout == SegmentationLayout::Slide && !sources.is_empty();
-            let source = source.or(level.then_some(0));
-            let frame = plane.whole("sourceFrame", u32::MAX)?.unwrap_or(0);
-            let of_plane = source.map(|source| (source, frame));
-            let header = source.and_then(|source| of_reference[source as usize]);
-            let geometry = header.map(|h| SourceGeometry::of(h, frame as usize));
-            if let Some(header) = header {
-                let frames = number_of::<u32>(header, tags::NUMBER_OF_FRAMES).unwrap_or(1);
-                if frame >= frames.max(1) {
-                    return Err(format!(
-                        "{} is {frame}, but the image has {frames} frames",
-                        plane.name("sourceFrame")
-                    ));
-                }
-            }
-            places.of_plane.push(of_plane);
-            places.planes.push(match layout {
-                SegmentationLayout::Planes => {
-                    let position = plane.numbers("position")?;
-                    let orientation = plane.numbers("orientation")?;
-                    SegmentationPlane::Patient {
-                        position: position
-                            .or_else(|| geometry.as_ref()?.position)
-                            .ok_or_else(|| plane.missing("position"))?,
-                        orientation: orientation
-                            .or_else(|| geometry.as_ref()?.orientation)
-                            .ok_or_else(|| plane.missing("orientation"))?,
-                    }
-                }
-                SegmentationLayout::Image => SegmentationPlane::Image {
-                    source: source.ok_or_else(|| plane.missing("source"))?,
-                    frame,
-                },
-                SegmentationLayout::Slide => SegmentationPlane::Slide {
-                    z_offset: plane.number("zOffset")?,
-                },
-            });
-            let coincides = || {
-                let (header, geometry) = (header?, geometry.as_ref()?);
-                let own = [tags::ROWS, tags::COLUMNS].map(|tag| number_of::<u32>(header, tag));
-                Some(own == size && places.coincides(places.planes.last()?, geometry))
-            };
-            let coincides = layout == SegmentationLayout::Image
-                || same_pixels.or_else(coincides).unwrap_or(false);
-            places.pixel_for_pixel.push(coincides);
-        }
-        if places.planes.is_empty() {
-            return Err("planes is missing or empty".to_owned());
-        }
-        match layout {
-            SegmentationLayout::Planes => places.check_planes(sources)?,
-            SegmentationLayout::Image => places.check_images(spec, &of_reference)?,
-            SegmentationLayout::Slide => places.check_slide(spec, sources)?,
-        }
-        Ok(places)
-    }
-
-    /// Whether a plane lies where a source's frame does, to a hundredth of a pixel.
-    fn coincides(&self, plane: &SegmentationPlane, source: &SourceGeometry) -> bool {
-        let SegmentationPlane::Patient {
-            position,
-            orientation,
-        } = plane
-        else {
-            return false;
-        };
-        let (Some(spacing), Some(at), Some(turn), Some(step)) = (
-            self.spacing,
-            source.position,
-            source.orientation,
-            source.spacing,
-        ) else {
-            return false;
-        };
-        let near =
-            |a: &[f64], b: &[f64], most: f64| a.iter().zip(b).all(|(a, b)| (a - b).abs() <= most);
-        near(position, &at, 0.01 * step[0].min(step[1]))
-            && near(orientation, &turn, 1e-5)
-            && near(&spacing, &step, 1e-5 * step[0].min(step[1]))
-    }
-
-    fn check_planes(&mut self, sources: &[Item]) -> SpecResult<()> {
-        if self.frame_of_reference.is_none() {
-            return Err("frameOfReferenceUid is missing: planes in the patient need it".to_owned());
-        }
-        if self.spacing.is_none() {
-            return Err("pixelSpacing is missing: planes in the patient need it".to_owned());
-        }
-        for (at, plane) in self.planes.iter().enumerate() {
-            let SegmentationPlane::Patient { orientation, .. } = plane else {
-                continue;
-            };
-            if normal_of(*orientation).is_none() {
-                return Err(format!(
-                    "planes[{at}].orientation isn't two directions at right angles"
-                ));
-            }
-        }
-        self.between = self.between.or_else(|| step_of(sources));
-        Ok(())
-    }
-
-    /// PS3.3 A.51.5.1: pixel for pixel, so the images have the same size and nothing says where the
-    /// patient is.
-    fn check_images(&mut self, spec: &Spec, of_reference: &[Option<&Item>]) -> SpecResult<()> {
-        let (rows, columns) = (spec.whole("rows", 65535)?, spec.whole("columns", 65535)?);
-        for (at, plane) in self.planes.iter().enumerate() {
-            let SegmentationPlane::Image { source, .. } = plane else {
-                continue;
-            };
-            let Some(header) = of_reference[*source as usize] else {
-                continue;
-            };
-            let size = |tag| number_of::<u32>(header, tag);
-            let differs = |given: Option<u32>, tag| given.is_some_and(|n| size(tag) != Some(n));
-            if differs(rows, tags::ROWS) || differs(columns, tags::COLUMNS) {
-                return Err(format!(
-                    "planes[{at}]: the image has another size than the segmentation"
-                ));
-            }
-        }
-        self.frame_of_reference = None;
-        Ok(())
-    }
-
-    fn check_slide(&mut self, spec: &Spec, sources: &[Item]) -> SpecResult<()> {
-        let source = sources.first();
-        let matrix = spec.part("totalPixelMatrix")?;
-        let origin_of = |source: &Item| {
-            let item = items_of(source, tags::TOTAL_PIXEL_MATRIX_ORIGIN_SEQUENCE).first()?;
-            let [x] = finite(item, tags::X_OFFSET_IN_SLIDE_COORDINATE_SYSTEM)?;
-            let [y] = finite(item, tags::Y_OFFSET_IN_SLIDE_COORDINATE_SYSTEM)?;
-            Some([x, y])
-        };
-        let size = |key, tag| {
-            let given = match &matrix {
-                Some(matrix) => matrix.whole(key, u32::MAX)?,
-                None => None,
-            };
-            given
-                .or_else(|| number_of(source?, tag))
-                .filter(|&n| n > 0)
-                .ok_or_else(|| format!("totalPixelMatrix.{key} is missing"))
-        };
-        let given = |key| match &matrix {
-            Some(matrix) => matrix.numbers::<2>(key),
-            None => Ok(None),
-        };
-        let orientation = match &matrix {
-            Some(matrix) => matrix.numbers::<6>("orientation")?,
-            None => None,
-        };
-        let slide = SlideMatrix {
-            columns: size("columns", tags::TOTAL_PIXEL_MATRIX_COLUMNS)?,
-            rows: size("rows", tags::TOTAL_PIXEL_MATRIX_ROWS)?,
-            origin: given("origin")?
-                .or_else(|| origin_of(source?))
-                .ok_or("totalPixelMatrix.origin is missing")?,
-            orientation: orientation
-                .or_else(|| finite(source?, tags::IMAGE_ORIENTATION_SLIDE))
-                .ok_or("totalPixelMatrix.orientation is missing")?,
-        };
-        if normal_of(slide.orientation).is_none() {
-            return Err("totalPixelMatrix.orientation isn't two directions at right angles".into());
-        }
-        if self.frame_of_reference.is_none() {
-            return Err("frameOfReferenceUid is missing: a slide needs it".to_owned());
-        }
-        if self.spacing.is_none() {
-            return Err("pixelSpacing is missing: a slide needs it".to_owned());
-        }
-        self.slide = Some(slide);
-        Ok(())
-    }
-
-    /// The place of each plane when they are put in order along their normal (or by Z), from 1.
-    fn ranks(&self) -> Vec<u32> {
-        let normal = match self.planes.first() {
-            Some(SegmentationPlane::Patient { orientation, .. }) => normal_of(*orientation),
-            _ => None,
-        };
-        let height = |plane: &SegmentationPlane| match (plane, normal) {
-            (SegmentationPlane::Patient { position, .. }, Some(normal)) => dot(*position, normal),
-            (SegmentationPlane::Slide { z_offset }, _) => z_offset.unwrap_or(0.0),
-            _ => 0.0,
-        };
-        let mut order: Vec<usize> = (0..self.planes.len()).collect();
-        order.sort_by(|&a, &b| height(&self.planes[a]).total_cmp(&height(&self.planes[b])));
-        let mut ranks = vec![0; order.len()];
-        for (rank, at) in order.into_iter().enumerate() {
-            ranks[at] = rank as u32 + 1;
-        }
-        ranks
-    }
-}
-
-/// A frame to write.
-struct NewFrame {
-    segment: Option<u16>,
-    plane: usize,
-    column: u32,
-    row: u32,
-    source: Option<(u32, u32)>,
-}
-
-fn frames_of(
-    spec: &Spec,
+/// The segment of each of `count` frames; none in a label map.
+fn segments_of(
+    list: &Spec,
     kind: SegmentationKind,
-    places: &Places,
-    segments: &[u16],
-    references: usize,
-) -> SpecResult<Vec<NewFrame>> {
-    let list = spec.part("frames")?.ok_or_else(|| spec.missing("frames"))?;
-    let planes = list
-        .indices("plane")?
-        .ok_or_else(|| list.missing("plane"))?;
-    let count = planes.len();
-    let column = |key: &str| -> SpecResult<Option<Vec<i64>>> {
-        let values = list.indices(key)?;
-        match &values {
-            Some(values) if values.len() != count => Err(format!(
-                "{} has {} entries, frames.plane has {count}",
-                list.name(key),
-                values.len()
-            )),
-            _ => Ok(values),
-        }
+    known: &[u16],
+    count: usize,
+) -> SpecResult<Vec<Option<u16>>> {
+    if kind == SegmentationKind::LabelMap {
+        return Ok(vec![None; count]);
+    }
+    let numbers = list
+        .indices("segment")?
+        .ok_or_else(|| list.missing("segment"))?;
+    if numbers.len() != count {
+        return Err(format!(
+            "frames.segment has {} entries, frames.plane has {count}",
+            numbers.len()
+        ));
+    }
+    let of = |(at, number): (usize, i64)| {
+        let number = u16::try_from(number).ok().filter(|n| known.contains(n));
+        number
+            .map(Some)
+            .ok_or_else(|| format!("frames.segment[{at}] is no segment"))
     };
-    if count == 0 {
-        return Err("a segmentation needs at least one frame".to_owned());
-    }
-    if u32::try_from(count).map_or(true, |n| n > i32::MAX as u32) {
-        return Err(format!("{count} frames are too many"));
-    }
-    let of = |values: &Option<Vec<i64>>, at: usize| values.as_ref().map(|values| values[at]);
-    let segment = column("segment")?;
-    let (columns, rows) = (column("column")?, column("row")?);
-    let (source, source_frame) = (column("source")?, column("sourceFrame")?);
-    let slide = places.slide.as_ref();
-    (0..count)
-        .map(|at| {
-            let plane = usize::try_from(planes[at])
-                .ok()
-                .filter(|&plane| plane < places.planes.len())
-                .ok_or_else(|| format!("frames.plane[{at}] is no plane"))?;
-            let segment = if kind == SegmentationKind::LabelMap {
-                None
-            } else {
-                let number = of(&segment, at).ok_or_else(|| list.missing("segment"))?;
-                let number = u16::try_from(number).ok().filter(|n| segments.contains(n));
-                Some(number.ok_or_else(|| format!("frames.segment[{at}] is no segment"))?)
-            };
-            let tile = |values: &Option<Vec<i64>>, name: &str, size: u32| {
-                let value = of(values, at).ok_or_else(|| list.missing(name))?;
-                u32::try_from(value)
-                    .ok()
-                    .filter(|&value| value < size)
-                    .ok_or_else(|| format!("frames.{name}[{at}] lies outside the slide"))
-            };
-            let (column, row) = match slide {
-                Some(slide) => (
-                    tile(&columns, "column", slide.columns)?,
-                    tile(&rows, "row", slide.rows)?,
-                ),
-                None => (0, 0),
-            };
-            let own = match of(&source, at) {
-                Some(-1) | None => None,
-                Some(index) => {
-                    let index = u32::try_from(index)
-                        .ok()
-                        .filter(|&index| (index as usize) < references)
-                        .ok_or_else(|| format!("frames.source[{at}] is no reference"))?;
-                    let frame = of(&source_frame, at).unwrap_or(0).max(0);
-                    let frame = u32::try_from(frame)
-                        .map_err(|_| format!("frames.sourceFrame[{at}] is no frame"))?;
-                    Some((index, frame))
-                }
-            };
-            Ok(NewFrame {
-                segment,
-                plane,
-                column,
-                row,
-                source: own.or(places.of_plane[plane]),
-            })
-        })
-        .collect()
-}
-
-/// `tile`: the frame is of a slide, whose own tiles lie elsewhere: only a given one is named.
-fn derivation_item(reference: &ImageReference, frame: u32, whole: bool, tile: bool) -> Item {
-    let mut source = reference_item(&reference.sop_class_uid, &reference.sop_instance_uid);
-    // An image of one frame has no frame numbers.
-    if frame > 0 || (reference.multi_frame == Some(true) && !tile) {
-        put_str(
-            &mut source,
-            tags::REFERENCED_FRAME_NUMBER,
-            VR::IS,
-            &(u64::from(frame) + 1).to_string(),
-        );
-    }
-    if whole {
-        put_str(
-            &mut source,
-            tags::SPATIAL_LOCATIONS_PRESERVED,
-            VR::CS,
-            "YES",
-        );
-    }
-    put_sequence(
-        &mut source,
-        tags::PURPOSE_OF_REFERENCE_CODE_SEQUENCE,
-        vec![code_item(
-            "121322",
-            "DCM",
-            "Source image for image processing operation",
-        )],
-    );
-    let mut item = Item::new_empty();
-    put_sequence(&mut item, tags::SOURCE_IMAGE_SEQUENCE, vec![source]);
-    put_sequence(
-        &mut item,
-        tags::DERIVATION_CODE_SEQUENCE,
-        vec![code_item("113076", "DCM", "Segmentation")],
-    );
-    item
-}
-
-fn put_ds(item: &mut Item, tag: Tag, values: &[f64]) {
-    item.put(DataElement::new(tag, VR::DS, ds_value(values)));
-}
-
-fn put_functional_groups(
-    object: &mut Item,
-    kind: SegmentationKind,
-    places: &Places,
-    frames: &[NewFrame],
-    references: &[ImageReference],
-    organization: &str,
-) {
-    let mut shared = Item::new_empty();
-    if let (Some(spacing), true) = (places.spacing, places.layout != SegmentationLayout::Image) {
-        let mut measures = Item::new_empty();
-        put_ds(&mut measures, tags::PIXEL_SPACING, &spacing);
-        if let Some(thickness) = places.thickness {
-            put_ds(&mut measures, tags::SLICE_THICKNESS, &[thickness]);
-        }
-        if let Some(between) = places.between {
-            put_ds(&mut measures, tags::SPACING_BETWEEN_SLICES, &[between]);
-        }
-        put_sequence(&mut shared, tags::PIXEL_MEASURES_SEQUENCE, vec![measures]);
-    }
-    let orientation_item = |orientation: &[f64; 6]| {
-        let mut item = Item::new_empty();
-        put_ds(&mut item, tags::IMAGE_ORIENTATION_PATIENT, orientation);
-        vec![item]
-    };
-    let orientations: Vec<&[f64; 6]> = places
-        .planes
-        .iter()
-        .filter_map(|plane| match plane {
-            SegmentationPlane::Patient { orientation, .. } => Some(orientation),
-            _ => None,
-        })
-        .collect();
-    let one_orientation = orientations.windows(2).all(|pair| pair[0] == pair[1]);
-    if let (Some(orientation), true) = (orientations.first(), one_orientation) {
-        put_sequence(
-            &mut shared,
-            tags::PLANE_ORIENTATION_SEQUENCE,
-            orientation_item(orientation),
-        );
-    }
-
-    let labels = kind == SegmentationKind::LabelMap;
-    let ranks = places.ranks();
-    let mut per_frame = Vec::with_capacity(frames.len());
-    for frame in frames {
-        let mut item = Item::new_empty();
-        let mut content = Item::new_empty();
-        let mut index = Vec::new();
-        if let Some(number) = frame.segment {
-            let mut identification = Item::new_empty();
-            put_us(&mut identification, tags::REFERENCED_SEGMENT_NUMBER, number);
-            put_sequence(
-                &mut item,
-                tags::SEGMENT_IDENTIFICATION_SEQUENCE,
-                vec![identification],
-            );
-            index.push(u32::from(number));
-        }
-        match &places.planes[frame.plane] {
-            SegmentationPlane::Patient {
-                position,
-                orientation,
-            } => {
-                let mut place = Item::new_empty();
-                put_ds(&mut place, tags::IMAGE_POSITION_PATIENT, position);
-                put_sequence(&mut item, tags::PLANE_POSITION_SEQUENCE, vec![place]);
-                if !one_orientation {
-                    put_sequence(
-                        &mut item,
-                        tags::PLANE_ORIENTATION_SEQUENCE,
-                        orientation_item(orientation),
-                    );
-                }
-                index.push(ranks[frame.plane]);
-            }
-            SegmentationPlane::Image { .. } => {
-                let place = frame.plane as u32 + 1;
-                put_str(&mut content, tags::STACK_ID, VR::SH, "1");
-                put_ul(&mut content, tags::IN_STACK_POSITION_NUMBER, vec![place]);
-                index.push(place);
-            }
-            SegmentationPlane::Slide { z_offset } => {
-                if let (Some(slide), Some(spacing)) = (&places.slide, places.spacing) {
-                    put_sequence(
-                        &mut item,
-                        tags::PLANE_POSITION_SLIDE_SEQUENCE,
-                        vec![slide_place(slide, spacing, frame, z_offset.unwrap_or(0.0))],
-                    );
-                }
-                index.extend([frame.column + 1, frame.row + 1, ranks[frame.plane]]);
-            }
-        }
-        put_ul(&mut content, tags::DIMENSION_INDEX_VALUES, index);
-        put_sequence(&mut item, tags::FRAME_CONTENT_SEQUENCE, vec![content]);
-        if let Some((source, source_frame)) = frame.source {
-            let whole = places.pixel_for_pixel[frame.plane]
-                && places.of_plane[frame.plane].is_none_or(|own| own == (source, source_frame));
-            put_sequence(
-                &mut item,
-                tags::DERIVATION_IMAGE_SEQUENCE,
-                vec![derivation_item(
-                    &references[source as usize],
-                    source_frame,
-                    whole,
-                    places.layout == SegmentationLayout::Slide,
-                )],
-            );
-        }
-        per_frame.push(item);
-    }
-    put_sequence(
-        object,
-        tags::SHARED_FUNCTIONAL_GROUPS_SEQUENCE,
-        vec![shared],
-    );
-    put_sequence(
-        object,
-        tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE,
-        per_frame,
-    );
-
-    // Multi-frame Dimension: what the values above count.
-    let segment = (
-        tags::REFERENCED_SEGMENT_NUMBER,
-        tags::SEGMENT_IDENTIFICATION_SEQUENCE,
-        "Segment",
-    );
-    let place = |pointer, label| (pointer, tags::PLANE_POSITION_SLIDE_SEQUENCE, label);
-    let mut dimensions = if labels { Vec::new() } else { vec![segment] };
-    match places.layout {
-        SegmentationLayout::Planes => dimensions.push((
-            tags::IMAGE_POSITION_PATIENT,
-            tags::PLANE_POSITION_SEQUENCE,
-            "Position",
-        )),
-        SegmentationLayout::Image => dimensions.push((
-            tags::IN_STACK_POSITION_NUMBER,
-            tags::FRAME_CONTENT_SEQUENCE,
-            "Image",
-        )),
-        SegmentationLayout::Slide => dimensions.extend([
-            place(tags::COLUMN_POSITION_IN_TOTAL_IMAGE_PIXEL_MATRIX, "Column"),
-            place(tags::ROW_POSITION_IN_TOTAL_IMAGE_PIXEL_MATRIX, "Row"),
-            place(tags::Z_OFFSET_IN_SLIDE_COORDINATE_SYSTEM, "Focal plane"),
-        ]),
-    }
-    let mut item = Item::new_empty();
-    put_str(
-        &mut item,
-        tags::DIMENSION_ORGANIZATION_UID,
-        VR::UI,
-        organization,
-    );
-    put_sequence(object, tags::DIMENSION_ORGANIZATION_SEQUENCE, vec![item]);
-    let index = dimensions.into_iter().map(|(pointer, group, label)| {
-        let mut item = Item::new_empty();
-        put_str(
-            &mut item,
-            tags::DIMENSION_ORGANIZATION_UID,
-            VR::UI,
-            organization,
-        );
-        put_at(&mut item, tags::DIMENSION_INDEX_POINTER, pointer);
-        put_at(&mut item, tags::FUNCTIONAL_GROUP_POINTER, group);
-        put_str(&mut item, tags::DIMENSION_DESCRIPTION_LABEL, VR::LO, label);
-        item
-    });
-    put_sequence(object, tags::DIMENSION_INDEX_SEQUENCE, index.collect());
-}
-
-/// Plane Position (Slide) of a tile (C.8.12.6.1): its first pixel in the matrix and on the glass.
-fn slide_place(slide: &SlideMatrix, spacing: [f64; 2], frame: &NewFrame, z: f64) -> Item {
-    let (along_row, along_column) = halves(slide.orientation);
-    let across = f64::from(frame.column) * spacing[1];
-    let down = f64::from(frame.row) * spacing[0];
-    let offset =
-        |axis: usize| slide.origin[axis] + across * along_row[axis] + down * along_column[axis];
-    let mut place = Item::new_empty();
-    for (tag, value) in [
-        (
-            tags::COLUMN_POSITION_IN_TOTAL_IMAGE_PIXEL_MATRIX,
-            frame.column,
-        ),
-        (tags::ROW_POSITION_IN_TOTAL_IMAGE_PIXEL_MATRIX, frame.row),
-    ] {
-        // SL, from 1.
-        let value = PrimitiveValue::I32(vec![value as i32 + 1].into());
-        place.put(DataElement::new(tag, VR::SL, value));
-    }
-    for (tag, value) in [
-        (tags::X_OFFSET_IN_SLIDE_COORDINATE_SYSTEM, offset(0)),
-        (tags::Y_OFFSET_IN_SLIDE_COORDINATE_SYSTEM, offset(1)),
-        (tags::Z_OFFSET_IN_SLIDE_COORDINATE_SYSTEM, z),
-    ] {
-        put_ds(&mut place, tag, &[value]);
-    }
-    place
+    numbers.into_iter().enumerate().map(of).collect()
 }
 
 /// The frames' pixels as Pixel Data takes them, and whether segments share a pixel (`None`: not told,
@@ -1127,7 +465,9 @@ impl Plan {
         };
         let references = references_of(spec, sources)?;
         let places = Places::of(spec, sources, &references)?;
-        let frames = frames_of(spec, kind, &places, &numbers, references.len())?;
+        let frames = frames_of(spec, &places, references.len(), |list, count| {
+            segments_of(list, kind, &numbers, count)
+        })?;
         // Pixel Data without compression states its length in 32 bits.
         let bits = match kind {
             SegmentationKind::Binary => 1,
@@ -1158,7 +498,7 @@ impl Plan {
         for &number in &self.numbers {
             known[usize::from(number)] = true;
         }
-        let across = self.places.layout == SegmentationLayout::Slide
+        let across = self.places.layout == FrameLayout::Slide
             && self.frames.iter().any(|frame| {
                 frame.column % u32::from(self.columns) != 0 || frame.row % u32::from(self.rows) != 0
             });
@@ -1211,9 +551,27 @@ impl Plan {
         let to: &mut Item = &mut new.object;
         put_str(to, tags::IMAGE_TYPE, VR::CS, "DERIVED\\PRIMARY");
         put_instance_references(to, &self.references, &own_study);
+        let layers = Layers {
+            dimension: (!labels).then_some((
+                tags::REFERENCED_SEGMENT_NUMBER,
+                tags::SEGMENT_IDENTIFICATION_SEQUENCE,
+                "Segment",
+            )),
+            put: &|item, number| {
+                let mut identification = Item::new_empty();
+                put_us(&mut identification, tags::REFERENCED_SEGMENT_NUMBER, number);
+                put_sequence(
+                    item,
+                    tags::SEGMENT_IDENTIFICATION_SEQUENCE,
+                    vec![identification],
+                );
+            },
+            shared: Item::new_empty(),
+            derivation: ("113076", "Segmentation"),
+        };
         put_functional_groups(
             to,
-            self.kind,
+            layers,
             &self.places,
             &self.frames,
             &self.references,
@@ -1222,7 +580,7 @@ impl Plan {
         if let Some(slide) = &self.places.slide {
             put_slide(to, slide, sources.first());
         }
-        if self.places.layout == SegmentationLayout::Image {
+        if self.places.layout == FrameLayout::Image {
             put_type2(to, tags::PATIENT_ORIENTATION, VR::CS, None);
         }
 
@@ -1320,73 +678,6 @@ const OWN_ATTRIBUTES: [Tag; 16] = [
     tags::FRAME_OF_REFERENCE_UID,
 ];
 
-/// The total pixel matrix, and the specimen that the first source names.
-fn put_slide(object: &mut Item, slide: &SlideMatrix, source: Option<&Item>) {
-    put_str(
-        object,
-        tags::DIMENSION_ORGANIZATION_TYPE,
-        VR::CS,
-        "TILED_SPARSE",
-    );
-    put_ul(
-        object,
-        tags::TOTAL_PIXEL_MATRIX_COLUMNS,
-        vec![slide.columns],
-    );
-    put_ul(object, tags::TOTAL_PIXEL_MATRIX_ROWS, vec![slide.rows]);
-    put_ds(object, tags::IMAGE_ORIENTATION_SLIDE, &slide.orientation);
-    let mut origin = Item::new_empty();
-    let [x, y] = slide.origin;
-    put_ds(&mut origin, tags::X_OFFSET_IN_SLIDE_COORDINATE_SYSTEM, &[x]);
-    put_ds(&mut origin, tags::Y_OFFSET_IN_SLIDE_COORDINATE_SYSTEM, &[y]);
-    put_sequence(
-        object,
-        tags::TOTAL_PIXEL_MATRIX_ORIGIN_SEQUENCE,
-        vec![origin],
-    );
-    if let Some(source) = source {
-        copy_specimen(object, source);
-    }
-}
-
-/// The Specimen module (C.7.6.22) of an image.
-pub(in crate::dicom_io) fn copy_specimen(object: &mut Item, source: &Item) {
-    for tag in [
-        tags::CONTAINER_IDENTIFIER,
-        tags::ISSUER_OF_THE_CONTAINER_IDENTIFIER_SEQUENCE,
-        tags::ALTERNATE_CONTAINER_IDENTIFIER_SEQUENCE,
-        tags::CONTAINER_TYPE_CODE_SEQUENCE,
-        tags::CONTAINER_DESCRIPTION,
-        tags::CONTAINER_COMPONENT_SEQUENCE,
-        tags::SPECIMEN_DESCRIPTION_SEQUENCE,
-    ] {
-        if let Some(element) = source.get(tag) {
-            object.put(element.clone());
-        }
-    }
-}
-
-/// Whether the images had been compressed with loss before the segmentation was made (C.7.6.1.1.5).
-fn put_lossy(object: &mut Item, sources: &[Item]) {
-    let lossy = sources
-        .iter()
-        .find(|source| text_of(source, tags::LOSSY_IMAGE_COMPRESSION).as_deref() == Some("01"));
-    put_str(
-        object,
-        tags::LOSSY_IMAGE_COMPRESSION,
-        VR::CS,
-        if lossy.is_some() { "01" } else { "00" },
-    );
-    for (tag, vr) in [
-        (tags::LOSSY_IMAGE_COMPRESSION_RATIO, VR::DS),
-        (tags::LOSSY_IMAGE_COMPRESSION_METHOD, VR::CS),
-    ] {
-        if let Some(value) = lossy.and_then(|source| text_of(source, tag)) {
-            put_str(object, tag, vr, &value);
-        }
-    }
-}
-
 /// [`build_segmentation`] of frames that follow one after the other in `data`.
 pub fn build_segmentation_of_bytes(
     spec: &Json,
@@ -1414,7 +705,9 @@ pub fn frame_length(spec: &Json, total: usize) -> Result<usize, SegmentationErro
 }
 
 /// `segmentation`, read from `source`, as one of another kind. `changes` are members of the description
-/// that replace what was read, such as `seriesDescription`; the object gets UIDs of its own.
+/// that replace what was read, such as `seriesDescription`; the object gets UIDs of its own. Images in
+/// `changes` are places in the `references` that it has, as in any description. What contradicts where the
+/// pixels of `segmentation` lie is refused.
 ///
 /// A label map can't hold segments that overlap: those are refused. A fractional segment holds the pixels
 /// that are in it by half or more when it becomes binary or a label map.
@@ -1442,7 +735,6 @@ pub fn convert_segmentation<R: Read + Seek + ?Sized>(
     ] {
         spec[key] = Json::Null;
     }
-    spec["type"] = json!(kind.name());
     if kind == SegmentationKind::Fractional && segmentation.kind != SegmentationKind::Fractional {
         spec["maxFractionalValue"] = json!(1);
         spec["fractionalType"] = json!("OCCUPANCY");
@@ -1455,11 +747,18 @@ pub fn convert_segmentation<R: Read + Seek + ?Sized>(
             .all(
                 |item| text_of(item, tags::SPATIAL_LOCATIONS_PRESERVED).as_deref() == Some("YES")
             ));
-    if let Some(changes) = changes.as_object() {
-        for (key, value) in changes {
-            spec[key.as_str()] = value.clone();
-        }
+    let mut known = segmentation.known_geometry();
+    if kind == SegmentationKind::Fractional {
+        // The pixels are taken as they are.
+        known["maxFractionalValue"] = spec["maxFractionalValue"].clone();
     }
+    put_changes(&mut spec, changes, &known).map_err(SegmentationError::Invalid)?;
+    spec["type"] = json!(kind.name());
+    let given = |list: &&str| changes.get(list).is_some_and(|list| !list.is_null());
+    let of_references = |spec: &mut Json, lists: &[&str]| {
+        let kept: Vec<&str> = lists.iter().copied().filter(given).collect();
+        name_by_references(spec, &segmentation.images(), &kept).map_err(SegmentationError::Invalid)
+    };
     // The images it was made of aren't at hand: its own header stands for the patient and the study.
     let mut own = Item::new_empty();
     copy_patient_and_study(&mut own, header);
@@ -1481,6 +780,7 @@ pub fn convert_segmentation<R: Read + Seek + ?Sized>(
     if from_labels == to_labels {
         let half = segmentation.max_fractional_value.unwrap_or(1).div_ceil(2);
         let narrow = kind == SegmentationKind::Binary;
+        of_references(&mut spec, &["planes", "frames"])?;
         return build_segmentation(&spec, &sources, env, |at| {
             let mut frame = segmentation
                 .read_frame(source, at)
@@ -1493,16 +793,16 @@ pub fn convert_segmentation<R: Read + Seek + ?Sized>(
             Ok(frame)
         });
     }
-    let place = |frame: &SegmentationFrame| (frame.plane, frame.column, frame.row);
+    let place = |frame: &PlacedFrame| (frame.plane, frame.column, frame.row);
     let entry = |list: &mut Json, key: &str, value: i64| {
         if let Some(list) = list[key].as_array_mut() {
             list.push(json!(value));
         }
     };
-    let slide = segmentation.layout == Some(SegmentationLayout::Slide);
+    let slide = segmentation.layout == Some(FrameLayout::Slide);
     let mut frames = json!({ "segment": [], "plane": [], "source": [], "sourceFrame": [],
         "column": if slide { json!([]) } else { Json::Null }, "row": if slide { json!([]) } else { Json::Null } });
-    let mut add = |segment: i64, frame: &SegmentationFrame| {
+    let mut add = |segment: i64, frame: &PlacedFrame| {
         let (of, of_frame) = frame
             .sources
             .first()
@@ -1530,6 +830,7 @@ pub fn convert_segmentation<R: Read + Seek + ?Sized>(
         }
         spec["frames"] = frames;
         spec["bytesPerPixel"] = json!(if wide { 2 } else { 1 });
+        of_references(&mut spec, &["planes"])?;
         return build_segmentation(&spec, &sources, env, |at| {
             let mut labels = vec![0u16; segmentation.pixels()];
             for &from in &at_place[at].1 {
@@ -1593,15 +894,26 @@ pub fn convert_segmentation<R: Read + Seek + ?Sized>(
         add(new as i64 + 1, &segmentation.frames[at]);
     }
     spec["frames"] = frames;
+    // `changes` may name them in another order.
     let mut segments = Vec::new();
     for segment in spec["segments"].as_array().into_iter().flatten() {
-        if segment["number"] != json!(background) {
-            let mut segment = segment.clone();
-            segment["number"] = json!(segments.len() + 1);
-            segments.push(segment);
+        let number = &segment["number"];
+        if *number == json!(background) {
+            continue;
         }
+        let Some(new) = numbers.iter().position(|&own| *number == json!(own)) else {
+            return refuse(format!(
+                "segments describes {number}, which the label map doesn't have"
+            ));
+        };
+        let mut segment = segment.clone();
+        segment["number"] = json!(new + 1);
+        segments.push((new, segment));
     }
+    segments.sort_by_key(|(new, _)| *new);
+    let segments = segments.into_iter().map(|(_, segment)| segment).collect();
     spec["segments"] = Json::Array(segments);
+    of_references(&mut spec, &["planes"])?;
     build_segmentation(&spec, &sources, env, |i| {
         let (new, at) = wanted[i];
         let frame = read(source, at).map_err(|e| e.to_string())?;

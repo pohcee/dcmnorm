@@ -5,7 +5,7 @@ import { createHash, webcrypto } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import init, { readJson, readSegmentation, writeSegmentation } from "../pkg/dcmnorm_wasm.js";
+import init, { readJson, readParametricMap, readSegmentation, writeParametricMap, writeSegmentation } from "../pkg/dcmnorm_wasm.js";
 
 if (!globalThis.crypto) globalThis.crypto = webcrypto;
 
@@ -115,6 +115,27 @@ for (const name of Object.keys(expected)) {
   coded(() => writeSegmentation("{", [image], pixels), "DV_SEG_INVALID");
   coded(() => writeSegmentation(spec, image, pixels), "DV_SEG_INVALID");
   coded(() => writeSegmentation(spec, [7], pixels), "DV_SEG_INVALID");
+}
+
+// A parametric map keeps the values that 32 bits can't hold.
+{
+  const image = { SOPClassUID: "1.2.840.10008.5.1.4.1.1.4", SOPInstanceUID: "1.2.3.1", SeriesInstanceUID: "1.2.3",
+    StudyInstanceUID: "1.2", Rows: 1, Columns: 3 };
+  const spec = { sopInstanceUid: "1.9.1", seriesInstanceUid: "1.9", layout: "image", stored: "double",
+    planes: [{ source: 0 }], frames: { plane: [0] }, maps: [{ name: "Signal" }] };
+  const file = writeParametricMap(spec, [image], new Float64Array([1e300, -2, NaN]));
+  const map = readParametricMap(file);
+  const [offset, length] = map.frameRange(0);
+  const bytes = file.subarray(offset, offset + length);
+  const values = map.decodeFrameF64(0, 0, bytes);
+  assert.ok(values instanceof Float64Array);
+  assert.deepEqual([...values], [1e300, -2, NaN]);
+  assert.deepEqual([...map.decodeFrame(0, 0, bytes)], [Infinity, -2, NaN]);
+  coded(() => map.decodeFrameF64(1, 0, bytes), "DV_PM_FRAME");
+  const again = readParametricMap(writeParametricMap(spec, [image], values));
+  assert.deepEqual([...again.decodeFrameF64(0, 0, bytes)], [1e300, -2, NaN]);
+  map.free();
+  again.free();
 }
 
 console.log(`segmentation tests passed (${Object.keys(expected).length} files)`);

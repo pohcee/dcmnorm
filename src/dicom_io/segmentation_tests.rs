@@ -12,9 +12,9 @@ use dcmnorm_object::{DefaultDicomObject, InMemDicomObject};
 use serde_json::Value as Json;
 use sha2::{Digest, Sha256};
 
+use super::placed_frames::{FrameLayout, FramePlane};
 use super::segmentation::{
-    read_segmentation, Segmentation, SegmentationError, SegmentationKind, SegmentationLayout,
-    SegmentationPlane, SegmentationSamples,
+    read_segmentation, Segmentation, SegmentationError, SegmentationKind, SegmentationSamples,
 };
 use super::{read_dicom_bytes, transcode_dicom_bytes, write_dicom_bytes};
 
@@ -133,10 +133,10 @@ fn check_against(name: &str, bytes: &[u8], wanted: &Json) {
         assert_eq!(reference.sop_instance_uid, wanted["source"], "{place}");
         assert_eq!(u64::from(source_frame), wanted["sourceFrame"], "{place}");
         match segmentation.planes[frame.plane.unwrap() as usize] {
-            SegmentationPlane::Patient { position, .. } => {
+            FramePlane::Patient { position, .. } => {
                 assert_eq!(serde_json::json!(position), wanted["position"], "{place}");
             }
-            SegmentationPlane::Image {
+            FramePlane::Image {
                 source: s,
                 frame: f,
             } => {
@@ -259,7 +259,7 @@ fn a_frame_is_read_without_the_others() {
 fn a_description_has_what_the_file_says() {
     let segmentation = read(&fixture("binary.dcm"));
     assert_eq!(segmentation.kind, SegmentationKind::Binary);
-    assert_eq!(segmentation.layout, Some(SegmentationLayout::Planes));
+    assert_eq!(segmentation.layout, Some(FrameLayout::Planes));
     assert_eq!(segmentation.pixel_spacing, Some([0.8, 0.7]));
     assert_eq!(segmentation.spacing_between_slices, Some(2.5));
     assert_eq!(segmentation.segments_overlap.as_deref(), Some("NO"));
@@ -273,7 +273,7 @@ fn a_description_has_what_the_file_says() {
         .planes
         .iter()
         .map(|plane| match plane {
-            SegmentationPlane::Patient { position, .. } => position[2],
+            FramePlane::Patient { position, .. } => position[2],
             other => panic!("{other:?}"),
         })
         .collect();
@@ -305,10 +305,10 @@ fn a_description_has_what_the_file_says() {
     assert_eq!(map.to_json()["segments"][1]["frames"], Json::Null);
     assert_eq!(map.to_json()["frames"]["segment"][0], -1);
     let cine = read(&fixture("cine.dcm"));
-    assert_eq!(cine.layout, Some(SegmentationLayout::Image));
+    assert_eq!(cine.layout, Some(FrameLayout::Image));
     assert_eq!(
         cine.planes[2],
-        SegmentationPlane::Image {
+        FramePlane::Image {
             source: 0,
             frame: 4
         }
@@ -376,7 +376,7 @@ fn full_tiles_lie_in_the_standards_order() {
     });
     let segmentation = read(&bytes);
     assert_eq!(segmentation.problem, None);
-    assert_eq!(segmentation.layout, Some(SegmentationLayout::Slide));
+    assert_eq!(segmentation.layout, Some(FrameLayout::Slide));
     assert_eq!(segmentation.total_pixel_matrix, Some([70, 50]));
     assert_eq!(segmentation.total_pixel_matrix_origin, Some([12.5, 3.0]));
     assert_eq!(segmentation.planes.len(), 2);
@@ -408,7 +408,7 @@ fn full_tiles_lie_in_the_standards_order() {
     });
     let segmentation = read(&one_missing);
     assert_eq!(segmentation.layout, None);
-    assert!(segmentation.problem.unwrap().contains("7 frames"));
+    assert!(segmentation.problem.as_ref().unwrap().contains("7 frames"));
 
     // A label map's tiles are of all segments.
     let map = changed("labelmap", |object| {
@@ -454,7 +454,7 @@ fn sparse_tiles_say_where_they_lie() {
     assert_eq!((last.column, last.row, last.plane), (35, 0, Some(1)));
     assert_eq!(
         segmentation.planes[1],
-        SegmentationPlane::Slide {
+        FramePlane::Slide {
             z_offset: Some(1.5)
         }
     );

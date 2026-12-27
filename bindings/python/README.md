@@ -402,7 +402,7 @@ e.g. 32-bit RT Dose, or `unsupported:codestream_mismatch`), `bad_span` (not one 
 and `codec` (the codec failed, or "frame too large": a frame decodes to at most 2 GiB - 1
 bytes, so a header claiming e.g. 65535 x 65535 RGB is refused before anything is allocated).
 
-### Segmentations
+### Segmentations and parametric maps
 
 - `read_segmentation(path) -> str` - a segmentation (SEG, or label map) described from its header, as
   JSON: its segments with their codes and colours, the images it was made from, and the segment and
@@ -417,6 +417,16 @@ bytes, so a header claiming e.g. 65535 x 65535 RGB is refused before anything is
   description. The result has `sop_instance_uid`, `series_instance_uid` and, without `output_path`, the
   file's bytes as `data`.
 
+- `read_parametric_map(path) -> str` - a parametric map described from its header, as JSON: its maps with their
+  quantity and unit, the images it was made from, and the place of every frame. The form is that of
+  [`dcmnorm --pm-info`](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#describe-a-parametric-map-with---pm-info).
+- `read_parametric_map_frames(path, map, frames) -> array.array` - the values of these frames in map `map` (both
+  from 0) as 32-bit floats in the map's unit, one frame after the other and each row by row. NaN where there is
+  no value. Only the bytes of these frames are read.
+- `write_parametric_map(spec, source_paths, values, output_path=None) -> WrittenObject` - writes a parametric map
+  of a description (a dict or JSON, [its members](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#write-a-parametric-map-with---pm-create)), the images
+  that it is of and the values in the map's unit, one frame after the other: a numpy array (`float32` or
+  `float64`), an array or a list. What `read_parametric_map` returns is such a description.
 - `read_structure_set(path) -> PointObject` - an RT Structure Set: `json` is [its description](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#structure-sets)
   (the regions, and the type and the image of every contour), `points` an `array.array` of x, y and z of all
   points (mm in the patient), `offsets` one of where each contour begins, counted in points, and where the

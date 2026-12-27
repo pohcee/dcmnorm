@@ -408,7 +408,7 @@ bytes, the longest `byte[]`, so a header claiming e.g. 65535 x 65535 RGB is refu
 anything is allocated; a span over 2 GiB is `codec`, "frame span too large", not `bad_span`, since
 re-indexing can't help).
 
-### Segmentations
+### Segmentations and parametric maps
 
 - `readSegmentation(String filePath | Path) -> String` - a segmentation (SEG, or label map) described
   from its header, as JSON: its segments with their codes and colours, the images it was made from,
@@ -425,6 +425,16 @@ re-indexing can't help).
   `outputPath`, `getData()` has the file's bytes; `getSopInstanceUid()` and `getSeriesInstanceUid()`
   are always there.
 
+- `readParametricMap(String filePath | Path) -> String` - a parametric map described from its header, as JSON:
+  its maps with their quantity and unit, the images it was made from, and the place of every frame. The form is
+  that of [`dcmnorm --pm-info`](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#describe-a-parametric-map-with---pm-info).
+- `readParametricMapFrames(String filePath | Path, int map, int... frames) -> float[]` - the values of these
+  frames in map `map` (both from 0) in the map's unit, one frame after the other and each row by row. NaN where
+  there is no value. Only the bytes of these frames are read.
+- `writeParametricMap(String specJson, List<String> sourcePaths, float[] | double[] values, String outputPath) -> WrittenObject` -
+  writes a parametric map of a description ([its members](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#write-a-parametric-map-with---pm-create)), the
+  images that it is of and the values in the map's unit, one frame after the other. The JSON of
+  `readParametricMap` is such a description. `outputPath` may be `null`.
 - `readStructureSet(String filePath | Path) -> PointObject` - an RT Structure Set: `getJson()` is
   [its description](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#structure-sets)
   (the regions, and the type and the image of every contour), `getPoints()` x, y and z of all points (mm in the

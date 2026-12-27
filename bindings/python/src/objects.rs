@@ -1,12 +1,13 @@
-//! The writers of new objects that are described by JSON (`write_segmentation`, `write_structure_set`),
+//! The writers of new objects that are described by JSON (`write_segmentation`, `write_parametric_map`,
+//! `write_structure_set`),
 //! and the readers of those that are made of points.
 
 use std::path::PathBuf;
 
 use ::dcmnorm::dicom_io::{
-    build_annotations, build_segmentation_of_bytes, build_structure_set,
-    build_surface_segmentation, read_annotations as dcm_read_annotations, read_dicom_file,
-    read_source_header, read_structure_set as dcm_read_structure_set,
+    build_annotations, build_parametric_map_of_values, build_segmentation_of_bytes,
+    build_structure_set, build_surface_segmentation, read_annotations as dcm_read_annotations,
+    read_dicom_file, read_source_header, read_structure_set as dcm_read_structure_set,
     read_surface_segmentation as dcm_read_surface_segmentation, write_new_object, ObjectBuildEnv,
     PointObjectError,
 };
@@ -84,6 +85,43 @@ fn write_segmentation(
     })
 }
 
+/// Writes a DICOM parametric map to `output_path`, or returns its bytes as `data` without one. `spec` (a
+/// JSON string or a dict) says what it is in the words of `read_parametric_map` (docs/cli.md, "Write a
+/// parametric map"); the patient, the study and the geometry come from the images `source_paths`, of which
+/// only the headers are read. `values` (a numpy array of 32 or 64 bit floats, an array or a list) is the
+/// real values, in the units that the description says, one frame after the other and each row by row; NaN
+/// is no value. UIDs that the description doesn't have are made up.
+#[pyfunction]
+#[pyo3(signature = (spec, source_paths, values, output_path=None))]
+fn write_parametric_map(
+    py: Python<'_>,
+    spec: &Bound<'_, PyAny>,
+    source_paths: Vec<PathBuf>,
+    values: &Bound<'_, PyAny>,
+    output_path: Option<PathBuf>,
+) -> PyResult<WrittenObject> {
+    let view = py.import("builtins")?.call_method1("memoryview", (values,));
+    let format = view.and_then(|view| view.getattr("format")?.extract::<String>());
+    // Also with the bytes in the other order: ">f".
+    let single = format.is_ok_and(|format| format.trim_start_matches(['<', '>', '=', '@']) == "f");
+    let numbers = numbers_of(values, if single { "f" } else { "d" })?;
+    write_object(py, spec, source_paths, output_path, |spec, sources| {
+        let env = ObjectBuildEnv::system();
+        if single {
+            let values = numbers.as_chunks::<4>().0;
+            build_parametric_map_of_values(spec, sources, &env, values.len(), |at| {
+                f64::from(f32::from_ne_bytes(values[at]))
+            })
+        } else {
+            let values = numbers.as_chunks::<8>().0;
+            build_parametric_map_of_values(spec, sources, &env, values.len(), |at| {
+                f64::from_ne_bytes(values[at])
+            })
+        }
+        .map_err(to_py_err)
+    })
+}
+
 /// An object made of points: its description and all points in one list.
 #[pyclass(get_all, module = "dcmnorm")]
 pub struct PointObject {
@@ -103,6 +141,12 @@ fn numbers_of(values: &Bound<'_, PyAny>, typecode: &str) -> PyResult<PyBackedByt
         if view.getattr("format")?.extract::<String>()? == typecode {
             return view.call_method0("tobytes")?.extract();
         }
+    }
+    // A numpy array of other numbers, of more dimensions, or with its bytes in the other order. Whole
+    // numbers go one by one below, where one that doesn't fit is refused.
+    if typecode != "I" && values.hasattr("astype")? {
+        let own = values.call_method1("astype", (typecode,))?;
+        return own.call_method0("tobytes")?.extract();
     }
     let array = py.import("array")?.call_method1("array", (typecode,))?;
     array.call_method1("extend", (values.try_iter()?,))?;
@@ -127,7 +171,7 @@ fn wholes_of(values: &Bound<'_, PyAny>) -> PyResult<Vec<u32>> {
     Ok(values.iter().map(|&v| u32::from_ne_bytes(v)).collect())
 }
 
-fn array_of(py: Python<'_>, typecode: &str, bytes: Vec<u8>) -> PyResult<PyObject> {
+pub(crate) fn array_of(py: Python<'_>, typecode: &str, bytes: Vec<u8>) -> PyResult<PyObject> {
     let array = py.import("array")?.call_method1("array", (typecode,))?;
     array.call_method1("frombytes", (PyBytes::new(py, &bytes),))?;
     Ok(array.unbind())
@@ -295,6 +339,7 @@ pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(read_surface_segmentation, module)?)?;
     module.add_function(wrap_pyfunction!(write_surface_segmentation, module)?)?;
     module.add_function(wrap_pyfunction!(write_segmentation, module)?)?;
+    module.add_function(wrap_pyfunction!(write_parametric_map, module)?)?;
     module.add_function(wrap_pyfunction!(read_annotations, module)?)?;
     module.add_function(wrap_pyfunction!(write_annotations, module)?)?;
     module.add_function(wrap_pyfunction!(read_structure_set, module)?)?;
