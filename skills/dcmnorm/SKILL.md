@@ -318,6 +318,19 @@ dcmnorm --seg-create structures.dcm ct-series/ organs.dcm
 
 `--seg-info` also describes slide annotations (Microscopy Bulk Simple Annotations): the groups of points, polygons and other shapes on a slide, how many each has, and their measurements.
 
+## Parametric maps (`--pm-info`, `--pm-export`, `--pm-create`)
+
+A DICOM Parametric Map holds measured or computed values (ADC, Ktrans, T1, fat fraction), each map with its quantity and its unit. `--pm-info` describes one from its header; `--pm-export` writes one map as a volume of values in its unit; `--pm-create` makes a DICOM parametric map of a NIfTI or NRRD volume and the DICOM series that it was made on (same grid: it is never resampled):
+
+```bash
+dcmnorm --pm-info adc.dcm                                  # JSON to stdout: maps, units, images, frames
+dcmnorm --pm-export adc.dcm adc.nii.gz                     # or .nii, .nrrd
+dcmnorm --pm-export perfusion.dcm ktrans.nii.gz --pm-map 0 # which of several, by its place in --pm-info
+dcmnorm --pm-create fat.nii.gz dixon-series/ fat.dcm --pm-description fat.json
+```
+
+`fat.json` says what the values are, in the words of `--pm-info`: `{"maps": [{"name": "Fat fraction", "unit": {"codeValue": "%", "codingSchemeDesignator": "UCUM", "codeMeaning": "percent"}, "range": [0, 50]}]}`. Always give the unit when it is known, and ask when it isn't: a map without one is written as having none. NaN is no value.
+
 ## DICOM media (DICOMDIR)
 
 To put studies on a CD/DVD/USB stick that other viewers can open, files need PS3.10 File IDs (folders and names of 1-8 characters `A-Z 0-9 _`, no extension) and a `DICOMDIR` at the root:

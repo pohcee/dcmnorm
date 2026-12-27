@@ -287,6 +287,16 @@ All functions operate synchronously on in-memory `Uint8Array` buffers after `awa
   and what `describe()` gives) with a `sopInstanceUid` and `seriesInstanceUid`, `sources` the headers of
   the images that it is of as DICOM JSON (what `readJson` gives), and `data` the pixels of all frames one
   after the other, or a function that returns those of frame `i`.
+- Parametric maps: `readParametricMap(source)` reads the header of a parametric map (ADC, Ktrans, T1...) and
+  returns a `ParametricMap`. `describe()` gives its maps with their quantity and unit, and the place of every
+  frame, in the form of [`dcmnorm --pm-info`](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#describe-a-parametric-map-with---pm-info), except that
+  a `distinction` is `{ name, value }`. `decodeFrame(map, frame, bytes)` gives a `Float32Array` of the values in
+  the map's unit, NaN where there is none, of the bytes of `frameRange(frame)`; both are used as for a
+  segmentation. `writeParametricMap(spec, sources, data)` writes one and returns the file: `spec` is
+  [a description](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#write-a-parametric-map-with---pm-create) with a `sopInstanceUid` and
+  `seriesInstanceUid`, and `data` the values of all frames as a `Float32Array` or `Float64Array`, or a function
+  that returns those of frame `i`. The errors' codes are `DV_PM_CLASS`, `DV_PM_IO`, `DV_PM_INVALID` and
+  `DV_PM_FRAME`.
 - Structure sets: `readStructureSet(source)` gives an RT Structure Set as `{ description, points, offsets }`: its
   regions and the type and image of every contour ([the description](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#structure-sets)),
   x, y and z of all points as one `Float64Array`, and where each contour begins (`Uint32Array`, counted in
