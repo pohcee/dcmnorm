@@ -175,6 +175,7 @@ export function createSegmentations({ DV, live }) {
       need(!(model.isShapes || model.isSurfaces) || !mask, "DV_SEG_ENCODING", SHAPES);
       const planes = mask === undefined || mask === null ? [] : await readMask(mask, model, isFraction);
       need(store().record(id) === record, "DV_SEG_GRID", "the segmentation is gone");
+      mine({ record }, owner); // the user may be another one by now
       const e = editor();
       return e.change("code", (step) => {
         const segment = step.addSegment(record, e.segmentProps({ label, source }), { fraction: isFraction });

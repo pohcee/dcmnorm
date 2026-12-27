@@ -241,10 +241,11 @@ export function createParametricMaps({ DV, live }) {
       await s.describe(record);
       needShown();
       need(map === undefined || (Number.isInteger(map) && record.maps[map]), "DV_PM_GRID", `it has no map ${map}`);
-      if (map !== undefined) s.setMap(id, map);
-      await s.styled(record);
+      const at = map === undefined ? record.at : map;
+      await s.styled(record, at);
       needShown();
-      s.setStyle(id, { colormap, ...(range ? { low: range[0], high: range[1] } : {}), opacity, below, smooth });
+      if (map !== undefined) s.setMap(id, map);
+      s.setStyle(id, { colormap, ...(range ? { low: range[0], high: range[1] } : {}), opacity, below, smooth }, "code", at);
     },
 
     /** The value at a point of an image, in its pixels from the outer corner of the first one: {value, unit}, value null where there is none. */

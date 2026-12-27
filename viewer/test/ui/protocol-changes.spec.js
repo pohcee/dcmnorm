@@ -103,6 +103,28 @@ test("the open viewer follows a bridge, tells it what is changed here, and leave
   expect(await page.evaluate(() => window.bridge.listeners.size)).toBe(0);
 });
 
+test("a protocol deleted elsewhere while its dialog is still opening", async ({ page }) => {
+  await open(page, true);
+  await page.evaluate(() => window.__host.session.hanging.saveCurrentAs({ name: "From the viewer" }));
+  const seen = await page.evaluate(async () => {
+    const { session } = window.__host;
+    const errors = [];
+    window.addEventListener("error", (event) => errors.push(event.message));
+    session.hanging.edit("mine");
+    const modal = document.querySelector("#hp-manage-modal");
+    const row = () => Boolean(modal.querySelector(".hp-manage-current"));
+    const before = row();
+    window.bridge.push([]);
+    const until = async (done) => { while (!done()) await new Promise((resolve) => setTimeout(resolve, 0)); };
+    await until(() => !row());
+    // The end of the fade, however long the steps above took: the row is gone, the dialog says that it is open.
+    modal.dispatchEvent(new Event("shown"));
+    return { before, after: row(), errors };
+  });
+  expect(seen).toEqual({ before: true, after: false, errors: [] });
+  await expect(manage(page).locator(".hp-manage-empty")).toBeVisible();
+});
+
 test("two windows of one browser follow each other", async ({ page, context }) => {
   await open(page, false);
   const other = await context.newPage();

@@ -268,10 +268,10 @@
     }
 
     /** The style of the map that is shown, or null: its range is on its way. */
-    styleOf(record) {
-      const style = record.styles[record.at];
-      if (!style && record.state === "ready") this._findRange(record, record.at);
-      return record.styles[record.at] || null;
+    styleOf(record, at = record.at) {
+      const style = record.styles[at];
+      if (!style && record.state === "ready") this._findRange(record, at);
+      return record.styles[at] || null;
     }
 
     colormapOf(record, style) {
@@ -697,10 +697,10 @@
       return true;
     }
 
-    /** change: {colormap, low, high, opacity, below, smooth}. What can't be is left as it was. */
-    setStyle(id, change, by = "code") {
+    /** change: {colormap, low, high, opacity, below, smooth}. What can't be is left as it was. `at`: of which map of the file; none: the one that is shown. */
+    setStyle(id, change, by = "code", at = undefined) {
       const record = this.record(id);
-      const style = record && this.styleOf(record);
+      const style = record && this.styleOf(record, at);
       if (!style) return false;
       const next = { ...style };
       const { colormap, low = style.low, high = style.high, opacity } = change;
@@ -708,7 +708,7 @@
       if (Number.isFinite(low) && Number.isFinite(high) && low < high) Object.assign(next, { low, high });
       if (Number.isFinite(opacity)) next.opacity = Math.max(0, Math.min(1, opacity));
       for (const key of ["below", "smooth"]) if (typeof change[key] === "boolean") next[key] = change[key];
-      record.styles[record.at] = next;
+      record.styles[at === undefined ? record.at : at] = next;
       this._tell([{ parametricMap: record.id, what: "properties", by }]);
       return true;
     }
@@ -747,9 +747,10 @@
       return !!this.heldFor && record.isOwn && !record.model.isKeptElsewhere;
     }
 
-    /** Resolves once the range of the map that is shown is known. */
-    async styled(record) {
-      while (!this.closed && record.state === "ready" && !this.styleOf(record)) await this._change();
+    /** Resolves once the range of a map of the file is known; none named: of the one that is shown. */
+    async styled(record, at = undefined) {
+      // styleOf may ask, and that may fail at once.
+      while (!this.closed && record.state === "ready" && !this.styleOf(record, at) && record.state === "ready") await this._change();
     }
 
     /** The next time that anything is told. */

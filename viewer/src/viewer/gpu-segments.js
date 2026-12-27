@@ -209,6 +209,8 @@ out uvec4 outLabel; // slot, how much of it (0 to 255)
 uvec2 labelAt(vec3 world) {
   uint v[8]; float w[8];
   if (!around(onGrid(world), v, w)) return uvec2(0u);
+  // Nothing around it, as almost everywhere: a slab asks for up to ${MAX_SAMPLES} places at each pixel.
+  if ((v[0] | v[1] | v[2] | v[3] | v[4] | v[5] | v[6] | v[7]) == 0u) return uvec2(0u);
   if (uFraction != 0u) {
     float sum = 0.0;
     for (int i = 0; i < 8; i++) sum += w[i] * float(v[i]);

@@ -547,7 +547,10 @@
     store.refresh().then((list) => { if (list) draw(); }).catch((error) => {
       console.warn("[hanging] the protocols could not be read again:", error && error.message ? error.message : error);
     });
-    if (id) $m.on("shown.bs.modal", () => DV.reveal($list.find(".hp-manage-current")[0], { block: "nearest" }));
+    if (id) $m.on("shown.bs.modal", () => {
+      const current = $list.find(".hp-manage-current")[0]; // none: deleted elsewhere while the dialog was opening
+      if (current) DV.reveal(current, { block: "nearest" });
+    });
     $m.modal("show");
   }
 

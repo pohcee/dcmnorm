@@ -137,7 +137,21 @@
 
     const isWork = (r) => r.isOwn && !!r.model && !r.model.readOnly && !r.model.isKeptElsewhere;
     const own = () => (store() ? store().all().filter(isWork) : []);
-    const deleted = () => (store() ? [...store().deleted].filter(isWork) : []);
+    const underWay = new Map(); // record -> {sop, user} of the object that it was last built as
+    // Deleted before its first object was known to have arrived: that one is to go, also when the study is closed before.
+    function claimDeleted() {
+      for (const [record, { sop, user }] of underWay) {
+        if (!record.isRemoved || store().deleted.has(record) || store().baseOf(record) || user !== me()) continue;
+        if (!host.sentSet(user, `${prefix}${record.id}`).some((item) => item.sop === sop)) continue;
+        record.from = sop;
+        store().deleted.add(record);
+      }
+    }
+    const deleted = () => {
+      if (!store()) return [];
+      claimDeleted();
+      return [...store().deleted].filter(isWork);
+    };
     const changed = () => [...own(), ...deleted()].filter((r) => store().needsSave(r));
     // What a record is replaced by, and of which kind that is. Contours need an image: with nothing left of them, and no image left either, it is a SEG that says so.
     function planOf(record, { metadata, user, headerOf = (sop) => DV.findInstanceMetadataInStudy(metadata, null, sop) }) {
@@ -351,6 +365,7 @@
             objects.push(built);
             kept[built.sopInstanceUid] = { sum: token };
             made.set(built.sopInstanceUid, { record, version: record.model.version, sum, isEmpty });
+            underWay.set(record, { sop: built.sopInstanceUid, user: c.user });
           } catch (error) {
             if (!error.code) throw error;
             skipped.push({ id: record.id, reason: error.code });
@@ -363,6 +378,7 @@
               for (const sop of stored) {
                 const { record, version, sum, isEmpty } = made.get(sop) || {};
                 if (!record) continue;
+                underWay.delete(record);
                 store().setSaved(record, sop, { version, isEmpty });
                 stateOf(record).savedSum = sum;
                 // Deleted while it was being saved for the first time: its object is there now, and is still to go.
@@ -468,6 +484,7 @@
           if (previous) {
             turn += 1;
             coming.clear();
+            underWay.clear();
             for (const record of [...own(), ...deleted()]) takeOut(record);
             ledger.clear();
           }

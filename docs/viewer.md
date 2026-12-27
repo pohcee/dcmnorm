@@ -3305,7 +3305,7 @@ Save Movie writes an MP4 file (H.264), which is downloaded. The viewer's own ren
   that can't be played, or has not been read yet, the button is hidden.
 
 A host source with the `movie` capability makes a multi-frame image's movie itself, at the chosen rate (`studies.movie`),
-unless the pane is inverted. From a source without it, and in 3D, the browser encodes.
+unless the pane is inverted or shows segments or parametric maps over the image. Then, from a source without it, and in 3D, the browser encodes.
 
 The encoder is behind `viewer/src/core/movie/movie-writer.js`, the only file that knows `MovieWriter`.
 

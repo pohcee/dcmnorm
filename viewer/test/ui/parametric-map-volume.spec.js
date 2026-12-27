@@ -539,6 +539,39 @@ test("going to a map stays with the series that the reader has chosen meanwhile,
   expect(got).toEqual({ isMovedOn: true, after: "CT", api: false, now: "CT" });
 });
 
+test("a style by code goes to the map that it was asked for, and one that is refused changes nothing", async ({ page }, testInfo) => {
+  await openBall(page, testInfo, { maps: (S, wasm) => [S.ballMap(wasm, numbered, { maps: 3 })] });
+  await page.waitForFunction(() => { const [map] = DV.parametricMaps.all(); return !!map && !!DV.parametricMaps.styleOf(map); });
+  const got = await page.evaluate(async () => {
+    const s = DV.parametricMaps;
+    const [record] = s.all();
+    const api = DV.viewerExtensions.parametricMaps;
+    const ask = s._ask;
+    let go;
+    const gate = new Promise((resolve) => { go = resolve; });
+    s._ask = async function (...args) { await gate; return ask.apply(this, args); };
+    for (const map of record.maps) map.range = null; // it has to be worked out
+    record.styles = [record.styles[0]];
+    // The second is asked for; meanwhile the reader looks at the third, whose range isn't known either.
+    s.setMap(record.id, 1);
+    const styling = api.setStyle(record.id, { opacity: 0.25 });
+    await new Promise((r) => setTimeout(r, 20));
+    s.setMap(record.id, 2);
+    go();
+    await styling;
+    await s.styled(record);
+    const styles = [record.at, record.styles[1].opacity, record.styles[2].opacity !== 0.25];
+    // One that can't be read is refused, and the map that is shown stays.
+    s.setMap(record.id, 0);
+    record.styles[1] = undefined;
+    record.finding = null;
+    s._ask = async () => { s._fail(record, new Error("the disk is gone")); throw new Error("the disk is gone"); };
+    const code = await api.setStyle(record.id, { map: 1, opacity: 0.5 }).then(() => "set", (e) => e.code);
+    return { styles, code, at: record.at };
+  });
+  expect(got).toEqual({ styles: [2, 0.25, true], code: "DV_PM_VALUES", at: 0 });
+});
+
 // ---- what is read only after the pane was drawn for the last time ----
 
 const LATE = {
@@ -565,14 +598,14 @@ for (const [what, options] of Object.entries(LATE)) {
           for (let i = 0; i < one.length; i += 4) n += [0, 1, 2].some((k) => Math.abs(one[i + k] - two[i + k]) > 2);
           return n;
         }, [a, b]);
-        await expect.poll(async () => { await pixels(page, "late"); return changed("bare", "late"); }, { timeout: 20000 }).toBeGreaterThan(500);
-        // As it is when it is drawn anew with all that there is.
+        await expect.poll(async () => { await pixels(page, "late"); return changed("bare", "late"); }, { timeout: 60000 }).toBeGreaterThan(500);
+        // As it is when it is drawn anew with all that there is. In software one picture of a slab can take longer than the usual 10 s.
         await expect.poll(async () => {
           await pixels(page, "late");
           await c(page, (c) => (c.mprController.isVolumeRendering() ? c.mprController._drawGpuVolume("full") : c.mprController._drawGpuPlane()));
           await pixels(page, "anew");
           return changed("late", "anew");
-        }).toBe(0);
+        }, { timeout: 60000 }).toBe(0);
       });
     }
   }

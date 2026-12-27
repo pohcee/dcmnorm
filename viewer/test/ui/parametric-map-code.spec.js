@@ -230,6 +230,76 @@ test("a movie stops when a map that is in it can't be read any more", async ({ p
   expect(downloads).toEqual([]);
 });
 
+test("a movie isn't stopped by a map that isn't in it, and a server doesn't make one that has something over it", async ({ page }, testInfo) => {
+  await open(page, testInfo, "us", []);
+  const { id } = await make(page);
+  const other = await make(page, { title: "Elsewhere" });
+  await ready(page).catch(() => {});
+  const got = await page.evaluate(async ([id, other]) => {
+    const maps = DV.parametricMaps;
+    maps.setVisible(id, true);
+    maps.setVisible(other, true);
+    const isOn = maps.isOnImage;
+    maps.isOnImage = function (record, ...rest) { return record.id !== other && isOn.call(this, record, ...rest); }; // of another series
+    const c = DV.viewportGrid.activeController;
+    const asked = [];
+    const request = c.source.wsRequest.bind(c.source);
+    c.source.wsRequest = (action, payload) => {
+      if (action !== "studies.movie") return request(action, payload);
+      asked.push(action);
+      return Object.assign(Promise.resolve({ dataBytes: new Uint8Array([1]) }), { requestId: "x" });
+    };
+    const [draws, can] = [c.drawsStoredImageDirectly, c.sourceCan];
+    const save = async (isServer) => {
+      Object.assign(c, isServer ? { drawsStoredImageDirectly: () => false, sourceCan: () => true } : { drawsStoredImageDirectly: draws, sourceCan: can });
+      asked.length = 0;
+      DV.setStatusText("");
+      DVMovieSave.open(c);
+      for (let i = 0; i < 100 && document.querySelector(".movie-save-preview").hidden; i++) await new Promise((r) => setTimeout(r, 50));
+      document.querySelector("#movie-save-modal form button[type=submit]").click();
+      for (let i = 0; i < 100 && document.getElementById("movie-save-modal"); i++) await new Promise((r) => setTimeout(r, 50));
+      return `${document.getElementById("status-text").textContent}${asked.length ? " by the server" : ""}`;
+    };
+    const out = [];
+    out.push(await save(true));
+    // Only the one that isn't on it.
+    maps.setVisible(id, false);
+    out.push(await save(true));
+    // That one fails while the movie is made.
+    maps.setVisible(id, true);
+    const readyFor = maps.readyFor;
+    maps.readyFor = async function (...args) {
+      const record = maps.record(other);
+      if (record.state === "ready") maps._fail(record, new Error("the disk is gone"));
+      return readyFor.apply(this, args);
+    };
+    out.push(await save(false));
+    return out;
+  }, [id, other.id]);
+  expect(got).toEqual(["Movie saved", "Movie saved by the server", "Movie saved"]);
+});
+
+test("a server doesn't make the movie of an image with segments over it", async ({ page }, testInfo) => {
+  await open(page, testInfo, "us", []);
+  expect(await page.evaluate(async () => {
+    const c = DV.viewportGrid.activeController;
+    const { segmentations: api } = DV.viewerExtensions;
+    const id = await api.create({ on: { series: c.selectedSeries.seriesInstanceUID }, title: "A" });
+    const asked = [];
+    const request = c.source.wsRequest.bind(c.source);
+    c.source.wsRequest = (action, payload) => {
+      if (action === "studies.movie") asked.push(id);
+      return request(action, payload);
+    };
+    Object.assign(c, { drawsStoredImageDirectly: () => false, sourceCan: () => true });
+    DVMovieSave.open(c);
+    for (let i = 0; i < 100 && document.querySelector(".movie-save-preview").hidden; i++) await new Promise((r) => setTimeout(r, 50));
+    document.querySelector("#movie-save-modal form button[type=submit]").click();
+    for (let i = 0; i < 100 && document.getElementById("movie-save-modal"); i++) await new Promise((r) => setTimeout(r, 50));
+    return [asked.length, document.getElementById("status-text").textContent];
+  })).toEqual([0, "Movie saved"]);
+});
+
 test("numbers in anything that is like a list are taken; a map that ends while its range is worked out gets no style", async ({ page }, testInfo) => {
   await open(page, testInfo, "ct", []);
   const { images } = await make(page);
@@ -279,9 +349,17 @@ test("another user's held maps: the tab says whose they are, nobody removes them
     const series = DV.viewportGrid.activeController.selectedSeries.seriesInstanceUID;
     const map = { ...base, on: { series }, size: [1, 2], anyAspect: true, planes: [{ on, data: [1, 2] }] };
     const code = (p) => p.then(() => "made", (e) => e.code);
-    return [await code(parametricMaps.create(map)), await code(parametricMaps.create({ ...map, keep: false })), await code(segmentations.create({ on: { series }, title: "A" })), await code(segmentations.create({ on: { series }, title: "B", keep: false }))];
+    // One whose mask was still being read when the user changed.
+    DV.segmentationEditor.setHeld("");
+    const id = await segmentations.create({ on: { series }, title: "C" });
+    const [{ rows, columns }] = DV.segmentations.record(id).model.grid.planes;
+    const thing = { value: "49755003", scheme: "SCT", meaning: "Morphologically Abnormal Structure" };
+    const adding = code(segmentations.add(id, { label: { id: "a", name: "A", color: "#ff0000", category: thing, type: thing }, source: { kind: "manual" } }, { size: [rows, columns], planes: [{ on, encoding: "bytes", data: new Uint8Array(rows * columns).fill(1) }] }));
+    DV.segmentationEditor.setHeld("Ana");
+    const late = [await adding, DV.segmentations.record(id).model.segments.length];
+    return [late, await code(parametricMaps.create(map)), await code(parametricMaps.create({ ...map, keep: false })), await code(segmentations.create({ on: { series }, title: "A" })), await code(segmentations.create({ on: { series }, title: "B", keep: false }))];
   }, [ATTENTION, images[0]]);
-  expect(codes).toEqual(["DV_PM_LOCKED", "made", "DV_SEG_LOCKED", "made"]);
+  expect(codes).toEqual([["DV_SEG_LOCKED", 0], "DV_PM_LOCKED", "made", "DV_SEG_LOCKED", "made"]);
   const asked = [];
   await page.evaluate(() => { window.__discarded = []; DVStudySave.discardHeld = (names) => { window.__discarded.push(names); return true; }; });
   page.once("dialog", (d) => { asked.push(d.message()); void d.accept(); });

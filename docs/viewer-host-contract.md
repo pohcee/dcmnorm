@@ -1082,7 +1082,10 @@ another window's draft, or one kept beside the stored one, still has its text, m
 **What a draft was made from.** `saveDraft(studyUid, draft, { base, last })`: `base` is what the viewer had read or written before,
 the very value that `loadDraft` gave or `saveDraft` was given (`null`: there was no draft; `undefined`: the viewer doesn't know what is
 stored). Where something else is stored by now, a sink can refuse the write with the code `DV_DRAFT_CHANGED`; the viewer reads, merges
-and writes again, up to five times. A sink that ignores the argument replaces what is there.
+and writes again, up to five times. A sink that ignores the argument replaces what is there, also with an
+older one: unsaved work that only the newer draft names is lost then, and with a viewer of an older version in another window that is all segments
+and parametric maps in it (an older viewer leaves a newer draft alone only where it has read it). So where a study can be open in two windows, or on two
+computers, compare `base` with what is stored, in one step with the write, and refuse a draft that was made from another one.
 
 **The last draft.** A change is written 500 ms after it was made, and a write reads first; a page that goes has no time for that. A sink
 that can send something as the page goes says up to which size with `lastDraftMaxBytes` (a `keepalive` request takes less than 64 KiB,

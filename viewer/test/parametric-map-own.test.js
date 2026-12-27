@@ -215,6 +215,53 @@ test("one removed while its first save is on its way: the object that arrives is
   v.end();
 });
 
+test("one removed while its first save is on its way, and the study closed before it arrives: the removal is there when the study is opened again", async () => {
+  const sink = pmSink();
+  let v = await open({ sink });
+  const record = v.make();
+  await v.SS.flushDraft();
+  const release = slowly(sink);
+  const saving = v.SS.save();
+  await tick(20);
+  v.store.remove(record);
+  await v.SS.flushDraft();
+  v.end();
+  release();
+  await saving.catch(() => {});
+  await tick(20);
+  const [{ sopInstanceUid }] = sent(sink) ? [sent(sink)] : [];
+  v = await open({ sink });
+  assert.equal(unsaved(v), 1, "the removal is unsaved work");
+  assert.deepEqual(v.store.records(F.STUDY_A1).map((r) => r.id), []);
+  await v.SS.save();
+  const { marker } = read(sent(sink));
+  assert.deepEqual([marker.empty, marker.supersedes], [true, [sopInstanceUid]]);
+  assert.equal(unsaved(v), 0);
+  v.end();
+});
+
+test("one removed while its first save is on its way, which fails: it isn't there again, and the next save leaves nothing of it", async () => {
+  let why = "disk full";
+  const sink = pmSink({ fail: () => why });
+  const v = await open({ sink });
+  const record = v.make();
+  const release = slowly(sink);
+  const saving = v.SS.save();
+  await tick(20);
+  v.store.remove(record);
+  release();
+  assert.equal((await saving).stored.length, 0);
+  why = null;
+  await tick(20);
+  assert.deepEqual(v.store.records(F.STUDY_A1), []);
+  await v.SS.save();
+  await v.SS.save();
+  assert.equal(unsaved(v), 0);
+  const markers = sink.calls.slice(1).flatMap((call) => call.objects.map((o) => read(o).marker));
+  assert.equal(markers.at(-1).empty, true, "the last that was sent says that it is gone");
+  v.end();
+});
+
 const pages = () => {
   const who = { name: "Ana" };
   const identity = { current: () => ({ name: who.name }), set: (name) => ((who.name = name), { name }) };
