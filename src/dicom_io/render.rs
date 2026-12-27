@@ -4710,7 +4710,7 @@ mod per_frame_decode_tests {
         out
     }
 
-    /// RLE Lossless (PS3.5 Annex G), one fragment per frame: dcmnorm has no RLE encoder.
+    /// RLE Lossless (PS3.5 Annex G), one fragment per frame, from another encoder than the one in dcmnorm.
     fn rle(native: &DefaultDicomObject, shape: Shape) -> DefaultDicomObject {
         let bytes = native
             .element(tags::PIXEL_DATA)

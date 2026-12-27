@@ -1454,7 +1454,8 @@ pub(super) fn encodes_without_loss(uid: &str) -> bool {
         || is_jpeg_xl_lossless_transfer_syntax(uid)
         || matches!(
             normalize_transfer_syntax_uid(uid),
-            "1.2.840.10008.1.2.4.80"
+            uids::RLE_LOSSLESS
+                | "1.2.840.10008.1.2.4.80"
                 | "1.2.840.10008.1.2.4.90"
                 // Deflated frames and uncompressed ones in fragments: lossless too, and written.
                 | "1.2.840.10008.1.2.8.1"

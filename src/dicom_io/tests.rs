@@ -1325,6 +1325,47 @@ fn jpeg_2000_lossless_only_round_trips_exactly() {
     assert_eq!(decoded_bytes, original_bytes);
 }
 
+/// RLE Lossless keeps every sample, one fragment per frame, whatever the native layout was.
+#[test]
+fn rle_lossless_round_trips_exactly() {
+    let pixels = |object: &dcmnorm_object::DefaultDicomObject| {
+        let element = object.element(tags::PIXEL_DATA).unwrap();
+        element.to_bytes().unwrap().to_vec()
+    };
+    for name in [
+        "mr_small.dcm",
+        "dx.dcm",
+        "rgb_interleaved.dcm",
+        "rgb_planar.dcm",
+    ] {
+        let source = read_dicom_file(fixture_path(name)).unwrap();
+        let encoded = transcode_dcmnorm_object(&source, uids::RLE_LOSSLESS).unwrap();
+        let fragments = encoded.element(tags::PIXEL_DATA).unwrap().fragments();
+        assert_eq!(fragments.unwrap().len(), 1, "{name}");
+        let encoded = read_dicom_bytes(write_dicom_bytes(&mut encoded.clone()).unwrap()).unwrap();
+        assert_eq!(
+            encoded.meta().transfer_syntax().trim_end_matches('\0'),
+            uids::RLE_LOSSLESS
+        );
+        let decoded = transcode_dcmnorm_object(&encoded, uids::EXPLICIT_VR_LITTLE_ENDIAN).unwrap();
+        // The planar file comes back interleaved, as the other one is from the start.
+        let same = match name {
+            "rgb_planar.dcm" => read_dicom_file(fixture_path("rgb_interleaved.dcm")).unwrap(),
+            _ => transcode_dcmnorm_object(&source, uids::EXPLICIT_VR_LITTLE_ENDIAN).unwrap(),
+        };
+        assert!(pixels(&decoded) == pixels(&same), "{name}");
+        let photometric = |object: &dcmnorm_object::DefaultDicomObject| {
+            let element = object.element(tags::PHOTOMETRIC_INTERPRETATION).unwrap();
+            element.to_str().unwrap().trim().to_owned()
+        };
+        assert_eq!(photometric(&decoded), photometric(&source), "{name}");
+    }
+    // 32 bits allocated are not among what the standard allows.
+    let dose = read_dicom_file(fixture_path("rtdose.dcm")).unwrap();
+    let error = transcode_dcmnorm_object(&dose, uids::RLE_LOSSLESS).unwrap_err();
+    assert!(error.to_string().contains("not 32"), "{error}");
+}
+
 #[test]
 fn redacts_monochrome_pixels_in_dicom_to_dicom_path() {
     let original = read_dicom_file(fixture_path("dx.dcm")).unwrap();
@@ -3310,8 +3351,9 @@ fn store_scu_tells_the_truth_about_a_video_that_stays_behind() {
     fs::create_dir_all(&dir).unwrap();
     let video = fixture_path("video/mpeg2/ipb_closed.dcm");
 
-    // Neighbours of syntaxes that this build cannot write: the video has nowhere to go.
-    for uid in [RLE, JPEG_LOSSLESS] {
+    // A neighbour of a syntax that this build cannot write: the video has nowhere to go.
+    {
+        let uid = JPEG_LOSSLESS;
         let other = neighbour(&dir, "other.dcm", uid);
         for never_transcode in [false, true] {
             let files = [video.clone(), other.clone()];
@@ -3335,7 +3377,7 @@ fn store_scu_tells_the_truth_about_a_video_that_stays_behind() {
         }
     }
     // Lossless ones that it does write take it.
-    for uid in [DEFLATED_FRAMES, ENCAPSULATED_NATIVE] {
+    for uid in [RLE, DEFLATED_FRAMES, ENCAPSULATED_NATIVE] {
         let other = neighbour(&dir, "other.dcm", uid);
         let stored = store_to_peer(&[video.clone(), other], &[uid], 2);
         let sent: Vec<&str> = stored

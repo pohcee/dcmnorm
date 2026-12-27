@@ -870,7 +870,7 @@ async function openLoggedAlpha(opts) {
 }
 
 const MR = { studyInstanceUID: "1.2.826.0.1.3680043.10.1512.1", sopInstanceUID: A1("2.1") }; // F.STUDY_A1 (F loads in test.before)
-// The 3-frame MR as RLE Lossless (the wasm build has no RLE encoder).
+// The 3-frame MR as RLE Lossless (made without the wasm build's own encoder).
 async function rleMultiframe() {
   const { rleFragments } = await import("../src/testing/synthetic.js");
   const document = wasm.datasetRead(bytesOf(A1("2.1")));

@@ -56,7 +56,7 @@
 //! | High-Throughput JPEG 2000     | Cargo feature `jpeg2000` (OpenHTJ2K) | x (dcmnorm encodes it directly) |
 //! | JPIP HTJ2K Referenced Deflate | Cargo feature `deflate` | ✓ |
 //! | JPEG XL (Lossless/Recompression/general) | Cargo feature `jpeg-xl-codec` on the top-level `dcmnorm` crate; see `src/dicom_io/jpeg_xl.rs` | x |
-//! | RLE Lossless                  | Cargo feature `rle` | x |
+//! | RLE Lossless                  | Cargo feature `rle` | ✓ |
 //! | Deflated Image Frame          | Cargo feature `deflate` | ✓ |
 //!
 //! Cargo features behind `native` (`jpeg`, `rle`, `deflate`)
