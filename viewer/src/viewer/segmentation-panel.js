@@ -64,7 +64,7 @@
     const isChosen = ctx.chosen === key;
     const { isShapes, isSurfaces } = record.model;
     const kind = isShapes && DV.shapeNames().find((n) => n.type && n.type === segment.shape);
-    const size = !measured ? "" : !measured.pixels ? t("empty") : isShapes ? tn("{n} shape", "{n} shapes", measured.shapes) : segmentSize(measured) || (isSurfaces ? t("open") : "");
+    const size = !measured ? "" : !measured.pixels ? (ctx.store.linePlanes(record, segment).length ? t("lines or points") : t("empty")) : isShapes ? tn("{n} shape", "{n} shapes", measured.shapes) : segmentSize(measured) || (isSurfaces ? t("open") : "");
     const about = [kind && kind.label, segment.type && segment.type.meaning, segment.anatomicRegion && segment.anatomicRegion.meaning, segment.source.name].filter((x, i, all) => x && x !== name && all.indexOf(x) === i).join(" · ");
     const color = DVSegmentationModel.rgbToHex(segment.color); // eslint-disable-line no-undef
     const canEdit = canChange(record);
@@ -282,7 +282,12 @@
       case "go":
         ctx.chosen = `${ref.segmentation}|${ref.segment}`;
         schedule();
-        store.goTo(ref, { by: "reader" }).then((isShown) => !isShown && failed(new Error(t("The images it belongs to are not in this study"))), failed);
+        store.goTo(ref, { by: "reader" }).then((isShown) => {
+          if (isShown) return;
+          const { record, segment } = store.find(ref) || {};
+          const isEmpty = segment && store.isWhole(record) && !record.model.measure(segment.slot).pixels && !store.linePlanes(record, segment).length;
+          failed(new Error(isEmpty ? t("There is nothing in {name} yet", { name: segment.name }) : t("The images it belongs to are not in this study")));
+        }, failed);
         break;
       case "choose": {
         const key = `${ref.segmentation}|${ref.segment}`;

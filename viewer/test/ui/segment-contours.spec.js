@@ -137,8 +137,14 @@ test("contours to a mask: a copy is drawn on and saved as contours, or as a segm
   await settle(page);
   const own = () => page.evaluate(() => DV.segmentations.all().filter((r) => r.isOwn).map((r) => r.id));
   expect(await own()).toHaveLength(1);
-  const drawn = await masks(page); // the copy comes last, and has the names
-  expect(drawn.Ball.length).toBeGreaterThan(before.Ball.length + 5);
+  const first = await masks(page); // the copy comes last, and has the names
+  expect(first.Ball.length).toBeGreaterThan(before.Ball.length + 5);
+  // The ring lies in the ball: a stroke of the ball over it takes nothing from it, as nobody chose otherwise.
+  const middle = await page.evaluate((p) => { const c = DV.viewportGrid.activeController; const [x, y] = c.measureOverlay.context().projection.toScreen(p); return [x, y]; }, [40, 36]);
+  await page.mouse.click(box.x + middle[0], box.y + middle[1]);
+  await settle(page);
+  const drawn = await masks(page);
+  expect(drawn.Ring).toEqual(first.Ring);
   const contours = await saveAs(page, testInfo, "saved0.dcm");
   await format.selectOption("binary");
   const mask = await saveAs(page, testInfo, "saved1.dcm");
@@ -147,6 +153,26 @@ test("contours to a mask: a copy is drawn on and saved as contours, or as a segm
   expect(await openFresh(page, [...ballFiles(testInfo), mask])).toEqual({ kinds: ["binary"], masks: { ...solid, Marks: [] } });
   // The later one took the place of the first, though it is of another kind.
   expect((await openFresh(page, [...ballFiles(testInfo), contours, mask])).kinds).toEqual(["binary"]);
+});
+
+test("a structure set with only a point: it is shown on its image, says what it has, and a copy can be drawn on", async ({ page }, testInfo) => {
+  await openBall(page, testInfo, { structures: { only: ({ type }) => type === "POINT" } });
+  await read(page);
+  await page.getByRole("tab", { name: "Segments" }).click();
+  const list = page.locator("#segments-list");
+  await expect(list.locator(".seg-row", { hasText: "Marks" })).toContainText("lines or points");
+  await expect(list.locator(".seg-row", { hasText: "Ball" })).toContainText("empty");
+  await show(page, 3);
+  await list.getByRole("button", { name: "Ball" }).last().click();
+  await expect(page.locator("#viewer")).toContainText("There is nothing in Ball yet");
+  await list.locator(".seg-row", { hasText: "Marks" }).locator(".seg-name").click();
+  await expect.poll(() => c(page, (c) => c.getSelectedImageInstance().sopInstanceUID.split(".").pop())).toBe("16");
+  await page.getByRole("button", { name: "Edit a copy" }).click();
+  await list.locator(".seg-group").last().locator(".seg-row", { hasText: "Marks" }).locator(".seg-name").click();
+  await page.keyboard.press("b");
+  const box = await pane(page).locator(".viewport-area").boundingBox();
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  await expect.poll(async () => Object.values(await masks(page)).some((m) => m.length > 0)).toBe(true);
 });
 
 test("a mask that was drawn is saved as contours; an X-ray can't be", async ({ page }, testInfo) => {

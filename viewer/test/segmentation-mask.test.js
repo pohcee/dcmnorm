@@ -186,6 +186,35 @@ test("which segments an edit changed, before it is committed", () => {
   assert.equal(copy.maskOf(2, 0).reduce((a, b) => a + b, 0), 1);
 });
 
+test("a copy on images that are larger than the file's frames has each pixel where it was", () => {
+  const places = [{ rows: 300, columns: 310, sources: [] }];
+  const m = new M.Segmentation({ id: "s", grid: { kind: "planes", planes: places } });
+  m.addSegment({ uid: "a" });
+  m.addSegment({ uid: "b" });
+  m.addFrame(1, 0, { x: 0, y: 0, w: 260, h: 257, data: new Uint8Array(260 * 257).fill(1) }); // a whole tile, and some of the others
+  m.addFrame(2, 0, { x: 300, y: 290, w: 10, h: 10, data: new Uint8Array(100).fill(1) });
+  const copy = new M.Segmentation({ id: "c", grid: { kind: "planes", planes: [{ rows: 512, columns: 600, sources: [] }, { rows: 512, columns: 600, sources: [] }] } });
+  copy.copyFrom(m, [-1, 0], [37, 101]);
+  for (const slot of [1, 2]) {
+    const [there, here] = [m.maskOf(slot, 0), copy.maskOf(slot, 1)];
+    for (let y = 0; y < 512; y++) for (let x = 0; x < 600; x++) {
+      const [u, v] = [x - 37, y - 101];
+      const wanted = u >= 0 && v >= 0 && u < 310 && v < 300 ? there[v * 310 + u] : 0;
+      if (here[y * 600 + x] !== wanted) assert.fail(`${slot} at ${x}, ${y}`);
+    }
+  }
+  assert.equal(copy.maskOf(1, 0), null);
+});
+
+test("a file's planes that name no image are of the nearest one, or of none", () => {
+  const at = (z, sources = []) => ({ rows: 4, columns: 4, sources, geometry: { position: [0, 0, z], row: [1, 0, 0], column: [0, 1, 0], spacing: [1, 1] } });
+  const file = { kind: "planes", stepMm: 2, planes: [at(0.9), at(4, [{ sop: "own", frame: 0 }]), at(50)] };
+  const images = { kind: "planes", stepMm: 2, planes: [0, 2, 4, 6].map((z) => at(z, [{ sop: `z${z}`, frame: 0 }])) };
+  const { grid, planeOf } = M.extendGrid(file, images);
+  const of = (from) => grid.planes[planeOf.indexOf(from)].sources.map((s) => s.sop);
+  assert.deepEqual([of(0), of(1), of(2)], [["z0"], ["own"], []]);
+});
+
 test("the names that the tab offers: each once, with codes that are whole", () => {
   const { LIST, find } = require("../src/viewer/segmentation-codes.js");
   assert.equal(new Set(LIST.map((e) => e.name().toLowerCase())).size, LIST.length);

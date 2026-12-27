@@ -1772,4 +1772,8 @@ globalThis.DVI18n.add("pt-BR", {
   "Surfaces need slices of one volume": "As superfícies precisam de cortes de um mesmo volume",
   "There is nothing to make a surface of": "Não há nada de que criar uma superfície",
   "The surfaces are made. The segments they were made from are hidden, not gone.": "As superfícies foram criadas. Os segmentos de origem estão ocultos, não apagados.",
+  // Segments that a file brings empty
+  "Its only values are 0 and 1 of {max}: 1 is taken for the whole pixel": "Seus únicos valores são 0 e 1 de {max}: 1 é tomado como o pixel inteiro",
+  "There is nothing in {name} yet": "Ainda não há nada em {name}",
+  "lines or points": "linhas ou pontos",
 });

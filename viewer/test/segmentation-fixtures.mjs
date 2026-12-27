@@ -80,35 +80,57 @@ export const ballPoint = (k, x, y, isEven = false) => {
 };
 export const inBall = (p) => Math.hypot(...p.map((v, i) => v - BALL.centre[i])) <= BALL.radius;
 
-/** The slices: 1000 in the ball, -200 around it. `every`: only every so many of them; `shift`: mm that they lie elsewhere, as in a `frame` of their own. -> [{name, bytes, sop}] */
-export function ballImages(wasm, { series = BALL.series, frame = `${BALL_ROOT}.3`, name = "ball", every = 1, modality = "CT", shift = [0, 0, 0], isEven = false } = {}) {
+/** The slices: 1000 in the ball, -200 around it. `every`: only every so many of them; `shift`: mm that they lie elsewhere, as in a `frame` of their own; `first`: the number of the first. -> [{name, bytes, sop}] */
+export function ballImages(wasm, { first = 1, series = BALL.series, frame = `${BALL_ROOT}.3`, name = "ball", every = 1, modality = "CT", shift = [0, 0, 0], isEven = false } = {}) {
   const { rows, columns, spacing, z, row, column } = BALL;
   const text = (v) => v.map((n) => String(Number(n.toFixed(6))));
   return z.map((_, k) => k).filter((k) => k % every === 0).map((k) => {
     const px = new Int16Array(rows * columns);
     for (let y = 0; y < rows; y++) for (let x = 0; x < columns; x++) px[y * columns + x] = inBall(ballPoint(k, x, y, isEven)) ? 1000 : -200;
-    const sop = `${series}.${k + 1}`;
+    const sop = `${series}.${k + first}`;
     const bytes = wasm.datasetWrite({
       transferSyntaxUid: "1.2.840.10008.1.2.1", pixelDataElementOffset: null, fileMeta: [],
       dataset: [
         el(0x00080016, "UI", modality === "PT" ? "1.2.840.10008.5.1.4.1.1.128" : "1.2.840.10008.5.1.4.1.1.2"), el(0x00080018, "UI", sop), el(0x00080020, "DA", "20261202"), el(0x00080030, "TM", "101500"),
         el(0x00080060, "CS", modality), el(0x00081030, "LO", "BALL"), el(0x0008103e, "LO", name), el(0x00100010, "PN", "SYNTHETIC^BALL"), el(0x00100020, "LO", "SYN-BALL"),
         el(0x00100040, "CS", "O"), el(0x00180050, "DS", "2"), el(0x0020000d, "UI", BALL.study), el(0x0020000e, "UI", series), el(0x00200011, "IS", modality === "PT" ? "2" : "1"),
-        el(0x00200013, "IS", String(k + 1)), el(0x00200032, "DS", text(ballPoint(k, 0, 0, isEven).map((v, i) => v + shift[i]))), el(0x00200037, "DS", text([...row, ...column])), el(0x00200052, "UI", frame),
+        el(0x00200013, "IS", String(k + first)), el(0x00200032, "DS", text(ballPoint(k, 0, 0, isEven).map((v, i) => v + shift[i]))), el(0x00200037, "DS", text([...row, ...column])), el(0x00200052, "UI", frame),
         el(0x00280002, "US", 1), el(0x00280004, "CS", "MONOCHROME2"), el(0x00280010, "US", rows), el(0x00280011, "US", columns), el(0x00280030, "DS", text(spacing)),
         el(0x00280100, "US", 16), el(0x00280101, "US", 16), el(0x00280102, "US", 15), el(0x00280103, "US", 1), el(0x00281050, "DS", "400"), el(0x00281051, "DS", "1200"),
         el(0x00281052, "DS", "0"), el(0x00281053, "DS", "1"), el(0x7fe00010, "OW", new Uint8Array(px.buffer)),
       ].sort((a, b) => a.tag - b.tag),
     }, {});
-    return { name: `${name}${String(k).padStart(2, "0")}.dcm`, sop, bytes };
+    return { name: `${name}${String(k + first - 1).padStart(2, "0")}.dcm`, sop, bytes };
   });
+}
+
+/** What ballPart has something on: slices 14 to 16, in the part of the images that its frames are. */
+export const PART = Object.freeze({ slices: [14, 15, 16], x: 30, y: 25, columns: 24, rows: 20 });
+export const inPart = (k, x, y) => PART.slices.includes(k) && x >= PART.x + 5 && x < PART.x + 15 && y >= PART.y + 4 && y < PART.y + 10 + k - 14;
+
+/**
+ * As files from elsewhere are: "Part" in frames that are only as large as it needs, which name no image, and with 0 and 1 for probabilities up to 255.
+ * `names`: the number of an image that all the frames name, wherever they lie. -> bytes
+ */
+export function ballPart(wasm, { names = null } = {}) {
+  const { rows, columns, slices } = PART;
+  const data = new Uint8Array(slices.length * rows * columns);
+  slices.forEach((k, i) => {
+    for (let y = 0; y < rows; y++) for (let x = 0; x < columns; x++) if (inPart(k, PART.x + x, PART.y + y)) data[(i * rows + y) * columns + x] = 1;
+  });
+  const source = { SOPClassUID: "1.2.840.10008.5.1.4.1.1.2", SOPInstanceUID: `${BALL.series}.${(names || 0) + 1}`, StudyInstanceUID: BALL.study, SeriesInstanceUID: BALL.series, Rows: BALL.rows, Columns: BALL.columns, PatientID: "SYN-BALL", PatientName: "SYNTHETIC^BALL" };
+  return wasm.writeSegmentation({
+    type: "fractional", layout: "planes", rows, columns, maxFractionalValue: 255, studyInstanceUid: BALL.study, seriesInstanceUid: `${BALL_ROOT}.22`, sopInstanceUid: `${BALL_ROOT}.22.1`, seriesNumber: 4, seriesDescription: "Part",
+    segments: [{ number: 1, label: "Part", color: "#ff0000" }], planes: slices.map((k) => ({ position: ballPoint(k, PART.x, PART.y), orientation: [...BALL.row, ...BALL.column], ...(names === null ? {} : { source: 0 }) })),
+    frameOfReferenceUid: `${BALL_ROOT}.3`, pixelSpacing: BALL.spacing, sliceThickness: 2, frames: { segment: slices.map(() => 1), plane: slices.map((_, i) => i) },
+  }, [source], data);
 }
 
 /**
  * The ball as an RT Structure Set on the images of ballImages: "Ball", the circle that it is on each slice, and "Core", a ring (a hole of its own on each slice) as
  * two lines; and on slice 15 an open line and a point. The lines are where the ball is, not where pixels are. -> {bytes, circle(k): {middle, radius}, lines}
  */
-export function ballStructures(wasm, { series = BALL.series, frame = `${BALL_ROOT}.3`, sop = `${BALL_ROOT}.20.1`, more = {} } = {}) {
+export function ballStructures(wasm, { series = BALL.series, frame = `${BALL_ROOT}.3`, sop = `${BALL_ROOT}.20.1`, more = {}, only = null } = {}) {
   const { row, column, z, centre, radius, rows, columns } = BALL;
   const normal = [row[1] * column[2] - row[2] * column[1], row[2] * column[0] - row[0] * column[2], row[0] * column[1] - row[1] * column[0]];
   const dot = (a, b) => a.reduce((n, v, i) => n + v * b[i], 0);
@@ -131,6 +153,7 @@ export function ballStructures(wasm, { series = BALL.series, frame = `${BALL_ROO
   });
   lines.push({ k: 15, number: 7, type: "OPEN_PLANAR", points: [ballPoint(15, 5, 5), ballPoint(15, 20, 5), ballPoint(15, 20, 12)] });
   lines.push({ k: 15, number: 7, type: "POINT", points: [ballPoint(15, 8, 60)] });
+  if (only) lines.splice(0, lines.length, ...lines.filter(only));
   const offsets = new Uint32Array(lines.length + 1);
   lines.forEach((l, i) => (offsets[i + 1] = offsets[i] + l.points.length));
   const flat = Float64Array.from(lines.flatMap((l) => l.points.flat()));

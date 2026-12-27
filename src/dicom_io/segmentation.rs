@@ -691,19 +691,35 @@ impl Segmentation {
                 add(&mut self.references, item, uid.as_deref());
             }
         }
+        fn derivations_of(item: Option<&Item>) -> &[Item] {
+            item.map_or(&[], |item| items_of(item, tags::DERIVATION_IMAGE_SEQUENCE))
+        }
+        // Said once for all frames, several images are those of the whole: 3D Slicer lists its volume's.
+        // A frame with a position lies there then, on none of them in particular.
+        let shared = derivations_of(groups.shared);
+        let shared_images: usize = shared
+            .iter()
+            .map(|item| items_of(item, tags::SOURCE_IMAGE_SEQUENCE).len())
+            .sum();
         for at in 0..self.frames.len() {
-            let own = groups.per_frame.get(at);
-            let derivations = [own, groups.shared]
-                .into_iter()
-                .flatten()
-                .map(|item| items_of(item, tags::DERIVATION_IMAGE_SEQUENCE))
-                .find(|items| !items.is_empty())
-                .unwrap_or(&[]);
+            let own = derivations_of(groups.per_frame.get(at));
+            let is_of_all = own.is_empty()
+                && shared_images > 1
+                && [
+                    tags::PLANE_POSITION_SEQUENCE,
+                    tags::PLANE_POSITION_SLIDE_SEQUENCE,
+                ]
+                .iter()
+                .any(|&tag| groups.get(at, tag).is_some());
+            let derivations = if own.is_empty() { shared } else { own };
             for derivation in derivations {
                 for item in items_of(derivation, tags::SOURCE_IMAGE_SEQUENCE) {
                     let Some(source) = add(&mut self.references, item, None) else {
                         continue;
                     };
+                    if is_of_all {
+                        continue;
+                    }
                     let numbers = text_of(item, tags::REFERENCED_FRAME_NUMBER)
                         .unwrap_or_else(|| "1".to_owned());
                     for number in numbers.split('\\').filter_map(|n| n.trim().parse().ok()) {

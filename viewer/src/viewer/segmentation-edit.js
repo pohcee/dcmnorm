@@ -50,6 +50,18 @@
   const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
   const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
   const isSameSize = (a, b) => a.columns === b.columns && a.rows === b.rows;
+  // Where the first pixel of a file's grid is on the images, when its pixels are theirs and it only left out what is empty around them; else null.
+  function partOf(places, file, images) {
+    const [first] = places.filter(Boolean);
+    if (!first) return null;
+    const [dx, dy] = [-Math.round(first.matrix[4]) || 0, -Math.round(first.matrix[5]) || 0];
+    const isIn = (p) => {
+      const { rows, columns } = file.planes[p.plane];
+      const [of] = images.planes;
+      return [1, 0, 0, 1, -dx, -dy].every((v, i) => near(p.matrix[i], v, i < 4 ? 0.02 / Math.max(rows, columns) : 0.02)) && dx >= 0 && dy >= 0 && dx + columns <= of.columns && dy + rows <= of.rows;
+    };
+    return places.every((p) => !p || isIn(p)) ? [dx, dy] : null;
+  }
   const isIdentity = (m) => [1, 0, 0, 1, 0, 0].every((v, i) => near(m[i], v, 0.01));
 
   function newUid() {
@@ -316,7 +328,7 @@
       const { segment, erase, editor, byValue } = this;
       const crop = given && byValue ? DV.segmentValuesWithin(given, byValue.values.read(plane, given), byValue.range) : given;
       if (!crop) return;
-      this.any = this.edit.paint(segment.slot, plane, segment.fraction && !hasParts ? full(crop) : crop, { erase, overlap: editor.overlap }) || this.any;
+      this.any = this.edit.paint(segment.slot, plane, segment.fraction && !hasParts ? full(crop) : crop, { erase, overlap: editor.overlapOf(this.record) }) || this.any;
     }
 
     // tool: of BY_VALUE, if it went by the values.
@@ -398,8 +410,16 @@
       return this.config.labels || null;
     }
 
+    /** What a stroke does to the other segments of `record` (the active one). Where segments overlap already, as targets and organs of a plan do, they may go on. */
+    overlapOf(record = this.active && this.store.record(this.active.segmentation)) {
+      if (this.ownOverlap || this.config.overlap) return this.ownOverlap || this.config.overlap;
+      if (!record || !record.model || !record.isOwn) return "replace";
+      if (record.hadOverlap === undefined) record.hadOverlap = record.model.hasOverlap; // once: not after every stroke
+      return record.hadOverlap ? "allow" : "replace";
+    }
+
     get overlap() {
-      return this.ownOverlap || this.config.overlap || "replace";
+      return this.overlapOf();
     }
 
     setOverlap(isAllowed) {
@@ -1188,7 +1208,7 @@
       const to = next && this.store.isOnImage(record, next.entry.studyInstanceUID, this._imageAt(next)) ? this.store.placeOn(record, this._imageAt(next)) : null;
       if (!to || to.plane === place.plane) return undefined;
       const { rows, columns } = model.grid.planes[place.plane];
-      this.change("reader", (step) => step.draw(record).paint(segment.slot, to.plane, Masks.cropOf(mask, rows, columns), { overlap: this.overlap }));
+      this.change("reader", (step) => step.draw(record).paint(segment.slot, to.plane, Masks.cropOf(mask, rows, columns), { overlap: this.overlapOf(record) }));
       return undefined;
     }
 
@@ -1205,7 +1225,15 @@
       const used = new Set(from.layers.flatMap((l) => [...l.planes.keys()]));
       const reached = new Set(places.filter(Boolean).map((p) => p.plane));
       const isSame = [...used].every((p) => reached.has(p)) && places.every((p) => !p || (isIdentity(p.matrix) && from.grid.planes[p.plane].rows === grid.planes[0].rows && from.grid.planes[p.plane].columns === grid.planes[0].columns));
-      const own = isSame ? { grid, planeOf: places.map((p) => (p ? p.plane : -1)) } : M.extendGrid(from.grid, grid);
+      const planeOf = places.map((p) => (p ? p.plane : -1));
+      const by = isSame ? [0, 0] : [...used].every((p) => reached.has(p)) && partOf(places, from.grid, grid);
+      const own = by ? { grid, planeOf, by } : M.extendGrid(from.grid, grid);
+      // Images that lie in one place several times (diffusion, dynamic series) are no stack to extend it with: what its pixels are on is looked up.
+      for (const [i, plane] of own.grid.planes.entries()) {
+        if (plane.sources.length || !used.has(own.planeOf[i])) continue;
+        const of = store.imageOfPlane(record, own.planeOf[i]);
+        if (of) own.grid.planes[i] = { ...plane, sources: [{ sop: of.instance.sopInstanceUID, frame: of.frame }] };
+      }
       return { own, on };
     }
 
@@ -1325,7 +1353,7 @@
       const copy = this.newRecord(record.studyUid, { grid: own.grid, on, ...given });
       const wanted = mine || ["fractional", "rtstruct"].includes(record.kind) ? record.kind : this._encodingOn(own.grid);
       copy.model.encoding = copy.kind = wanted === "fractional" && record.kind !== "fractional" ? "binary" : wanted; // its pixels are yes or no
-      copy.model.copyFrom(from, own.planeOf);
+      copy.model.copyFrom(from, own.planeOf, own.by);
       if (copy.model.encoding === "labelmap" && copy.model.hasOverlap) copy.model.encoding = copy.kind = "binary";
       return copy;
     }

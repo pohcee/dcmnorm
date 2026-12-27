@@ -2,7 +2,7 @@
 // page. The files are picked, so the page's sink is a download (docs/viewer.md "Saving").
 const fs = require("node:fs");
 const { test, expect } = require("./fixtures");
-const { open, pane, read, settle } = require("./segment-helpers");
+const { open, openBall, pane, read, settle } = require("./segment-helpers");
 const { openFiles } = require("./write-helpers");
 
 test.beforeEach(({ page }) => page.addInitScript(() => localStorage.setItem("dv-identity-name", "Ana")));
@@ -144,3 +144,38 @@ test("a sink without `seg` says so in the tab, and the segments can be downloade
   expect(download.suggestedFilename()).toMatch(/\.dcm$/);
   await expect.poll(() => unsaved(page)).toBe(0);
 });
+
+for (const [what, options] of [["names no image", { part: {} }], ["names another image than where it lies", { part: { names: 2 } }], ["names no image, over images that lie there twice", { part: {}, twice: true }]]) {
+  test(`a file from elsewhere with frames of a part of the images, 0 and 1 for probabilities, which ${what}: shown, drawn on beside it, saved`, async ({ page }, testInfo) => {
+    const S = await openBall(page, testInfo, options);
+    await read(page);
+    const wanted = S.BALL.z.flatMap((_, k) => Array.from({ length: S.BALL.rows * S.BALL.columns }, (_, i) => [k, i % S.BALL.columns, Math.floor(i / S.BALL.columns)])).filter(([k, x, y]) => S.inPart(k, x, y)).map((p) => p.join("/"));
+    await page.getByRole("tab", { name: "Segments" }).click();
+    await expect(page.locator("#segments-list")).toContainText("Its only values are 0 and 1 of 255");
+    await page.locator("#segments-list .seg-name").click();
+    const slice = () => page.evaluate((n) => (Number(DV.viewportGrid.activeController.getSelectedImageInstance().sopInstanceUID.split(".").pop()) - 1) % n, S.BALL.z.length);
+    await expect.poll(slice).toBe(16); // where it is largest
+    await page.getByRole("button", { name: "Edit a copy" }).click();
+    const own = () => page.evaluate(({ rows, columns, n }) => {
+      const { model } = DV.segmentations.all().find((r) => r.isOwn || DV.segmentations.all().length === 1);
+      const out = [];
+      model.grid.planes.forEach((plane, p) => {
+        const mask = model.maskOf(model.segments[0].slot, p);
+        if (mask) mask.forEach((v, i) => v && out.push([(Number(plane.sources[0].sop.split(".").pop()) - 1) % n, i % columns, Math.floor(i / columns)].join("/")));
+      });
+      return { size: [model.grid.planes[0].rows, model.grid.planes[0].columns].join() === [rows, columns].join(), out: out.sort() };
+    }, { rows: S.BALL.rows, columns: S.BALL.columns, n: S.BALL.z.length });
+    await expect.poll(own).toEqual({ size: true, out: [...wanted].sort() });
+    await page.keyboard.press("b");
+    await stroke(page, [[-0.35, -0.3], [-0.3, -0.3]]);
+    const drawn = await own();
+    expect(drawn.out.length).toBeGreaterThan(wanted.length);
+    expect(wanted.every((key) => drawn.out.includes(key))).toBe(true);
+    const saved = await save(page, testInfo, "saved.dcm");
+    await reopen(page, testInfo, [saved]);
+    await expect.poll(async () => {
+      await read(page);
+      return own();
+    }).toEqual(drawn);
+  });
+}

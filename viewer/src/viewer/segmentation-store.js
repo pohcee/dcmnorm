@@ -472,7 +472,7 @@
       Object.assign(record, {
         model, title: name, state: "ready", problem: "", kind: d.type, warnings: d.warnings || [], patientId: d.patientId || "",
         // Which planes are still to be read, and what of each: {left: Map(plane -> frames), coming (asked for), wanted: [plane], running, at}
-        loading: { left: byPlane, coming: new Set(), wanted: [], running: 0, values, at: 0, scale: d.type === "fractional" ? 255 / (d.maxFractionalValue || 255) : 1, total: byPlane.size },
+        loading: { left: byPlane, coming: new Set(), wanted: [], running: 0, values, at: 0, scale: d.type === "fractional" ? 255 / (d.maxFractionalValue || 255) : 1, max: (d.type === "fractional" && d.maxFractionalValue) || 0, top: 0, total: byPlane.size },
       });
       if (d.type === "fractional") model.encoding = "fractional";
     }
@@ -858,6 +858,7 @@
               const crop = crops.get(frame.index);
               if (!crop) continue;
               const placed = frame.x || frame.y ? { ...crop, x: crop.x + frame.x, y: crop.y + frame.y } : crop;
+              if (loading.max) loading.top = crop.data.reduce((most, value) => Math.max(most, value), loading.top);
               if (frame.slot === null) model.addLabels(frame.plane, placed, loading.values);
               else model.addFrame(frame.slot, frame.plane, placed, { scale: loading.scale });
             }
@@ -874,6 +875,11 @@
             for (const plane of planes) loading.coming.delete(plane);
             if (record.model === model) this._load(record);
             const isDone = !loading.left.size && !loading.running;
+            // A mask of 0 and 1 in a file that counts to 255: as probabilities all of it is next to nothing.
+            if (isDone && record.model === model && loading.top === 1 && loading.max > 1) {
+              model.fillFractions();
+              record.problem = t("Its only values are 0 and 1 of {max}: 1 is taken for the whole pixel", { max: loading.max });
+            }
             this._tell(isDone && record.model === model ? [{ segmentation: record.id, what: "properties", by: "code" }] : []);
           });
       }
@@ -1034,7 +1040,8 @@
         const slots = segment ? [segment.slot] : model.segments.map((s) => s.slot);
         const best = slots.map((slot) => model.measure(slot)).sort((a, b) => b.pixels - a.pixels)[0];
         if (best && best.middle != null) return best.middle;
-        return segment ? null : 0;
+        const lines = this.linePlanes(record, segment);
+        return lines.length ? lines[lines.length >> 1] : segment ? null : 0;
       }
       // Not all of it is read: the middle one of the planes that have a frame of it. A label map's frames don't say, so it is read first.
       const planes = [];
@@ -1046,6 +1053,12 @@
       for (const layer of model.layers) for (const plane of layer.planes.keys()) if (!segment || model.pixelsByPlane(segment.slot).has(plane)) planes.push(plane);
       planes.sort((a, b) => a - b);
       return planes.length ? planes[planes.length >> 1] : null;
+    }
+
+    /** The planes on which a structure set has anything of a region, also what has no inside: a point, an open line. */
+    linePlanes(record, segment = null) {
+      const planes = [...(record.contours || [])].filter(([, lines]) => !segment || lines.some((line) => line.slot === segment.slot)).map(([plane]) => plane);
+      return planes.sort((a, b) => a - b);
     }
 
     /** An image of the session's studies that the plane is of: {entry, seriesIndex, series, instance, frame} or null. */
@@ -1064,12 +1077,16 @@
         }
         return null;
       };
-      const byName = search((entry, inst) => {
+      const byName = (isSure) => search((entry, inst) => {
         const source = named.find((s) => s.sop === inst.sopInstanceUID);
-        return source ? source.frame : -1;
+        if (!source || !isSure) return source ? source.frame : -1;
+        const image = imageOf(source.sop, source.frame, DV.findInstanceMetadataInStudy(entry.metadata, inst.seriesInstanceUID, inst.sopInstanceUID));
+        const place = image.geometry && this.placeOn(record, image);
+        return !image.geometry || (place && place.plane === plane) ? source.frame : -1;
       });
-      if (byName || record.model.grid.kind !== "planes") return byName;
-      return search((entry, inst) => {
+      if (record.model.grid.kind !== "planes") return byName(false);
+      // A file can name one image and say that the frame lies where another is: it is drawn where it lies.
+      return byName(true) || search((entry, inst) => {
         if (entry.studyInstanceUID !== record.studyUid) return -1;
         const metadata = DV.findInstanceMetadataInStudy(entry.metadata, inst.seriesInstanceUID, inst.sopInstanceUID);
         for (let frame = 0; frame < DV.getFrameCountForInstance(inst); frame++) {
@@ -1078,7 +1095,7 @@
           if (!place && frame === 0 && !imageOf(inst.sopInstanceUID, 0, metadata).geometry) return -1;
         }
         return -1;
-      });
+      }) || byName(false);
     }
 
     /** Where the images are that its planes are of, as [x, y, z] of each: also those that it has nothing on. */
@@ -1114,7 +1131,9 @@
 
     /** Images of the session's studies that it is of, from its middle outwards. */
     *imagesOf(record) {
-      const used = [...new Set(record.model.layers.flatMap((layer) => [...layer.planes.keys()]))].sort((a, b) => a - b);
+      const filled = [...new Set(record.model.layers.flatMap((layer) => [...layer.planes.keys()]))].sort((a, b) => a - b);
+      const used = filled.length ? filled : this.linePlanes(record);
+      if (!used.length) yield* this.imagesOfGrid(record); // there is nothing in it
       const middle = used.length >> 1;
       for (let i = 0; i < used.length; i++) {
         const plane = used[middle + (i % 2 ? (i + 1) >> 1 : -(i >> 1))];

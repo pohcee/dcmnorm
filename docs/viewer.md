@@ -1242,7 +1242,8 @@ config: {
   - `labels`: the segments that they can make, `[{ id, name, color, type?, category?, anatomicRegion?, laterality? }]`, with colors as `"#rrggbb"`
     and codes as `{ value, scheme, meaning }`. They pick one and can't rename or recolor it. Without a list the names are free. Segments that are
     there already, or that a file has, stay as they are.
-  - `overlap`: `"replace"` (the default; what is drawn takes the pixels from the other segments of that segmentation) or `"allow"`. The reader can change it.
+  - `overlap`: `"replace"` (the default; what is drawn takes the pixels from the other segments of that segmentation) or `"allow"`. Without it, a segmentation whose segments
+    overlap when it is opened to be drawn on, as the targets and organs of a radiotherapy plan do, goes on with `"allow"`. The reader can change it.
   - `encoding` of new segmentations: `"binary"` (the default), `"labelmap"`, `"fractional"` or `"rtstruct"` (contours).
 - **`notice`** is the line in the top bar, before that of `branding`; `null` is none.
 - **`allow`**, each true unless it is set to false. It hides the feature; it is no access control, which is the host's,
@@ -2856,10 +2857,11 @@ frames of an ultrasound loop, [whole slides](#segmentations-on-slides). `dcmnorm
 
 - **On which image.** By the source image (and frame) that the object names; else, in the same frame of reference, on the parallel slice
   that is nearest, within half the distance of two slices. An image of another series in that frame of reference has it too, at its place in
-  the patient. Without one of these it isn't drawn at all.
+  the patient. Where the frame's own position and the image that it names contradict each other, it is drawn at its position; images named once for all frames, as 3D Slicer does, place none. Without one of these it isn't drawn at all.
 - **How.** A fill and an outline, or one of them. The outline runs along the edges of the mask's own pixels and keeps its width at every
   zoom; the fill is never smoothed when it is enlarged. Of a fractional segment the fill's opacity is the value, and the outline is at
   one half. In a loop the mask of a frame is drawn with that frame, and never over another.
+- **Probabilities of only 0 and 1** in a file that counts to 255 (some public MR collections have such masks) would be next to nothing: 1 is taken for the whole pixel, and the tab says so.
 - **In MPR** a segment is drawn at its place in the patient, in every plane and in a slab, where it shows wherever any of it is in the slab. It is read from its own pixels, not
   from the volume of the pane, so it is as exact over a tilted or unevenly spaced stack. A label at the edge is chosen among the eight pixels around a point, so an
   edge between slices is smooth. "Go to" moves the plane. A segmentation of the PET is over the CT of the same examination too. Over a fused series of
@@ -2926,7 +2928,7 @@ segment of shapes. The code is `viewer/src/viewer/segmentation-shapes.js` (the s
   ends it. An ellipse and a rectangle are dragged from corner to corner, upright on the screen. A segment has one kind of shape; another kind makes another segment.
 - **"Change a shape"**: click on one, then drag one of its points, or drag inside it to move all of it. Delete removes it, and so do Shift and a click with any of the kinds.
 - **Saved** are pixels of the slide's largest level, with parts of a pixel, as ANN that names that image. Measurements stay with the shapes that weren't
-  changed. Where a polygon crosses itself, the smaller loop is left out: the standard has no crossed ones.
+  changed. Where a polygon crosses itself or goes back on its own line, the smaller loop or the spike is left out: the standard has no crossed ones.
 - **"Edit a copy"** takes the shapes of another's file, its measurements and its codes.
 - **Apart from masks:** the brush doesn't paint on shapes, and one isn't made into the other. An ANN polygon has no holes; what needs them is painted.
 - Lengths and areas that you [measure](#whole-slide-images) are something else: they have their values on the slide and are saved as a report (SR).
@@ -2941,7 +2943,7 @@ An RT Structure Set of the study is in the Segments tab too, each region of inte
   too. A contour with no image there isn't shown, and the tab says how many there are. Open lines and single points are drawn as such; they have no area.
 - **For MPR, 3D, volumes and the fill** the closed contours are filled: a pixel is in when its center is inside. A contour inside another of the same region
   and slice is a hole, as is one joined to the outer line by a keyhole, whose seam isn't drawn.
-- **"Edit a copy"** makes pixels of the closed contours, to draw on with every tool. "Saved as" is contours then, and can be a segmentation. Open lines and
+- **"Edit a copy"** makes pixels of the closed contours, to draw on with every tool. Regions that overlap keep doing so: painting the target takes nothing from the organ around it. "Saved as" is contours then, and can be a segmentation. Open lines and
   points aren't in a copy.
 - **Saving as contours**: any segmentation on images with a place in the patient (not a single X-ray) can be "Contours (RT Structure Set)". The lines run along the edges
   of the pixels, so filling them again gives the same pixels. Probabilities are cut at one half. Contours are only on slices that were drawn on; nothing
@@ -3055,6 +3057,8 @@ What a kind can't do is with it above. In short:
   the dose of a radiotherapy plan aren't drawn over images. What a file from elsewhere has is changed only in a copy. Saved masks are written without compression.
 - **One kind into another.** Pixels become contours, surfaces, a label map or probabilities. Contours become pixels in "Edit a copy", without their open lines and points. Surfaces and slide
   annotations don't become pixels, and pixels don't become annotations.
+- **A copy of a file whose pixels aren't the images' own** (another size or direction) keeps the file's pixels and can only be drawn on where these are. Frames that are only a cut-out of the images grow
+  to all of them.
 - **MPR and 3D.** Planes that a server makes, and browsers without WebGL2, show none. A stroke on a plane is one layer of the images' pixels, so on an oblique one it can look
   broken between slices: Ball fills them. A slab shows the segment that is nearest its middle, where several are behind each other. "Over the tissue" in 3D shows a segment
   also where tissue in front of it would hide it. Nothing is drawn in 3D.

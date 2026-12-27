@@ -494,6 +494,20 @@
       this.version = nextRev();
     }
 
+    /** Every value of the fractional segments that isn't 0 becomes all of the pixel. */
+    fillFractions() {
+      for (const layer of this.layers) {
+        if (!layer.fraction) continue;
+        for (const [plane, tiles] of layer.planes) {
+          for (const [index, { v }] of [...tiles]) {
+            this.putTile(layer, plane, index, { v: typeof v === "number" ? 255 : v.map((value) => (value ? 255 : 0)), rev: nextRev() });
+            this.pack(layer, plane, index);
+          }
+        }
+      }
+      this.version = nextRev();
+    }
+
     /** A frame of a label map: `slots` maps its values to slots, any other value is nothing. */
     addLabels(plane, crop, slots) {
       if (!crop || !crop.w || !crop.h) return;
@@ -604,9 +618,9 @@
 
     /**
      * The segments and pixels of another segmentation, on this one's grid: planeOf[plane here] is the plane there, or -1. Tiles are shared
-     * until one of the two changes (_writable makes its own).
+     * until one of the two changes (_writable makes its own). `by`: where the first pixel there is here; both have it on a pixel.
      */
-    copyFrom(other, planeOf) {
+    copyFrom(other, planeOf, by = [0, 0]) {
       const here = new Map(planeOf.map((there, plane) => [there, plane]).filter(([there]) => there >= 0));
       this.wide = other.wide;
       this._lastSlot = other._lastSlot;
@@ -620,7 +634,28 @@
         }
         return { ...layer, slots: new Set(layer.slots), planes };
       });
+      if (by[0] || by[1]) this._move(other, here, by);
       this.version = nextRev();
+    }
+
+    _move(other, here, [dx, dy]) {
+      this.bytes = 0;
+      this.layers.forEach((layer, i) => {
+        layer.planes = new Map();
+        for (const [from, tiles] of other.layers[i].planes) {
+          if (!here.has(from)) continue;
+          const { rows, columns } = other.grid.planes[from];
+          const across = other.tilesAcross(from);
+          for (const [index, { v }] of tiles) {
+            const [x, y] = [(index % across) * TILE, Math.floor(index / across) * TILE];
+            const [w, h] = [Math.min(TILE, columns - x), Math.min(TILE, rows - y)];
+            const data = new (typeof v === "number" ? Uint16Array : v.constructor)(w * h);
+            if (typeof v === "number") data.fill(v);
+            else for (let k = 0; k < h; k++) data.set(v.subarray(k * TILE, k * TILE + w), k * w);
+            this._write(layer, here.get(from), { x: x + dx, y: y + dy, w, h, data }, (value) => value);
+          }
+        }
+      });
     }
 
     // ---- what it is saved as ----
@@ -927,10 +962,10 @@
 
   /**
    * The grid of a file with, besides its own planes, one for each image of `images` (a grid of parallel planes) that it has none for: a file
-   * leaves out what is empty. {grid, planeOf} as copyFrom takes it.
+   * leaves out what is empty. A plane that names no image is of the nearest one. {grid, planeOf} as copyFrom takes it.
    */
   function extendGrid(file, images) {
-    const same = { grid: file, planeOf: file.planes.map((_, i) => i) };
+    const same = { grid: { ...file, planes: [...file.planes] }, planeOf: file.planes.map((_, i) => i) };
     const [first] = file.planes;
     if (file.kind !== "planes" || images.kind !== "planes" || !first.geometry) return same;
     const { row, column, position } = first.geometry;
@@ -938,9 +973,16 @@
     const heightOf = (p) => dot(minus(p, position), normal);
     const all = file.planes.map((plane, from) => ({ plane, from, at: heightOf(plane.geometry.position) }));
     const reach = (file.stepMm || images.stepMm || 1) / 4;
+    const nearest = new Map(); // plane of the file without an image -> how far the nearest is
     for (const { geometry, sources } of images.planes) {
       if (Math.abs(dot(cross(geometry.row, geometry.column), normal)) < PARALLEL) return same;
       const at = heightOf(geometry.position);
+      for (const p of all) {
+        const away = Math.abs(p.at - at);
+        if (p.from < 0 || file.planes[p.from].sources.length || away > Math.max(file.stepMm || 0, images.stepMm || 0) / 2 + PLANE_TOLERANCE_MM || away >= (nearest.get(p) ?? Infinity)) continue;
+        nearest.set(p, away);
+        p.plane = { ...p.plane, sources };
+      }
       if (all.some((p) => Math.abs(p.at - at) < reach)) continue;
       all.push({ from: -1, at, plane: { ...first, sources, geometry: { ...first.geometry, position: [0, 1, 2].map((k) => position[k] + at * normal[k]) } } });
     }

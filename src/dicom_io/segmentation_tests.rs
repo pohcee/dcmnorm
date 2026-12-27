@@ -608,6 +608,41 @@ fn faults_that_leave_it_readable_are_warnings() {
     );
 }
 
+/// As 3D Slicer writes it: the images of the whole volume, once for all frames.
+#[test]
+fn images_named_for_all_frames_are_none_of_a_frame_with_a_position() {
+    let shared_by = |name: &str, images: usize| {
+        changed(name, |o| {
+            let frames = items(o, tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE);
+            let mut derivation = items(&frames[0], tags::DERIVATION_IMAGE_SEQUENCE).remove(0);
+            let sources = frames
+                .iter()
+                .flat_map(|frame| items(frame, tags::DERIVATION_IMAGE_SEQUENCE))
+                .flat_map(|item| items(&item, tags::SOURCE_IMAGE_SEQUENCE))
+                .take(images)
+                .collect();
+            put_items(&mut derivation, tags::SOURCE_IMAGE_SEQUENCE, sources);
+            let mut shared = items(o, tags::SHARED_FUNCTIONAL_GROUPS_SEQUENCE).remove(0);
+            let tag = tags::DERIVATION_IMAGE_SEQUENCE;
+            put_items(&mut shared, tag, vec![derivation]);
+            put_items(o, tags::SHARED_FUNCTIONAL_GROUPS_SEQUENCE, vec![shared]);
+            change_frames(o, |_, frame| {
+                frame.remove_element(tag);
+            });
+        })
+    };
+    let usual = read(&fixture("binary.dcm"));
+    let several = read(&shared_by("binary", 3));
+    assert_eq!(several.planes, usual.planes);
+    assert!(several.frames.iter().all(|frame| frame.sources.is_empty()));
+    assert!(several.references.len() >= 3);
+    // One image for all of them is each one's, and without a position there is nothing else to go by.
+    let one = read(&shared_by("binary", 1));
+    assert!(one.frames.iter().all(|frame| frame.sources.len() == 1));
+    let flat = read(&shared_by("xray", 2));
+    assert!(flat.frames.iter().all(|frame| !frame.sources.is_empty()));
+}
+
 #[test]
 fn a_binary_file_of_whole_bytes_reads_as_zero_and_one() {
     let mut pixels = vec![0; ROWS * COLUMNS * 5];

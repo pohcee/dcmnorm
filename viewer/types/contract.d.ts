@@ -345,7 +345,10 @@ export interface ViewerConfig {
   segmentation?: OrOwn<{
     /** The segments that the reader can make; without a list they name them freely. */
     labels: SegmentLabel[];
-    /** Whether a pixel can be in two segments. "replace" (the default): what is drawn takes it from the other. */
+    /**
+     * Whether a pixel can be in two segments. "replace" (the default): what is drawn takes it from the other. Left out, a copy of a file whose segments
+     * overlap goes on as with "allow".
+     */
     overlap: "replace" | "allow";
     /** Of new segmentations; "binary" is the default. */
     encoding: SegmentationEncoding;

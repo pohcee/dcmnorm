@@ -52,16 +52,21 @@ const isPublic = !window.DV_BRANDING && !window.DV_DISC_CONTENT && location.prot
 let sample = null; // its bar and its provider, also for "Try again"
 async function begin() {
   if (!isPublic) return start();
-  const { SAMPLES, offerSamples, plainPage, sampleBar, sampleProvider, showSample } = await import("./samples/index.js").catch((error) => {
+  const samples = () => import("./samples/index.js").catch((error) => {
     console.warn(`The samples could not be loaded: ${error.message}`);
     return { SAMPLES: [] };
   });
   const id = query.get("sample");
-  if (!SAMPLES.includes(id)) {
+  // The start screen doesn't wait for them.
+  const offered = async () => {
     const session = await start();
+    const { offerSamples } = await samples();
     if (offerSamples) offerSamples(element, asked);
     return session;
-  }
+  };
+  if (!id) return offered();
+  const { SAMPLES, plainPage, sampleBar, sampleProvider, showSample } = await samples();
+  if (!SAMPLES.includes(id)) return offered();
   if (!sample) {
     const bar = sampleBar(id, asked);
     try {
