@@ -144,6 +144,7 @@ const DV_SOURCE_CAPABILITIES = Object.freeze([
   "warm",
   "wsi",
   "segmentations",
+  "parametricMaps",
   "server",
 ]);
 

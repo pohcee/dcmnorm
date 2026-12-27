@@ -48,7 +48,7 @@ test("what it can do: never `render`, `server`, `movie`, `mprReformat`; it keeps
   const source = openSource(storage, studyUid);
   await source.ready;
   assert.equal(source.kind, "storage");
-  for (const c of ["textureFirst", "metadata", "imageTexture", "imageStackTexture", "mprVolumeTexture", "pdf", "histogram", "addObjects", "wsi"]) assert.equal(source.can(c), true, c);
+  for (const c of ["textureFirst", "metadata", "imageTexture", "imageStackTexture", "mprVolumeTexture", "pdf", "histogram", "addObjects", "wsi", "segmentations", "parametricMaps"]) assert.equal(source.can(c), true, c);
   for (const c of ["render", "server", "movie", "mprReformat", "warm"]) assert.equal(source.can(c), false, c);
   // Its own workers and no registration worker (the tests'): it can't register (test/registration-storage.test.js).
   assert.equal(source.can("register"), false);
