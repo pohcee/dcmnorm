@@ -62,7 +62,10 @@
     const measured = isWhole ? record.model.measure(segment.slot) : null;
     const name = segment.name || t("Segment {number}", { number: segment.number });
     const isChosen = ctx.chosen === key;
-    const about = [segment.type && segment.type.meaning, segment.anatomicRegion && segment.anatomicRegion.meaning, segment.source.name].filter((x, i, all) => x && x !== name && all.indexOf(x) === i).join(" · ");
+    const { isShapes } = record.model;
+    const kind = isShapes && DV.shapeNames().find((n) => n.type && n.type === segment.shape);
+    const size = !measured ? "" : !measured.pixels ? t("empty") : isShapes ? tn("{n} shape", "{n} shapes", measured.shapes) : segmentSize(measured);
+    const about = [kind && kind.label, segment.type && segment.type.meaning, segment.anatomicRegion && segment.anatomicRegion.meaning, segment.source.name].filter((x, i, all) => x && x !== name && all.indexOf(x) === i).join(" · ");
     const color = DVSegmentationModel.rgbToHex(segment.color); // eslint-disable-line no-undef
     const canEdit = canChange(record);
     const isActive = canEdit && !!editor().active && editor().active.segment === segment.uid && editor().active.segmentation === record.id;
@@ -71,10 +74,19 @@
       ${eye(segment.visible, key, name)}
       <input type="color" class="seg-colour" value="${color}" data-seg-key="${esc(key)}/colour" title="${esc(t("Color of {name}", { name }))}" aria-label="${esc(t("Color of {name}", { name }))}"${isListed ? " disabled" : ""}>
       <button type="button" class="seg-name" data-seg-act="${canEdit ? "choose" : "go"}" data-seg-key="${esc(key)}/go"${canEdit ? ` aria-pressed="${isActive}"` : ""} title="${esc(canEdit ? t("Draw {name}", { name }) : t("Go to {name}", { name }))}">${segment.locked ? '<span class="glyphicon glyphicon-lock" aria-hidden="true"></span> ' : ""}<span class="seg-text" dir="auto">${esc(name)}</span>${about ? `<span class="seg-about" dir="auto">${esc(about)}</span>` : ""}</button>
-      <span class="seg-size">${measured && !measured.pixels ? esc(t("empty")) : esc(segmentSize(measured))}</span>
+      <span class="seg-size">${esc(size)}</span>
       ${isChosen ? `<label class="seg-range"><span>${esc(t("Opacity"))}</span><input type="range" min="0.05" max="1" step="0.05" value="${segment.opacity}" data-seg-opacity data-seg-key="${esc(key)}/opacity"><span class="seg-value">${percent(segment.opacity)}</span></label>` : ""}
+      ${isChosen && isShapes ? measuredHtml(record, segment) : ""}
       ${isChosen && canEdit ? editHtml(segment, key, name, isListed) : ""}
     </li>`;
+  }
+
+  // What the file measured of the shapes of a group.
+  function measuredHtml(record, segment) {
+    const lines = record.model.measuredOf(segment.slot).map(({ type, unit, least, most, mean }) => t("{name}: {from} to {to}, mean {mean}", {
+      name: (type && type.meaning) || t("Value"), from: DV.shapeValue({ value: least }), to: DV.shapeValue({ value: most }), mean: DV.shapeValue({ value: mean, unit }),
+    }));
+    return lines.length ? `<div class="seg-measured">${lines.map((text) => `<div dir="auto">${esc(text)}</div>`).join("")}</div>` : "";
   }
 
   const button = (act, key, text, more = "") => `<button type="button" class="btn btn-default btn-xs" data-seg-act="${act}" data-seg-key="${esc(key)}/${act}"${more}>${esc(text)}</button>`;
@@ -96,6 +108,7 @@
 
   // What it is saved as; one that it can't be is there, and says why.
   function encodingHtml(record) {
+    if (record.model.isShapes) return `<div class="seg-note">${esc(t("Saved as slide annotations"))}</div>`;
     const names = { binary: t("Yes or no for each pixel"), labelmap: t("Label map"), fractional: t("Probabilities"), rtstruct: t("Contours (RT Structure Set)") };
     const options = Object.entries(names).map(([id, name]) => {
       const why = editor().whyNotAs(record, id);
@@ -128,7 +141,7 @@
   function slideNote(record) {
     if (!record.slide || !canChange(record)) return "";
     const { grid } = record.model;
-    if (!grid.planes[0].spacing) return t("The slide doesn't say how large its pixels are: these segments can't be saved");
+    if (!grid.planes[0].spacing && !record.model.isShapes) return t("The slide doesn't say how large its pixels are: these segments can't be saved");
     return grid.frameOfReference ? "" : t("The slide is no DICOM file: these segments belong to this file at this place. Convert the slide to DICOM first to keep them together.");
   }
 
@@ -152,7 +165,7 @@
     const isWhole = store.isWhole(record);
     const { model } = record;
     const title = record.title || t("Segmentation");
-    const about = [model && model.origin && model.origin.creator.split("=")[0].split("^").filter(Boolean).join(" "), DV.segmentationDate(record), record.kind === "fractional" ? t("probabilities") : record.kind === "rtstruct" ? t("contours") : "", savedText(record), isOneOfTwo(record) ? t("one of two versions") : ""].filter(Boolean).join(" · ");
+    const about = [model && model.origin && model.origin.creator.split("=")[0].split("^").filter(Boolean).join(" "), DV.segmentationDate(record), record.kind === "fractional" ? t("probabilities") : record.kind === "rtstruct" ? t("contours") : record.kind === "ann" ? t("shapes") : "", savedText(record), isOneOfTwo(record) ? t("one of two versions") : ""].filter(Boolean).join(" · ");
     let state = "";
     if (record.state === "reading" || record.state === "listed") state = t("Reading...");
     else if (record.problem) state = record.problem;
@@ -164,7 +177,7 @@
       else if (isShort) state = t("Not all of it can be shown at once: zoom in");
     } else if (!isWhole) state = tn("Reading: {n} image left", "Reading: {n} images left", record.loading.left.size);
     const isPlain = DV.plainSegmentations.has(record.sop);
-    const canBePlain = !record.isOwn && !record.isStructures && record.state !== "unshown";
+    const canBePlain = !record.isOwn && !record.isStructures && !record.isAnnotations && record.state !== "unshown";
     return `<section class="seg-group${record.visible ? "" : " seg-off"}" data-seg-record="${esc(record.id)}">
       <div class="seg-head">${model ? eye(record.visible, record.id, title) : ""}<span class="seg-title" dir="auto" title="${esc(title)}">${esc(title)}</span></div>
       ${about ? `<div class="seg-note" dir="auto">${esc(about)}</div>` : ""}
@@ -267,6 +280,7 @@
         const key = `${ref.segmentation}|${ref.segment}`;
         ctx.chosen = ctx.chosen === key && editor().active && editor().active.segment === ref.segment ? "" : key;
         change(() => editor().setActive(ref, "reader"));
+        if (DV.segmentTools) DV.segmentTools.suit(ctx.grid && ctx.grid.activeController);
         schedule();
         break;
       }

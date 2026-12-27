@@ -19,6 +19,7 @@
  *
  * One of a slide has `slide` (segmentation-slide.js): {levels: [{model, reader, sop, ids}], references}. The levels are the files of one pyramid, the largest
  * first, whose model is the record's; they share their segments. onSlide() gives what to draw. Only what a view needs is read.
+ * Slide annotations are one of those whose model has shapes in place of pixels (segmentation-shapes.js, model.isShapes), read whole.
  *
  * A file can hold thousands of frames. The header says what they are of; the pixels of a plane are read when it is shown, and then the
  * others from there outwards, so that a slice that comes next is there already.
@@ -32,18 +33,23 @@
   const MODES = ["both", "outline", "fill"];
   const DEFAULT_STYLE = Object.freeze({ mode: "both", width: 2, opacity: 0.35 });
   const MAX_BYTES = 512 * 1024 * 1024; // of tiles, all segmentations together
-  const OUR_SERIES = ["Segmentations", "Structure Sets"]; // src/core/objects/common.js SERIES.seg, SERIES.rtstruct
+  const OUR_SERIES = ["Segmentations", "Structure Sets", "Slide Annotations"]; // src/core/objects/common.js SERIES.seg, SERIES.rtstruct, SERIES.ann
   const BATCH_FRAMES = 24; // frames asked for at once
   const BATCHES = 2; // requests of one file on their way
 
   const MAX_WHOLE_FRAMES = 4096; // of a slide's segmentation that is read whole when the panel wants its sizes
 
+  const ROOM = 50; // pixels of a slide around its shapes, when they are gone to: a point has no size
+
   const FILL_LINES = 64; // regions on an image whose inside is asked for at once
 
   const SEG_CLASSES = new Set(["1.2.840.10008.5.1.4.1.1.66.4", "1.2.840.10008.5.1.4.1.1.66.7"]);
   const STRUCTURES = "1.2.840.10008.5.1.4.1.1.481.3"; // RT Structure Set
+  const ANNOTATIONS = "1.2.840.10008.5.1.4.1.1.91.1"; // Microscopy Bulk Simple Annotations
 
   const slides = () => (typeof DVSegmentationSlide !== "undefined" ? DVSegmentationSlide : require("./segmentation-slide.js")); // eslint-disable-line no-undef
+
+  const shapes = () => (typeof DVSegmentationShapes !== "undefined" ? DVSegmentationShapes : require("./segmentation-shapes.js")); // eslint-disable-line no-undef
 
   let givenId = 0;
   const coded = (code, message) => Object.assign(new Error(message), { code });
@@ -160,6 +166,7 @@
 
     hasPixels(record) {
       const { model } = record;
+      if (model.isShapes) return model.hasShapes;
       if (!record.pixels || record.pixels.version !== model.version) {
         const isFull = (tile) => (typeof tile.v === "number" ? tile.v > 0 : tile.v.some((v) => v > 0));
         const any = model.layers.some((layer) => [...layer.planes.values()].some((tiles) => [...tiles.values()].some(isFull)));
@@ -231,13 +238,14 @@
 
     _newRecord(studyUid, series, inst) {
       const isStructures = inst.sopClassUID === STRUCTURES;
-      const isSeg = SEG_CLASSES.has(inst.sopClassUID) || isStructures;
+      const isAnnotations = inst.sopClassUID === ANNOTATIONS;
+      const isSeg = SEG_CLASSES.has(inst.sopClassUID) || isStructures || isAnnotations;
       const state = isSeg && this.canRead ? "listed" : "unshown";
       return {
         id: inst.sopInstanceUID, studyUid, seriesUid: series.seriesInstanceUID, sop: inst.sopInstanceUID, sopClass: inst.sopClassUID,
         seriesNumber: series.seriesNumber, title: series.seriesDescription || "", state, visible: true, model: null, isOwn: false,
         problem: state === "listed" ? "" : isSeg ? t("This source can't show segmentations") : t("This kind of segmentation can't be shown yet"),
-        loading: null, isStructures, seriesTitle: series.seriesDescription || "",
+        loading: null, isStructures, isAnnotations, seriesTitle: series.seriesDescription || "",
       };
     }
 
@@ -297,17 +305,19 @@
       Object.assign(record, { id, sop: null, isOwn: true, isGiven: true, given: { id, readable: { kind: "file", file: blob } }, savedVersion: null });
       if (record.state !== "listed") throw coded("DV_SEG_ENCODING", record.problem);
       let d;
-      const structures = await this.source.wsRequest("studies.structureSet", this._idsOf(record)).catch(() => null); // refused for any other object
+      const annotations = await this.source.wsRequest("studies.annotations", this._idsOf(record)).catch(() => null); // refused for any other object
+      const structures = annotations ? null : await this.source.wsRequest("studies.structureSet", this._idsOf(record)).catch(() => null); // refused for any other object
       try {
-        d = structures ? structures.description : await this.source.wsRequest("studies.segmentation", this._idsOf(record));
-        if (!structures && !d.layout) throw new Error(d.problem || "it doesn't say where its frames are");
+        d = annotations || structures ? (annotations || structures).description : await this.source.wsRequest("studies.segmentation", this._idsOf(record));
+        if (!annotations && !structures && !d.layout) throw new Error(d.problem || "it doesn't say where its frames are");
       } catch (error) {
         throw coded("DV_SEG_ENCODING", `it can't be read: ${(error && error.message) || error}`);
       }
       const entry = this.studyStore.getEntry(studyUid);
       const patient = text(entry && entry.metadata && entry.metadata.PatientID);
       if (d.patientId && patient && d.patientId !== patient) throw coded("DV_SEG_GRID", "it is of another patient");
-      if (!structures) this._take(record, d);
+      if (annotations) this._takeShapes(record, annotations);
+      else if (!structures) this._take(record, d);
       else if (!this._takeStructures(record, structures)) throw coded("DV_SEG_GRID", "the images it belongs to are not in the studies that are open");
       record.model.extension = extension;
       return record;
@@ -323,12 +333,17 @@
       record.state = "reading";
       const ids = this._idsOf(record);
       const mine = (record.describing = this.source
-        .wsRequest(record.isStructures ? "studies.structureSet" : "studies.segmentation", ids)
+        .wsRequest(record.isStructures ? "studies.structureSet" : record.isAnnotations ? "studies.annotations" : "studies.segmentation", ids)
         .then((d) => {
           if (this.closed || record.describing !== mine) return record;
           if (record.isStructures) {
             if (!this._takeStructures(record, d)) Object.assign(record, { state: "failed", problem: t("The images it belongs to are not in this study") });
             this._tell(record.state === "ready" ? [{ segmentation: record.id, what: "added", by: "code" }] : []);
+            return record;
+          }
+          if (record.isAnnotations) {
+            this._takeShapes(record, d);
+            this._tell([{ segmentation: record.id, what: "added", by: "code" }]);
             return record;
           }
           if (!d.layout) throw Object.assign(new Error(d.problem || "it doesn't say where its frames are"), { isOfFile: true });
@@ -453,6 +468,17 @@
 
     // ---- on a slide ----
 
+    _takeShapes(record, given) {
+      const { description: d } = given;
+      const title = this._nameOf(record, d, d.contentDescription);
+      const model = shapes().fromAnnotations(given, { id: record.id, title });
+      const left = d.groups.length - model.segments.length;
+      Object.assign(record, {
+        model, title, state: "ready", problem: left ? tn("{n} group has shapes of an unknown type", "{n} groups have shapes of an unknown type", left) : "", kind: "ann", warnings: d.warnings || [], patientId: d.patientId || "", loading: null,
+        slide: { levels: [{ model, sop: record.sop, ids: null, reader: null }], references: [...new Set(d.references.map((r) => r.sopInstanceUid).filter(Boolean))], frames: [] },
+      });
+    }
+
     _takeSlide(record, d, { model, frames, values, name }) {
       if (d.type === "fractional") model.encoding = "fractional";
       Object.assign(record, { model, title: name, state: "ready", problem: "", kind: d.type, warnings: d.warnings || [], patientId: d.patientId || "", loading: null });
@@ -562,6 +588,10 @@
         for (const other of coming) this.describe(other);
         if (coming.length) continue;
         const place = this.placeOnSlide(record, slide);
+        if (record.model.isShapes) {
+          out.push({ record, shapes: record.model, matrix: place.matrix, view });
+          continue;
+        }
         const { levels } = record.slide;
         const [size] = record.model.grid.planes;
         const wanted = S.levelFor(levels.map((l) => l.model.grid.planes[0]), scale / Math.hypot(place.matrix[0], place.matrix[1]));
@@ -602,15 +632,29 @@
       const places = record.slide.places || (record.slide.places = new Map()); // slide -> matrix or null
       if (!places.has(slide.key)) {
         const S = slides();
-        const { grid } = record.model;
+        const { grid, isShapes } = record.model;
         const isOf = S.isOf({ grid, references: record.slide.references }, slide);
-        const matrix = isOf ? S.matrixOn(grid, slide) : null;
+        const matrix = !isOf ? null : isShapes ? shapes().matrixOn(record.model, slide, this._tileOf(record)) : S.matrixOn(grid, slide);
         if (isOf && !matrix) record.problem = t("It doesn't say where on the slide it lies");
         places.set(slide.key, matrix);
       }
       const matrix = places.get(slide.key);
       // One plane is for all focal planes; else each has its own.
       return matrix ? { matrix, plane: Math.min(slide.focalPlane || 0, record.model.grid.planes.length - 1) } : null;
+    }
+
+    // Where the tile begins that shapes are counted from: only a file whose tiles are all there, in their order, says so by itself.
+    _tileOf(record) {
+      const { model } = record;
+      if (!model.isShapes || model.frame === null) return null;
+      const entry = this.studyStore.getEntry(record.studyUid);
+      const m = (entry && DV.findInstanceMetadataInStudy(entry.metadata, null, record.slide.references[0])) || {};
+      const [w, h, all] = [Number(m.Columns), Number(m.Rows), Number(m.TotalPixelMatrixColumns)];
+      if (text(m.DimensionOrganizationType) !== "TILED_FULL" || !(w > 0 && h > 0 && all > 0)) return null;
+      const across = Math.ceil(all / w);
+      const down = Math.ceil(Number(m.TotalPixelMatrixRows) / h);
+      const index = (model.frame - 1) % (across * down);
+      return { x: (index % across) * w, y: Math.floor(index / across) * h };
     }
 
     /** The image of a slide that a record is of: the level that it was painted on, else one that its file names. */
@@ -651,13 +695,18 @@
       if (!box) return !segment;
       const back = M.invert(place.matrix);
       const [p, q] = [M.apply(back, [box.x0, box.y0]), M.apply(back, [box.x1, box.y1])];
-      pane.slideViewport.showBox({ x: Math.min(p[0], q[0]), y: Math.min(p[1], q[1]), w: Math.abs(q[0] - p[0]), h: Math.abs(q[1] - p[1]) });
+      const room = record.model.isShapes ? ROOM : 0;
+      pane.slideViewport.showBox({ x: Math.min(p[0], q[0]) - room, y: Math.min(p[1], q[1]) - room, w: Math.abs(q[0] - p[0]) + 2 * room, h: Math.abs(q[1] - p[1]) + 2 * room });
       return true;
     }
 
     // Where a segment has something: by its tiles when all is read, else by the frames that the file has of it. Of a label map these don't say.
     _extentOnSlide(record, segment) {
       const { model } = record;
+      if (model.isShapes) {
+        const box = model.extent(segment ? segment.slot : null);
+        return box && { x0: box[0], y0: box[1], x1: box[2], y1: box[3] };
+      }
       const { levels: [{ reader }], frames } = record.slide;
       const boxes = [];
       if (reader && !reader.isAll) {
@@ -923,7 +972,7 @@
         return {
           id: record.id, title: record.title, readOnly: !!model.readOnly, saved: !record.isOwn || (record.savedVersion === model.version && !model.readOnly),
           on: { study: study || record.studyUid, series: series || "", ...(sop ? { sop } : {}) },
-          ...(record.slide ? { level: { totalRows: size.rows, totalColumns: size.columns } } : {}),
+          ...(record.slide && !model.isShapes ? { level: { totalRows: size.rows, totalColumns: size.columns } } : {}),
           extension: model.extension || null,
           visible: record.visible,
           segments: model.segments.map((s) => {
@@ -932,6 +981,7 @@
               uid: s.uid, label: s.label ? { ...s.label } : this.labelFor(s), name: s.name, color: M.rgbToHex(s.color), visible: s.visible, locked: s.locked,
               source: { ...s.source }, edited: s.edited, frames: measured ? measured.planes : 0,
               volumeMl: measured ? measured.volumeMl : null, areaMm2: measured ? measured.areaMm2 : null,
+              ...(model.isShapes ? { shape: s.shape, shapes: measured ? measured.shapes : 0 } : {}),
             };
           }),
         };
@@ -1110,8 +1160,11 @@
     }
   }
 
-  /** The kind of object that a record is saved as (StoredObjectKind). */
-  const kindOf = (record) => (record.model && record.model.encoding === "rtstruct" ? "rtstruct" : "seg");
+  /** The kind of object that a record is saved as (StoredObjectKind). `isEmpty`: nothing is left of it, which no file of shapes can say. */
+  const kindOf = (record, isEmpty = false) => {
+    const { encoding } = record.model || {};
+    return encoding === "rtstruct" || (encoding === "ann" && !isEmpty) ? encoding : "seg";
+  };
 
   Object.assign(DV, { segmentationKindOf: kindOf, SEGMENTATION_MAX_BYTES: MAX_BYTES, SegmentationStore, segmentationImageOf: imageOf, segmentationDate: dateOf, SEGMENTATION_STYLE: DEFAULT_STYLE });
   if (DV.studyViews) {

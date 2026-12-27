@@ -3,7 +3,8 @@
  * SegmentTool per pane, beside its measurement overlay, whose mapping (context().projection) it uses; what is drawn goes through the session's
  * editor (segmentation-edit.js): in points of the image, and on an MPR plane in patient positions.
  *
- *   modes of ViewportController.viewerToolMode: "segment-brush", "segment-eraser", "segment-freehand", "segment-polygon", "segment-grow"
+ *   modes of ViewportController.viewerToolMode: "segment-brush", "segment-eraser", "segment-freehand", "segment-polygon", "segment-grow",
+ *     "segment-shape" (on a slide, segmentation-shapes-tool.js)
  *   tool.isAvailable()            whether segments can be drawn on what the pane shows
  *   tool.onMouseDown(event)       true when it took the press; the moves and the release are its own (pointer moves of the window)
  *   tool.onWheel(event)           Alt + wheel: the brush's size
@@ -19,7 +20,7 @@
   "use strict";
   const { t } = DVI18n; // eslint-disable-line no-undef
 
-  const NAMES = Object.freeze(["brush", "eraser", "freehand", "polygon", "grow"]);
+  const NAMES = Object.freeze(["brush", "eraser", "freehand", "polygon", "grow", "shape"]);
   const MIN_SIZE = 0.002;
   const MAX_SIZE = 0.5;
   const CLOSE_PX = 8; // a click this near the first point closes a polygon
@@ -27,7 +28,7 @@
   const STEP_PX = 2; // between the points of a freehand line
   const SVG = "http://www.w3.org/2000/svg";
 
-  const labels = () => ({ brush: t("Brush"), eraser: t("Eraser"), freehand: t("Freehand fill"), polygon: t("Polygon fill"), grow: t("Grow region") });
+  const labels = () => ({ brush: t("Brush"), eraser: t("Eraser"), freehand: t("Freehand fill"), polygon: t("Polygon fill"), grow: t("Grow region"), shape: t("Shapes") });
   const ICONS = {
     brush: '<path d="M13.5 2.5 7 9M7 9l-1.8-.6C3.4 8.6 3.6 11 1.8 12.4c2 1.3 5.6 1 6.4-1.2z"/>',
     eraser: '<path d="M6 13h8M9.5 2.5l4 4-6.5 6.5H5l-2.5-2.5zM6 6l4 4"/>',
@@ -35,6 +36,7 @@
     polygon: '<path fill="currentColor" fill-opacity=".35" d="M2.500 6 8 2l5.500 5-2.500 6.500H4.500z"/>',
     grow: '<circle cx="8" cy="8" r="2" fill="currentColor"/><path stroke-dasharray="2.2 2.2" d="M3 9C1.500 5 5 1.800 9 2.200s6 4.500 4.500 8-9 4.500-10.500-1.200z"/>',
   };
+  ICONS.shape = '<circle cx="5.5" cy="5.5" r="3.5"/><path d="M8 13.5 14 13 12.5 7.5z"/><circle cx="3" cy="13" r="1" fill="currentColor"/>';
   const icon = (name) => `<svg class="measure-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${ICONS[name]}</svg>`;
 
   const editor = () => DV.segmentationEditor || null;
@@ -50,6 +52,7 @@
       this.svg = null;
       this.stroke = null; // being painted: {stroke, last, key}
       this.outline = null; // being drawn: {name, points, erase, key, cursor}
+      this.shapes = DV.ShapeTool ? new DV.ShapeTool(this) : null;
       this.at = null; // where the pointer is, in the pane's px, or null
       this.ends = new AbortController();
       const options = { signal: this.ends.signal };
@@ -70,7 +73,7 @@
     }
 
     get isBusy() {
-      return !!(this.stroke || this.outline);
+      return !!(this.stroke || this.outline || (this.shapes && this.shapes.isBusy));
     }
 
     get name() {
@@ -211,6 +214,11 @@
       }
       if (this.c.stopMultiframePlayback) this.c.stopMultiframePlayback();
       const e = editor();
+      if (name === "shape") {
+        if (ctx.slide) this.shapes.down(ctx, s, event);
+        this.render();
+        return true;
+      }
       const turned = event.shiftKey;
       const isOutline = name === "freehand" || name === "polygon";
       const erase = isOutline ? e.tool.cut !== turned : (name === "eraser") !== turned;
@@ -264,7 +272,8 @@
       const { name } = this;
       if (!name && !this.stroke && !this.outline) return;
       const isOver = this.area.contains(event.target);
-      if (!isOver && !this.stroke && !this.outline) {
+      const isShaped = !!this.shapes && this.shapes.isBusy;
+      if (!isOver && !this.stroke && !this.outline && !isShaped) {
         if (this.at) {
           this.at = null;
           this.render();
@@ -274,7 +283,11 @@
       const s = this.c.measureOverlay ? this.c.measureOverlay._local(event) : null;
       if (!s) return;
       this.at = s;
-      if (this.stroke) {
+      if (isShaped) {
+        const ctx = this._context(s, slideOf(this.c) ? slideOf(this.c).key : null);
+        if (!ctx || !ctx.slide) return void this.dropUnfinished();
+        this.shapes.move(ctx, s, event);
+      } else if (this.stroke) {
         if (event.buttons === 0) return void this._endStroke();
         const ctx = this._context(s, this.stroke.key);
         // Another image is there now: what was drawn on the one before stays.
@@ -300,7 +313,10 @@
     }
 
     _up() {
-      if (this.stroke) this._endStroke();
+      if (this.shapes && this.shapes.isBusy) {
+        this.shapes.up();
+        this.render();
+      } else if (this.stroke) this._endStroke();
       else if (this.outline && this.outline.name === "freehand") this._endOutline();
     }
 
@@ -324,6 +340,7 @@
     }
 
     finishPolygon() {
+      if (this.shapes && this.shapes.finish()) return true;
       if (!this.outline || this.outline.name !== "polygon") return false;
       this._endOutline();
       return true;
@@ -331,6 +348,10 @@
 
     dropUnfinished() {
       const { stroke, outline } = this;
+      if (this.shapes && this.shapes.drop()) {
+        this.render();
+        return true;
+      }
       if (!stroke && !outline) return false;
       this.stroke = null;
       this.outline = null;
@@ -343,8 +364,12 @@
       return !!(editor() && editor().stopGrowing()) || this.dropUnfinished();
     }
 
-    /** Backspace while a polygon is drawn: its last corner goes. */
+    /** Backspace while a polygon is drawn: its last corner goes; or the shape that was picked does. */
     dropCorner() {
+      if (this.name === "shape" && this.shapes.back()) {
+        this.render();
+        return true;
+      }
       if (!this.outline || this.outline.name !== "polygon") return false;
       this.outline.points.pop();
       if (!this.outline.points.length) this.outline = null;
@@ -385,7 +410,8 @@
       const { name, at, outline } = this;
       const e = editor();
       const isBrush = name === "brush" || name === "eraser";
-      const ctx = e && this.isAvailable() && (outline ? this._context(at, outline.key) : isBrush && at ? this._context(at) : null);
+      const isShape = name === "shape" && !!slideOf(this.c);
+      const ctx = e && this.isAvailable() && (outline ? this._context(at, outline.key) : isShape ? this._context(at || [0, 0]) : isBrush && at ? this._context(at) : null);
       if (!ctx) {
         if (this.svg) this.svg.replaceChildren();
         return;
@@ -405,7 +431,13 @@
       };
       const toScreen = (p) => this._toScreen(ctx, p);
       let shapes = [];
-      if (outline) {
+      if (isShape) {
+        for (const { points, isClosed, handles = [] } of this.shapes.marks(ctx)) {
+          const pairs = (list) => Array.from({ length: list.length / 2 }, (_, i) => toScreen([list[2 * i], list[2 * i + 1]]));
+          for (const className of ["seg-tool-under", "seg-tool-line"]) shapes.push(add(isClosed ? "polygon" : "polyline", pairs(points), className));
+          for (const [x, y] of pairs(handles)) shapes.push(add("polygon", [[x - 4, y - 4], [x + 4, y - 4], [x + 4, y + 4], [x - 4, y + 4]], "seg-tool-first"));
+        }
+      } else if (outline) {
         const points = [...outline.points, ...(outline.name === "polygon" ? [outline.cursor] : [])].map(toScreen);
         shapes = ["seg-tool-under", "seg-tool-line"].map((className) => add("polygon", points, className));
         if (outline.name === "polygon") {
@@ -478,8 +510,8 @@
   const keyText = (key) => (DV.viewerConfig ? DV.viewerConfig.keyFor(key) : key);
   const KEYS = { brush: "B", eraser: "R" };
 
-  // A slide's colors are no values to grow by.
-  const namesFor = (controller) => NAMES.filter((name) => !isOff(`segment-${name}`) && !(name === "grow" && slideOf(controller)));
+  // A slide's colors are no values to grow by, and only a slide has shapes.
+  const namesFor = (controller) => NAMES.filter((name) => !isOff(`segment-${name}`) && (slideOf(controller) ? name !== "grow" : name !== "shape"));
 
   let isHeld = false; // a slider of the panel is being moved: it isn't made anew under the pointer
 
@@ -516,31 +548,33 @@
     const texts = labels();
     const { tool } = e;
     const key = (k) => (KEYS[k] && keyText(KEYS[k]) ? ` <kbd translate="no">${esc(keyText(KEYS[k]))}</kbd>` : "");
-    const found = e.activeFound;
+    const isShape = name === "shape";
+    const found = e.activeFound && !!e.activeFound.record.model.isShapes === isShape ? e.activeFound : null;
     const slide = slideOf(controller);
     const values = controller.segmentTool.values();
     const isPlane = !!(controller.mprController && controller.mprController.active);
     const hasNoValues = !!(values && values.why);
     const buttons = namesFor(controller).map((n) => `<button type="button" class="btn btn-default btn-xs${n === name ? " active" : ""}" data-segment-tool="${n}" aria-pressed="${n === name}"${n === "grow" && hasNoValues ? ` disabled title="${esc(values.why)}"` : ""}>${icon(n)} <span>${esc(texts[n])}</span>${key(n)}</button>`).join("");
     const isStack = found ? found.record.model.grid.kind === "planes" : true;
-    const options = {
+    const options = isShape ? () => "" : {
       brush: () => slider("size", toSlider(tool.size), t("Size"), sizeText(controller)) + (slide ? "" : check("ball", tool.ball, t("Ball: through the next slices too"))) + (found && found.segment.fraction ? check("soft", tool.soft, t("Soft edge")) : "") + (slide ? "" : rangeHtml(controller, values)),
       outline: () => check("cut", tool.cut, t("Cut out instead of filling")),
       grow: () => slider("spread", Math.round(tool.spread * 200), t("Alike"), spreadText(controller), !tool.isByRange) + check("through", tool.through, t("Through the slices too")) + rangeHtml(controller, values),
     }[name === "grow" ? "grow" : name === "freehand" || name === "polygon" ? "outline" : "brush"];
-    const clean = isOff("segment-cleanup") ? "" : button("islands", t("Keep the largest piece"), !!found) + button("holes", t("Fill holes"), !!found) + button("smooth", t("Smooth"), !!found) + (isPlane || slide ? "" : check("isHere", tool.isHere, t("Only on this image"), !!found));
+    const kinds = isShape ? `<div class="btn-group btn-group-xs" role="group" aria-label="${esc(t("Shape"))}">${DV.shapeNames().map((n) => `<button type="button" class="btn btn-default${n.id === tool.shape ? " active" : ""}" data-segment-shape="${n.id}" aria-pressed="${n.id === tool.shape}">${esc(n.label)}</button>`).join("")}</div>` : "";
+    const clean = isShape || isOff("segment-cleanup") ? "" : button("islands", t("Keep the largest piece"), !!found) + button("holes", t("Fill holes"), !!found) + button("smooth", t("Smooth"), !!found) + (isPlane || slide ? "" : check("isHere", tool.isHere, t("Only on this image"), !!found));
     const between = isOff("segment-interpolate") || slide ? "" : button("between", t("Fill between slices"), !!found && isStack);
     const focused = panel.contains(document.activeElement) ? document.activeElement : null;
-    const again = focused && ["data-segment-act", "data-segment-tool", "data-segment-set"].map((a) => (focused.hasAttribute(a) ? `[${a}="${focused.getAttribute(a)}"]` : "")).find(Boolean);
+    const again = focused && ["data-segment-act", "data-segment-tool", "data-segment-set", "data-segment-shape"].map((a) => (focused.hasAttribute(a) ? `[${a}="${focused.getAttribute(a)}"]` : "")).find(Boolean);
     panel.innerHTML = `<label id="segment-tools-label">${esc(t("Draw segments"))}</label>
       <div class="measure-tool-grid" role="group" aria-labelledby="segment-tools-label">${buttons}</div>
-      <div class="seg-options"><div class="seg-now">${found ? `<span class="seg-dot"></span><span class="seg-text" dir="auto">${esc(found.segment.name)}</span>` : `<span class="seg-note">${esc(t("The first stroke makes a segment"))}</span>`}${button("new", t("New segment"), true)}</div>
-      ${slide ? levelHtml(slide) : ""}${options()}
-      ${check("overlap", e.overlap === "allow", t("Segments may overlap"))}
+      <div class="seg-options">${kinds}<div class="seg-now">${found ? `<span class="seg-dot"></span><span class="seg-text" dir="auto">${esc(found.segment.name)}</span>` : `<span class="seg-note">${esc(isShape ? t("The first shape makes a segment") : t("The first stroke makes a segment"))}</span>`}${button("new", t("New segment"), true)}</div>
+      ${slide && !isShape ? levelHtml(slide) : ""}${options()}
+      ${isShape ? "" : check("overlap", e.overlap === "allow", t("Segments may overlap"))}
       <div class="measure-panel-actions">${isOff("segment-undo") ? "" : button("undo", t("Undo"), e.canUndo) + button("redo", t("Redo"), e.canRedo)}</div>
       ${isOff("segment-copy") || isPlane || slide ? "" : `<div class="measure-panel-actions">${button("previous", t("Copy to previous image"), !!found)}${button("next", t("Copy to next image"), !!found)}</div>`}
       ${between || clean ? `<div class="measure-panel-actions">${between}${clean}</div>` : ""}
-      </div><div class="measure-help">${esc(slide ? t("Shift turns the tool around: the brush erases, an outline is cut out. Zoom in for a finer brush.") : t("Shift turns the tool around: the brush erases, an outline is cut out. Alt + wheel changes the size."))}</div>`;
+      </div><div class="measure-help">${esc(isShape ? t("Click the corners of a polygon or a line, or drag along it; a double click ends it. Shift and a click removes the shape that is there. All shapes of a segment are of one kind.") : slide ? t("Shift turns the tool around: the brush erases, an outline is cut out. Zoom in for a finer brush.") : t("Shift turns the tool around: the brush erases, an outline is cut out. Alt + wheel changes the size."))}</div>`;
     const dot = panel.querySelector(".seg-dot");
     if (dot) dot.style.backgroundColor = `rgb(${found.segment.color.join()})`;
     if (again && panel.querySelector(again)) panel.querySelector(again).focus();
@@ -600,13 +634,13 @@
     if (editor()) editor().setStatus((error && error.message) || String(error));
   };
 
-  function act(id) {
+  function act(id, isShape = false) {
     const e = editor();
     if (!e) return;
     try {
       if (id === "undo") e.undo();
       else if (id === "redo") e.redo();
-      else if (id === "new") e.addForReader();
+      else if (id === "new") e.addForReader({ isShapes: isShape });
       else if (id === "next" || id === "previous") e.copyToNext(id === "next" ? 1 : -1).catch(failed);
       else if (id === "between") e.fillBetween().catch(failed);
       else if (["islands", "holes", "smooth"].includes(id)) e.clean(id, { isHere: e.tool.isHere }).catch(failed);
@@ -643,7 +677,10 @@
           const shown = c.segmentTool.windowOf(values);
           if (shown) editor().setTool({ ranges: { ...editor().tool.ranges, [values.unit]: [shown.from, shown.to] } });
         });
-      } else if (button.getAttribute("data-segment-act")) act(button.getAttribute("data-segment-act"));
+      } else if (button.hasAttribute("data-segment-shape")) {
+        editor().setTool({ shape: button.getAttribute("data-segment-shape") });
+        dispatch((c) => c.segmentTool.dropUnfinished());
+      } else if (button.getAttribute("data-segment-act")) dispatch((c) => act(button.getAttribute("data-segment-act"), nameOf(c.viewerToolMode) === "shape"));
     });
     // A range from two fields that are typed in, the lower one first whatever their order.
     const setRange = () => dispatch((c) => {
@@ -676,7 +713,7 @@
 
   /** The keys of the segment commands. -> whether it was one */
   function key(controller, pressed) {
-    const name = { b: "brush", r: "eraser", "segment-freehand": "freehand", "segment-polygon": "polygon", "segment-grow": "grow" }[String(pressed).toLowerCase()];
+    const name = { b: "brush", r: "eraser", "segment-freehand": "freehand", "segment-polygon": "polygon", "segment-grow": "grow", "segment-shape": "shape" }[String(pressed).toLowerCase()];
     if (name) return !!controller && choose(controller, name);
     const id = { "ctrl+z": "undo", "meta+z": "undo", "ctrl+shift+z": "redo", "meta+shift+z": "redo", "ctrl+y": "redo", "segment-copy-next": "next", "segment-copy-previous": "previous", "segment-interpolate": "between", "segment-islands": "islands", "segment-holes": "holes", "segment-smooth": "smooth" }[String(pressed).toLowerCase()];
     const e = editor();
@@ -686,8 +723,19 @@
     return true;
   }
 
+  /** The reader chose a segment in the list: a tool that draws masks is no use for one of shapes, nor the other way round. */
+  function suit(controller) {
+    const found = editor() && editor().activeFound;
+    const name = controller && nameOf(controller.viewerToolMode);
+    if (!found || !name) return;
+    const { isShapes } = found.record.model;
+    const shown = isShapes && found.segment.shape && DV.shapeNames().find((n) => n.type === found.segment.shape);
+    if (shown) editor().setTool({ shape: shown.id });
+    if (!!isShapes !== (name === "shape")) choose(controller, isShapes ? "shape" : "brush", { keep: true });
+  }
+
   /** The tools for a menu. */
   const items = (controller) => namesFor(controller).map((name) => ({ name, label: labels()[name], key: KEYS[name] || "" }));
 
-  Object.assign(DV, { SegmentTool, segmentTools: { NAMES, items, choose, paint, follow, wire, key, nameOf, labels } });
+  Object.assign(DV, { SegmentTool, segmentTools: { NAMES, items, choose, suit, paint, follow, wire, key, nameOf, labels } });
 })((globalThis.DV = globalThis.DV || {}));

@@ -2,6 +2,7 @@
 //
 //   segmentation        {file}                      -> dcmnorm-wasm's SegmentationDescription (from the header alone)
 //   structureSet        {file}                      -> what dcmnorm-wasm's readStructureSet gives: {description, points, offsets}
+//   annotations         {file}                      -> the same of readAnnotations: {description, points, offsets}
 //   segmentationFrames  {file, frames: [index...]}  -> {frames: [{index, crop: {x, y, w, h, data} | null}]}
 //                       crop: the smallest rectangle that holds every pixel that isn't 0, one value a pixel (Uint8Array, or
 //                       Uint16Array of a label map of 16 bits); null: the frame has none. Masks are mostly empty, so most of a frame
@@ -76,6 +77,10 @@ export function createSegmentationOps({ wasm, syncSource }) {
       },
       structureSet(msg) {
         const { description, points, offsets } = wasm.readStructureSet(syncSource(msg.file.readable));
+        return { result: { description, points, offsets }, transfer: [points.buffer, offsets.buffer] };
+      },
+      annotations(msg) {
+        const { description, points, offsets } = wasm.readAnnotations(syncSource(msg.file.readable));
         return { result: { description, points, offsets }, transfer: [points.buffer, offsets.buffer] };
       },
       segmentationFrames(msg) {

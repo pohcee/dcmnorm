@@ -273,8 +273,8 @@ export interface StationScreen {
 export type MeasureToolId =
   | "measure-length" | "measure-angle" | "measure-cobb" | "measure-ellipse" | "measure-rect" | "measure-freehand"
   | "measure-polygon" | "measure-arrow" | "measure-text" | "measure-count";
-/** What draws segments. */
-export type SegmentToolId = "segment-brush" | "segment-eraser" | "segment-freehand" | "segment-polygon" | "segment-grow";
+/** What draws segments; "segment-shape" shapes on a slide. */
+export type SegmentToolId = "segment-brush" | "segment-eraser" | "segment-freehand" | "segment-polygon" | "segment-grow" | "segment-shape";
 /** What a drag can do. */
 export type DragToolId = "scroll" | "window" | "zoom" | "pan" | "rotate" | "crosshair";
 export type ToolId = DragToolId | MeasureToolId | SegmentToolId
@@ -550,7 +550,7 @@ export interface Segmentations {
   mask(ref: Required<SegmentRef>, options?: { frames?: FrameRef[]; encoding?: "bytes" | "bits" | "rle" | "fraction"; order?: "rows" | "columns" }): Promise<Mask>;
   /** What the reader draws next. */
   setActive(ref: Required<SegmentRef> | null): void;
-  /** A DICOM SEG or Label Map Segmentation as a file, of a model for example. It is read-only; the reader can edit a copy. -> its id */
+  /** A DICOM SEG, Label Map Segmentation, RT Structure Set or Microscopy Bulk Simple Annotations as a file, of a model for example. It is read-only; the reader can edit a copy. -> its id */
   importObject(bytes: ArrayBuffer | ArrayBufferView): Promise<string>;
 }
 
@@ -613,7 +613,7 @@ export interface SegmentationSummary {
   /** An object of the study, or saved as it is now. */
   saved: boolean;
   on: { study: string; series: string; sop?: string };
-  /** Of one on a slide: the size that it is of. */
+  /** Of masks on a slide: the size that they are of. Annotations of a slide have none. */
   level?: SlideLevel;
   /** The extension whose code made it; null: the reader, the page or a file. */
   extension: string | null;
@@ -628,6 +628,9 @@ export interface SegmentationSummary {
     locked: boolean;
     source: { kind: "manual" | "semiautomatic" | "automatic"; name?: string; version?: string };
     edited: boolean;
+    /** Of annotations of a slide: the one kind of shape that the segment has (null before the first), and how many. */
+    shape?: "POINT" | "POLYLINE" | "POLYGON" | "ELLIPSE" | "RECTANGLE" | null;
+    shapes?: number;
     /** Images that have some of it; 0 while the file is still being read. */
     frames: number;
     /** Over slices with an even step; null otherwise and while the file is still being read. */
@@ -1112,7 +1115,7 @@ export interface ProtocolWindow {
 
 // ---- 10. Saving -----------------------------------------------------------------------------------------------------
 
-export type StoredObjectKind = "gsps" | "kos" | "reg" | "sr" | "sc" | "pdf" | "seg" | "rtstruct"; // 1.4: "seg", a Segmentation or a Label Map Segmentation; "rtstruct", an RT Structure Set
+export type StoredObjectKind = "gsps" | "kos" | "reg" | "sr" | "sc" | "pdf" | "seg" | "rtstruct" | "ann"; // 1.4: "seg", a Segmentation or a Label Map Segmentation; "rtstruct", an RT Structure Set; "ann", Microscopy Bulk Simple Annotations
 
 export interface StoredObject {
   kind: StoredObjectKind;

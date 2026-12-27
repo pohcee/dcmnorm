@@ -358,13 +358,18 @@
 
   /**
    * Draws segmentations over a slide. items: SegmentationStore.onSlide's; toScreen: the affine from points of the base level to the context's units;
-   * size: {columns, rows} of the base level. The tiles in view are put together first, so that no seam shows between them.
+   * size: {columns, rows} of the base level; area: {width, height} of what is drawn to, in those units. The tiles in view are put together first, so that no seam shows between them.
    */
-  function drawOnSlide(ctx, items, { toScreen, size, style }) {
+  function drawOnSlide(ctx, items, { toScreen, size, area, style }) {
     let any = false;
     const base = ctx.getTransform();
     const unit = [base.a, base.b, base.c, base.d, base.e, base.f];
-    for (const { model, layers, plane, box, matrix } of items) {
+    for (const item of items) {
+      const { model, layers, plane, box, matrix } = item;
+      if (item.shapes) {
+        any = DV.drawShapes(ctx, item, { toScreen, area, style }) || any;
+        continue;
+      }
       const place = multiply(toScreen, M.invert(matrix));
       const across = model.tilesAcross(plane);
       const own = model.grid.planes[plane];
@@ -473,6 +478,7 @@
     destroy() {
       if (this._off) this._off();
       this._off = null;
+      if (this.tip) this.tip.destroy();
       if (this.canvas) this.canvas.remove();
       this.canvas = null;
     }
@@ -520,7 +526,7 @@
       const view = DVSlideModel.viewRect(camera, size.width, size.height); // eslint-disable-line no-undef
       const dpr = (c.win && c.win.devicePixelRatio) || 1;
       return {
-        items: store.onSlide(c.studyEntry.studyInstanceUID, slide, { view, scale: camera.scale * dpr }), size: slide.base,
+        items: store.onSlide(c.studyEntry.studyInstanceUID, slide, { view, scale: camera.scale * dpr }), size: slide.base, area: size,
         toScreen: affineOf((p) => DVSlideModel.baseToScreen(camera, p, size.width, size.height)), // eslint-disable-line no-undef
       };
     }
@@ -558,6 +564,9 @@
       const onSlide = this._onSlide();
       const parts = onSlide ? [] : this._parts().filter((p) => p.items.length);
       if (onSlide && onSlide.items.length) parts.push(onSlide);
+      const shapes = onSlide ? onSlide.items.filter((i) => i.shapes) : [];
+      if (shapes.length && !this.tip) this.tip = new DV.ShapeTip(c);
+      if (this.tip) this.tip.update(shapes, onSlide && onSlide.toScreen);
       if (!parts.length && this.isEmpty) return;
       const area = this._area();
       if (!this.canvas) {

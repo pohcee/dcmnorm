@@ -479,7 +479,7 @@ or `window.DV_AUTOSTART = false` before `page.js` runs.
 
 ```ts
 interface StoredObject {
-  kind: "gsps" | "kos" | "reg" | "sr" | "sc" | "pdf" | "seg" | "rtstruct";
+  kind: "gsps" | "kos" | "reg" | "sr" | "sc" | "pdf" | "seg" | "rtstruct" | "ann";
   sopInstanceUid: string; studyUid: string; seriesUid: string;
   bytes: Uint8Array;        // a DICOM Part 10 file, built in the browser
   suggestedPath: string;    // "dcmnorm-viewer/<SeriesInstanceUID>/<SOPInstanceUID>.dcm"; "" for an unsafe UID
@@ -532,7 +532,7 @@ interface StudySink {
     failed while the viewer was closed is offered again the next time.
 - `capabilities` is a set, tested with `sink.capabilities.has("kos")`. A kind the sink lacks hides its UI: no `kos`, no
   key images; no `sc`, no Save as DICOM; no `reg`, no "Save registration to study" (unless the host has a
-  `registrationStore`); no `sr`, no Report tab; no `pdf`, no "Also save a PDF". Without `seg` (`rtstruct` for contours) segments can still be drawn: they count as
+  `registrationStore`); no `sr`, no Report tab; no `pdf`, no "Also save a PDF". Without `seg` (`rtstruct` for contours, `ann` for shapes on a slide) segments can still be drawn: they count as
   unsaved, and the Segments tab offers them as a download.
 - `otherStudies: true` says that `store()` takes an object of another study of the patient than the open one, by its `studyUid`.
   Only an image (`sc`) is ever that ([which study it goes to](#saving)). Without it every object is of the open study, and
@@ -1176,7 +1176,7 @@ config: {
   `rotate`, `crosshair`, `measure` (all of them) or one of `measure-length`, `measure-angle`, `measure-cobb`,
   `measure-ellipse`, `measure-rect`, `measure-freehand`, `measure-polygon`, `measure-arrow`, `measure-text`,
   `measure-count`; `segment` (all that draws segments) or one of `segment-brush`, `segment-eraser`, `segment-freehand`,
-  `segment-polygon`, `segment-grow`, `segment-range` (the brush within a range of values), `segment-interpolate` (fill between slices),
+  `segment-polygon`, `segment-grow`, `segment-shape` (shapes on a slide), `segment-range` (the brush within a range of values), `segment-interpolate` (fill between slices),
   `segment-cleanup` (largest piece, holes, smooth), `segment-copy` (to the next image), `segment-undo`; `navigate`, `cine`,
   `transform`, `mpr`, `link`, `fusion`, `overlay`, `tiles`, `metadata`, `histogram`, `save-image`, `save-image-dicom`,
   `save-movie`, `layout`, `protocol`. The keys that move through the images stay.
@@ -1208,7 +1208,7 @@ config: {
   | `volume-3d` | V | `link-group` | L |
   | `previous-slide`, `next-slide` | Comma, Period (`,`, `.`) | `segment-brush` | B |
   | `segment-undo` | Ctrl+Z, Meta+Z | `segment-eraser` | R |
-  | `segment-redo` | Ctrl+Shift+Z, Meta+Shift+Z | `segment-freehand`, `segment-polygon`, `segment-grow` | none |
+  | `segment-redo` | Ctrl+Shift+Z, Meta+Shift+Z | `segment-freehand`, `segment-polygon`, `segment-grow`, `segment-shape` | none |
   | `segment-interpolate` | none | `segment-copy-previous`, `segment-copy-next` | none |
   | `segment-islands`, `segment-holes`, `segment-smooth` | none | | |
 
@@ -2062,6 +2062,7 @@ re-opens it as editable work.
 | "Also save a PDF" | Encapsulated PDF of the report | 9906 "Report PDF" |
 | Segments | Segmentation (SEG, binary or fractional) or Label Map Segmentation; one for each segmentation that changed | 9910 "Segmentations" |
 | Segments saved as contours | RT Structure Set | 9911 "Structure Sets" |
+| Shapes on a slide | Microscopy Bulk Simple Annotations (ANN) | 9913 "Slide Annotations" |
 
 A picture that is saved (Save as DICOM, Save Image, Save Movie) is of the images as they are when it is stored. Over a host's
 storage one of them can be replaced, withdrawn or corrected while you give your name or the picture is made, or before
@@ -2814,7 +2815,7 @@ frames of an ultrasound loop, [whole slides](#segmentations-on-slides). `dcmnorm
 - The header is read first and then the frames, those of the image on the screen before the others, so a file of 100 MB shows its first slice
   at once. Up to 512 MB of masks are held; what is beyond isn't drawn, and the tab says so.
 - `panels.hide: ["segments"]` takes the tab away. A `source` of the host's own shows segmentations when it has the capability `segmentations`
-  (`studies.segmentation` and `studies.segmentationFrames`; `studies.structureSet` for contours; see `viewer/src/viewer/study-source.js`); the package's own do.
+  (`studies.segmentation` and `studies.segmentationFrames`; `studies.structureSet` for contours, `studies.annotations` for those of slides; see `viewer/src/viewer/study-source.js`); the package's own do.
 
 ### Segmentations on slides
 
@@ -2848,6 +2849,26 @@ They are [drawn](#drawing-segments) with the brush, the eraser and the two outli
 - **"Edit a copy"** of a file with the size of a level is of that level; another one keeps its own size and place. All of it is read first, so it has to fit in 512 MB.
 - **A slide that is no DICOM file** (SVS, NDPI) takes segments too. They name this file at this place, as its measurements do, and aren't found again once it is
   moved; the tab says so. Convert it to DICOM first to keep them together.
+
+### Shapes on slides (annotations)
+
+Microscopy Bulk Simple Annotations (ANN), with every nucleus that a program found for example, are in the Segments tab too, each annotation group as a
+segment of shapes. The code is `viewer/src/viewer/segmentation-shapes.js` (the shapes), `segmentation-shapes-draw.js` and `segmentation-shapes-tool.js`.
+
+- **Shown** are points, open lines, polygons, ellipses and rectangles, as lines with a fill, at every zoom. A shape smaller than 3 pixels of the screen is a dot, as is a
+  smaller one than usual when more than 200,000 points are in view. The points are the file's own, never put on pixels.
+- **Where.** By pixels of the image that the file names, whatever its level, or by mm on the glass (3D coordinates in the slide's frame of reference). Coordinates of one
+  tile are placed when the image has all its tiles in order (`TILED_FULL`). Heights aren't used: every focal plane has all of them.
+- **Labels and measurements.** The tab has each group's name, code, algorithm and number of shapes, and of the chosen group the least, largest and mean of what the file measured.
+  The pointer on a shape shows its group and its own measurements, with any tool. The eye hides a group.
+- **Drawn** with "Shapes" in the Segment button's settings: Polygon, Ellipse, Rectangle, Line, Point. Click the corners, or drag along a polygon or a line; a double-click or Enter
+  ends it. An ellipse and a rectangle are dragged from corner to corner, upright on the screen. A segment has one kind of shape; another kind makes another segment.
+- **"Change a shape"**: click on one, then drag one of its points, or drag inside it to move all of it. Delete removes it, and so do Shift and a click with any of the kinds.
+- **Saved** are pixels of the slide's largest level, with parts of a pixel, as ANN that names that image. Measurements stay with the shapes that weren't
+  changed. Where a polygon crosses itself, the smaller loop is left out: the standard has no crossed ones.
+- **"Edit a copy"** takes the shapes of another's file, its measurements and its codes.
+- **Apart from masks:** the brush doesn't paint on shapes, and one isn't made into the other. An ANN polygon has no holes; what needs them is painted.
+- Lengths and areas that you [measure](#whole-slide-images) are something else: they have their values on the slide and are saved as a report (SR).
 
 ### Contours (RT Structure Sets)
 
@@ -2918,7 +2939,7 @@ one that is drawn there. **Ball** paints in all directions. In a slab the stroke
 | `remove({ segmentation, segment? })` | The segment, or all of it |
 | `mask(ref, { frames?, encoding?, order? })` | The segment's mask at the image's own size, only of frames that have some: `"bytes"`, `"bits"`, `"rle"` or `"fraction"` |
 | `setActive(ref \| null)` | What the reader draws next. With `tools.mouse.left: "segment-brush"` a page can open with the brush in hand |
-| `importObject(bytes)` | A DICOM SEG, Label Map Segmentation or RT Structure Set as a file, from a model for example. Read-only; the reader can edit a copy |
+| `importObject(bytes)` | A DICOM SEG, Label Map Segmentation, RT Structure Set or [slide annotations](#shapes-on-slides-annotations) as a file, from a model for example. Read-only; the reader can edit a copy. Shapes have no mask: `mask()` and `update` with one are refused (`DV_SEG_ENCODING`), and `list()` has their number |
 
 Each call is one step of the undo. One that is refused has changed nothing, and its error has a `code`: `DV_SEG_GRID`, `DV_SEG_ENCODING`, `DV_SEG_LABEL`,
 `DV_SEG_LOCKED` or `DV_SEG_LIMIT`. An extension, and the page, changes only what it made itself. The reader can change it too: `edited` of the segment is true

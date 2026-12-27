@@ -57,7 +57,7 @@ body.dv-touch .seg-name { min-height: 40px; justify-content: center; }
 
 /* Drawing: the brush's ring and an outline that is being drawn, over the picture, and the toolbar's panel. */
 .viewer-seg-tool { position: absolute; top: 0; left: 0; width: 100%; height: 100%; overflow: hidden; pointer-events: none; z-index: 5; }
-.viewer-seg-tool polygon { fill: none; stroke-linejoin: round; }
+.viewer-seg-tool polygon, .viewer-seg-tool polyline { fill: none; stroke-linejoin: round; }
 .seg-tool-under { stroke: rgba(0, 0, 0, 0.75); stroke-width: 3; }
 .seg-tool-line { stroke: #fff; stroke-width: 1.2; }
 .viewer-seg-tool .seg-tool-first { fill: #fff; stroke: #000; }
@@ -82,6 +82,11 @@ body.dv-touch .seg-name { min-height: 40px; justify-content: center; }
 .seg-edit .form-control { flex: 1 1 0; min-width: 0; height: 24px; padding: 2px 6px; font-size: 12px; }
 .seg-row.active { box-shadow: inset 2px 0 0 var(--primary-color); }
 .seg-new { width: 100%; margin-top: 8px; }
+
+/* Shapes on a slide: what the file measured, of a group and of the one under the pointer. */
+.seg-measured { flex: 1 0 100%; padding: 2px 4px 3px 24px; color: var(--text-muted, #999); font-size: 11px; line-height: 1.4; }
+.viewer-shape-tip { position: absolute; z-index: 6; max-width: 260px; padding: 3px 7px; border-radius: 3px; background: rgba(0, 0, 0, 0.82); color: #fff; font-size: 12px; line-height: 1.4; pointer-events: none; overflow-wrap: anywhere; }
+.shape-tip-name { font-weight: 600; }
 
 /* Another user's unsaved segments, held on the page. */
 .seg-held { margin-top: 6px; padding: 4px 6px; border: 1px solid #ffb547; border-radius: 3px; color: #ffd28a; line-height: 1.4; }

@@ -2300,7 +2300,7 @@ class ViewportController {
     if (mode === "scroll") return !mpr;
     if (mode === "mpr-rotate") return mpr;
     if (mode.startsWith("measure-")) return this.isMeasureToolAvailable();
-    if (mode.startsWith("segment-")) return !!this.segmentTool && this.segmentTool.isAvailable();
+    if (mode.startsWith("segment-")) return mode !== "segment-shape" && !!this.segmentTool && this.segmentTool.isAvailable();
     if (mode === "crosshair") return this.isCrosshairToolAvailable();
     if (!this.isImageSelectionActive() && !mpr) return false;
     if (mode !== "window") return true;

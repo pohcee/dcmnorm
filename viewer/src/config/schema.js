@@ -15,7 +15,7 @@ const frozen = (list) => Object.freeze(list);
 export const MEASURE_TOOLS = frozen(["length", "angle", "cobb", "ellipse", "rect", "freehand", "polygon", "arrow", "text", "count"]);
 
 /** The tools that draw segments (src/viewer/segmentation-tools.js). Hiding "segment" hides them all; what is there is still shown. */
-export const SEGMENT_TOOLS = frozen(["brush", "eraser", "freehand", "polygon", "grow"]);
+export const SEGMENT_TOOLS = frozen(["brush", "eraser", "freehand", "polygon", "grow", "shape"]);
 
 /** What tools.hide takes: the toolbar's tools, as they are there, in the pane's menu and on the keyboard. */
 export const TOOL_IDS = frozen([
@@ -95,6 +95,7 @@ export const COMMANDS = Object.freeze({
   "segment-freehand": [],
   "segment-polygon": [],
   "segment-grow": [],
+  "segment-shape": [],
   "segment-interpolate": [],
   "segment-islands": [],
   "segment-holes": [],

@@ -109,7 +109,8 @@
     const own = () => (store() ? store().all().filter(isWork) : []);
     const deleted = () => (store() ? [...store().deleted].filter(isWork) : []);
     const changed = () => [...own(), ...deleted()].filter((r) => store().needsSave(r));
-    const reasonOf = (r) => (r.studyUid !== studyUid ? "other_study" : host.can(DV.segmentationKindOf(r)) ? "" : "no_seg_sink");
+    const kindOf = (r) => DV.segmentationKindOf(r, store().deleted.has(r) || !store().hasPixels(r));
+    const reasonOf = (r) => (r.studyUid !== studyUid ? "other_study" : host.can(kindOf(r)) ? "" : "no_seg_sink");
     const byId = (id) => [...own(), ...deleted()].find((r) => r.id === id) || null;
     const signature = () => changed().map((r) => `${r.id}:${r.model.version}`).join();
 
@@ -300,8 +301,8 @@
           const base = store().baseOf(record);
           const sent = host.sentSet(c.user, `seg:${record.id}`).map((item) => item.sop);
           try {
-            const kind = DV.segmentationKindOf(record);
-            const built = O[kind === "rtstruct" ? "buildStructureSet" : "buildSegmentation"]({
+            const kind = DV.segmentationKindOf(record, isEmpty);
+            const built = O[{ rtstruct: "buildStructureSet", ann: "buildAnnotations" }[kind] || "buildSegmentation"]({
               facts: c.facts, metadata: c.metadata, model: record.model, title: record.title, headerOf, by: c.by, user: c.user, now: c.now, empty: isEmpty, sum: token,
               supersedes: host.withHidden([...(base ? [base] : []), ...sent]), number: objects.length, copyOf: record.copyOf || null,
               ...(series[kind] ? { seriesInstanceUid: series[kind] } : {}),

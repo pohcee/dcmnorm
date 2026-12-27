@@ -9,6 +9,8 @@
  *   beginStroke(at, {erase, extension, label, range}) -> Stroke | null    what the reader draws on an image; null: refused, and said why
  *     at.slide: on a slide (segmentation-layer.js slideOf); at.image is its base level then
  *   levelOn(slide), setLevel(slide, level)   the size that a slide is painted at, {columns, rows, spacing, sop}: that of the segment that is drawn, if there is one
+ *   addShape(at, {type, label, extension}, points), changeShape(record, segment, {remove, add}, matrix)   shapes on a slide (segmentation-shapes.js), in
+ *     points of the base level; whyNoShape(at, options)
  *   undo(), redo(), canUndo, canRedo
  *   active, setActive(ref, by)          the segment that is drawn; {segmentation, segment} or null
  *   gridFor(entry, {series, image, sop})  the grid of a new segmentation on images of a series
@@ -19,12 +21,14 @@
  */
 (function (DV) {
   "use strict";
-  const { t } = typeof DVI18n !== "undefined" ? DVI18n : require("./i18n.js");
+  const { t, tn } = typeof DVI18n !== "undefined" ? DVI18n : require("./i18n.js");
   const M = typeof DVSegmentationModel !== "undefined" ? DVSegmentationModel : require("./segmentation-model.js");
   const Masks = typeof DVSegmentationMask !== "undefined" ? DVSegmentationMask : require("./segmentation-mask.js");
   const Space = typeof DVSegmentationSpace !== "undefined" ? DVSegmentationSpace : require("./segmentation-space.js");
   const { segError } = Masks;
   const slides = () => (typeof DVSegmentationSlide !== "undefined" ? DVSegmentationSlide : require("./segmentation-slide.js")); // eslint-disable-line no-undef
+
+  const shapes = () => (typeof DVSegmentationShapes !== "undefined" ? DVSegmentationShapes : require("./segmentation-shapes.js")); // eslint-disable-line no-undef
 
   const MAX_STEPS = 100;
   const MAX_HISTORY_BYTES = 128 * 1024 * 1024;
@@ -79,6 +83,13 @@
 
   const hasPlace = (grid) => grid.kind === "planes" && !!grid.frameOfReference;
 
+  // Points of the slide's base level in a record's own.
+  const shapesOn = (matrix, points) => {
+    const out = [];
+    for (let i = 0; i < points.length; i += 2) out.push(...M.apply(matrix, [points[i], points[i + 1]]));
+    return out;
+  };
+
   // Pixels that are wholly there, in a segment of fractions.
   const full = (crop) => ({ ...crop, data: crop.data.map((v) => (v ? 255 : 0)) });
 
@@ -127,6 +138,15 @@
       const at = model.segments.indexOf(segment);
       this._do({ redo: () => model.segments.splice(model.segments.indexOf(segment), 1) && model.touch(), undo: () => model.segments.splice(at, 0, segment) && model.touch() });
       this._note({ segmentation: record.id, segment: segment.uid, what: "removed" });
+    }
+
+    /** Shapes of a segment that come and go: segmentation-shapes.js change(). -> the ids of those that came */
+    shapes(record, segment, change) {
+      const { ids, redo, undo } = record.model.change(segment.slot, change);
+      this.parts.push({ redo, undo });
+      this._note({ segmentation: record.id, segment: segment.uid, what: "mask" });
+      if (this.by === "reader" && !isByReader(segment.source) && !segment.edited) this.set(record, segment, { edited: true }, "mask");
+      return ids;
     }
 
     /** Properties of a segment or a record. */
@@ -325,7 +345,7 @@
       this.ownOverlap = null; // the reader's own choice; null: the config's
       this.labelId = null; // of the config's list, for the next new segment
       // range: only pixels whose value is in it, {from, to} by unit; spread: how far a grown region's values are from the point's, in parts of the window's width
-      this.tool = { size: 0.04, ball: false, cut: false, soft: false, isByRange: false, ranges: {}, spread: 0.1, through: false, isHere: false, ...this._readTool() };
+      this.tool = { size: 0.04, ball: false, cut: false, soft: false, isByRange: false, ranges: {}, spread: 0.1, through: false, isHere: false, shape: "polygon", ...this._readTool() };
       this.values = values;
       this.ask = ask;
       this.slideLevels = new Map(); // key of a slide -> {columns, rows}
@@ -510,7 +530,7 @@
       if (ref) {
         const { record, segment } = this.store.find(ref);
         record.lastSegment = segment.uid;
-        if (record.slide) for (const key of (record.slide.places || new Map()).keys()) this.slideLevels.set(key, record.model.grid.planes[0]);
+        if (record.slide && !record.model.isShapes) for (const key of (record.slide.places || new Map()).keys()) this.slideLevels.set(key, record.model.grid.planes[0]);
         if (segment.label) this.labelId = segment.label.id;
       }
       this._tell("active");
@@ -532,7 +552,7 @@
 
     levelOn(slide) {
       const found = this.activeFound;
-      const [drawn] = found && found.record.isOwn && found.record.slide && this.store.placeOnSlide(found.record, slide) ? found.record.model.grid.planes : [];
+      const [drawn] = found && found.record.isOwn && found.record.slide && !found.record.model.isShapes && this.store.placeOnSlide(found.record, slide) ? found.record.model.grid.planes : [];
       const wanted = drawn || this.slideLevels.get(slide.key);
       const level = wanted && slide.levels.find((l) => isSameSize(l, wanted));
       if (level) return level;
@@ -544,7 +564,7 @@
     setLevel(slide, level) {
       if (isSameSize(this.levelOn(slide), level)) return;
       this.slideLevels.set(slide.key, { columns: level.columns, rows: level.rows });
-      const there = this.store.all().filter((r) => r.isOwn && !r.model.readOnly && r.slide && isSameSize(r.model.grid.planes[0], level) && this.store.placeOnSlide(r, slide) && r.model.segments.length).pop();
+      const there = this.store.all().filter((r) => r.isOwn && !r.model.readOnly && r.slide && !r.model.isShapes && isSameSize(r.model.grid.planes[0], level) && this.store.placeOnSlide(r, slide) && r.model.segments.length).pop();
       const segment = there && (there.model.segment(there.lastSegment) || there.model.segments[there.model.segments.length - 1]);
       this._setActive(there ? { segmentation: there.id, segment: segment.uid } : null, "reader");
       this._tell("tool");
@@ -626,10 +646,11 @@
     }
 
     /** The record of a new segmentation, not in the store yet. */
-    newRecord(studyUid, { grid, on, title = "", readOnly = false, extension = null, id = newUid() }) {
+    newRecord(studyUid, { grid, on, title = "", readOnly = false, extension = null, id = newUid(), isShapes = false }) {
       const own = this.store.all().filter((r) => r.isOwn).length;
       const name = title || (own ? t("Segmentation {number}", { number: own + 1 }) : t("Segmentation"));
-      const model = new M.Segmentation({ id, title: name, grid, on, readOnly, extension, encoding: this._encodingOn(grid) });
+      const Model = isShapes ? shapes().Shapes : M.Segmentation;
+      const model = new Model({ id, title: name, grid, on, readOnly, extension, encoding: this._encodingOn(grid) });
       const record = {
         id, studyUid, seriesUid: "", sop: null, sopClass: null, seriesNumber: null, title: name, state: "ready", visible: true, model, isOwn: true,
         problem: "", loading: null, kind: model.encoding, warnings: [], patientId: "", savedVersion: null, savedAs: "", savedIsEmpty: false, from: "",
@@ -685,19 +706,19 @@
 
     /**
      * A new, empty segment for the reader: in `into` (the id of a segmentation), else in the active one, if it is of what the pane shows and can be
-     * changed, else in a new one.
+     * changed, else in a new one. isShapes: one of shapes, on a slide.
      */
-    addForReader({ into: id = null, name = "", labelId = null } = {}) {
+    addForReader({ into: id = null, name = "", labelId = null, isShapes = false } = {}) {
       const at = this._onScreen();
       const given = id ? this._own({ segmentation: id }).record : null;
       if (!at && !given) throw segError("DV_SEG_GRID", t("Segments can't be drawn on this image"));
       if (labelId) this.labelId = labelId;
       const found = this.activeFound;
       const shown = given ? null : { ...at, image: this._imageAt(at) };
-      const isHere = (r) => r.isOwn && !r.model.readOnly && !!this._placeAt(r, shown);
-      const record = given || (found && isHere(found.record) ? found.record : this.store.all().filter((r) => isHere(r) && this._isAtLevel(r, at)).pop());
+      const isHere = (r) => r.isOwn && !r.model.readOnly && !!r.model.isShapes === isShapes && !!this._placeAt(r, shown);
+      const record = given || (found && isHere(found.record) ? found.record : this.store.all().filter((r) => isHere(r) && (isShapes || this._isAtLevel(r, at))).pop());
       const segment = this.change("reader", (step) => {
-        const into = record || step.addRecord(this.newRecord(at.entry.studyInstanceUID, this.gridFor(at.entry, at)));
+        const into = record || step.addRecord(isShapes ? this._newShapes(at) : this.newRecord(at.entry.studyInstanceUID, this.gridFor(at.entry, at)));
         const made = this._addSegment(step, into, { label: this._nextLabel, name });
         this._made = { segmentation: into.id, segment: made.uid };
         return made;
@@ -730,7 +751,7 @@
       const { store } = this;
       const { view = null } = at;
       if (store.bytes() > DV.SEGMENTATION_MAX_BYTES) throw segError("DV_SEG_LIMIT", t("There is no room for more segments: save or remove some"));
-      const isHere = (record) => !!this._placeAt(record, at) && (!view || record.model.grid.kind === "planes");
+      const isHere = (record) => !record.model.isShapes && !!this._placeAt(record, at) && (!view || record.model.grid.kind === "planes");
       const isMine = (r) => r.isOwn && r.state === "ready" && !r.model.readOnly && (!label || (r.model.extension || null) === extension);
       const has = (s) => !label || (!!s.label && s.label.id === label.id);
       const found = this.activeFound;
@@ -783,6 +804,87 @@
         this.setStatus(error.message);
         return null;
       }
+    }
+
+    // ---- shapes on a slide ----
+
+    _newShapes({ entry, series, slide }, extension = null) {
+      const { base } = slide;
+      return this.newRecord(entry.studyInstanceUID, { grid: slides().gridOn(slide, base), on: { study: entry.studyInstanceUID, series: series.seriesInstanceUID, sop: base.sop }, extension, isShapes: true });
+    }
+
+    // Where a new shape goes: {record, segment, like}, either null when it is still to be made. All of a segment are of one type; `like` is one that differs only in that.
+    _shapeTarget(at, { type, label = null, extension = null }) {
+      const { store } = this;
+      if (store.bytes() > DV.SEGMENTATION_MAX_BYTES) throw segError("DV_SEG_LIMIT", t("There is no room for more segments: save or remove some"));
+      const isMine = (r) => r.isOwn && r.state === "ready" && r.model.isShapes && !r.model.readOnly && (!label || (r.model.extension || null) === extension) && !!this._placeAt(r, at);
+      const has = (s) => !label || (!!s.label && s.label.id === label.id);
+      const isOfType = (s) => !s.shape || s.shape === type;
+      const found = this.activeFound;
+      const isActive = !!found && isMine(found.record) && has(found.segment);
+      const like = isActive ? found.segment : null;
+      const isAlike = (s) => has(s) && isOfType(s) && (!like || (s.name === like.name && (s.label || {}).id === (like.label || {}).id));
+      let target = isActive ? { record: found.record, segment: isOfType(like) ? like : [...found.record.model.segments].reverse().find(isAlike) || null } : null;
+      for (const record of target ? [] : store.all().filter(isMine).reverse()) {
+        const segments = record.model.segments.filter(isAlike);
+        const segment = segments.find((s) => s.uid === record.lastSegment) || segments[segments.length - 1] || null;
+        if (segment || !target) target = { record, segment };
+        if (segment) break;
+      }
+      target = target || { record: null, segment: null };
+      if (target.segment && target.segment.locked) throw segError("DV_SEG_LOCKED", t("{name} is locked", { name: target.segment.name }));
+      return { ...target, like };
+    }
+
+    /** Why the reader can't add a shape there, as text; "" when they can. */
+    whyNoShape(at, options) {
+      try {
+        this._shapeTarget(at, options);
+        return "";
+      } catch (error) {
+        if (!error.code) throw error;
+        return error.message;
+      }
+    }
+
+    addShape(at, options, points) {
+      const { type, label = null, extension = null } = options;
+      const target = this._shapeTarget(at, options);
+      const made = this.change("reader", (step) => {
+        const record = target.record || step.addRecord(this._newShapes(at, label ? extension : null));
+        let { segment } = target;
+        if (!segment && target.like) {
+          const { name, color, type: code, category, anatomicRegion, laterality, label: kept } = target.like;
+          segment = step.addSegment(record, { ...this.segmentProps({ name }), color, type: code, category, anatomicRegion, laterality, label: kept });
+        } else if (!segment) segment = this._addSegment(step, record, { label: label || this._nextLabel });
+        if (!record.visible) step.set(record, null, { visible: true }, "visible");
+        if (!segment.visible) step.set(record, segment, { visible: true }, "visible");
+        const { matrix } = this._placeAt(record, at);
+        const [id] = step.shapes(record, segment, { type, add: [shapesOn(matrix, points)] });
+        return { segmentation: record.id, segment: segment.uid, id };
+      });
+      this._setActive({ segmentation: made.segmentation, segment: made.segment }, "reader");
+      return made;
+    }
+
+    /** remove: ids; add: points of the base level, with `matrix` from there to the record's own. -> the ids of those that came */
+    changeShape(record, segment, { remove = [], add = [] }, matrix = [1, 0, 0, 1, 0, 0]) {
+      this._own({ segmentation: record.id });
+      if (segment.locked) throw segError("DV_SEG_LOCKED", t("{name} is locked", { name: segment.name }));
+      return this.change("reader", (step) => step.shapes(record, segment, { remove, add: add.map((points) => shapesOn(matrix, points)) }));
+    }
+
+    // Shapes that are others', in the pixels of the slide's base level from here on.
+    _copyShapes(record, given) {
+      const found = this.store._slideSeriesOf(record);
+      const slide = found && DV.segmentationSlideOfSeries(found.entry, found.series);
+      const place = slide && this.store.placeOnSlide(record, slide);
+      if (!place) throw segError("DV_SEG_GRID", record.problem || t("The images it belongs to are not in this study"));
+      const { grid, on } = this._newShapes({ ...found, slide }).model;
+      const copy = this.newRecord(record.studyUid, { grid, on, isShapes: true, ...given });
+      const left = copy.model.copyShapes(record.model, M.invert(place.matrix));
+      if (left) this.setStatus(tn("{n} shape has no area and is left out", "{n} shapes have no area and are left out", left));
+      return copy;
     }
 
     // ---- by the images' values ----
@@ -898,7 +1000,7 @@
     /** What the active segment can be worked on: {record, segment, model}, or why not, as an error. */
     _whole() {
       const found = this.activeFound;
-      if (!found) throw segError("DV_SEG_GRID", t("Choose a segment first"));
+      if (!found || found.record.model.isShapes) throw segError("DV_SEG_GRID", t("Choose a segment first"));
       const { record, segment } = this._own(this.active);
       if (segment.locked) throw segError("DV_SEG_LOCKED", t("{name} is locked", { name: segment.name }));
       return { record, segment, model: record.model };
@@ -1106,13 +1208,9 @@
       record.keepsAll = false;
       if (record.state !== "ready" || record.isPartial || !store.isWhole(record)) throw segError("DV_SEG_LIMIT", t("{title} is too large to show whole", { title: record.title }));
       const { model: from } = record;
-      const { own, on } = record.slide ? this._copyGridOnSlide(record) : this._copyGrid(record);
       const mine = store.mine.get(record.sop);
-      const copy = this.newRecord(record.studyUid, { grid: own.grid, on, title: record.title, extension, ...(mine && !store.record(mine) ? { id: mine } : {}) });
-      const wanted = mine || ["fractional", "rtstruct"].includes(record.kind) ? record.kind : this._encodingOn(own.grid);
-      copy.model.encoding = copy.kind = wanted === "fractional" && record.kind !== "fractional" ? "binary" : wanted; // its pixels are yes or no
-      copy.model.copyFrom(from, own.planeOf);
-      if (copy.model.encoding === "labelmap" && copy.model.hasOverlap) copy.model.encoding = copy.kind = "binary";
+      const given = { title: record.title, extension, ...(mine && !store.record(mine) ? { id: mine } : {}) };
+      const copy = from.isShapes ? this._copyShapes(record, given) : this._copyPixels(record, given, !!mine);
       if (mine) Object.assign(copy, { from: record.sop, savedVersion: copy.model.version });
       else copy.copyOf = { sop: record.sop, sopClass: record.sopClass, seriesUid: record.seriesUid };
       this.change(by, (step) => {
@@ -1121,6 +1219,17 @@
       });
       const [first] = copy.model.segments;
       if (first) this._setActive({ segmentation: copy.id, segment: first.uid }, by);
+      return copy;
+    }
+
+    _copyPixels(record, given, mine) {
+      const { model: from } = record;
+      const { own, on } = record.slide ? this._copyGridOnSlide(record) : this._copyGrid(record);
+      const copy = this.newRecord(record.studyUid, { grid: own.grid, on, ...given });
+      const wanted = mine || ["fractional", "rtstruct"].includes(record.kind) ? record.kind : this._encodingOn(own.grid);
+      copy.model.encoding = copy.kind = wanted === "fractional" && record.kind !== "fractional" ? "binary" : wanted; // its pixels are yes or no
+      copy.model.copyFrom(from, own.planeOf);
+      if (copy.model.encoding === "labelmap" && copy.model.hasOverlap) copy.model.encoding = copy.kind = "binary";
       return copy;
     }
   }

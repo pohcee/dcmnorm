@@ -257,6 +257,7 @@
     const mode = String(toolMode || "");
     const control = mode.startsWith("measure-") ? `measure:${mode.slice(8)}` : mode.startsWith("segment-") ? "btn-tool-segment-group" : TOOL_MODE_CONTROL[mode];
     if (kind === "slide" && mode === "segment-grow") return "segment-brush"; // a slide's colors are no values to go by
+    if (kind !== "slide" && mode === "segment-shape") return toolFallback(kind, "segment-brush", options); // only a slide has shapes
     if (!control || controlAllowed(kind, control, options)) return toolMode;
     if (kind === "slide") return "pan";
     return kind === "mpr" || kind === "3d" ? "mpr-rotate" : "scroll";

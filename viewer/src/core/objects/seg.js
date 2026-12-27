@@ -26,7 +26,7 @@ const codeOf = (c) => (c && c.value && c.scheme ? { codeValue: String(c.value), 
 const hex = (rgb) => `#${rgb.map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, "0")).join("")}`;
 const TILE = 256; // of the model, src/viewer/segmentation-model.js
 // What a slide's segmentation has from the slide itself (PS3.3 C.7.6.22), as its header has it.
-const OF_SLIDE = [
+export const OF_SLIDE = [
   "FrameOfReferenceUID", "ContainerIdentifier", "IssuerOfTheContainerIdentifierSequence", "AlternateContainerIdentifierSequence", "ContainerTypeCodeSequence",
   "ContainerDescription", "ContainerComponentSequence", "SpecimenDescriptionSequence",
 ];

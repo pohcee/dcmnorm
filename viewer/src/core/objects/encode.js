@@ -13,17 +13,19 @@ export async function initObjects(module) {
 /**
  * @param {{kind: string, dataset: object, sopInstanceUid: string, seriesInstanceUid: string, bulk?: Uint8Array}} built; of a segmentation
  *   with {spec, sources, data} for writeSegmentation (seg.js), where `dataset` is only what isn't of its pixels, and of a
- *   structure set with {spec, sources, trace} for writeStructureSet (rtstruct.js)
+ *   structure set with {spec, sources, trace} for writeStructureSet (rtstruct.js), and of
+ *   slide annotations with {spec, sources, shapes} for writeAnnotations (ann.js)
  * @returns {{kind, sopInstanceUid, studyUid, seriesUid, bytes: Uint8Array, suggestedPath: string}} suggestedPath is "" for an
  *   unsafe UID: the sink fails it.
  */
-export function encodeObject({ kind, dataset, sopInstanceUid, seriesInstanceUid, bulk, spec, sources, data, trace }) {
+export function encodeObject({ kind, dataset, sopInstanceUid, seriesInstanceUid, bulk, spec, sources, data, trace, shapes }) {
   if (!ready) throw new Error("initObjects() has not run");
   if (kind === "seg") return stored({ kind, dataset, sopInstanceUid, seriesInstanceUid }, wasm.writeSegmentation(spec, sources, data));
   if (kind === "rtstruct") {
     const { contours, points, offsets } = trace(wasm);
     return stored({ kind, dataset, sopInstanceUid, seriesInstanceUid }, wasm.writeStructureSet({ ...spec, contours }, sources, points, offsets));
   }
+  if (kind === "ann") return stored({ kind, dataset, sopInstanceUid, seriesInstanceUid }, wasm.writeAnnotations(spec, sources, shapes.points, shapes.offsets));
   let json = dataset;
   if (bulk) {
     const tags = Object.keys(dataset).filter((t) => dataset[t] && dataset[t].vr === "OB" && dataset[t].BulkDataURI !== undefined);

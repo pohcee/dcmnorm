@@ -12,6 +12,7 @@ import { readSegmentLabel } from "../config/schema.js";
 const KINDS = ["manual", "semiautomatic", "automatic"];
 const MODES = ["replace", "add", "subtract"];
 const HALF = 128;
+const SHAPES = "it is of shapes on a slide, not of pixels";
 const TILE = 256; // of what mask() gives of a slide
 const MAX_PIXELS = 2 ** 26; // of one plane's mask, on the segmentation's own grid
 
@@ -164,6 +165,7 @@ export function createSegmentations({ DV, live }) {
       room();
       const { model } = record;
       const isFraction = model.encoding === "fractional";
+      need(!model.isShapes || !mask, "DV_SEG_ENCODING", SHAPES);
       const planes = mask === undefined || mask === null ? [] : await readMask(mask, model, isFraction);
       need(store().record(id) === record, "DV_SEG_GRID", "the segmentation is gone");
       const e = editor();
@@ -184,6 +186,7 @@ export function createSegmentations({ DV, live }) {
         Object.assign(props, { name, color: color || segment.color, type, category, anatomicRegion, laterality, label: kept });
       }
       if (source !== undefined) props.source = readSource(source);
+      need(!record.model.isShapes || !mask, "DV_SEG_ENCODING", SHAPES);
       const planes = mask === undefined || mask === null ? null : await readMask(mask, record.model, segment.fraction);
       const now = foundOwn(ref, owner, true);
       need(now.record === record && now.segment === segment, "DV_SEG_GRID", "the segment is gone");
@@ -203,6 +206,7 @@ export function createSegmentations({ DV, live }) {
       need(["bytes", "bits", "rle", "fraction"].includes(encoding), "DV_SEG_ENCODING", 'encoding must be "bytes", "bits", "rle" or "fraction"');
       need(order === "rows" || order === "columns", "DV_SEG_ENCODING", 'order must be "rows" or "columns"');
       const { record, segment } = found(ref);
+      need(!record.model || !record.model.isShapes, "DV_SEG_ENCODING", SHAPES);
       await store().whole(record);
       record.keepsAll = false;
       need(record.state === "ready" && !record.isPartial && store().isWhole(record), "DV_SEG_LIMIT", "it is too large to be read whole");

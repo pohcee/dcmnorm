@@ -3373,7 +3373,7 @@
 .dv-viewer:not(#_).dv-touch .seg-colour { flex-basis: 30px; width: 30px; height: 30px; }
 .dv-viewer:not(#_).dv-touch .seg-name { min-height: 40px; justify-content: center; }
 .dv-viewer:not(#_) .viewer-seg-tool { position: absolute; top: 0; left: 0; width: 100%; height: 100%; overflow: hidden; pointer-events: none; z-index: 5; }
-.dv-viewer:not(#_) .viewer-seg-tool polygon { fill: none; stroke-linejoin: round; }
+.dv-viewer:not(#_) .viewer-seg-tool polygon, .dv-viewer:not(#_) .viewer-seg-tool polyline { fill: none; stroke-linejoin: round; }
 .dv-viewer:not(#_) .seg-tool-under { stroke: rgba(0, 0, 0, 0.75); stroke-width: 3; }
 .dv-viewer:not(#_) .seg-tool-line { stroke: #fff; stroke-width: 1.2; }
 .dv-viewer:not(#_) .viewer-seg-tool .seg-tool-first { fill: #fff; stroke: #000; }
@@ -3395,6 +3395,9 @@
 .dv-viewer:not(#_) .seg-edit .form-control { flex: 1 1 0; min-width: 0; height: 24px; padding: 2px 6px; font-size: 12px; }
 .dv-viewer:not(#_) .seg-row.active { box-shadow: inset 2px 0 0 var(--primary-color); }
 .dv-viewer:not(#_) .seg-new { width: 100%; margin-top: 8px; }
+.dv-viewer:not(#_) .seg-measured { flex: 1 0 100%; padding: 2px 4px 3px 24px; color: var(--text-muted, #999); font-size: 11px; line-height: 1.4; }
+.dv-viewer:not(#_) .viewer-shape-tip { position: absolute; z-index: 6; max-width: 260px; padding: 3px 7px; border-radius: 3px; background: rgba(0, 0, 0, 0.82); color: #fff; font-size: 12px; line-height: 1.4; pointer-events: none; overflow-wrap: anywhere; }
+.dv-viewer:not(#_) .shape-tip-name { font-weight: 600; }
 .dv-viewer:not(#_) .seg-held { margin-top: 6px; padding: 4px 6px; border: 1px solid #ffb547; border-radius: 3px; color: #ffd28a; line-height: 1.4; }
 .dv-viewer:not(#_) .seg-held .btn { margin-left: 6px; }
 .dv-viewer:not(#_) .seg-between { display: flex; align-items: center; gap: 6px; }

@@ -190,3 +190,41 @@ export function slideMask(wasm, { columns, rows, tile = 256, slide = null, type 
     frames: { ...(type === "labelmap" ? {} : { segment: frames.map((f) => f.segment) }), plane: frames.map(() => 0), column: frames.map((f) => f.column), row: frames.map((f) => f.row) },
   }, sources, data);
 }
+
+/**
+ * Slide annotations on the slide of slideMask, in the pixels of `level` (one of the slide's files; its base by default), or in mm on the glass (inMm): "Nuclei", a ring of 12 points
+ * around each dot, with its area; "Marks", points; "Edge", a line; "Glands", an ellipse that is turned; "Fields", a rectangle. -> {bytes, dots: [[x, y]], groups}, in pixels of the base level
+ */
+export function slideAnnotations(wasm, { slide, study, level = { columns: SLIDE.columns, rows: SLIDE.rows, sop: slide[0].sop }, inMm = false, sop = `${ROOT}.97.1`, series = `${ROOT}.97`, more = {} }) {
+  const dots = [];
+  for (let y = 1825; y < 2600; y += 50) for (let x = 2625; x < 3600; x += 50) dots.push([x, y]);
+  const ring = ([x, y]) => Array.from({ length: 12 }, (_, i) => [x + 11 * Math.cos((i * Math.PI) / 6), y + 11 * Math.sin((i * Math.PI) / 6)]);
+  const code = (codeValue, codeMeaning, codingSchemeDesignator = "SCT") => ({ codeValue, codingSchemeDesignator, codeMeaning });
+  const [u, v] = [[240, 180], [-60, 80]];
+  const groups = [
+    {
+      label: "Nuclei", graphicType: "POLYGON", all: dots.map(ring), color: "#0000ff", algorithmType: "AUTOMATIC", algorithmName: "Stars", algorithmVersion: "3.1", type: code("84640000", "Nucleus"),
+      measurements: [{ type: code("42798000", "Area"), unit: code("um2", "square micrometer", "UCUM"), values: dots.map((_, i) => (i === 1 ? null : 90 + i)), shapes: null }],
+    },
+    { label: "Marks", graphicType: "POINT", all: [[[400, 300]], [[500, 420]]], color: "#ff0000" },
+    { label: "Edge", graphicType: "POLYLINE", all: [[[300, 2000], [700, 2100], [900, 2600]]], color: "#00ff00" },
+    { label: "Glands", graphicType: "ELLIPSE", all: [[[1500 - u[0], 1100 - u[1]], [1500 + u[0], 1100 + u[1]], [1500 - v[0], 1100 - v[1]], [1500 + v[0], 1100 + v[1]]]], color: "#ff00ff" },
+    { label: "Fields", graphicType: "RECTANGLE", all: [[[3000, 300], [3600, 300], [3600, 700], [3000, 700]]], color: "#00ffff" },
+  ];
+  const shapes = groups.flatMap((g) => g.all);
+  const offsets = new Uint32Array(shapes.length + 1);
+  shapes.forEach((s, i) => (offsets[i + 1] = offsets[i] + s.length));
+  const { corner, orientation: o, frameOfReference } = SLIDE.place;
+  const mm = SLIDE.pixelSpacingMm;
+  // The corner is the middle of the first pixel.
+  const place = inMm
+    ? ([x, y]) => [...[0, 1].map((k) => corner[k] + (x - 0.5) * mm * o[k] + (y - 0.5) * mm * o[3 + k]), 0]
+    : ([x, y]) => [(x * level.columns) / SLIDE.columns, (y * level.rows) / SLIDE.rows];
+  const points = shapes.flat().flatMap(place);
+  const source = { StudyInstanceUID: study, PatientID: "SYN-SLIDE", PatientName: "SYNTHETIC^SLIDE", SOPClassUID: "1.2.840.10008.5.1.4.1.1.77.1.6", SOPInstanceUID: level.sop, SeriesInstanceUID: `${study}.1`, FrameOfReferenceUID: frameOfReference, TotalPixelMatrixColumns: level.columns, TotalPixelMatrixRows: level.rows };
+  const bytes = wasm.writeAnnotations({
+    sopInstanceUid: sop, seriesInstanceUid: series, studyInstanceUid: study, seriesNumber: 12, seriesDescription: "Cells", contentCreator: "MODEL^A", contentDate: "20261203", dimensions: inMm ? 3 : 2,
+    ...(inMm ? { frameOfReferenceUid: frameOfReference } : {}), groups: groups.map(({ all, ...g }) => ({ ...g, shapes: all.length })), ...more,
+  }, [source], inMm ? Float64Array.from(points) : Float32Array.from(points), offsets);
+  return { bytes, dots, groups };
+}
