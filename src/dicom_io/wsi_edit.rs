@@ -645,8 +645,8 @@ fn shift_on_slide(
                 "it starts {apart:.3} mm from where the base level starts on the slide"
             ));
         }
-        if let Some([across, down]) = spacing.filter(|_| apart > 1e-6) {
-            // At most two of the larger pixels; a pixel that is very narrow has no bearing on it.
+        if let Some([across, down]) = spacing.filter(|_| apart > 0.0) {
+            // At most two of the larger pixels, or a nanometre; a pixel that is very narrow has no bearing on it.
             return Ok((apart / across.min(down)).ceil().min(f64::from(u32::MAX)) as u32);
         }
     }
@@ -1420,19 +1420,32 @@ pub fn edit_wsi_files<P: AsRef<Path>>(
         done.push((report, written));
     }
     let mut reports = Vec::with_capacity(done.len());
-    let mut in_place: Vec<&PathBuf> = Vec::new();
+    let mut files = Vec::new();
     for (report, written) in done {
-        if let Some((temp, target)) = written {
-            if let Err(error) = temp.persist(target) {
-                // None of these was there before.
-                for target in in_place {
-                    let _ = std::fs::remove_file(target);
-                }
-                return Err(error.into());
-            }
-            in_place.push(target);
-        }
+        files.extend(written);
         reports.push(report);
+    }
+    // Empty files hold the names first, so that none which appeared meanwhile is replaced.
+    let mut ours: Vec<&PathBuf> = Vec::new();
+    let mut put_in_place = || -> Result<(), ApiError> {
+        for (_, target) in &files {
+            std::fs::File::create_new(target)
+                .map_err(|error| ApiError::io(format!("creating {}: {error}", target.display())))?;
+            ours.push(target);
+        }
+        for (temp, target) in files.drain(..) {
+            temp.persist(target)?;
+        }
+        Ok(())
+    };
+    if let Err(mut error) = put_in_place() {
+        for target in ours {
+            if let Err(left) = std::fs::remove_file(target) {
+                let note = format!("; {} could not be removed: {left}", target.display());
+                error.message.push_str(&note);
+            }
+        }
+        return Err(error);
     }
     Ok(reports)
 }
