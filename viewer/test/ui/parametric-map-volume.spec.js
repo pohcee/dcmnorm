@@ -489,12 +489,14 @@ test("a map that code made is in MPR and in 3D also where the source can read no
   }
 });
 
-for (const [far, across, size, at] of [
-  ["a tenth of a millimetre over 400 mm", 5, { rows: 8, columns: 4000, spacing: [13.5, 0.1] }, [3850, 3950]],
+for (const [far, across, size, at, window] of [
+  ["a tenth of a millimetre over 400 mm", 5, { rows: 8, columns: 4000, spacing: [13.5, 0.1] }, [3850, 3950], { width: 800, height: 520 }],
   // More steps of 0.05 mm than a ray has: longer ones.
   ["a twentieth of a millimetre over 2 m", 25, { rows: 2000, columns: 200, spacing: [0.05, 10] }, [190, 199]],
 ]) {
   test(`3D: a finely sampled map is there to the far end of a long ray: ${far}`, async ({ page }, testInfo) => {
+    // Thousands of steps at each pixel, which take a minute and more without a graphics card: a small pane, of which only the middle is looked at.
+    if (window) await page.setViewportSize(window);
     // Values only near one end of the rows.
     await openBall(page, testInfo, { across, maps: (S, wasm) => [S.ballMap(wasm, (k, x) => (x > at[0] && x < at[1] ? 100 : NaN), { size })] });
     await view(page, "3d");
