@@ -12,6 +12,8 @@
 //
 // The marker's set is "seg:<model.id>": the next save of the same segmentation names the ones it replaces. Segments are numbered from 1
 // without gaps, so a number can be another after a save; the tracking UID stays.
+// On a slide each tile of the model that holds something is a frame, of the total pixel matrix of the level that it was painted at. The container
+// and the specimen are the slide's. Without its pixels' size it can't be said how large anything is: refused (code "seg_slide").
 // Pixel for pixel ("image" grids: X-ray, clips, photographs) no Frame of Reference is written, also where the image has one: with it, planes
 // would be required.
 import { SOP_CLASS, SERIES, el, seq, code, sopRefItem, baseDataset, privateMarker, randomUid, seriesUidFor, nextInstanceNumber, daOf, tmOf, lo, pn, isUid, EQUIPMENT_DEFAULT } from "./common.js";
@@ -22,6 +24,12 @@ export const refuse = (code) => {
 };
 const codeOf = (c) => (c && c.value && c.scheme ? { codeValue: String(c.value), codingSchemeDesignator: String(c.scheme), codeMeaning: lo(c.meaning) || String(c.value) } : undefined);
 const hex = (rgb) => `#${rgb.map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, "0")).join("")}`;
+const TILE = 256; // of the model, src/viewer/segmentation-model.js
+// What a slide's segmentation has from the slide itself (PS3.3 C.7.6.22), as its header has it.
+const OF_SLIDE = [
+  "FrameOfReferenceUID", "ContainerIdentifier", "IssuerOfTheContainerIdentifierSequence", "AlternateContainerIdentifierSequence", "ContainerTypeCodeSequence",
+  "ContainerDescription", "ContainerComponentSequence", "SpecimenDescriptionSequence",
+];
 const TISSUE = { codeValue: "85756007", codingSchemeDesignator: "SCT", codeMeaning: "Tissue" };
 const LATERALITY = { R: "R", L: "L", B: "B", U: "U", right: "R", left: "L", both: "B", unilateral: "U" };
 
@@ -69,11 +77,10 @@ export function imagesOf(planes, headerOf, facts) {
 }
 
 // A label map's frame: the number of the segment at each pixel. Two at one pixel can't be said there.
-function labelsOf(model, plane, numbers) {
-  const { rows, columns } = model.grid.planes[plane];
-  const out = numbers.length > 255 ? new Uint16Array(rows * columns) : new Uint8Array(rows * columns);
+function labelsOf(numbers, maskOf, size) {
+  const out = numbers.length > 255 ? new Uint16Array(size) : new Uint8Array(size);
   for (const [slot, number] of numbers) {
-    const mask = model.maskOf(slot, plane);
+    const mask = maskOf(slot);
     if (!mask) continue;
     for (let i = 0; i < mask.length; i++) {
       if (!mask[i]) continue;
@@ -82,6 +89,24 @@ function labelsOf(model, plane, numbers) {
     }
   }
   return new Uint8Array(out.buffer);
+}
+
+// The tiles of a slide's model that are written: [{segment, slot, plane, index, x, y}]; numbers null: those that any segment is on.
+function tilesOf(model, numbers, planes) {
+  const out = [];
+  for (const [slot, segment] of numbers || [[null, 1]]) {
+    for (const plane of planes) {
+      const across = model.tilesAcross(plane);
+      for (const index of model.tilesWith(slot, plane)) out.push({ segment, slot, plane, index, x: (index % across) * TILE, y: Math.floor(index / across) * TILE });
+    }
+  }
+  return out.length ? out : [{ segment: 1, slot: null, plane: 0, index: 0, x: 0, y: 0 }];
+}
+
+// Where its matrix lies on the glass. A slide that is no DICOM file doesn't say: then it is a place of its own.
+function slideOf(grid, { rows, columns, spacing }) {
+  const { origin = [0, 0], orientation = [0, -1, 0, -1, 0, 0] } = grid.matrix || {};
+  return { totalPixelMatrix: { columns, rows, origin, orientation }, pixelSpacing: spacing, frameOfReferenceUid: isUid(grid.frameOfReference) ? grid.frameOfReference : randomUid() };
 }
 
 // What an object of either kind has beside its own: when it was made, which of the reader's segmentations it is, and what it is a copy of.
@@ -102,7 +127,8 @@ export function buildSegmentation({ facts, metadata, model, title, headerOf, by,
   if (!facts || !facts.studyUid) throw new Error("source has no StudyInstanceUID");
   const when = now instanceof Date && !Number.isNaN(now.getTime()) ? now : new Date();
   const { grid } = model;
-  if (grid.kind === "slide") refuse("seg_slide");
+  const isSlide = grid.kind === "slide";
+  if (isSlide && !grid.planes[0].spacing) refuse("seg_slide");
   const type = empty ? "binary" : model.encoding;
   const isLabels = type === "labelmap";
   const numbers = model.segments.map((s, i) => [s.slot, i + 1]);
@@ -115,9 +141,13 @@ export function buildSegmentation({ facts, metadata, model, title, headerOf, by,
   const planes = used.map((plane) => grid.planes[plane]);
   const { sources, indexOf } = imagesOf(planes, headerOf, facts);
   if (!sources.length) refuse("not_in_study");
+  if (isSlide) {
+    const header = headerOf(sources[0].SOPInstanceUID);
+    for (const name of OF_SLIDE) if (header[name] != null) sources[0][name] = header[name];
+  }
   const isPlaned = grid.kind === "planes";
   const at = new Map(used.map((plane, i) => [plane, i]));
-  const frames = isLabels || empty ? used.map((plane) => ({ plane })) : found.map(([n, slot, plane]) => ({ segment: n, slot, plane }));
+  const frames = isSlide ? tilesOf(model, isLabels || empty ? null : numbers, empty ? [] : used) : isLabels || empty ? used.map((plane) => ({ plane })) : found.map(([n, slot, plane]) => ({ segment: n, slot, plane }));
 
   const sopInstanceUid = randomUid();
   const seriesInstanceUid = series || seriesUidFor(metadata, "seg", SOP_CLASS.SEG, SOP_CLASS.LABELMAP) || randomUid();
@@ -130,24 +160,27 @@ export function buildSegmentation({ facts, metadata, model, title, headerOf, by,
     seriesNumber: SERIES.seg.number, seriesDescription: SERIES.seg.description, instanceNumber,
     contentLabel: "SEGMENTATION", contentDescription: lo(title), ...(pn(by) ? { contentCreator: pn(by) } : {}),
     manufacturer: EQUIPMENT_DEFAULT.manufacturer, manufacturerModelName: EQUIPMENT_DEFAULT.model,
-    rows: planes[0].rows, columns: planes[0].columns,
+    rows: isSlide ? TILE : planes[0].rows, columns: isSlide ? TILE : planes[0].columns,
     segments,
-    planes: planes.map(({ sources: [source], geometry }) => ({
+    planes: isSlide ? planes.map(({ zOffset }) => (Number.isFinite(zOffset) ? { zOffset } : {})) : planes.map(({ sources: [source], geometry }) => ({
       ...(source ? { source: indexOf(source.sop), sourceFrame: source.frame } : {}),
       ...(isPlaned ? { position: geometry.position, orientation: [...geometry.row, ...geometry.column] } : {}),
     })),
-    frames: { plane: frames.map((f) => at.get(f.plane)), ...(isLabels ? {} : { segment: frames.map((f) => f.segment || 1) }) },
+    frames: { plane: frames.map((f) => at.get(f.plane)), ...(isLabels ? {} : { segment: frames.map((f) => f.segment || 1) }), ...(isSlide ? { column: frames.map((f) => f.x), row: frames.map((f) => f.y) } : {}) },
+    ...(isSlide ? slideOf(grid, planes[0]) : {}),
     ...(isLabels && segments.length > 255 ? { bytesPerPixel: 2 } : {}),
     ...(type === "fractional" ? { fractionalType: "PROBABILITY", maxFractionalValue: 255 } : {}),
     ...(isPlaned ? { frameOfReferenceUid: grid.frameOfReference, pixelSpacing: planes[0].geometry.spacing } : {}),
     ...(isPlaned && grid.stepMm > 0 ? { spacingBetweenSlices: grid.stepMm, sliceThickness: Number(sources[0].SliceThickness) || grid.stepMm } : {}),
-    ...(grid.isOfImages ? { spatialLocationsPreserved: true } : {}),
+    ...(grid.isOfImages && !isSlide ? { spatialLocationsPreserved: true } : {}),
     attributes: dataset,
   };
   const data = (i) => {
-    const { plane, slot } = frames[i];
+    const { plane, slot, index } = frames[i];
+    if (isSlide && empty) return new Uint8Array(TILE * TILE);
+    if (isSlide) return isLabels ? labelsOf(numbers, (s) => model.tileMask(s, plane, index), TILE * TILE) : model.tileMask(slot, plane, index, { fraction: type === "fractional" });
     if (empty) return new Uint8Array(planes[0].rows * planes[0].columns);
-    return isLabels ? labelsOf(model, plane, numbers) : model.maskOf(slot, plane, { fraction: type === "fractional" });
+    return isLabels ? labelsOf(numbers, (s) => model.maskOf(s, plane), planes[0].rows * planes[0].columns) : model.maskOf(slot, plane, { fraction: type === "fractional" });
   };
   return { kind: "seg", dataset, spec, sources, data, sopInstanceUid, seriesInstanceUid };
 }
@@ -155,6 +188,6 @@ export function buildSegmentation({ facts, metadata, model, title, headerOf, by,
 export function planesWith(model, slot) {
   const layer = model.layerOf(slot);
   if (!layer) return [];
-  const planes = layer.fraction ? [...layer.planes.keys()].filter((plane) => model.maskOf(slot, plane, { fraction: true })) : [...model.pixelsByPlane(slot).keys()];
+  const planes = layer.fraction ? [...layer.planes.keys()].filter((plane) => model.tilesWith(slot, plane).length) : [...model.pixelsByPlane(slot).keys()];
   return planes.sort((a, b) => a - b);
 }

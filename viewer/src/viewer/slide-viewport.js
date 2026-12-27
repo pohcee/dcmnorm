@@ -1140,6 +1140,8 @@
       if (overlay && (moved || overlay.pending || overlay.drag || overlay.hasSlideRecords())) overlay.render();
       const segments = this.controller && this.controller.segmentationLayer;
       if (segments) segments.render(); // in the same task: they never lag behind the picture
+      const tool = this.controller && this.controller.segmentTool;
+      if (tool && moved) tool.onSlideMoved();
       for (const callback of [...this._listeners]) {
         try {
           callback(this);

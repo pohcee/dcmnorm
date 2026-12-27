@@ -148,3 +148,60 @@ test("a tombstone is a file without a pixel; an image that isn't in the study ca
   assert.equal(JSON.parse(DVPrivateTags.privateText(flat, DVPrivateTags.ELEMENT_MARKER)).empty, true);
   assert.throws(() => build(model, { headerOf: () => null }), /not_in_study/);
 });
+
+// ---- on a slide ----
+
+const LEVEL = { columns: 900, rows: 600 };
+const slideGrid = (more = {}) => ({
+  kind: "slide", isOfImages: true, frameOfReference: FOR, stepMm: null, matrix: { ...LEVEL, origin: [12, 40], orientation: [0, -1, 0, -1, 0, 0] },
+  planes: [{ ...LEVEL, geometry: null, spacing: [0.002, 0.0021], sources: [{ sop: "2.25.8001", frame: 0 }] }], ...more,
+});
+const slideHeader = headerOf({
+  SOPClassUID: "1.2.840.10008.5.1.4.1.1.77.1.6", Rows: 512, Columns: 512, NumberOfFrames: 4, FrameOfReferenceUID: FOR, ContainerIdentifier: "S26-1 A",
+  SpecimenDescriptionSequence: [{ SpecimenIdentifier: "S26-1 A1", SpecimenUID: "2.25.8101" }],
+});
+function onSlide(encoding, grid = slideGrid()) {
+  const model = new M.Segmentation({ id: "2.25.7009", title: "Tumor", grid, encoding });
+  const fraction = encoding === "fractional";
+  const slots = ["Tumor", "Nuclei"].map((name, i) => model.addSegment({ uid: `2.25.710${i}`, name }, { fraction }).slot);
+  const edit = model.beginEdit();
+  const box = (x, y, w, h, value) => ({ x, y, w, h, data: new Uint8Array(w * h).fill(fraction ? value : 1) });
+  edit.paint(slots[0], 0, box(200, 100, 700, 500, 180));
+  edit.paint(slots[1], 0, box(250, 250, 12, 12, 9));
+  edit.commit();
+  return { model, slots };
+}
+
+for (const encoding of ["binary", "labelmap", "fractional"]) {
+  test(`on a slide, ${encoding}: a frame for each tile that has something, at its place in the level's matrix, with the slide's specimen`, () => {
+    const { model, slots } = onSlide(encoding);
+    const { d, frame, flat } = read(build(model, { headerOf: slideHeader }));
+    assert.deepEqual([d.type, d.layout, d.rows, d.columns], [encoding, "slide", 256, 256]);
+    assert.deepEqual(d.totalPixelMatrix, { ...LEVEL, origin: [12, 40], orientation: [0, -1, 0, -1, 0, 0] });
+    assert.deepEqual([d.frameOfReferenceUid, d.pixelSpacing], [FOR, [0.002, 0.0021]]);
+    assert.deepEqual([flat.ContainerIdentifier, flat.SpecimenDescriptionSequence[0].SpecimenIdentifier, flat.DimensionOrganizationType], ["S26-1 A", "S26-1 A1", "TILED_SPARSE"]);
+    assert.ok(d.references.some((r) => r.sopInstanceUid === "2.25.8001"));
+    // The four tiles on the left have the small one, the large one is in all but the first row's first pixels.
+    assert.equal(d.numberOfFrames, encoding === "labelmap" ? 12 : 16);
+    const { model: again, frames, values } = M.fromDescription(d, { id: "a", title: "" });
+    for (const f of frames) {
+      const crop = { x: f.x, y: f.y, w: 256, h: 256, data: frame(f.index) };
+      if (f.slot === null) again.addLabels(f.plane, crop, values);
+      else again.addFrame(f.slot, f.plane, crop);
+    }
+    const fraction = encoding === "fractional";
+    slots.forEach((slot, i) => assert.deepEqual(again.maskOf(again.segments[i].slot, 0, { fraction }), model.maskOf(slot, 0, { fraction })));
+  });
+}
+
+test("on a slide that is no DICOM file it has a place of its own; without the pixels' size it is refused; a tombstone has one empty tile", () => {
+  const { model } = onSlide("binary", slideGrid({ frameOfReference: null, matrix: { ...LEVEL } }));
+  const plain = headerOf({ SOPClassUID: "1.2.840.10008.5.1.4.1.1.77.1.6" });
+  const { d } = read(build(model, { headerOf: plain }));
+  assert.match(d.frameOfReferenceUid, /^2\.25\./);
+  assert.deepEqual(d.totalPixelMatrix, { ...LEVEL, origin: [0, 0], orientation: [0, -1, 0, -1, 0, 0] });
+  const gone = read(build(model, { headerOf: plain, empty: true }));
+  assert.deepEqual([gone.d.numberOfFrames, gone.d.rows, gone.frame(0).some(Boolean)], [1, 256, false]);
+  const [plane] = slideGrid().planes;
+  assert.throws(() => build(onSlide("binary", slideGrid({ planes: [{ ...plane, spacing: null }] })).model, { headerOf: plain }), /seg_slide/);
+});

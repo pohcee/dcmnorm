@@ -905,7 +905,7 @@ view.open(reference, { onMissing? });  // show a saved reference: series, image,
 view.capture(pane);    // what it shows, as an image
 annotations.list(); keyImages.list();     // annotations: kind, state, values and statistics with UCUM units, place
 segmentations.list();  segmentations.setVisible(ref, visible);  segmentations.goTo(ref);   // also session.segmentations
-segmentations.create({ on, title? });  segmentations.add(id, { label, source }, mask?);  segmentations.update(ref, change);
+segmentations.create({ on, title?, level? });  segmentations.add(id, { label, source }, mask?);  segmentations.update(ref, change);
 segmentations.remove(ref);  segmentations.mask(ref, options?);  segmentations.setActive(ref);  segmentations.importObject(bytes);
 annotations.add(shape) -> id | null; annotations.update(id, change); annotations.remove(id);   // the extension's own: in no draft or save
 tools.use(shapeName | null, { label? }); tools.current();   // what the reader draws with it is the extension's

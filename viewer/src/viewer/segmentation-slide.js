@@ -4,8 +4,12 @@
  * A mask of a slide can be as large as the slide. So nothing here is of the whole of it: a view asks for the frames that it shows, and what is
  * drawn when zoomed out is made of the tiles there are, halved again and again (Reductions).
  *
+ *   slideFrom({key, levels, sops, headerOf, spacing}) -> slide    {key, levels: [{sop, columns, rows, spacing, place}], base, geometry, frameOfReference, sops: Set}
+ *       geometry: of the base level, on the glass, or null. place: {origin, orientation} of the level as its header has it, or null
+ *   gridOn(slide, level)                                  the grid of a segmentation that is painted at a level
+ *   imageOf(slide)                                        its base level as segmentation-store.js's imageOf has an image: strokes are in its points
+ *   usualLevel(slide), levelName(level, slide)            the level that is painted at if none is chosen; "5x"
  *   matrixOn(grid, slide) -> [a, b, c, d, e, f] | null    points of the slide's base level to those of the segmentation's own matrix
- *       slide  {levels: [{columns, rows, scaleX, scaleY}], base, geometry (of the base level, on the glass) | null, frameOfReference, sops: Set}
  *   isOf(record's grid and references, slide)
  *   new SlideReader({grid, frames, batch, ask})           the frames of one file; see there
  *   new Reductions(model).at(k, plane, box)               the tiles of 1 / 2^k of the size that a box needs, as a model and layers to draw
@@ -31,6 +35,67 @@
   function geometryOf({ origin, orientation, spacing }) {
     if (!origin || !orientation || !spacing || !(spacing[0] > 0) || !(spacing[1] > 0)) return null;
     return { position: [origin[0], origin[1], 0], row: orientation.slice(0, 3), column: orientation.slice(3, 6), spacing };
+  }
+
+  const numbers = (value) => [].concat(value == null ? [] : value).flatMap((v) => String(v).split("\\")).map(Number);
+  const textOf = (value) => String([].concat(value || "")[0] || "").trim();
+
+  /** What a slide's headers say of it. levels: [{sop, columns, rows}], the largest first; headerOf(sop) -> flat metadata; spacing: of the base level, [mm between rows, columns] or null. */
+  function slideFrom({ key, levels: given, sops = [], headerOf, spacing: said = null }) {
+    const headers = given.map((l) => headerOf(l.sop) || {});
+    const [first] = headers;
+    const measures = [].concat(first.SharedFunctionalGroupsSequence || []).flatMap((g) => [].concat((g && g.PixelMeasuresSequence) || []))[0];
+    const own = numbers(measures && measures.PixelSpacing);
+    const isSpacing = (v) => !!v && v.length === 2 && v.every((x) => x > 0);
+    const spacing = isSpacing(said) ? [...said] : isSpacing(own) ? own : null;
+    const placeOf = (m) => {
+      const [at] = [].concat(m.TotalPixelMatrixOriginSequence || []);
+      const origin = at ? [at.XOffsetInSlideCoordinateSystem, at.YOffsetInSlideCoordinateSystem].map((v) => numbers(v)[0]) : [];
+      const orientation = numbers(m.ImageOrientationSlide);
+      const isThere = origin.length === 2 && orientation.length === 6 && [...origin, ...orientation].every(Number.isFinite);
+      return isThere ? { origin, orientation } : null;
+    };
+    const [base] = given;
+    const levels = given.map(({ sop, columns, rows }, i) => ({
+      sop, columns, rows, place: placeOf(headers[i]), spacing: spacing && [(spacing[0] * base.rows) / rows, (spacing[1] * base.columns) / columns],
+    }));
+    return {
+      key, levels, base: levels[0], sops: new Set([...sops, ...given.map((l) => l.sop)]), frameOfReference: textOf(first.FrameOfReferenceUID) || null,
+      geometry: geometryOf({ ...(levels[0].place || {}), spacing }), focalPlane: 0,
+    };
+  }
+
+  // One plane, for all of the slide's focal planes.
+  function gridOn(slide, level) {
+    const { columns, rows, spacing, sop } = level;
+    let { place } = level;
+    // A level that doesn't say where it lies begins at the base's corner. An origin is the middle of the first pixel.
+    if (!place && slide.base.place && spacing) {
+      const { origin, orientation: o } = slide.base.place;
+      const [down, across] = [0, 1].map((i) => (spacing[i] - slide.base.spacing[i]) / 2);
+      place = { orientation: o, origin: origin.map((v, i) => v + across * o[i] + down * o[3 + i]) };
+    }
+    return {
+      kind: "slide", isOfImages: true, frameOfReference: slide.frameOfReference, stepMm: null, matrix: { columns, rows, ...(place || {}) },
+      planes: [{ rows, columns, geometry: null, spacing, sources: [{ sop, frame: 0 }] }],
+    };
+  }
+
+  function imageOf({ base, frameOfReference }) {
+    return { sop: base.sop, frame: 0, rows: base.rows, columns: base.columns, frameOfReference, geometry: null, spacing: base.spacing };
+  }
+
+  const USUAL_MM = 0.002;
+  /** The smallest level whose pixels are 2 micrometers or finer; where sizes aren't known, the smallest of an eighth or more. */
+  function usualLevel({ levels, base }) {
+    const isFine = (l) => (l.spacing ? l.spacing[1] <= USUAL_MM * 1.01 : l.columns * 8.1 >= base.columns);
+    return levels.filter(isFine).pop() || base;
+  }
+
+  /** What a level is called: its magnification (0.25 micrometers are 40x), or its part of the base. */
+  function levelName(level, slide) {
+    if (level.spacing) return `${Number((0.01 / level.spacing[1]).toPrecision(2))}×`;
+    return `1/${Number((slide.base.columns / level.columns).toPrecision(2))}`;
   }
 
   function matrixOn(grid, slide) {
@@ -288,5 +353,5 @@
     return { level, k: own >= 1 ? 0 : Math.floor(Math.log2(1 / own) + 1e-6) };
   }
 
-  return { MAX_VIEW_FRAMES, geometryOf, matrixOn, isOf, boxOn, SlideReader, Reductions, levelFor };
+  return { MAX_VIEW_FRAMES, geometryOf, slideFrom, gridOn, imageOf, usualLevel, levelName, matrixOn, isOf, boxOn, SlideReader, Reductions, levelFor };
 });

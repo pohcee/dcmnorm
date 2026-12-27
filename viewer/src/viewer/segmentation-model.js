@@ -279,6 +279,66 @@
       return any ? out : null;
     }
 
+    /** What there is of a segment on a plane as a crop, as large as the tiles that have some of it: {x, y, w, h, data} as maskOf's, or null. isTooLarge(pixels) -> true: without its data. */
+    cropOf(slot, plane, { fraction = false, isTooLarge = () => false } = {}) {
+      const layer = this.layerOf(slot);
+      const tiles = layer && layer.planes.get(plane);
+      if (!tiles) return null;
+      const { rows, columns } = this.grid.planes[plane];
+      const across = this.tilesAcross(plane);
+      const mine = [...tiles].filter(([index, tile]) => layer.fraction || this._countsOf(layer, plane, index, tile).get(slot));
+      if (!mine.length) return null;
+      const xs = mine.map(([index]) => index % across);
+      const ys = mine.map(([index]) => Math.floor(index / across));
+      const least = (list) => list.reduce((a, b) => Math.min(a, b)) * TILE;
+      const most = (list) => (list.reduce((a, b) => Math.max(a, b)) + 1) * TILE;
+      const [x, y] = [least(xs), least(ys)];
+      const [w, h] = [Math.min(columns, most(xs)) - x, Math.min(rows, most(ys)) - y];
+      if (isTooLarge(w * h)) return { x, y, w, h, data: null };
+      const data = new Uint8Array(w * h);
+      const convert = layer.fraction ? (v) => (fraction ? v : v >= HALF ? 1 : 0) : (v) => (v === slot ? (fraction ? 255 : 1) : 0);
+      mine.forEach(([, { v }], i) => {
+        const [tx, ty] = [xs[i] * TILE, ys[i] * TILE];
+        const [tw, th] = [Math.min(TILE, columns - tx), Math.min(TILE, rows - ty)];
+        for (let j = 0; j < th; j++) {
+          const to = (ty - y + j) * w + tx - x;
+          if (typeof v === "number") data.fill(convert(v), to, to + tw);
+          else for (let k = 0; k < tw; k++) data[to + k] = convert(v[j * TILE + k]);
+        }
+      });
+      return { x, y, w, h, data };
+    }
+
+    /** The tiles of a plane that hold something of a segment, or of any with slot null: [index], in order. */
+    tilesWith(slot, plane) {
+      const found = new Set();
+      for (const layer of slot === null ? this.layers : [this.layerOf(slot)].filter(Boolean)) {
+        for (const [index, tile] of layer.planes.get(plane) || []) {
+          const has = layer.fraction ? typeof tile.v === "number" || tile.v.some((v) => v > 0) : slot === null ? this._countsOf(layer, plane, index, tile).size : this._countsOf(layer, plane, index, tile).get(slot);
+          if (has) found.add(index);
+        }
+      }
+      return [...found].sort((a, b) => a - b);
+    }
+
+    /** One tile's pixels of a segment, TILE * TILE of them as maskOf's; nothing is filled beyond the plane's edge. */
+    tileMask(slot, plane, index, { fraction = false } = {}) {
+      const out = new Uint8Array(TILE * TILE);
+      const layer = this.layerOf(slot);
+      const tile = layer && (layer.planes.get(plane) || new Map()).get(index);
+      if (!tile) return out;
+      const { rows, columns } = this.grid.planes[plane];
+      const across = this.tilesAcross(plane);
+      const [w, h] = [Math.min(TILE, columns - (index % across) * TILE), Math.min(TILE, rows - Math.floor(index / across) * TILE)];
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const v = typeof tile.v === "number" ? tile.v : tile.v[y * TILE + x];
+          out[y * TILE + x] = layer.fraction ? (fraction ? v : v >= HALF ? 1 : 0) : v === slot ? (fraction ? 255 : 1) : 0;
+        }
+      }
+      return out;
+    }
+
     /** How many pixels of each slot a tile has: Map(slot -> n). Of a fraction, those from one half up. */
     _countsOf(layer, plane, index, tile) {
       if (tile.counts && tile.countsRev === tile.rev) return tile.counts;
@@ -778,8 +838,13 @@
       return out;
     }
 
-    commit() {
+    /** Tiles of one value become one number, also before the edit is done: a large area takes no room then. */
+    settle() {
       for (const { layer, plane, index } of this.kept.values()) this.model.pack(layer, plane, index);
+    }
+
+    commit() {
+      this.settle();
       this.made.clear();
       return this.kept.size || this.layers ? this : null;
     }
@@ -869,6 +934,7 @@
       if (d.layout === "planes" && d.pixelSpacing) {
         plane.geometry = { position: p.position, row: p.orientation.slice(0, 3), column: p.orientation.slice(3, 6), spacing: d.pixelSpacing };
       }
+      if (d.layout === "slide" && p.zOffset != null) plane.zOffset = p.zOffset;
       if (d.layout === "image" && refs[p.source]) plane.sources = [{ sop: refs[p.source].sopInstanceUid, frame: p.sourceFrame }];
       return plane;
     });

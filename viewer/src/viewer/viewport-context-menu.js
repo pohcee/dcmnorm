@@ -830,7 +830,7 @@
         return !button || button.style.display !== "none"; // its own style: the panel itself is closed most of the time
       }).map((name) => ({ name, label: M.TOOLS[name].label, key: M.TOOLS[name].key })) : [],
       measureMode: mode,
-      segmentTools: DV.segmentTools ? DV.segmentTools.items() : [],
+      segmentTools: DV.segmentTools ? DV.segmentTools.items(controller) : [],
       segmentMode: DV.segmentTools ? DV.segmentTools.nameOf(controller.viewerToolMode) : null,
       measureAvailable: typeof controller.isMeasureToolAvailable === "function" ? controller.isMeasureToolAvailable() : false,
       imageActive: typeof controller.isImageSelectionActive === "function" && controller.isImageSelectionActive(),

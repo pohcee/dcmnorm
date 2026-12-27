@@ -2364,6 +2364,8 @@ stack, tile mode, a slide, MPR, 3D and a document.
 | Measure: arrow, text (Q T) | ✓ | ✓ | ✓ | ✓ | – | – |
 | Measure: Cobb angle (O) | ✓ | ✓ | – | ✓ | – | – |
 | Count (D; Shift+D the next class) | – | – | ✓ | – | – | – |
+| Segment: brush, eraser, freehand and polygon fill (B R) | ✓ | ✓ | ✓ | ✓ | – | – |
+| Segment: grow region, by values | ✓ | ✓ | – | ✓ | – | – |
 | Cine controls | ✓ (multi-frame) | – | – | – | – | – |
 | Transform | ✓ | ✓ | ✓ | – | – | – |
 | MPR / 3D (V) | ✓ (a volume) | – | – | ✓ | ✓ | – |
@@ -2830,6 +2832,23 @@ the same choices as elsewhere. The code is `viewer/src/viewer/segmentation-slide
 - A segmentation with one focal plane is shown in all of the slide's; with several, each in its own.
 - A picture of a slide (a key image's, for example) has no segments, as it has no measurements.
 
+They are [drawn](#drawing-segments) with the brush, the eraser and the two outlines, at one size of the slide:
+
+- **"Paints at"** in the tool's settings has the slide's levels by their magnification (10× is 1 µm for a pixel; without a pixel size a part of the largest level, as
+  1/4). It starts with the smallest level whose pixels are 2 µm or finer. The pixels are that level's own, however far the view is zoomed. What is painted
+  at another level is another segmentation, and a click on a segment's name goes back to its level.
+- **The brush is as wide on the screen at every zoom**, so it is finer when zoomed in: from one pixel of the level up to 2,048 of them. Alt + wheel moves one slide alone, as
+  before; the slider changes the size.
+- **An outline** can have up to 134 million pixels of the level around it; a larger one is refused, and a lower magnification takes it.
+- **Not on a slide:** what goes by values (Grow region, a range), as colors are none, and what goes from image to image. Largest piece, Fill holes and Smooth work
+  on a segment whose rectangle has up to 67 million pixels.
+- **All focal planes** have what is painted on one of them.
+- **Saved** is a tiled segmentation (`TILED_SPARSE`, tiles of 256 × 256, only those that hold something) or label map of that level: its Total Pixel Matrix, its place on the glass, its frame
+  of reference, and the slide's container and specimen. A slide without a pixel size takes segments, but they can't be saved.
+- **"Edit a copy"** of a file with the size of a level is of that level; another one keeps its own size and place. All of it is read first, so it has to fit in 512 MB.
+- **A slide that is no DICOM file** (SVS, NDPI) takes segments too. They name this file at this place, as its measurements do, and aren't found again once it is
+  moved; the tab says so. Convert it to DICOM first to keep them together.
+
 ### Contours (RT Structure Sets)
 
 An RT Structure Set of the study is in the Segments tab too, each region of interest as a segment with its name and color. The code is
@@ -2850,7 +2869,7 @@ An RT Structure Set of the study is in the Segments tab too, each region of inte
 ### Drawing segments
 
 The toolbar's Segment button has the tools, and its arrow their settings. They work on every image that is shown by itself: stacks, single
-images in color or grey, the frames of a loop or video (drawing stops it), the cells of the tile mode, and [MPR planes](#drawing-on-mpr-planes).
+images in color or grey, the frames of a loop or video (drawing stops it), the cells of the tile mode, [MPR planes](#drawing-on-mpr-planes) and [whole slides](#segmentations-on-slides).
 The viewer code is `viewer/src/viewer/segmentation-edit.js` (changes, undo), `segmentation-tools.js`, `segmentation-space.js` (planes through a
 stack) and `segmentation-values.js`.
 
@@ -2893,7 +2912,7 @@ one that is drawn there. **Ball** paints in all directions. In a slab the stroke
 
 | Call | What it does |
 | --- | --- |
-| `create({ on, title?, readOnly?, encoding? })` | A new segmentation, empty, on the images of `on: { study?, series, sop? }`; with `sop` on that instance alone. Gives its id |
+| `create({ on, title?, readOnly?, encoding?, level? })` | A new segmentation, empty, on the images of `on: { study?, series, sop? }`; with `sop` on that instance alone. On a slide at the level `{ totalRows, totalColumns }`, or that of `sop`. Gives its id |
 | `add(id, { label, source }, mask?)` | A new segment. `label` is as in `config.segmentation.labels`, or `{ id }` of one there. `source` is `{ kind: "manual" }`, or `{ kind: "automatic" \| "semiautomatic", name, version? }` with the algorithm's name. Gives the segment's `uid` |
 | `update({ segmentation, segment }, { label?, source?, mask?, mode? })` | `mode` is `"replace"` (the default: frames that the mask doesn't name are emptied), `"add"` or `"subtract"` |
 | `remove({ segmentation, segment? })` | The segment, or all of it |
@@ -2924,6 +2943,9 @@ await session.segmentations.add(id, { label, source: { kind: "automatic", name: 
 - **`bytes`**, **`bits`** (eight pixels to a byte, the lowest bit first, rows without padding) and **`fraction`** (0 to 255 for 0 to 1), by rows.
 - **Another size** is brought to the image's by the nearest pixel center; polygons are scaled as points and filled then. The picture has to be the whole image, not cropped,
   padded, turned or flipped. `sourceSize` that isn't the image's is refused, and so are other proportions, unless `anyAspect: true` says that they are meant.
+- **On a slide** a mask is of the segmentation's level (`level` in `list()`), and `on.sop` that level's image. A plane with `tile: { row, column }`, its first pixel in the level's matrix from 0, is a
+  part of it: `size`, or `sourceSize` when the model had it smaller or larger, is then the tile's. Without `tile` the mask is of the whole level; over 67 million pixels only
+  polygons can be. `mask()` gives tiles of 256 × 256, those that have something.
 - Frames are named, never counted; `frame` starts at 0. A mask is of one segment: a label map takes an `add` for each of its values.
 
 ## Registering a prior

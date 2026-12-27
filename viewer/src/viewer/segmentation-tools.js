@@ -10,6 +10,9 @@
  *   tool.cancel(), dropUnfinished(), finishPolygon()   as the overlay's: true when there was something
  *   DV.segmentTools               {NAMES, choose(controller, name), paint(controller), follow(editor, grid), wire(dispatch), key(controller, key)}
  *
+ * On a slide the points are the base level's, whatever is painted at: a brush is as large on the screen at every zoom, so it is finer when zoomed in.
+ * Alt + wheel is the slide's own there.
+ *
  * Shift turns a tool around while it is held at the press: the brush erases, the eraser paints, an outline is cut out.
  */
 (function (DV) {
@@ -20,6 +23,7 @@
   const MIN_SIZE = 0.002;
   const MAX_SIZE = 0.5;
   const CLOSE_PX = 8; // a click this near the first point closes a polygon
+  const MAX_SLIDE_RADIUS = 1024; // of a brush, in pixels of the level that is painted at
   const STEP_PX = 2; // between the points of a freehand line
   const SVG = "http://www.w3.org/2000/svg";
 
@@ -34,6 +38,7 @@
   const icon = (name) => `<svg class="measure-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${ICONS[name]}</svg>`;
 
   const editor = () => DV.segmentationEditor || null;
+  const slideOf = (controller) => (DV.segmentationSlideOf ? DV.segmentationSlideOf(controller) : null);
   const nameOf = (mode) => (typeof mode === "string" && mode.startsWith("segment-") && NAMES.includes(mode.slice(8)) ? mode.slice(8) : null);
 
   class SegmentTool {
@@ -76,7 +81,7 @@
       const { c } = this;
       const e = editor();
       if (!e || !e.canDraw || !c.measureOverlay || c.destroyed) return false;
-      if (c.slideViewport && c.slideViewport.active) return false;
+      if (slideOf(c)) return true;
       if (c.mprController && c.mprController.active) return !c._isVolumeRendering();
       return c.isImageSelectionActive();
     }
@@ -126,6 +131,8 @@
         }
       } else {
         ctx = overlay.context();
+        const slide = ctx && ctx.mode === "slide" ? slideOf(c) : null;
+        if (slide) return Object.assign(ctx, { slide, key: slide.key });
         if (ctx && ctx.mode !== "2d") return null;
         const inst = c.getSelectedImageInstance();
         if (ctx && c._drawnKey !== c._frameKey(inst, c.selectedFrameIndex || 0)) ctx = null;
@@ -136,16 +143,26 @@
     }
 
     _on(ctx) {
+      if (ctx.slide) return { entry: this.c.studyEntry, series: this.c.selectedSeries, image: DVSegmentationSlide.imageOf(ctx.slide), slide: ctx.slide }; // eslint-disable-line no-undef
       return {
         entry: this.c.studyEntry, series: this.c.selectedSeries, image: DV.segmentationImageOf(ctx.sopUid, ctx.frameIndex, ctx.metadata),
         ...(ctx.view ? { view: ctx.view, volume: ctx.volume } : {}),
       };
     }
 
+    /** The brush's radius in columns of the image. On a slide it is a part of the pane, from half a pixel of the level that is painted at. */
+    radius(ctx, image) {
+      const e = editor();
+      if (!ctx.slide) return e.radiusOn(image);
+      const pixel = ctx.slide.base.columns / e.levelOn(ctx.slide).columns;
+      const wanted = (e.tool.size * Math.min(ctx.rect.width, ctx.rect.height)) / 2 / ctx.projection.scale;
+      return Math.max(pixel / 2, Math.min(MAX_SLIDE_RADIUS * pixel, wanted));
+    }
+
     // The brush on an image, its radius in columns, or in mm on a plane.
-    _brush(at) {
+    _brush(at, ctx) {
       const { tool } = editor();
-      const radius = editor().radiusOn(at.image);
+      const radius = this.radius(ctx, at.image);
       return { radius: at.view ? radius * at.image.geometry.spacing[1] : radius, ball: tool.ball, soft: tool.soft };
     }
 
@@ -214,7 +231,7 @@
         this.render();
         return true;
       }
-      const brush = this._brush(on);
+      const brush = this._brush(on, ctx);
       const stroke = e.beginStroke(on, { ...options, ...brush, range: this._range() || null });
       if (!stroke) return true;
       this.stroke = { stroke, last: p, key: ctx.key, brush };
@@ -337,7 +354,7 @@
 
     onWheel(event) {
       const { name } = this;
-      if (!event.altKey || (name !== "brush" && name !== "eraser") || !this.isAvailable()) return false;
+      if (!event.altKey || (name !== "brush" && name !== "eraser") || !this.isAvailable() || slideOf(this.c)) return false;
       const delta = event.deltaY || event.deltaX;
       if (delta) resize(delta > 0 ? 1 / 1.12 : 1.12);
       this.render();
@@ -353,6 +370,15 @@
       if (!e.tool.isByRange || this.wanted === key || isOff("segment-range")) return;
       this.wanted = key;
       e.valuesAt(this._on(ctx));
+    }
+
+    /** The slide was moved or zoomed: the tool and its size on it are others. */
+    onSlideMoved() {
+      if (!this.name) return;
+      this.render();
+      const shown = this.c.segmentPanelOpen && !isHeld && DV.byId("segment-tool-panel");
+      const el = shown && shown.querySelector('[data-segment-set="size"] + .seg-value');
+      if (el) el.textContent = sizeText(this.c);
     }
 
     render() {
@@ -388,8 +414,8 @@
         }
       } else {
         const { image } = this._on(ctx);
-        const spacing = image.geometry ? image.geometry.spacing : [1, 1];
-        const radius = ctx.view ? (e.radiusOn(image) * spacing[1]) / ctx.mmPerPx : e.radiusOn(image);
+        const spacing = (image.geometry ? image.geometry.spacing : ctx.slide && image.spacing) || [1, 1];
+        const radius = ctx.view ? (e.radiusOn(image) * spacing[1]) / ctx.mmPerPx : this.radius(ctx, image);
         const ry = ctx.view ? radius : (radius * spacing[1]) / spacing[0];
         const [x, y] = ctx.projection.toImage(at);
         const ring = Array.from({ length: 48 }, (_, i) => ctx.projection.toScreen([x + radius * Math.cos((i * Math.PI) / 24), y + ry * Math.sin((i * Math.PI) / 24)]));
@@ -416,9 +442,19 @@
     return inst ? { sop: inst.sopInstanceUID, frame: controller.selectedFrameIndex || 0 } : null;
   }
 
-  // "8 mm" or "20 px" on the image of the pane.
+  // "8 mm" or "20 px" on the image of the pane, "250 µm" on a slide.
   function sizeText(controller) {
     const e = editor();
+    const slide = slideOf(controller);
+    if (slide) {
+      const tool = controller.segmentTool;
+      const ctx = tool._context([0, 0]);
+      if (!ctx) return "";
+      const across = 2 * tool.radius(ctx);
+      if (!slide.base.spacing) return `${Math.round((across * e.levelOn(slide).columns) / slide.base.columns)} px`;
+      const mm = across * slide.base.spacing[1];
+      return mm < 1 ? `${(mm * 1000).toFixed(mm < 0.01 ? 1 : 0)} µm` : `${mm.toFixed(mm < 10 ? 1 : 0)} mm`;
+    }
     const shown = imageShown(controller);
     const metadata = shown && DV.findInstanceMetadataInStudy(controller.studyEntry.metadata, null, shown.sop);
     if (!metadata) return "";
@@ -442,6 +478,9 @@
   const keyText = (key) => (DV.viewerConfig ? DV.viewerConfig.keyFor(key) : key);
   const KEYS = { brush: "B", eraser: "R" };
 
+  // A slide's colors are no values to grow by.
+  const namesFor = (controller) => NAMES.filter((name) => !isOff(`segment-${name}`) && !(name === "grow" && slideOf(controller)));
+
   let isHeld = false; // a slider of the panel is being moved: it isn't made anew under the pointer
 
   const check = (id, isOn, text, isThere = true) => `<label class="seg-check"><input type="checkbox" data-segment-set="${id}"${isOn ? " checked" : ""}${isThere ? "" : " disabled"}> <span>${esc(text)}</span></label>`;
@@ -460,6 +499,15 @@
     return check("isByRange", tool.isByRange, t("Only values in a range")) + (tool.isByRange ? fields : "");
   }
 
+  // Which size of a slide is painted at.
+  function levelHtml(slide) {
+    const { levelName } = DVSegmentationSlide; // eslint-disable-line no-undef
+    const now = editor().levelOn(slide);
+    const levels = now.sop ? slide.levels : [now, ...slide.levels];
+    const options = levels.map((l) => `<option value="${l.columns},${l.rows}"${l === now ? " selected" : ""}>${esc(levelName(l, slide))}</option>`);
+    return `<label class="seg-saved-as" title="${esc(t("What is painted at another magnification is another segmentation"))}"><span>${esc(t("Paints at"))}</span><select class="form-control" data-segment-set="level">${options.join("")}</select></label>`;
+  }
+
   function paintPanel(controller) {
     const panel = DV.byId("segment-tool-panel");
     const e = editor();
@@ -469,29 +517,30 @@
     const { tool } = e;
     const key = (k) => (KEYS[k] && keyText(KEYS[k]) ? ` <kbd translate="no">${esc(keyText(KEYS[k]))}</kbd>` : "");
     const found = e.activeFound;
+    const slide = slideOf(controller);
     const values = controller.segmentTool.values();
     const isPlane = !!(controller.mprController && controller.mprController.active);
     const hasNoValues = !!(values && values.why);
-    const buttons = NAMES.filter((n) => !isOff(`segment-${n}`)).map((n) => `<button type="button" class="btn btn-default btn-xs${n === name ? " active" : ""}" data-segment-tool="${n}" aria-pressed="${n === name}"${n === "grow" && hasNoValues ? ` disabled title="${esc(values.why)}"` : ""}>${icon(n)} <span>${esc(texts[n])}</span>${key(n)}</button>`).join("");
+    const buttons = namesFor(controller).map((n) => `<button type="button" class="btn btn-default btn-xs${n === name ? " active" : ""}" data-segment-tool="${n}" aria-pressed="${n === name}"${n === "grow" && hasNoValues ? ` disabled title="${esc(values.why)}"` : ""}>${icon(n)} <span>${esc(texts[n])}</span>${key(n)}</button>`).join("");
     const isStack = found ? found.record.model.grid.kind === "planes" : true;
     const options = {
-      brush: () => slider("size", toSlider(tool.size), t("Size"), sizeText(controller)) + check("ball", tool.ball, t("Ball: through the next slices too")) + (found && found.segment.fraction ? check("soft", tool.soft, t("Soft edge")) : "") + rangeHtml(controller, values),
+      brush: () => slider("size", toSlider(tool.size), t("Size"), sizeText(controller)) + (slide ? "" : check("ball", tool.ball, t("Ball: through the next slices too"))) + (found && found.segment.fraction ? check("soft", tool.soft, t("Soft edge")) : "") + (slide ? "" : rangeHtml(controller, values)),
       outline: () => check("cut", tool.cut, t("Cut out instead of filling")),
       grow: () => slider("spread", Math.round(tool.spread * 200), t("Alike"), spreadText(controller), !tool.isByRange) + check("through", tool.through, t("Through the slices too")) + rangeHtml(controller, values),
     }[name === "grow" ? "grow" : name === "freehand" || name === "polygon" ? "outline" : "brush"];
-    const clean = isOff("segment-cleanup") ? "" : button("islands", t("Keep the largest piece"), !!found) + button("holes", t("Fill holes"), !!found) + button("smooth", t("Smooth"), !!found) + (isPlane ? "" : check("isHere", tool.isHere, t("Only on this image"), !!found));
-    const between = isOff("segment-interpolate") ? "" : button("between", t("Fill between slices"), !!found && isStack);
+    const clean = isOff("segment-cleanup") ? "" : button("islands", t("Keep the largest piece"), !!found) + button("holes", t("Fill holes"), !!found) + button("smooth", t("Smooth"), !!found) + (isPlane || slide ? "" : check("isHere", tool.isHere, t("Only on this image"), !!found));
+    const between = isOff("segment-interpolate") || slide ? "" : button("between", t("Fill between slices"), !!found && isStack);
     const focused = panel.contains(document.activeElement) ? document.activeElement : null;
     const again = focused && ["data-segment-act", "data-segment-tool", "data-segment-set"].map((a) => (focused.hasAttribute(a) ? `[${a}="${focused.getAttribute(a)}"]` : "")).find(Boolean);
     panel.innerHTML = `<label id="segment-tools-label">${esc(t("Draw segments"))}</label>
       <div class="measure-tool-grid" role="group" aria-labelledby="segment-tools-label">${buttons}</div>
       <div class="seg-options"><div class="seg-now">${found ? `<span class="seg-dot"></span><span class="seg-text" dir="auto">${esc(found.segment.name)}</span>` : `<span class="seg-note">${esc(t("The first stroke makes a segment"))}</span>`}${button("new", t("New segment"), true)}</div>
-      ${options()}
+      ${slide ? levelHtml(slide) : ""}${options()}
       ${check("overlap", e.overlap === "allow", t("Segments may overlap"))}
       <div class="measure-panel-actions">${isOff("segment-undo") ? "" : button("undo", t("Undo"), e.canUndo) + button("redo", t("Redo"), e.canRedo)}</div>
-      ${isOff("segment-copy") || isPlane ? "" : `<div class="measure-panel-actions">${button("previous", t("Copy to previous image"), !!found)}${button("next", t("Copy to next image"), !!found)}</div>`}
+      ${isOff("segment-copy") || isPlane || slide ? "" : `<div class="measure-panel-actions">${button("previous", t("Copy to previous image"), !!found)}${button("next", t("Copy to next image"), !!found)}</div>`}
       ${between || clean ? `<div class="measure-panel-actions">${between}${clean}</div>` : ""}
-      </div><div class="measure-help">${esc(t("Shift turns the tool around: the brush erases, an outline is cut out. Alt + wheel changes the size."))}</div>`;
+      </div><div class="measure-help">${esc(slide ? t("Shift turns the tool around: the brush erases, an outline is cut out. Zoom in for a finer brush.") : t("Shift turns the tool around: the brush erases, an outline is cut out. Alt + wheel changes the size."))}</div>`;
     const dot = panel.querySelector(".seg-dot");
     if (dot) dot.style.backgroundColor = `rgb(${found.segment.color.join()})`;
     if (again && panel.querySelector(again)) panel.querySelector(again).focus();
@@ -533,8 +582,8 @@
   function choose(controller, wanted, { keep = false } = {}) {
     const tool = controller.segmentTool;
     if (!tool || !tool.isAvailable()) return false;
-    const there = (n) => NAMES.includes(n) && !isOff(`segment-${n}`);
-    const name = there(wanted) ? wanted : NAMES.find(there);
+    const names = namesFor(controller);
+    const name = names.includes(wanted) ? wanted : names[0];
     if (!name) return false;
     const mode = `segment-${name}`;
     if (controller.viewerToolMode === mode) {
@@ -613,6 +662,10 @@
       else if (what === "spread") e.setTool({ spread: Number(el.value) / 200 });
       else if (what === "from" || what === "to") setRange();
       else if (what === "overlap") e.setOverlap(el.checked);
+      else if (what === "level") {
+        const [columns, rows] = el.value.split(",").map(Number);
+        dispatch((c) => slideOf(c) && e.setLevel(slideOf(c), { columns, rows }));
+      }
       else e.setTool({ [what]: el.checked });
       if (isHeld) dispatch((c) => (el.parentElement.querySelector(".seg-value").textContent = what === "spread" ? spreadText(c) : sizeText(c)));
     };
@@ -634,7 +687,7 @@
   }
 
   /** The tools for a menu. */
-  const items = () => NAMES.filter((name) => !isOff(`segment-${name}`)).map((name) => ({ name, label: labels()[name], key: KEYS[name] || "" }));
+  const items = (controller) => namesFor(controller).map((name) => ({ name, label: labels()[name], key: KEYS[name] || "" }));
 
   Object.assign(DV, { SegmentTool, segmentTools: { NAMES, items, choose, paint, follow, wire, key, nameOf, labels } });
 })((globalThis.DV = globalThis.DV || {}));

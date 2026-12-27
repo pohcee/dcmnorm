@@ -1515,6 +1515,15 @@ globalThis.DVI18n.add("es-419", {
   "{title} is shown on its images": "{title} se muestra sobre sus imágenes",
   "This kind of segmentation can't be shown yet": "Este tipo de segmentación todavía no se puede mostrar",
   // segmentations, drawing
+  "This area is too large at this magnification: choose a lower one to paint at": "Esta área es demasiado grande con este aumento: elija uno menor para pintar",
+  "A slide's colors are no values to go by": "Los colores de una lámina no son valores por los que guiarse",
+  "{name} is too large for this": "{name} es demasiado grande para esto",
+  "The slide doesn't say how large its pixels are: these segments can't be saved": "La lámina no indica el tamaño de sus píxeles: estos segmentos no se pueden guardar",
+  "The slide is no DICOM file: these segments belong to this file at this place. Convert the slide to DICOM first to keep them together.": "La lámina no es un archivo DICOM: estos segmentos pertenecen a este archivo en esta ubicación. Convierta antes la lámina a DICOM para mantenerlos juntos.",
+  "on a slide that doesn't say how large its pixels are": "en una lámina que no indica el tamaño de sus píxeles",
+  "What is painted at another magnification is another segmentation": "Lo que se pinta con otro aumento es otra segmentación",
+  "Paints at": "Pinta a",
+  "Shift turns the tool around: the brush erases, an outline is cut out. Zoom in for a finer brush.": "Mayús invierte la herramienta: el pincel borra, un contorno se recorta. Amplíe la imagen para un pincel más fino.",
   "It doesn't say where on the slide it lies": "No indica en qué lugar de la lámina está",
   "Reading: {n} tile left": {"one": "Leyendo: queda {n} mosaico", "many": "Leyendo: quedan {n} mosaicos", "other": "Leyendo: quedan {n} mosaicos"},
   "Not all of it can be shown at once: zoom in": "No se puede mostrar toda a la vez: amplíe la imagen",
@@ -1637,7 +1646,6 @@ globalThis.DVI18n.add("es-419", {
   // Saving segmentations
   "this storage takes no segmentations": "este almacenamiento no acepta segmentaciones",
   "segments overlap, which a label map can't have": "hay segmentos superpuestos, lo que un mapa de etiquetas no admite",
-  "on a slide": "en un portaobjetos",
   "still being read": "todavía se está leyendo",
   "{n} segmentation not saved ({reasons})": {"one": "{n} segmentación sin guardar ({reasons})", "other": "{n} segmentaciones sin guardar ({reasons})"},
   "segmentations": "segmentaciones",

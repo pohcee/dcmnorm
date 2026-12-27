@@ -110,3 +110,78 @@ test("smaller: every segment that is there stays to be seen, in its place, and o
   const changed = [...after].filter(([i, t]) => before.get(i) !== t).map(([i]) => i);
   assert.deepEqual(changed, [1]); // 1900 / 4 = 475, 900 / 4 = 225: the second tile of the first row
 });
+
+// ---- painting ----
+
+const [BASE, SMALL] = [{ sop: "1.1", columns: 4100, rows: 3070 }, { sop: "1.2", columns: 1367, rows: 1023 }];
+const headers = {
+  "1.1": { FrameOfReferenceUID: "F", TotalPixelMatrixOriginSequence: [{ XOffsetInSlideCoordinateSystem: "10", YOffsetInSlideCoordinateSystem: "40" }], ImageOrientationSlide: "0\\-1\\0\\-1\\0\\0", SharedFunctionalGroupsSequence: [{ PixelMeasuresSequence: [{ PixelSpacing: "0.0005\\0.0005" }] }] },
+  "1.2": { FrameOfReferenceUID: "F" },
+};
+
+test("the grid of a level: its own size, pixel size and place on the glass, also where its header doesn't say them", () => {
+  const of = S.slideFrom({ key: "k", levels: [BASE, SMALL], sops: ["1.9"], headerOf: (sop) => headers[sop] });
+  assert.ok(["1.1", "1.2", "1.9"].every((sop) => of.sops.has(sop)));
+  const base = S.gridOn(of, of.levels[0]);
+  assert.deepEqual([base.matrix, base.planes[0].spacing, base.frameOfReference], [{ columns: 4100, rows: 3070, origin: [10, 40], orientation: [0, -1, 0, -1, 0, 0] }, [0.0005, 0.0005], "F"]);
+  const small = S.gridOn(of, of.levels[1]);
+  assert.ok(Math.abs(small.planes[0].spacing[1] - (0.0005 * 4100) / 1367) < 1e-12);
+  // The corner of its first pixel is that of the base's first one.
+  const cornerOf = (g) => M.patientPoint({ position: [...g.matrix.origin, 0], row: g.matrix.orientation.slice(0, 3), column: g.matrix.orientation.slice(3), spacing: g.planes[0].spacing }, 0, 0);
+  cornerOf(small).forEach((v, i) => assert.ok(Math.abs(v - cornerOf(base)[i]) < 1e-9));
+  assert.deepEqual(S.matrixOn(small, of).map((v) => Number(v.toFixed(9))), [1367 / 4100, 0, 0, 1023 / 3070, 0, 0].map((v) => Number(v.toFixed(9))));
+  assert.ok(S.isOf({ grid: small, references: ["1.2"] }, of));
+});
+
+test("a slide without a size or place: its levels have names all the same, and none is made up", () => {
+  const of = S.slideFrom({ key: "k", levels: [BASE, SMALL, { sop: "1.3", columns: 205, rows: 153 }], headerOf: () => null });
+  const g = S.gridOn(of, of.levels[1]);
+  assert.deepEqual([g.frameOfReference, g.planes[0].spacing, g.matrix], [null, null, { columns: 1367, rows: 1023 }]);
+  assert.deepEqual(of.levels.map((l) => S.levelName(l, of)), ["1/1", "1/3", "1/20"]);
+  assert.equal(S.usualLevel(of).sop, "1.2");
+});
+
+test("the usual level is the smallest with pixels of 2 micrometers or finer", () => {
+  const levels = [[100000, 0.00025], [25000, 0.001], [12500, 0.002], [6250, 0.004]].map(([columns, mm], i) => ({ sop: `1.${i}`, columns, rows: columns, spacing: [mm, mm] }));
+  const of = S.slideFrom({ key: "k", levels, headerOf: () => null, spacing: [0.00025, 0.00025] });
+  assert.equal(S.usualLevel(of).columns, 12500);
+  assert.deepEqual(of.levels.map((l) => S.levelName(l, of)), ["40×", "10×", "5×", "2.5×"]);
+  // Of a slide that was scanned coarsely it is the base.
+  assert.equal(S.usualLevel(S.slideFrom({ key: "k", levels: levels.slice(3), headerOf: () => null, spacing: [0.004, 0.004] })).columns, 6250);
+});
+
+test("the part of a plane that a segment is on, its tiles and each tile's pixels are those of its mask", () => {
+  const [rows, columns] = [600, 900];
+  for (const fraction of [false, true]) {
+    const model = new M.Segmentation({ id: "a", encoding: fraction ? "fractional" : "binary", grid: { kind: "slide", planes: [{ rows, columns, sources: [] }] } });
+    const [a, b] = ["a", "b"].map((name) => model.addSegment({ name }, { fraction }).slot);
+    const edit = model.beginEdit();
+    const box = (x, y, w, h, v) => ({ x, y, w, h, data: new Uint8Array(w * h).fill(fraction ? v : 1) });
+    edit.paint(a, 0, box(300, 270, 590, 320, 255));
+    edit.settle();
+    edit.paint(a, 0, box(310, 280, 2, 2, 40), { erase: true });
+    edit.paint(b, 0, box(5, 5, 9, 9, 100));
+    edit.commit();
+    for (const slot of [a, b]) {
+      const whole = model.maskOf(slot, 0, { fraction });
+      const crop = model.cropOf(slot, 0, { fraction });
+      const again = new Uint8Array(rows * columns);
+      for (let y = 0; y < crop.h; y++) again.set(crop.data.subarray(y * crop.w, (y + 1) * crop.w), (crop.y + y) * columns + crop.x);
+      assert.deepEqual(again, whole);
+      assert.equal(crop.x % 256 + crop.y % 256, 0);
+      const byTile = new Uint8Array(rows * columns);
+      for (const index of model.tilesWith(slot, 0)) {
+        const tile = model.tileMask(slot, 0, index, { fraction });
+        const [x0, y0] = [(index % 4) * 256, Math.floor(index / 4) * 256];
+        for (let i = 0; i < tile.length; i++) {
+          const [x, y] = [x0 + (i % 256), y0 + (i >> 8)];
+          if (x < columns && y < rows) byTile[y * columns + x] = tile[i];
+          else assert.equal(tile[i], 0);
+        }
+      }
+      assert.deepEqual(byTile, whole);
+    }
+    assert.deepEqual([model.tilesWith(a, 0), model.tilesWith(b, 0), model.tilesWith(null, 0)], [[5, 6, 7, 9, 10, 11], [0], [0, 5, 6, 7, 9, 10, 11]]);
+    assert.deepEqual(model.cropOf(a, 0, { isTooLarge: (n) => n > 1000 }).data, null);
+  }
+});

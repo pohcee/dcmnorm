@@ -613,6 +613,12 @@
       return matrix ? { matrix, plane: Math.min(slide.focalPlane || 0, record.model.grid.planes.length - 1) } : null;
     }
 
+    /** The image of a slide that a record is of: the level that it was painted on, else one that its file names. */
+    slideImageOf({ model, slide }) {
+      const [source] = model.grid.isOfImages ? model.grid.planes[0].sources : [];
+      return source ? source.sop : slide.references[0] || "";
+    }
+
     /** The slide in the session's studies that a record is of: {entry, seriesIndex, series} or null. */
     _slideSeriesOf(record) {
       const { references } = record.slide;
@@ -911,10 +917,13 @@
       const records = studyUid ? this.records(studyUid) : this.all();
       return records.filter((r) => r.state === "ready").map((record) => {
         const { model } = record;
-        const { study, series, sop } = model.on || {};
+        const { study, series } = model.on || {};
+        const sop = record.slide ? this.slideImageOf(record) : (model.on || {}).sop;
+        const [size] = model.grid.planes;
         return {
           id: record.id, title: record.title, readOnly: !!model.readOnly, saved: !record.isOwn || (record.savedVersion === model.version && !model.readOnly),
           on: { study: study || record.studyUid, series: series || "", ...(sop ? { sop } : {}) },
+          ...(record.slide ? { level: { totalRows: size.rows, totalColumns: size.columns } } : {}),
           extension: model.extension || null,
           visible: record.visible,
           segments: model.segments.map((s) => {

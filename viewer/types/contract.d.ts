@@ -535,8 +535,11 @@ export interface Segmentations {
   setVisible(ref: SegmentRef, visible: boolean): void;
   /** Shows the middle of it in the active pane. -> whether it is shown: `false` when the images aren't there. */
   goTo(ref: SegmentRef): Promise<boolean>;
-  /** A new one, without segments, on the images of a series, or with `sop` on that instance alone. -> its id */
-  create(options: { on: { study?: string; series: string; sop?: string }; title?: string; readOnly?: boolean; encoding?: SegmentationEncoding }): Promise<string>;
+  /**
+   * A new one, without segments, on the images of a series, or with `sop` on that instance alone. On a slide it is of one level: `level`, that
+   * of `sop`, or the one that the reader would paint at. -> its id
+   */
+  create(options: { on: { study?: string; series: string; sop?: string }; level?: SlideLevel; title?: string; readOnly?: boolean; encoding?: SegmentationEncoding }): Promise<string>;
   /** A new segment in it. -> its uid, which is saved as its Tracking UID */
   add(id: string, segment: NewSegment, mask?: Mask): Promise<string>;
   /** `mode`: what becomes of the segment's mask with `mask`. "replace" (the default) also empties the frames that aren't named. */
@@ -552,6 +555,12 @@ export interface Segmentations {
 }
 
 export type SegmentationEncoding = "binary" | "labelmap" | "fractional" | "rtstruct"; // "rtstruct": contours, of images with a place in the patient
+
+/** A level of a whole slide, by the size of its total pixel matrix. */
+export interface SlideLevel {
+  totalRows: number;
+  totalColumns: number;
+}
 
 /** `frame` counts from 0. */
 export interface FrameRef {
@@ -575,7 +584,12 @@ export interface Mask {
   anyAspect?: boolean;
   planes: MaskPlane[];
 }
-export type MaskPlane = { on: FrameRef } & (
+export type MaskPlane = {
+  /** On a slide the image of the segmentation's level. */
+  on: FrameRef;
+  /** On a slide: the mask is of a part of the level only, whose first pixel this is, from 0; `size` (or `sourceSize`) is the part's. */
+  tile?: { row: number; column: number };
+} & (
   /** The lengths of the runs, the first of them outside the mask (0 when the first pixel is inside). "columns" is COCO's order. */
   | { encoding: "rle"; order: "rows" | "columns"; counts: number[] | Uint32Array }
   /** 8 bit grey without transparency; what isn't 0 is inside. */
@@ -599,6 +613,8 @@ export interface SegmentationSummary {
   /** An object of the study, or saved as it is now. */
   saved: boolean;
   on: { study: string; series: string; sop?: string };
+  /** Of one on a slide: the size that it is of. */
+  level?: SlideLevel;
   /** The extension whose code made it; null: the reader, the page or a file. */
   extension: string | null;
   visible: boolean;

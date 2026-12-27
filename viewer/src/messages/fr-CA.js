@@ -1515,6 +1515,15 @@ globalThis.DVI18n.add("fr-CA", {
   "{title} is shown on its images": "{title} est affichée sur ses images",
   "This kind of segmentation can't be shown yet": "Ce type de segmentation ne peut pas encore être affiché",
   // segmentations, drawing
+  "This area is too large at this magnification: choose a lower one to paint at": "Cette zone est trop grande à ce grossissement\u00a0: choisissez-en un plus faible pour peindre",
+  "A slide's colors are no values to go by": "Les couleurs d'une lame ne sont pas des valeurs sur lesquelles se baser",
+  "{name} is too large for this": "{name} est trop grand pour cela",
+  "The slide doesn't say how large its pixels are: these segments can't be saved": "La lame n'indique pas la taille de ses pixels\u00a0: ces segments ne peuvent pas être enregistrés",
+  "The slide is no DICOM file: these segments belong to this file at this place. Convert the slide to DICOM first to keep them together.": "La lame n'est pas un fichier DICOM\u00a0: ces segments appartiennent à ce fichier à cet emplacement. Convertissez d'abord la lame en DICOM pour les garder ensemble.",
+  "on a slide that doesn't say how large its pixels are": "sur une lame qui n'indique pas la taille de ses pixels",
+  "What is painted at another magnification is another segmentation": "Ce qui est peint à un autre grossissement est une autre segmentation",
+  "Paints at": "Peint à",
+  "Shift turns the tool around: the brush erases, an outline is cut out. Zoom in for a finer brush.": "Maj inverse l'outil\u00a0: le pinceau efface, un contour est découpé. Agrandissez l'image pour un pinceau plus fin.",
   "It doesn't say where on the slide it lies": "L'emplacement sur la lame n'est pas indiqué",
   "Reading: {n} tile left": {"one": "Lecture\u00a0: {n} mosaïque restante", "many": "Lecture\u00a0: {n} mosaïques restantes", "other": "Lecture\u00a0: {n} mosaïques restantes"},
   "Not all of it can be shown at once: zoom in": "Impossible de tout afficher à la fois\u00a0: agrandissez l'image",
@@ -1637,7 +1646,6 @@ globalThis.DVI18n.add("fr-CA", {
   // Saving segmentations
   "this storage takes no segmentations": "ce stockage n'accepte pas de segmentations",
   "segments overlap, which a label map can't have": "des segments se chevauchent, ce qu'une carte d'étiquettes ne permet pas",
-  "on a slide": "sur une lame",
   "still being read": "lecture encore en cours",
   "{n} segmentation not saved ({reasons})": {"one": "{n} segmentation non enregistrée ({reasons})", "other": "{n} segmentations non enregistrées ({reasons})"},
   "segmentations": "segmentations",

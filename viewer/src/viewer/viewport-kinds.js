@@ -108,7 +108,7 @@
       "btn-transform-select", "btn-link-select", "btn-zoom-fit", "btn-zoom-native-100", "key-image", IMAGE_NAV, ...measure(IMAGE_MEASURE_TOOLS),
     ]),
     slide: new Set([
-      ...GLOBAL, "btn-tool-window-group", "btn-tool-zoom-group", "btn-tool-pan", "btn-tool-measure-group", "btn-transform-select",
+      ...GLOBAL, "btn-tool-window-group", "btn-tool-zoom-group", "btn-tool-pan", "btn-tool-measure-group", "btn-tool-segment-group", "btn-transform-select",
       "btn-link-select", "btn-zoom-fit", "btn-zoom-native-100", "key-image", SLIDE_NAV, ...measure(SLIDE_MEASURE_TOOLS),
     ]),
     mpr: new Set([
@@ -256,6 +256,7 @@
   function toolFallback(kind, toolMode, options) {
     const mode = String(toolMode || "");
     const control = mode.startsWith("measure-") ? `measure:${mode.slice(8)}` : mode.startsWith("segment-") ? "btn-tool-segment-group" : TOOL_MODE_CONTROL[mode];
+    if (kind === "slide" && mode === "segment-grow") return "segment-brush"; // a slide's colors are no values to go by
     if (!control || controlAllowed(kind, control, options)) return toolMode;
     if (kind === "slide") return "pan";
     return kind === "mpr" || kind === "3d" ? "mpr-rotate" : "scroll";

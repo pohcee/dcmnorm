@@ -112,7 +112,7 @@
       const canDownload = saving() && !saving().can(DV.segmentationKindOf(record)) && ctx.store.needsSave(record);
       return `${encodingHtml(record)}<div class="seg-actions">${button("new", record.id, t("New segment"))}${button("remove", record.id, t("Delete all"))}${canDownload ? button("download", record.id, t("Download")) : ""}</div>`;
     }
-    if (record.isPartial || record.slide) return "";
+    if (record.isPartial) return "";
     return `<div class="seg-actions">${button("copy", record.id, ctx.store.mine.has(record.sop) ? t("Edit") : t("Edit a copy"))}</div>`;
   }
 
@@ -122,6 +122,14 @@
     if (!record.isOwn || !record.model || record.model.readOnly || !saving()) return "";
     if (!store.needsSave(record)) return record.savedAs ? t("Saved") : "";
     return saving().can(DV.segmentationKindOf(record)) ? t("Not saved") : t("Not saved: this storage takes no segmentations");
+  }
+
+  // What a reader should know before they save segments on a slide that isn't DICOM, or doesn't say how large it is.
+  function slideNote(record) {
+    if (!record.slide || !canChange(record)) return "";
+    const { grid } = record.model;
+    if (!grid.planes[0].spacing) return t("The slide doesn't say how large its pixels are: these segments can't be saved");
+    return grid.frameOfReference ? "" : t("The slide is no DICOM file: these segments belong to this file at this place. Convert the slide to DICOM first to keep them together.");
   }
 
   // Two saves that didn't know of each other: both are in the list.
@@ -161,6 +169,7 @@
       <div class="seg-head">${model ? eye(record.visible, record.id, title) : ""}<span class="seg-title" dir="auto" title="${esc(title)}">${esc(title)}</span></div>
       ${about ? `<div class="seg-note" dir="auto">${esc(about)}</div>` : ""}
       ${state ? `<div class="seg-note" role="status">${esc(state)}</div>` : ""}
+      ${slideNote(record) ? `<div class="seg-note">${esc(slideNote(record))}</div>` : ""}
       ${model ? `<ul class="seg-list">${model.segments.map((s) => segmentHtml(record, s, isWhole)).join("")}</ul>` : ""}
       ${groupActions(record)}
       ${canBePlain ? `<button type="button" class="seg-plain" data-seg-act="plain" data-seg-key="${esc(record.id)}/plain">${esc(isPlain ? t("Not as plain frames") : t("Show as plain frames"))}</button>` : ""}

@@ -435,20 +435,25 @@
     if (!viewport.segmentsSlide || viewport.segmentsSlide.slide !== slide) {
       const group = controller.selectedSeries && controller.selectedSeries.slide;
       const members = group ? [...group.levels, ...(group.members || [])] : [];
-      const inst = members.find((i) => i.sopInstanceUID === slide.base.sop);
-      const metadata = (inst && DV.findInstanceMetadataInStudy(controller.studyEntry.metadata, inst.seriesInstanceUID, inst.sopInstanceUID)) || {};
-      const [origin] = [].concat(metadata.TotalPixelMatrixOriginSequence || []);
-      const numbers = (value) => [].concat(value == null ? [] : value).flatMap((v) => String(v).split("\\")).map(Number);
-      const at = origin ? [origin.XOffsetInSlideCoordinateSystem, origin.YOffsetInSlideCoordinateSystem].map((v) => numbers(v)[0]) : [];
-      const orientation = numbers(metadata.ImageOrientationSlide);
-      viewport.segmentsSlide = {
-        key, slide, levels: slide.levels, base: slide.base, sops: new Set([...members.map((i) => i.sopInstanceUID), ...slide.levels.map((l) => l.sop)]),
-        frameOfReference: String([].concat(metadata.FrameOfReferenceUID || "")[0] || "").trim() || null,
-        geometry: DVSegmentationSlide.geometryOf({ origin: at.length === 2 && at.every(Number.isFinite) ? at : null, orientation: orientation.length === 6 && orientation.every(Number.isFinite) ? orientation : null, spacing: slide.pixelSpacingMm }), // eslint-disable-line no-undef
-      };
+      const from = DVSegmentationSlide.slideFrom({ // eslint-disable-line no-undef
+        key, levels: slide.levels, sops: members.map((i) => i.sopInstanceUID), spacing: slide.pixelSpacingMm,
+        headerOf: (sop) => DV.findInstanceMetadataInStudy(controller.studyEntry.metadata, null, sop),
+      });
+      viewport.segmentsSlide = Object.assign(from, { slide });
     }
     viewport.segmentsSlide.focalPlane = viewport.focalPlane;
     return viewport.segmentsSlide;
+  }
+
+  /** The same of a slide that no pane shows, by its headers. */
+  function slideOfSeries(entry, series) {
+    const { levels, members = [] } = series.slide;
+    const sizes = levels.map((i) => ({ sop: i.sopInstanceUID, columns: Number(i.totalPixelMatrixColumns), rows: Number(i.totalPixelMatrixRows) })).filter((l) => l.columns > 0 && l.rows > 0);
+    if (!sizes.length) return null;
+    return DVSegmentationSlide.slideFrom({ // eslint-disable-line no-undef
+      key: `${entry.studyInstanceUID}/${sizes[0].sop}`, levels: sizes.sort((a, b) => b.columns - a.columns), sops: members.map((i) => i.sopInstanceUID),
+      headerOf: (sop) => DV.findInstanceMetadataInStudy(entry.metadata, null, sop),
+    });
   }
 
   class SegmentationLayer {
@@ -585,6 +590,6 @@
     }
   }
 
-  Object.assign(DV, { SegmentationLayer, drawSegments, segmentationSlideOf: slideOf });
+  Object.assign(DV, { SegmentationLayer, drawSegments, segmentationSlideOf: slideOf, segmentationSlideOfSeries: slideOfSeries });
   if (typeof module !== "undefined" && module.exports) module.exports = { SegmentationLayer, drawSegments, edgesOf, affineOf };
 })((globalThis.DV = globalThis.DV || {}));

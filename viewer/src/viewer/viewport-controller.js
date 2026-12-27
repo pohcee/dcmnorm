@@ -2296,7 +2296,7 @@ class ViewportController {
   _canUseMode(mode) {
     const mpr = !!(this.mprController && this.mprController.active);
     const slide = this.slideViewport && this.slideViewport.active ? this.slideViewport : null;
-    if (slide) return mode === "pan" || mode === "zoom" || (mode === "window" && slide.monochrome) || mode.startsWith("measure-");
+    if (slide) return mode === "pan" || mode === "zoom" || (mode === "window" && slide.monochrome) || mode.startsWith("measure-") || (mode.startsWith("segment-") && mode !== "segment-grow" && !!this.segmentTool && this.segmentTool.isAvailable());
     if (mode === "scroll") return !mpr;
     if (mode === "mpr-rotate") return mpr;
     if (mode.startsWith("measure-")) return this.isMeasureToolAvailable();
@@ -7645,8 +7645,8 @@ class ViewportController {
       if (event.button !== 0 && !given) return;
       this._buttonPress = event.button === 2 ? { x: event.clientX, y: event.clientY, moved: false, released: false, menu: null } : null;
       const mode = given || this.viewerToolMode;
-      // A slide takes its own drags (slide-viewport.js); a measuring tool is the overlay's, as on any image.
-      if (this.slideViewport && this.slideViewport.active && (given || !this.isMeasureToolMode())) return;
+      // A slide takes its own drags (slide-viewport.js); a measuring tool is the overlay's and one that draws segments its own, as on any image.
+      if (this.slideViewport && this.slideViewport.active && (given || !(this.isMeasureToolMode() || String(mode).startsWith("segment-")))) return;
       // A PDF's pages take no tool: a drag there must not step through the series' documents.
       if (event.target && event.target.closest && event.target.closest(".viewer-pdf")) return;
       // A measuring tool takes the press: draw, select, move or edit (src/viewer/measurements.js).
