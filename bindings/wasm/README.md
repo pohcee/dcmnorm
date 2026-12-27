@@ -289,8 +289,7 @@ All functions operate synchronously on in-memory `Uint8Array` buffers after `awa
   after the other, or a function that returns those of frame `i`.
 - Parametric maps: `readParametricMap(source)` reads the header of a parametric map (ADC, Ktrans, T1...) and
   returns a `ParametricMap`. `describe()` gives its maps with their quantity and unit, and the place of every
-  frame, in the form of [`dcmnorm --pm-info`](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#describe-a-parametric-map-with---pm-info), except that
-  a `distinction` is `{ name, value }`. `decodeFrame(map, frame, bytes)` gives a `Float32Array` of the values in
+  frame, in the form of [`dcmnorm --pm-info`](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#describe-a-parametric-map-with---pm-info). `decodeFrame(map, frame, bytes)` gives a `Float32Array` of the values in
   the map's unit, NaN where there is none, of the bytes of `frameRange(frame)`; both are used as for a
   segmentation. `writeParametricMap(spec, sources, data)` writes one and returns the file: `spec` is
   [a description](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#write-a-parametric-map-with---pm-create) with a `sopInstanceUid` and

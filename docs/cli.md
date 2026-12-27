@@ -882,8 +882,8 @@ Cut short, for a map of an MR series:
   - `name` is that of the `quantity`, else the mapping's `explanation` or its `label`.
   - `unit` is null when the file has no real world values for the map. Its values are then the stored
     ones, and mean nothing by themselves. A file that says its numbers have no unit has UCUM's `1`.
-  - `distinction`: what tells it from the other maps in the same place, such as a time or a b-value, each
-    `[name, value]`.
+  - `distinction`: what tells it from the other maps in the same place, such as a time or a b-value, as
+    `{ name, value }`.
   - `isTable`: its values come from a table, not from a slope and an intercept.
   - `range`: the values that the file wants its colours, or else its window, to span.
   - `frames`: the object's frames that are of it.
@@ -948,7 +948,7 @@ dcmnorm --pm-create fat.nii.gz dixon-series/ fat.dcm --pm-description fat.json
 - `maps[].label` (up to 16 characters) and `explanation` (up to 64) default to the name.
 - `stored`: `double` keeps 64 bits of each value; else it has 32.
 - `contentQualification`: `RESEARCH` (default), `PRODUCT` or `SERVICE`.
-- `seriesDescription`, `seriesNumber` (9914), `contentLabel`, the other members and `attributes` as for
+- `seriesDescription`, `seriesNumber` (9920), `contentLabel`, the other members and `attributes` as for
   `--seg-description`.
 
 The bindings write parametric maps from values: `writeParametricMap` (Node, Java, WebAssembly) and
