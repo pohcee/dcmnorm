@@ -14,8 +14,8 @@ use super::spatial_registration::Item;
 use super::volume_export::VolumeGeometry;
 use super::volume_file::*;
 
-/// The largest volume that is put together, in voxels.
-const MAX_VOXELS: u64 = 1 << 32;
+/// The largest volume that is put together, in voxels: 4 GiB.
+const MAX_VOXELS: u64 = 1 << 30;
 
 /// One map as a volume of evenly spaced slices, for a file of another format.
 #[derive(Clone, Debug)]
@@ -54,7 +54,7 @@ impl ParametricMap {
         if voxels > MAX_VOXELS {
             return refuse(format!("a volume of {voxels} voxels is too large"));
         }
-        let mut samples = vec![f32::NAN; voxels as usize];
+        let mut samples = Vec::new();
         let mut seen = vec![false; slices as usize];
         for &frame in &info.frames {
             let frame = frame as usize;
@@ -66,7 +66,12 @@ impl ParametricMap {
                 return refuse("several frames of the map lie in one place".to_owned());
             }
             let values = self.read_frame(source, map, frame)?;
+            // Not before one was read: a damaged file may say that it is far larger than it is.
+            samples.resize(voxels as usize, f32::NAN);
             samples[slice * pixels..][..pixels].copy_from_slice(&values);
+        }
+        if samples.is_empty() {
+            return refuse("the map has no frame".to_owned());
         }
         Ok(MapVolume {
             dims: (u32::from(self.columns), u32::from(self.rows), slices),
