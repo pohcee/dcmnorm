@@ -888,6 +888,13 @@
 
     // ---- what to draw ----
 
+    /** The Patient ID that an object of a study says, when it is another than the study's: {patient, study}, else null. */
+    otherPatientOf(record) {
+      const entry = this.studyStore.getEntry(record.studyUid);
+      const study = text(entry && entry.metadata && entry.metadata.PatientID);
+      return record.patientId && study && record.patientId !== study ? { patient: record.patientId, study } : null;
+    }
+
     /** Whether the segmentation is for a study: its own, or another of the same patient whose images it names. */
     _isFor(record, studyUid, sop) {
       if (record.studyUid === studyUid) return true;

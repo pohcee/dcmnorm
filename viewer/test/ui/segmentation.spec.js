@@ -196,6 +196,19 @@ test("a segmentation in the series list opens on its images, isn't hung by itsel
   await expect.poll(() => page.evaluate(() => DV.viewportGrid.activeController.selectedSeries.modality)).toBe("CT");
 });
 
+test("a segmentation in the study with another patient's ID is drawn, and the tab says both IDs", async ({ page }, testInfo) => {
+  await open(page, testInfo, "ct", ["binary", "fractional"]);
+  await page.getByRole("tab", { name: "Segments" }).click();
+  await expect(page.locator("#segments-list .seg-group")).toHaveCount(2);
+  await expect(page.locator("#segments-list .seg-warning")).toHaveCount(0);
+  await page.evaluate(() => {
+    const [record] = DV.segmentations.records(DV.getStudyUid());
+    record.patientId = "<b>OTHER</b>";
+    DV.segmentations.changed([]);
+  });
+  await expect(page.locator("#segments-list .seg-warning")).toHaveText(["It says patient ID <b>OTHER</b>, the study SYN-SEG: check whose it is"]);
+});
+
 test("a segmentation whose images aren't there says so", async ({ page }, testInfo) => {
   const S = await load();
   const file = testInfo.outputPath("alone.dcm");

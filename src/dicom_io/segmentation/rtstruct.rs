@@ -229,7 +229,7 @@ pub fn read_structure_set(object: &DefaultDicomObject) -> Result<StructureSet, P
             types.push(kind);
             source.push(image_at.map_or(-1, |at| at as i64));
             source_frame.push(match image_at {
-                Some(_) => frame.map_or(0, |frame: i64| (frame - 1).max(0)),
+                Some(_) => frame.map_or(0, |frame: i64| frame.saturating_sub(1).max(0)),
                 None => -1,
             });
             points.extend(own);

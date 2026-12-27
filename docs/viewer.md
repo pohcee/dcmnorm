@@ -444,7 +444,7 @@ To have that page wait for your `DcmnormViewer.start(options)`, set `data-dv-aut
 or `window.DV_AUTOSTART = false` before `page.js` runs.
 
 **The samples** of that page are three made-up studies with segments, linked on its start screen: `?sample=organs` (a CT with six segments,
-shown on a slice, in two planes and in 3D), `?sample=plan` (a CT with a radiotherapy [structure set](#contours-rt-structure-sets)) and `?sample=slide` (a small
+shown on a slice, in two planes and in 3D; on a computer without a graphics card on the slice alone), `?sample=plan` (a CT with a radiotherapy [structure set](#contours-rt-structure-sets)) and `?sample=slide` (a small
 [slide](#segmentations-on-slides) with a tiled segmentation and its nuclei as [annotations](#shapes-on-slides-annotations)). A bar above the viewer says what to try. Drawing works as on
 any study, and Save downloads what was drawn. The studies are made in the browser by `viewer/app/samples/`, so nothing but that code is loaded for them. They aren't offered with a `DV_BRANDING`, on a patient disc, or
 when the page is started by `DcmnormViewer.start(options)`, and aren't a part of the npm package.
@@ -2858,6 +2858,8 @@ frames of an ultrasound loop, [whole slides](#segmentations-on-slides). `dcmnorm
 - **On which image.** By the source image (and frame) that the object names; else, in the same frame of reference, on the parallel slice
   that is nearest, within half the distance of two slices. An image of another series in that frame of reference has it too, at its place in
   the patient. Where the frame's own position and the image that it names contradict each other, it is drawn at its position; images named once for all frames, as 3D Slicer does, place none. Without one of these it isn't drawn at all.
+- **Of which patient.** Over another study's images only when both have the same Patient ID and it names those images. One that lies in the study but says another Patient ID is
+  drawn, as after a correction of the ID, and the tab says both IDs. `importObject` refuses it.
 - **How.** A fill and an outline, or one of them. The outline runs along the edges of the mask's own pixels and keeps its width at every
   zoom; the fill is never smoothed when it is enlarged. Of a fractional segment the fill's opacity is the value, and the outline is at
   one half. In a loop the mask of a frame is drawn with that frame, and never over another.
@@ -3023,7 +3025,7 @@ one that is drawn there. **Ball** paints in all directions. In a slab the stroke
 | `importObject(bytes)` | A DICOM SEG, Label Map Segmentation, RT Structure Set, Surface Segmentation or [slide annotations](#shapes-on-slides-annotations) as a file, from a model for example. Read-only; the reader can edit a copy. Shapes and surfaces have no mask: `mask()` and `update` with one are refused (`DV_SEG_ENCODING`), and `list()` has their number |
 
 Each call is one step of the undo, but for one that changes only what has `keep: false`: that is no step, and the reader can't undo what they did before on the same images. One that is refused has changed nothing, and its error has a `code`: `DV_SEG_GRID`, `DV_SEG_ENCODING`, `DV_SEG_LABEL`,
-`DV_SEG_LOCKED` or `DV_SEG_LIMIT`. An extension, and the page, changes only what it made itself. The reader can change it too: `edited` of the segment is true
+`DV_SEG_LOCKED` or `DV_SEG_LIMIT`. An extension changes only what it made itself; the page changes what no extension has, also what the reader drew. A locked segment is changed by neither, and a segmentation with one isn't removed. The reader can change what code made: `edited` of the segment is true
 then, and `by` in `segmentations-changed` is `"reader"`.
 
 #### Masks from code

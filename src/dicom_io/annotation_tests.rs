@@ -417,3 +417,21 @@ fn a_damaged_group_leaves_the_others() {
         assert!(warnings.contains(why), "{warnings}");
     }
 }
+
+/// The smallest number there is, less one, is no number any more.
+#[test]
+fn an_impossible_frame_number_is_the_first_frame() {
+    let (spec, points, offsets) = all_types();
+    let mut object = read_dicom_bytes(write(&spec, &points, &offsets).unwrap()).unwrap();
+    let mut element = object
+        .element(tags::REFERENCED_IMAGE_SEQUENCE)
+        .unwrap()
+        .clone();
+    element.items_mut().unwrap()[0].put(DataElement::new(
+        tags::REFERENCED_FRAME_NUMBER,
+        VR::IS,
+        PrimitiveValue::from(i64::MIN.to_string()),
+    ));
+    object.put(element);
+    assert_eq!(read_annotations(&object).unwrap().description["frame"], 0);
+}

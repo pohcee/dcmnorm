@@ -1658,6 +1658,7 @@ globalThis.DVI18n.add("fr-CA", {
   "Download": "Télécharger",
   "Not saved": "Non enregistré",
   "Not saved: this storage takes no segmentations": "Non enregistré\u00a0: ce stockage n'accepte pas de segmentations",
+  "It says patient ID {patient}, the study {study}: check whose it is": "Elle indique l'ID de patient {patient}, et l'examen {study}\u00a0: vérifiez à qui elle appartient",
   "one of two versions": "une de deux versions",
   "These segments are {name}'s unsaved work, held on this page: they can't be changed": "Ces segments sont le travail non enregistré de {name}, retenu sur cette page\u00a0: ils ne peuvent pas être modifiés",
   "Discard {name}'s unsaved segments? They are not kept anywhere else and can't be brought back.": "Supprimer les segments non enregistrés de {name}? Ils ne sont conservés nulle part ailleurs et ne peuvent pas être récupérés.",

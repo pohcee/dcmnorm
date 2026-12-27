@@ -940,3 +940,59 @@ fn slices_lie_where_their_positions_say() {
         assert!((last - wanted).abs() < 0.01, "{last} for {wanted}");
     }
 }
+
+/// A small file that names many frames once for all of its own doesn't grow with their product.
+#[test]
+fn images_named_once_for_very_many_frames_stay_few() {
+    const FRAMES: usize = 20_000;
+    let bytes = changed("xray", |o| {
+        let mut frame = items(o, tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE).remove(0);
+        let mut derivation = items(&frame, tags::DERIVATION_IMAGE_SEQUENCE).remove(0);
+        let mut source = items(&derivation, tags::SOURCE_IMAGE_SEQUENCE).remove(0);
+        let numbers: Vec<_> = (1..=5000).map(|n: u32| n.to_string()).collect();
+        put(
+            &mut source,
+            tags::REFERENCED_FRAME_NUMBER,
+            VR::IS,
+            &numbers.join("\\"),
+        );
+        put_items(&mut derivation, tags::SOURCE_IMAGE_SEQUENCE, vec![source]);
+        let mut shared = items(o, tags::SHARED_FUNCTIONAL_GROUPS_SEQUENCE).remove(0);
+        put_items(
+            &mut shared,
+            tags::DERIVATION_IMAGE_SEQUENCE,
+            vec![derivation],
+        );
+        put_items(o, tags::SHARED_FUNCTIONAL_GROUPS_SEQUENCE, vec![shared]);
+        frame.remove_element(tags::DERIVATION_IMAGE_SEQUENCE);
+        put_items(
+            o,
+            tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE,
+            vec![frame; FRAMES],
+        );
+        put_pixels(o, vec![0; (FRAMES * ROWS * COLUMNS).div_ceil(8)], FRAMES);
+    });
+    let segmentation = read(&bytes);
+    assert_eq!(segmentation.frames.len(), FRAMES);
+    let kept: usize = segmentation.frames.iter().map(|f| f.sources.len()).sum();
+    assert!(kept <= 1 << 24, "{kept}");
+    assert!(segmentation
+        .frames
+        .iter()
+        .all(|f| f.sources.len() >= 2 && f.sources[..2] == [(0, 0), (0, 1)]));
+}
+
+/// 65,535 by 65,535 pixels in a few bytes: refused before anything is made for them.
+#[test]
+fn a_one_bit_frame_of_too_many_pixels_is_refused() {
+    let deflated = transcode_dicom_bytes(fixture("binary.dcm"), "1.2.840.10008.1.2.8.1").unwrap();
+    let mut object = read_dicom_bytes(deflated).unwrap();
+    put_u16(&mut object, tags::ROWS, u16::MAX);
+    put_u16(&mut object, tags::COLUMNS, u16::MAX);
+    let bytes = write_dicom_bytes(&mut object).unwrap();
+    let segmentation = read(&bytes);
+    let error = segmentation
+        .read_frame(&mut Cursor::new(&bytes), 0)
+        .unwrap_err();
+    assert!(error.to_string().contains("too many pixels"), "{error}");
+}

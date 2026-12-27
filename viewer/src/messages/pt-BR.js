@@ -1658,6 +1658,7 @@ globalThis.DVI18n.add("pt-BR", {
   "Download": "Baixar",
   "Not saved": "Não salvo",
   "Not saved: this storage takes no segmentations": "Não salvo: este armazenamento não aceita segmentações",
+  "It says patient ID {patient}, the study {study}: check whose it is": "Ela diz ID do paciente {patient}, e o estudo {study}: verifique de quem é",
   "one of two versions": "uma de duas versões",
   "These segments are {name}'s unsaved work, held on this page: they can't be changed": "Estes segmentos são trabalho não salvo de {name}, retido nesta página: não podem ser alterados",
   "Discard {name}'s unsaved segments? They are not kept anywhere else and can't be brought back.": "Descartar os segmentos não salvos de {name}? Eles não são mantidos em nenhum outro lugar e não podem ser recuperados.",

@@ -164,7 +164,7 @@ pub fn read_annotations(object: &DefaultDicomObject) -> Result<SlideAnnotations,
     let frame = images
         .first()
         .and_then(|image| number_of::<i64>(image, tags::REFERENCED_FRAME_NUMBER))
-        .map(|frame| (frame - 1).max(0));
+        .map(|frame| frame.saturating_sub(1).max(0));
 
     let (mut points, mut offsets) = (Vec::new(), vec![0u32]);
     let mut groups = Vec::new();

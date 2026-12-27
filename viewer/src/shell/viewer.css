@@ -3398,6 +3398,7 @@
 .dv-viewer:not(#_) .seg-measured { flex: 1 0 100%; padding: 2px 4px 3px 24px; color: var(--text-muted, #999); font-size: 11px; line-height: 1.4; }
 .dv-viewer:not(#_) .viewer-shape-tip { position: absolute; z-index: 6; max-width: 260px; padding: 3px 7px; border-radius: 3px; background: rgba(0, 0, 0, 0.82); color: #fff; font-size: 12px; line-height: 1.4; pointer-events: none; overflow-wrap: anywhere; }
 .dv-viewer:not(#_) .shape-tip-name { font-weight: 600; }
+.dv-viewer:not(#_) .seg-warning { color: #ffd28a; }
 .dv-viewer:not(#_) .seg-held { margin-top: 6px; padding: 4px 6px; border: 1px solid #ffb547; border-radius: 3px; color: #ffd28a; line-height: 1.4; }
 .dv-viewer:not(#_) .seg-held .btn { margin-left: 6px; }
 .dv-viewer:not(#_) .seg-between { display: flex; align-items: center; gap: 6px; }

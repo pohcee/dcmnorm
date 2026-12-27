@@ -60,7 +60,7 @@ export function createSegmentations({ DV, live }) {
   function mine(one, owner) {
     const { record, segment } = one;
     need(record.isOwn && !(record.model.readOnly && record.isGiven), "DV_SEG_LOCKED", "it is read-only");
-    need((record.model.extension || null) === owner, "DV_SEG_LOCKED", record.model.extension ? `it belongs to the extension "${record.model.extension}"` : "it isn't this extension's");
+    need((record.model.extension || null) === owner, "DV_SEG_LOCKED", record.model.extension ? `it belongs to the extension "${record.model.extension}"` : "no extension made it");
     need(!segment || !segment.locked, "DV_SEG_LOCKED", "the segment is locked");
     return one;
   }
@@ -194,17 +194,24 @@ export function createSegmentations({ DV, live }) {
       const unsure = dashed === undefined ? null : new Set(dashed.map((on) => planeOf(record.model, on)));
       const now = foundOwn(ref, owner, true);
       need(now.record === record && now.segment === segment, "DV_SEG_GRID", "the segment is gone");
-      if (unsure) segment.dashed = unsure;
-      if (planes || Object.keys(props).length) {
-        editor().change("code", (step) => {
-          if (Object.keys(props).length) step.set(record, segment, props);
-          if (planes) draw(step, record, segment, planes, mode);
-        });
-      } else store().redraw();
+      const { dashed: before } = segment;
+      if (unsure) segment.dashed = unsure; // drawn with the change
+      try {
+        if (planes || Object.keys(props).length) {
+          editor().change("code", (step) => {
+            if (Object.keys(props).length) step.set(record, segment, props);
+            if (planes) draw(step, record, segment, planes, mode);
+          });
+        } else store().redraw();
+      } catch (error) {
+        segment.dashed = before;
+        throw error;
+      }
     },
 
     async remove(owner, ref) {
-      const { segment } = foundOwn(ref, owner, !!(ref && ref.segment));
+      const { record, segment } = foundOwn(ref, owner, !!(ref && ref.segment));
+      need(segment || !record.model.segments.some((s) => s.locked), "DV_SEG_LOCKED", "a segment of it is locked");
       editor().remove({ segmentation: ref.segmentation, ...(segment ? { segment: segment.uid } : {}) }, "code");
     },
 

@@ -535,7 +535,8 @@ export interface ExtensionSession {
 /**
  * The segmentations of the study and of the priors that are open: DICOM objects of the study that were read, and what was drawn
  * or made by code here. A change by a call is one step of the reader's undo. A call that can't be done rejects with a `code`
- * (DV_SEG_...) and has changed nothing. Each extension, and the page, changes only what it made itself (DV_SEG_LOCKED).
+ * (DV_SEG_...) and has changed nothing. An extension changes only what it made itself, the page what no
+ * extension has, also what the reader drew; neither a locked segment (DV_SEG_LOCKED).
  */
 export interface Segmentations {
   list(): SegmentationSummary[];

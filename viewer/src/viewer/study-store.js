@@ -4025,7 +4025,7 @@ const api = {
 if (typeof module !== "undefined" && module.exports) module.exports = api;
 if (isModule) globalThis.DVStudyStoreApi = api;
 // What other files use.
-else Object.assign(DV, { instanceOrderValue, headerFrameRate, getFrameCountForInstance, slideOwnsSop,
+else Object.assign(DV, { classifyGpuRenderer, instanceOrderValue, headerFrameRate, getFrameCountForInstance, slideOwnsSop,
   findSlideSeriesForSop, getSeriesImageInstances, getSeriesPdfInstances, getSeriesSrInstances, getSeriesKosInstances,
   getSeriesOtherInstances, getSeriesPrInstances, plainSegmentations, STACK_UNSUPPORTED_CODES, studySourceDrawsStoredImage,
   gpuMaxStackBytes, lowerGpuMaxStackBytes, stackSlabRange, supersededSopUids, getSeriesDisplayLabel,

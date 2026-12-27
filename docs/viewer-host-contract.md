@@ -953,8 +953,8 @@ before("close" | "change-study", async () => boolean | string);   // false or a 
   else the stored unit, by the header of now. `approximate` (not of every pixel), `clipped` (part of the region is outside the image)
   and `atDetector` (a size that isn't the patient's) are said apart.
 - `segmentations`: what a call makes or changes is one step of the reader's undo, and what is refused has changed nothing: the error's
-  `code` is one of `DV_SEG_...` (§11). An extension changes only what it made itself, and so does the page; the reader can edit all of
-  it but what is `readOnly`. When the extension ends, what it made is the reader's. A mask names its frames, by SOP Instance UID and frame, and has the
+  `code` is one of `DV_SEG_...` (§11). An extension changes only what it made itself. The page changes what no extension has: what it made itself and what the reader drew.
+  Neither changes a locked segment, nor removes a segmentation with one. The reader can edit all of it but what is `readOnly`. When the extension ends, what it made is the reader's. A mask names its frames, by SOP Instance UID and frame, and has the
   size of its picture; the encodings are in [docs/viewer.md](viewer.md#masks-from-code).
 - `on` tells after what changed can be read, once for a turn, and only when it reads otherwise than before. It ends when the
   session closes and when the next study opens. A listener that throws is an error as any other.

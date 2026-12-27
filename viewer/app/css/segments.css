@@ -89,6 +89,7 @@ body.dv-touch .seg-name { min-height: 40px; justify-content: center; }
 .shape-tip-name { font-weight: 600; }
 
 /* Another user's unsaved segments, held on the page. */
+.seg-warning { color: #ffd28a; }
 .seg-held { margin-top: 6px; padding: 4px 6px; border: 1px solid #ffb547; border-radius: 3px; color: #ffd28a; line-height: 1.4; }
 .seg-held .btn { margin-left: 6px; }
 

@@ -19,7 +19,7 @@
 //! Rows, columns, tiles and frames count from 0 here, segments as the file numbers them.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::io::{Cursor, Read, Seek, SeekFrom};
 
@@ -71,6 +71,10 @@ pub const SEGMENTATION_SOP_CLASS_UID: &str = uids::SEGMENTATION_STORAGE;
 pub const LABEL_MAP_SEGMENTATION_SOP_CLASS_UID: &str = uids::LABEL_MAP_SEGMENTATION_STORAGE;
 
 const EXPLICIT_VR_BIG_ENDIAN: &str = "1.2.840.10008.1.2.2";
+
+/// How many source images are kept of those that a file names once for all frames, for each of them: with
+/// very many frames only the first two of each.
+const MAX_SHARED_SOURCES: usize = 1 << 24;
 
 /// Whether [`read_segmentation`] reads objects of this SOP class.
 pub fn is_segmentation_sop_class(uid: &str) -> bool {
@@ -701,6 +705,9 @@ impl Segmentation {
             .iter()
             .map(|item| items_of(item, tags::SOURCE_IMAGE_SEQUENCE).len())
             .sum();
+        // What is said once is read once, however many frames there are.
+        let mut of_shared: Option<Vec<(u32, u32)>> = None;
+        let most = (MAX_SHARED_SOURCES / self.frames.len().max(1)).max(2);
         for at in 0..self.frames.len() {
             let own = derivations_of(groups.per_frame.get(at));
             let is_of_all = own.is_empty()
@@ -711,25 +718,30 @@ impl Segmentation {
                 ]
                 .iter()
                 .any(|&tag| groups.get(at, tag).is_some());
-            let derivations = if own.is_empty() { shared } else { own };
-            for derivation in derivations {
-                for item in items_of(derivation, tags::SOURCE_IMAGE_SEQUENCE) {
-                    let Some(source) = add(&mut self.references, item, None) else {
-                        continue;
-                    };
-                    if is_of_all {
-                        continue;
-                    }
-                    let numbers = text_of(item, tags::REFERENCED_FRAME_NUMBER)
-                        .unwrap_or_else(|| "1".to_owned());
-                    for number in numbers.split('\\').filter_map(|n| n.trim().parse().ok()) {
-                        let number: u32 = number;
-                        self.frames[at]
-                            .sources
-                            .push((source, number.saturating_sub(1)));
+            let mut read = |derivations: &[Item]| {
+                let mut sources = Vec::new();
+                for derivation in derivations {
+                    for item in items_of(derivation, tags::SOURCE_IMAGE_SEQUENCE) {
+                        let Some(source) = add(&mut self.references, item, None) else {
+                            continue;
+                        };
+                        let numbers = text_of(item, tags::REFERENCED_FRAME_NUMBER)
+                            .unwrap_or_else(|| "1".to_owned());
+                        let numbers = numbers.split('\\').filter_map(|n| n.trim().parse().ok());
+                        sources.extend(numbers.map(|n: u32| (source, n.saturating_sub(1))));
                     }
                 }
-            }
+                sources
+            };
+            self.frames[at].sources = if own.is_empty() {
+                let all = of_shared.get_or_insert_with(|| read(shared));
+                if is_of_all {
+                    continue;
+                }
+                all[..all.len().min(most)].to_vec()
+            } else {
+                read(own)
+            };
         }
         for item in items_of(object, tags::SOURCE_IMAGE_SEQUENCE) {
             add(&mut self.references, item, None);
@@ -745,15 +757,15 @@ impl Segmentation {
         if self.kind == SegmentationKind::LabelMap {
             return Ok(());
         }
-        let mut unknown = Vec::new();
+        let known: HashSet<_> = self.segments.iter().map(|s| s.number).collect();
+        let mut unknown = BTreeSet::new();
         for (at, frame) in self.frames.iter_mut().enumerate() {
             frame.segment = groups
                 .get(at, tags::SEGMENT_IDENTIFICATION_SEQUENCE)
                 .and_then(|item| number_of(item, tags::REFERENCED_SEGMENT_NUMBER));
             if let Some(number) = frame.segment {
-                let known = self.segments.iter().any(|s| s.number == number);
-                if !known && !unknown.contains(&number) {
-                    unknown.push(number);
+                if !known.contains(&number) {
+                    unknown.insert(number);
                 }
             }
         }
@@ -1119,6 +1131,9 @@ impl Segmentation {
                     "one-bit pixels in Explicit VR Big Endian aren't supported".to_owned(),
                 ));
             }
+            if self.pixels() > FrameDecoder::MAX_NATIVE_FRAME_BYTES {
+                return Err(fail("it has too many pixels".to_owned()));
+            }
             let packed = if self.facts.encapsulated {
                 Cow::Owned(decode_one_bit_frame(&self.facts, bytes).map_err(failed)?)
             } else {
@@ -1191,11 +1206,13 @@ impl Segmentation {
     /// The description as JSON (`docs/cli.md`, "Describe a segmentation"). What there is of every frame
     /// is in one list per member, which stays small with thousands of frames.
     pub fn to_json(&self) -> Json {
+        let mut frames_of: HashMap<_, usize> = HashMap::new();
+        for frame in &self.frames {
+            *frames_of.entry(frame.segment).or_default() += 1;
+        }
         let codes = |segment: &SegmentInfo| {
-            let frames = (self.kind != SegmentationKind::LabelMap).then(|| {
-                let of = Some(segment.number);
-                self.frames.iter().filter(|f| f.segment == of).count()
-            });
+            let frames = (self.kind != SegmentationKind::LabelMap)
+                .then(|| frames_of.get(&Some(segment.number)).copied().unwrap_or(0));
             let mut words = segment.to_json();
             words["frames"] = json!(frames);
             words

@@ -43,14 +43,24 @@ const listed = (session) => new Promise((resolve) => {
   }
 });
 
-/** The slice with its segments, and where there is room for them the planes and 3D; a slide is there as it is. */
+// Without a graphics card the browser works planes and 3D out by itself, which takes it a minute.
+function isSlow() {
+  const { DV } = globalThis;
+  const { eligible, renderer } = DV.probeGpuTextureCapabilities();
+  return !eligible || DV.classifyGpuRenderer(renderer) === "software";
+}
+
+/**
+ * The slice with its segments, and the planes and 3D where there are room and a graphics card for them ("MPR / 3D" opens them all the same); a slide
+ * is there as it is.
+ */
 export async function showSample(session, id) {
   await listed(session);
   if (!FIRST[id]) return;
   const [n, image] = FIRST[id];
   const series = `${ROOT}.${n}.1`;
   const stack = { series, sop: `${series}.${image}`, view: "stack" };
-  const isWide = innerWidth >= 900;
+  const isWide = innerWidth >= 900 && !isSlow();
   const { screens: [own] } = session.layout.get();
   const panes = isWide ? [stack, ...["coronal", "sagittal", "3d"].map((view) => ({ series, view }))] : [stack];
   await session.layout.set({ screens: [{ screenId: own ? own.screenId : "main", rows: isWide ? 2 : 1, cols: isWide ? 2 : 1, panes }] });

@@ -148,6 +148,12 @@
     return grid.frameOfReference ? "" : t("The slide is no DICOM file: these segments belong to this file at this place. Convert the slide to DICOM first to keep them together.");
   }
 
+  // The study's by its UID, and by its Patient ID another's: after a correction, or by mistake.
+  function patientNote(record) {
+    const other = record.model && ctx.store.otherPatientOf(record);
+    return other ? t("It says patient ID {patient}, the study {study}: check whose it is", other) : "";
+  }
+
   // Two saves that didn't know of each other: both are in the list.
   function isOneOfTwo(record) {
     const { mine } = ctx.store;
@@ -185,6 +191,7 @@
       <div class="seg-head">${model ? eye(record.visible, record.id, title) : ""}<span class="seg-title" dir="auto" title="${esc(title)}">${esc(title)}</span></div>
       ${about ? `<div class="seg-note" dir="auto">${esc(about)}</div>` : ""}
       ${state ? `<div class="seg-note" role="status">${esc(state)}</div>` : ""}
+      ${patientNote(record) ? `<div class="seg-note seg-warning" dir="auto" role="alert">${esc(patientNote(record))}</div>` : ""}
       ${slideNote(record) ? `<div class="seg-note">${esc(slideNote(record))}</div>` : ""}
       ${model ? `<ul class="seg-list">${model.segments.map((s) => segmentHtml(record, s, isWhole)).join("")}</ul>` : ""}
       ${groupActions(record)}

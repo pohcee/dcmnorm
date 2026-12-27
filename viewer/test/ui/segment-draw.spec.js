@@ -249,6 +249,7 @@ test("the Segments tab: a list that is drawn again while a name is being typed k
   await page.getByRole("tab", { name: "Segments" }).click();
   await row(page, "Segment 1").locator(".seg-name").click();
   const name = page.getByRole("combobox", { name: "Name of the segment" });
+  await settle(page); // the click draws the list again
   await name.selectText();
   await page.evaluate(() => DV.segmentationPanel.refresh()); // as when sizes come in, or the storage answers
   await page.keyboard.insertText("Lun");
@@ -417,6 +418,36 @@ test("a finished SEG of a model: read-only, shown, and the reader's in a copy", 
   await page.getByRole("tab", { name: "Segments" }).click();
   await page.locator("#segments-list").getByRole("button", { name: "Edit a copy" }).click();
   await expect(page.locator("#segments-list .seg-group")).toHaveCount(2);
+});
+
+test("a call that is refused after its mask was read changes nothing, not even what is dashed; a locked segment keeps its segmentation", async ({ page }, testInfo) => {
+  await open(page, testInfo, "ct", []);
+  const got = await page.evaluate(async () => {
+    const api = DV.viewerExtensions.segmentations;
+    const editor = DV.segmentationEditor;
+    const study = DV.studyStore.getEntry(DV.getStudyUid());
+    const series = study.seriesList.find((s) => DV.getSeriesImageInstances(s).length);
+    const [{ sopInstanceUID: sop }] = DV.getSeriesImageInstances(series);
+    const id = await api.create({ on: { series: series.seriesInstanceUID } });
+    const label = { id: "a", name: "A", color: "#ff0000", category: { value: "1", scheme: "99T", meaning: "c" }, type: { value: "2", scheme: "99T", meaning: "t" } };
+    const segment = await api.add(id, { label, source: { kind: "manual" } });
+    const ref = { segmentation: id, segment: segment.segment || segment };
+    const found = DV.segmentations.find(ref).segment;
+    const { change } = editor;
+    editor.change = () => { throw Object.assign(new Error("a stroke is being drawn"), { code: "DV_SEG_LOCKED" }); };
+    const refused = await api.update(ref, { label: { ...label, name: "B" }, dashed: [{ sop, frame: 0 }] }).catch((e) => e.code);
+    editor.change = change;
+    const dashed = found.dashed ? found.dashed.size : 0;
+    await api.update(ref, { dashed: [{ sop, frame: 0 }] });
+    const after = found.dashed.size;
+    found.locked = true;
+    const whole = await api.remove({ segmentation: id }).catch((e) => e.code);
+    const kept = api.list().length;
+    found.locked = false;
+    await api.remove({ segmentation: id });
+    return { refused, dashed, name: found.name, after, whole, kept, left: api.list().length };
+  });
+  expect(got).toEqual({ refused: "DV_SEG_LOCKED", dashed: 0, name: "A", after: 1, whole: "DV_SEG_LOCKED", kept: 1, left: 0 });
 });
 
 test("code gives the reader a tool with a label: its own segment, and another tool keeps the label", async ({ page }, testInfo) => {
