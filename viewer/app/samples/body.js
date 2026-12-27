@@ -31,14 +31,18 @@ const PARTS = {
 };
 
 // Below 1: inside.
-const far = ({ at, r, from = -Infinity }, x, y, z) => (z < from ? Infinity : Math.hypot((x - at[0]) / r[0], (y - at[1]) / r[1], (z - at[2]) / r[2]));
+const far = ({ at, r, from = -Infinity }, x, y, z) => {
+  if (z < from) return Infinity;
+  const [u, v, w] = [(x - at[0]) / r[0], (y - at[1]) / r[1], (z - at[2]) / r[2]];
+  return Math.sqrt(u * u + v * v + w * w); // Math.hypot takes five times as long
+};
 // How much of a pixel it fills: its edge is as wide as a pixel.
 const share = (part, x, y, z) => Math.min(1, Math.max(0, 0.5 + ((1 - far(part, x, y, z)) * Math.min(part.r[0], part.r[1], part.r[2])) / PIXEL));
 
 // Ribs: bands that go down to the front, in the wall.
 function isRib(x, y, z) {
   if (z < 95) return false;
-  const wall = Math.hypot(x / 152, y / 99);
+  const wall = Math.sqrt((x / 152) ** 2 + (y / 99) ** 2);
   if (wall < 0.92 || wall > 0.985 || Math.abs(x) < 14) return false;
   return ((z - y * 0.35 + 400) % 26) < 9;
 }
@@ -104,21 +108,28 @@ const { lungRight, lungLeft, heart, liver, spleen, kidneyRight, kidneyLeft, mass
 const inside = (part, ...p) => far(part, ...p) < 1;
 // What a segment is of a point: the parts, less what lies over them.
 const SEGMENTS = [
-  { label: "Liver", color: "#d98a5b", category: ORGAN, type: code("10200004", "Liver"), has: (...p) => inside(liver, ...p) && ![stomach, kidneyRight].some((part) => inside(part, ...p)) },
-  { label: "Spleen", color: "#9d6bd1", category: ORGAN, type: code("78961009", "Spleen"), has: (...p) => inside(spleen, ...p) && !inside(kidneyLeft, ...p) },
-  { label: "Kidneys", color: "#f2c14e", category: ORGAN, type: code("64033007", "Kidney"), laterality: "B", has: (...p) => inside(kidneyRight, ...p) || inside(kidneyLeft, ...p) },
-  { label: "Lungs", color: "#5db7de", category: ORGAN, type: code("39607008", "Lung"), laterality: "B", has: (...p) => (inside(lungRight, ...p) || inside(lungLeft, ...p)) && ![heart, liver, stomach, spleen].some((part) => inside(part, ...p)) },
-  { label: "Heart", color: "#e4572e", category: ORGAN, type: code("80891009", "Heart"), has: (...p) => inside(heart, ...p) && ![liver, stomach].some((part) => inside(part, ...p)) },
-  { label: "Mass", color: "#3ddc84", category: code("49755003", "Morphologically Abnormal Structure"), type: code("4147007", "Mass"), has: (...p) => inside(mass, ...p) },
+  { label: "Liver", color: "#d98a5b", category: ORGAN, type: code("10200004", "Liver"), parts: [liver], has: (...p) => inside(liver, ...p) && ![stomach, kidneyRight].some((part) => inside(part, ...p)) },
+  { label: "Spleen", color: "#9d6bd1", category: ORGAN, type: code("78961009", "Spleen"), parts: [spleen], has: (...p) => inside(spleen, ...p) && !inside(kidneyLeft, ...p) },
+  { label: "Kidneys", color: "#f2c14e", category: ORGAN, type: code("64033007", "Kidney"), laterality: "B", parts: [kidneyRight, kidneyLeft], has: (...p) => inside(kidneyRight, ...p) || inside(kidneyLeft, ...p) },
+  { label: "Lungs", color: "#5db7de", category: ORGAN, type: code("39607008", "Lung"), laterality: "B", parts: [lungRight, lungLeft], has: (...p) => (inside(lungRight, ...p) || inside(lungLeft, ...p)) && ![heart, liver, stomach, spleen].some((part) => inside(part, ...p)) },
+  { label: "Heart", color: "#e4572e", category: ORGAN, type: code("80891009", "Heart"), parts: [heart], has: (...p) => inside(heart, ...p) && ![liver, stomach].some((part) => inside(part, ...p)) },
+  { label: "Mass", color: "#3ddc84", category: code("49755003", "Morphologically Abnormal Structure"), type: code("4147007", "Mass"), parts: [mass], has: (...p) => inside(mass, ...p) },
 ];
 
 function organs(wasm) {
   const uid = uids("organs");
   const frames = [];
-  SEGMENTS.forEach(({ has }, i) => {
+  SEGMENTS.forEach(({ has, parts }, i) => {
+    const near = (n, axis) => parts.some(({ at, r }) => Math.abs(n - at[axis]) <= r[axis]);
     for (let k = 0; k < COUNT; k += 1) {
+      const z = heightOf(k);
+      if (!near(z, 2)) continue;
       const data = new Uint8Array(SIZE * SIZE);
-      for (let row = 0; row < SIZE; row += 1) for (let column = 0; column < SIZE; column += 1) data[row * SIZE + column] = has(place(column), place(row), heightOf(k)) ? 1 : 0;
+      for (let row = 0; row < SIZE; row += 1) {
+        const y = place(row);
+        if (!near(y, 1)) continue;
+        for (let column = 0; column < SIZE; column += 1) if (has(place(column), y, z)) data[row * SIZE + column] = 1;
+      }
       if (data.includes(1)) frames.push({ segment: i + 1, plane: k, data });
     }
   });
@@ -127,7 +138,7 @@ function organs(wasm) {
   return wasm.writeSegmentation({
     type: "binary", layout: "planes", studyInstanceUid: uid.study, seriesInstanceUid: `${uid.study}.3`, sopInstanceUid: `${uid.study}.3.1`, seriesNumber: 2, seriesDescription: "Organs", contentLabel: "ORGANS",
     contentCreator: "DEMO^NOBODY", contentDate: DATE, contentTime: "110000", frameOfReferenceUid: uid.frame,
-    segments: SEGMENTS.map(({ has, ...segment }, i) => ({ ...segment, number: i + 1 })), planes: Array.from({ length: COUNT }, (_, source) => ({ source })),
+    segments: SEGMENTS.map(({ has, parts, ...segment }, i) => ({ ...segment, number: i + 1 })), planes: Array.from({ length: COUNT }, (_, source) => ({ source })),
     frames: { segment: frames.map((frame) => frame.segment), plane: frames.map((frame) => frame.plane) },
   }, sources("organs"), data);
 }

@@ -14,7 +14,8 @@ async function open(page, id, query = "") {
   await page.addInitScript(() => localStorage.setItem("dv-identity-name", "Ana"));
   await page.goto(`${PAGE()}?sample=${id}${query}`, { waitUntil: "load" });
   if (id !== "slide") await expect(panes(page).first()).toHaveAttribute("data-picture", /^(full|reduced)$/, { timeout: 40000 });
-  await expect(bar(page)).toBeVisible();
+  // It says so until the images and the segments are there: a few seconds, and more without a graphics card.
+  await expect(bar(page).getByRole("status")).not.toContainText(/being made|Création/, { timeout: 60000 });
   await page.waitForFunction(() => window.DV && DV.segmentations, null, { timeout: 30000 });
   await expect.poll(() => page.evaluate(() => DV.segmentations.all().length), { timeout: 30000 }).toBeGreaterThan(0);
 }
@@ -53,7 +54,7 @@ test("the CT shows its organs on a slice, in two planes and in 3D; what is paint
   await open(page, "organs");
   await expect(panes(page)).toHaveCount(4);
   await expect(bar(page).getByRole("listitem")).toHaveCount(3);
-  await expect.poll(() => names(page)).toEqual(["Liver", "Spleen", "Kidneys", "Lungs", "Heart", "Mass"]);
+  await expect.poll(() => names(page), { timeout: 30000 }).toEqual(["Liver", "Spleen", "Kidneys", "Lungs", "Heart", "Mass"]);
   for (const n of [0, 1, 2, 3]) await expect.poll(() => colored(page, n), { timeout: 30000, message: `pane ${n}` }).toBeGreaterThan(2000);
 
   await page.locator("#btn-tool-segment").click();
@@ -71,7 +72,7 @@ test("the CT shows its organs on a slice, in two planes and in 3D; what is paint
 test("the plan shows its contours, and a copy of them is saved as a structure set", async ({ page }, testInfo) => {
   test.setTimeout(90000);
   await open(page, "plan");
-  await expect.poll(() => names(page)).toEqual(["GTV", "CTV", "PTV", "Heart", "Lung L", "Esophagus", "Spinal cord"]);
+  await expect.poll(() => names(page), { timeout: 30000 }).toEqual(["GTV", "CTV", "PTV", "Heart", "Lung L", "Esophagus", "Spinal cord"]);
   for (const n of [0, 1, 2, 3]) await expect.poll(() => colored(page, n), { timeout: 30000, message: `pane ${n}` }).toBeGreaterThan(300);
   await page.getByRole("tab", { name: "Segments" }).click();
   await page.locator(".seg-name", { hasText: "GTV" }).click();
@@ -84,7 +85,7 @@ test("the plan shows its contours, and a copy of them is saved as a structure se
 test("the slide shows its areas and nuclei", async ({ page }) => {
   test.setTimeout(90000);
   await open(page, "slide");
-  await expect.poll(async () => (await names(page)).sort()).toEqual(["Nuclei", "Stroma", "Tumor"]);
+  await expect.poll(async () => (await names(page)).sort(), { timeout: 30000 }).toEqual(["Nuclei", "Stroma", "Tumor"]);
   const shapes = () => page.evaluate(() => DV.segmentations.all().flatMap((r) => (r.model && r.model.groups ? [...r.model.groups.values()].map((g) => [...g.ids()].length) : [])));
   await expect.poll(async () => Math.max(0, ...(await shapes()))).toBeGreaterThan(1000);
   // The tumor's fill, which the picture itself has not.

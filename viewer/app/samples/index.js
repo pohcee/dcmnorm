@@ -30,8 +30,22 @@ export function sampleProvider(id) {
 // Where most of the segments are to be seen: the number of the image in the series.
 const FIRST = Object.freeze({ organs: [1, 31], plan: [2, 60] });
 
+// Until the segments are listed: planes and 3D at the same time would keep a computer without a graphics card from saying what they are.
+const listed = (session) => new Promise((resolve) => {
+  const isThere = () => session.segmentations.list().length > 0;
+  if (isThere()) return resolve();
+  const off = session.on("segmentations-changed", () => isThere() && done());
+  const late = setTimeout(done, 20000);
+  function done() {
+    clearTimeout(late);
+    off();
+    resolve();
+  }
+});
+
 /** The slice with its segments, and where there is room for them the planes and 3D; a slide is there as it is. */
 export async function showSample(session, id) {
+  await listed(session);
   if (!FIRST[id]) return;
   const [n, image] = FIRST[id];
   const series = `${ROOT}.${n}.1`;

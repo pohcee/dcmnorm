@@ -70,8 +70,7 @@ async function begin() {
   if (!sample) {
     const bar = sampleBar(id, asked);
     try {
-      sample = { provider: await sampleProvider(id) };
-      bar.made();
+      sample = { provider: await sampleProvider(id), made: bar.made };
     } catch (error) {
       bar.failed(error);
       return start();
@@ -84,7 +83,7 @@ async function begin() {
     },
   });
   // What goes wrong with the study the viewer says itself.
-  session.opened.then(() => showSample(session, id)).catch((error) => console.warn(error.message));
+  session.opened.then(() => showSample(session, id)).catch((error) => console.warn(error.message)).finally(sample.made);
   return session;
 }
 
