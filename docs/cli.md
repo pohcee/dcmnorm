@@ -1187,8 +1187,7 @@ memory use follows the size of the regions. JPEG tiles are encoded with their ow
 tables and chroma subsampling, so what the region doesn't cover in them changes very little; an ICC
 profile or other metadata inside such a tile isn't kept (the profile in the header is). Where a tile
 can't be encoded to fit the file's header, or the file is deflated or big endian, all tiles of that
-file are encoded again, in memory, and `allTilesEncoded` says so. RLE Lossless slides can't be
-redacted, as dcmnorm doesn't write RLE: transcode them first.
+file are encoded again, in memory, and `allTilesEncoded` says so.
 
 A redacted file also loses the other copies of its pixels, as with [`--redact-box`](#redaction): icon
 images, former pixel data and overlays inside the regions.
@@ -1751,7 +1750,7 @@ is available without extra native imaging libraries:
 - High-Throughput JPEG 2000 (HTJ2K) decode for `.201`-`.203`, plus lossless encode to `.201`/`.203` (pure-Rust `j2k`)
 - JPEG XL decode for `.110`-`.112` (jxl-oxide), plus lossless encode to `.110` (zune-jpegxl,
   pure Rust; unsigned 8/16-bit samples, 1 or 3 samples per pixel, at least 2x2 pixels)
-- RLE lossless decode-only
+- RLE lossless decode/encode (pure Rust; 8 or 16 bits allocated; grey, palette, RGB and YBR_FULL)
 
 Transfer syntaxes which the current build cannot encode or decode are reported explicitly by
 `--list-transfer-syntaxes` and by transcoding errors.

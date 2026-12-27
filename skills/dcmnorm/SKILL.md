@@ -9,10 +9,10 @@ description: Read, inspect, edit, anonymize, convert, transcode, and render DICO
 
 ## Setup
 
-This skill is written for **dcmnorm 0.46.0**. Before the first `dcmnorm` or `dcmtalk` command in a session, run `dcmnorm --version` (it prints e.g. `dcmnorm 0.7.2-<build id>`).
+This skill is written for **dcmnorm 0.47.0**. Before the first `dcmnorm` or `dcmtalk` command in a session, run `dcmnorm --version` (it prints e.g. `dcmnorm 0.7.2-<build id>`).
 
-- **Found, version 0.46.0 or newer:** go ahead.
-- **Not found, or older:** stop and tell the user this skill needs the dcmnorm command-line tools (`dcmnorm` and `dcmtalk`, version 0.46.0 or newer), and that the dcmnorm project's README lists the ways to get them (a Python package of prebuilt binaries, release archives, a Debian package and a container image). Don't install anything yourself, and don't substitute another DICOM tool without asking. If the user says the tools are installed but the command isn't found, ask for the full path to the `dcmnorm` binary and use that.
+- **Found, version 0.47.0 or newer:** go ahead.
+- **Not found, or older:** stop and tell the user this skill needs the dcmnorm command-line tools (`dcmnorm` and `dcmtalk`, version 0.47.0 or newer), and that the dcmnorm project's README lists the ways to get them (a Python package of prebuilt binaries, release archives, a Debian package and a container image). Don't install anything yourself, and don't substitute another DICOM tool without asking. If the user says the tools are installed but the command isn't found, ask for the full path to the `dcmnorm` binary and use that.
 
 MPEG-2, H.264 and HEVC video and `.mp4`/`.mov` output are built in, so no video needs another program. HEVC is only read: to store a video, use H.264 or MPEG-2. `dcmnorm --list-transfer-syntaxes` shows what the installed build can decode and encode.
 
@@ -211,7 +211,7 @@ dcmnorm --redact-box 10,10,200,40 --redact-box -110,-60,100,50 \
 
 With a DICOM output the boxes are painted into every frame, and the embedded thumbnails (Icon Image Sequence) are removed, since they still show the covered pixels. Overlays are cleared inside the boxes. Other private elements and images in other sequences stay, as does identifying text in the header: look for them, and remove what should not be there. A warning on stderr names an overlay that could not be cleared, or an element that was removed as a whole. For a whole slide image, the boxes of a DICOM output are in pixels of the total pixel matrix; the slide's other files (other resolutions, label, overview) are not redacted with it.
 
-To redact or clean a whole slide, use `wsi edit` with all its files. Boxes are in base level pixels and are painted on every magnification level; only the touched tiles are encoded again (all of a file's where its format needs it: `allTilesEncoded` in the output). Give an output directory without files of the same names. It decides nothing by itself: name the regions, the images to leave out (`label`, `overview`, `thumbnail`) and the attributes. A label or overview that isn't dropped keeps its pixels, and file names are kept, so check both. The JSON it prints says what was done to each file:
+To redact or clean a whole slide, use `wsi edit` with all its files. Boxes are in base level pixels and are painted on every magnification level; only the touched tiles are encoded again (all of a file's if it is deflated, big endian or of a format that needs it: `allTilesEncoded` in the output). Give an output directory without files of the same names. It decides nothing by itself: name the regions, the images to leave out (`label`, `overview`, `thumbnail`) and the attributes. A label or overview that isn't dropped keeps its pixels, and file names are kept, so check both. The JSON it prints says what was done to each file:
 
 ```bash
 dcmnorm wsi edit slide/*.dcm -o edited/ --redact-box 52000,1200,8000,3000 --drop label,overview \

@@ -27,7 +27,7 @@ use dcmnorm_encoding::transfer_syntax::{AdapterFreeTransferSyntax as Ts, Codec};
 
 use dcmnorm_encoding::transfer_syntax::{NeverAdapter, TransferSyntax};
 
-#[cfg(any(feature = "rle", feature = "jpeg2000"))]
+#[cfg(feature = "jpeg2000")]
 use dcmnorm_encoding::NeverPixelAdapter;
 
 #[cfg(feature = "deflate")]
@@ -81,13 +81,13 @@ pub const ENCAPSULATED_UNCOMPRESSED_EXPLICIT_VR_LITTLE_ENDIAN: TransferSyntax<
 
 // -- transfer syntaxes with pixel data adapters, fully supported --
 
-/// **Implemented:** RLE Lossless
+/// **Fully implemented:** RLE Lossless
 #[cfg(feature = "rle")]
-pub const RLE_LOSSLESS: TransferSyntax<NeverAdapter, RleLosslessAdapter, NeverPixelAdapter> =
+pub const RLE_LOSSLESS: TransferSyntax<NeverAdapter, RleLosslessAdapter, RleLosslessAdapter> =
     TransferSyntax::new_ele(
         "1.2.840.10008.1.2.5",
         "RLE Lossless",
-        Codec::EncapsulatedPixelData(Some(RleLosslessAdapter), None),
+        Codec::EncapsulatedPixelData(Some(RleLosslessAdapter), Some(RleLosslessAdapter)),
     );
 /// **Stub:** RLE Lossless
 ///

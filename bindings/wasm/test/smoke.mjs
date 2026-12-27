@@ -163,6 +163,13 @@ async function main() {
   const jpegPng = renderFrame(transcodedJpeg, { format: "png", scaleMaxSize: 128 });
   assert.deepStrictEqual(Array.from(jpegPng.data.slice(0, 4)), [0x89, 0x50, 0x4e, 0x47]);
 
+  const transcodedRle = transcode(transcodedLe, "1.2.840.10008.1.2.5");
+  assert.strictEqual(JSON.parse(readJson(transcodedRle)).TransferSyntaxUID, "1.2.840.10008.1.2.5");
+  assert.deepStrictEqual(
+    renderFrame(transcodedRle, { format: "png", scaleMaxSize: 128 }),
+    renderFrame(transcodedLe, { format: "png", scaleMaxSize: 128 }),
+  );
+
   const transcodedJpegLs = transcode(transcodedLe, "1.2.840.10008.1.2.4.80");
   assert.strictEqual(checkDicom(transcodedJpegLs), true);
   assert.strictEqual(JSON.parse(readJson(transcodedJpegLs)).TransferSyntaxUID, "1.2.840.10008.1.2.4.80");

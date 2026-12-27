@@ -394,7 +394,7 @@ public final class DatasetTest {
         check(explicit != null && explicit.canTranscodeTo() && !explicit.isEncapsulated(), "Explicit VR LE support");
         checkEquals(TransferSyntax.ExplicitVRLittleEndian, explicit.getTransferSyntax(), "support -> enum");
         TransferSyntaxSupport rle = Dcmnorm.transferSyntaxSupport(TransferSyntax.RLELossless.uid());
-        check(rle != null && rle.canDecode(), "RLE decode");
+        check(rle != null && rle.canDecode() && rle.canEncode(), "RLE decode and encode");
 
         byte[] input = Files.readAllBytes(fixture("mr_rle.dcm"));
         byte[] native_ = Dcmnorm.transcode(input, TransferSyntax.ExplicitVRLittleEndian.uid());
