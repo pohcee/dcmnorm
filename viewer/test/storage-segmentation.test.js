@@ -71,6 +71,8 @@ const KINDS = {
         const { points, triangles } = await ask("studies.surfaces");
         isThere(points.length);
         isThere(triangles.length);
+        const read = K.wasm.readSurfaceSegmentation(bytes.bytes || bytes);
+        assert.deepEqual([[...points], [...triangles]], [[...read.points], [...read.triangles]]);
       },
     };
   },

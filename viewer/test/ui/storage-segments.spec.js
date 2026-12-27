@@ -59,6 +59,16 @@ test("a stored segmentation is shown", async ({ page }) => {
   await expect.poll(async () => (await segments(page)).map((s) => Object.keys(s.segments).length)).toEqual([2]);
   await page.getByRole("tab", { name: "Segments" }).click();
   await expect(page.locator("#viewer")).toContainText("Liver");
+  // Something of it is drawn over the image: a pane on slice 2 has both segments.
+  await page.evaluate(() => {
+    const { studyEntry: entry, selectedSeries: series } = DV.viewportGrid.activeController;
+    DV.segmentations._showImage(DV.viewportGrid.activeController, { entry, seriesIndex: entry.seriesList.indexOf(series), series, instance: DV.getSeriesImageInstances(series)[1], frame: 0 });
+  });
+  await expect.poll(() => page.evaluate(() => {
+    const { canvas } = DV.viewportGrid.activeController.segmentationLayer;
+    if (!canvas || !canvas.width || canvas.style.display === "none") return 0;
+    return canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height).data.filter((v, i) => i % 4 === 3 && v > 0).length;
+  })).toBeGreaterThan(300);
   await expect(page.locator("#viewer")).not.toContainText("can't show");
 });
 
