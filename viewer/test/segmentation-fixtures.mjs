@@ -126,19 +126,19 @@ export function ballPart(wasm, { names = null } = {}) {
   }, [source], data);
 }
 
-/** Of ballMoments: whether a pixel of slice k is of the segment in a moment, 0 or 1. */
-export const inMoment = (moment, k, x, y) => [14, 15, 16].includes(k) && y >= 20 && y < 40 && x >= (moment ? 50 : 10) && x < (moment ? 65 : 30);
+/** Of ballMoments: whether a pixel of slice k is of the segment in a moment, 0 or 1, that is on `slices`. */
+export const inMoment = (moment, k, x, y, slices = [14, 15, 16]) => slices.includes(k) && y >= 20 && y < 40 && x >= (moment ? 50 : 10) && x < (moment ? 65 : 30);
 
 /**
  * One segment on both moments of a 4D scan (ballImages, and again with `first` behind them), at another place in each. type "labelmap": also with pixels of a value, 5, that
  * the file describes no segment for. -> bytes
  */
-export function ballMoments(wasm, { type = "binary", moments = [0, 1], thickness = 2 } = {}) {
+export function ballMoments(wasm, { type = "binary", moments = [0, 1], thickness = 2, slices = [14, 15, 16] } = {}) {
   const { rows, columns } = BALL;
-  const at = moments.flatMap((moment) => [14, 15, 16].map((k) => ({ moment, k })));
+  const at = moments.flatMap((moment) => slices.map((k) => ({ moment, k })));
   const data = new Uint8Array(at.length * rows * columns);
   at.forEach(({ moment, k }, i) => {
-    for (let y = 0; y < rows; y++) for (let x = 0; x < columns; x++) data[(i * rows + y) * columns + x] = inMoment(moment, k, x, y) ? 1 : type === "labelmap" && y === 0 && x < 3 ? 5 : 0;
+    for (let y = 0; y < rows; y++) for (let x = 0; x < columns; x++) data[(i * rows + y) * columns + x] = inMoment(moment, k, x, y, slices) ? 1 : type === "labelmap" && y === 0 && x < 3 ? 5 : 0;
   });
   const sources = at.map(({ moment, k }) => ({
     SOPClassUID: "1.2.840.10008.5.1.4.1.1.2", SOPInstanceUID: `${BALL.series}.${k + 1 + moment * BALL.z.length}`, StudyInstanceUID: BALL.study, SeriesInstanceUID: BALL.series, Rows: rows, Columns: columns,

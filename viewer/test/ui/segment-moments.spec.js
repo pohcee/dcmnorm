@@ -21,9 +21,9 @@ const shown = (page) => page.evaluate(() => {
   }
   return out;
 });
-const wantedOf = (S, moments = [0, 1]) => Object.fromEntries(moments.flatMap((moment) => [14, 15, 16].map((k) => [
+const wantedOf = (S, moments = [0, 1], slices = [14, 15, 16]) => Object.fromEntries(moments.flatMap((moment) => slices.map((k) => [
   String(k + 1 + moment * S.BALL.z.length),
-  Array.from({ length: S.BALL.rows * S.BALL.columns }, (_, i) => [i % S.BALL.columns, Math.floor(i / S.BALL.columns)]).filter(([x, y]) => S.inMoment(moment, k, x, y)).map((p) => p.join("/")),
+  Array.from({ length: S.BALL.rows * S.BALL.columns }, (_, i) => [i % S.BALL.columns, Math.floor(i / S.BALL.columns)]).filter(([x, y]) => S.inMoment(moment, k, x, y, slices)).map((p) => p.join("/")),
 ])));
 
 // Where the pane's canvas is red, as a part of its width: {n, from, to}.
@@ -84,11 +84,12 @@ test("a segment on the second moment alone isn't on the first one's images", asy
 });
 
 test("images between the slices that a file has something on have nothing, whatever the file leaves out", async ({ page }, testInfo) => {
-  // Three slices of thirty are in it, and it doesn't say how thick or how far apart slices are.
+  // Two slices of thirty are in it, five others lie between them, and it doesn't always say how thick or how far apart slices are.
+  const slices = [10, 16];
   for (const thickness of [undefined, 2]) {
-    const S = await openBall(page, testInfo, { moments: { moments: [0], thickness }, twice: false });
+    const S = await openBall(page, testInfo, { moments: { moments: [0], thickness, slices }, twice: false });
     await read(page);
-    expect(await shown(page)).toEqual(wantedOf(S, [0]));
+    expect(await shown(page)).toEqual(wantedOf(S, [0], slices));
   }
 });
 
