@@ -24,6 +24,7 @@ const MADE_BY_SCRIPTS = {
   "movie-save.js": [3, "Save Movie"],
   "pdf-document.js": [1, "the panes"], // and the documents window, which draws itself again
   "pictures.js": [1, null], // small ones for an extension, on no screen; of a replaced image it gives none
+  "slide-region.js": [1, null], // the same of a part of a slide
   "series-panel.js": [1, "the series panel"],
   "slide-hud.js": [2, "the panes"],
   "slide-tray.js": [1, "the panes"], // the tray's thumbnails

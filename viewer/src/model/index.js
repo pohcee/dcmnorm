@@ -77,7 +77,7 @@ async function sendOnce(send, request, timeout, signal) {
  * options:
  *   session        an extension's (ctx.session): its images are listed and drawn; or give `images` and `render` yourself
  *   images         which ones: of session.images.list(), each with its `frame` (framesOf); or lists of them, each list one
- *                  request. Left out: every frame of the study
+ *                  request. Left out: every frame of the study. A slide goes only with a `region` (images.render)
  *   send(request, { signal }) -> Promise<answer>
  *   kind, instructions, input, schema     go to the model as they are: "labels", what it is to do, data, the answer's form
  *   read(answer, request) -> value        what is made of an answer; its error is a failure of the request
@@ -113,15 +113,17 @@ export async function runModel(options) {
     counts.skipped += 1;
   };
 
+  const placeOf = ({ sop, frame, slide, region, focalPlane, opticalPath }) => (slide ? { sop, region, focalPlane, opticalPath } : { sop, frame: frame || 1 });
+
   // The pictures of a request; those that can't be sent are skipped, with the reason.
   async function draw(group) {
     const drawn = [];
     for (const image of group) {
       if (signal.aborted) return [];
-      if (image.slide) skip(image, "slide");
+      if (image.slide && !image.region) skip(image, "slide");
       else if (image.burnedIn === true && !allowBurnedIn) skip(image, "burned-in");
       else {
-        const picture = await render({ sop: image.sop, frame: image.frame || 1 }, { maxSize, format, window, signal });
+        const picture = await render(placeOf(image), { maxSize, format, window, signal });
         if (signal.aborted) return [];
         if (!picture) skip(image, "not-here");
         // What the content that was drawn says: another one than was listed may be here by now.
@@ -147,6 +149,7 @@ export async function runModel(options) {
       width: picture.width,
       height: picture.height,
       ...(image.modality ? { modality: image.modality } : {}),
+      ...(picture.micronsPerPixel ? { micronsPerPixel: picture.micronsPerPixel } : {}),
       ...(image.frames > 1 ? { frame: image.frame || 1, frames: image.frames } : {}),
     })),
   });
@@ -190,10 +193,10 @@ export async function runModel(options) {
       const value = await read(answer, request);
       if (signal.aborted) return;
       const sent = drawn.map(({ image, picture }, i) => {
-        const { width, height, columns, rows } = picture;
+        const { width, height, columns, rows, region } = picture;
         const usable = stillSame(drawn[i]);
         if (!usable) skip(image, "replaced");
-        return { id: `image-${i + 1}`, image, width, height, columns, rows, usable };
+        return { id: `image-${i + 1}`, image, width, height, columns, rows, ...(region ? { region } : {}), usable };
       });
       const usable = sent.filter((one) => one.usable).map(({ usable: _, ...one }) => one);
       if (!usable.length) return;

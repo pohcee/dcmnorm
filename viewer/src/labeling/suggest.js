@@ -3,7 +3,7 @@
 //
 //   askFor(task, { instructions, name }) -> { kind, instructions, input, schema }     of runModel
 //   readLabels(answer, images, task) -> [{ sop, frame, labels: [{ label, type, points, confidence?, note? }], answers, refused }]
-//     images: those that were sent, { id, image, width, height, columns, rows }. The answer's points are in pixels of the picture
+//     images: those that were sent, { id, image, width, height, columns, rows, region? }. The answer's points are in pixels of the picture
 //     that was sent; these are in pixels of the image. What doesn't fit the task or the picture is refused, and counted
 //   sample(list, n) -> n of them, evenly spaced, the first and the last among them
 import { readJson } from "../model/index.js";
@@ -109,11 +109,12 @@ function pointsOf({ box, points }, shape) {
   return given.length >= least && given.length <= most ? given : null;
 }
 
-function onImage(points, isArea, { width, height, columns, rows }) {
+function onImage(points, isArea, { width, height, columns, rows, region = [0, 0, columns, rows] }) {
+  const [left, top, across, down] = region;
   const inside = points.every(([x, y]) => x >= -OUTSIDE && y >= -OUTSIDE && x <= width + OUTSIDE && y <= height + OUTSIDE);
   if (!inside) return null;
-  const to = (value, size, whole) => Math.round(Math.min(Math.max(value / size, 0), 1) * whole * 100) / 100;
-  const at = points.map(([x, y]) => [to(x, width, columns), to(y, height, rows)]);
+  const to = (value, size, from, whole) => Math.round((from + Math.min(Math.max(value / size, 0), 1) * whole) * 100) / 100;
+  const at = points.map(([x, y]) => [to(x, width, left, across), to(y, height, top, down)]);
   // Beside the picture, or on its very edge: nothing is left of it.
   const isFlat = (i) => at.every((p) => p[i] === at[0][i]);
   if (isFlat(0) && isFlat(1)) return null;

@@ -194,6 +194,7 @@ session.features             // FEATURES of the package: see Versions
   | `image-renders` | an extension's `images.list()` and `images.render()` (§9.3) |
   | `labeling` | `labeling.js` ([docs/viewer.md](viewer.md#labeling)) |
   | `label-reviews` | `reviewing` and `compareResults` of `labeling.js` ([docs/viewer.md](viewer.md#several-labelers)), and `readOnly` of an extension's own annotations (§9.3) |
+  | `slide-regions` | a part of a slide: `region` in `images.render()` and in `view.state()` (§9.3), in the images of `runModel`, and `suggest("view" \| { region })` of `labeling()` |
   | `model-runs` | `model.js` ([docs/viewer.md](viewer.md#asking-a-model)) |
   | `paired-protocols` | a protocol's `studies`, for up to four studies of a patient, what 1.3 added to its panes, and the layouts 2x3, 3x2 and 3x4 (§9.2); a viewer without it reads `match` and leaves out what it doesn't know, and its `validate` calls the protocol wrong |
   | `saved-states` | `stores.states` (§9.2): the screens of one patient, to come back to; a viewer without it names the store on the console as unknown |
@@ -900,7 +901,7 @@ view.capture(pane);    // what it shows, as an image
 annotations.list(); keyImages.list();     // annotations: kind, state, values and statistics with UCUM units, place
 annotations.add(shape) -> id | null; annotations.update(id, change); annotations.remove(id);   // the extension's own: in no draft or save
 tools.use(shapeName | null, { label? }); tools.current();   // what the reader draws with it is the extension's
-images.list(); images.render({ sop, frame? }, { maxSize?, format?, window?, signal? });   // a small picture of any image, or null
+images.list(); images.render({ sop, frame? } | { sop, region }, { maxSize?, format?, window?, signal? });   // a small picture of any image, or null
 on("annotations-changed" | "key-images-changed" | "view-changed" | "tool-changed", listener): () => void;   // -> ends it
 on("study-opened", ({ studyUid }) => void): () => void;   // the first study and each next one
 before("close" | "change-study", async () => boolean | string);   // false or a reason: ask the reader

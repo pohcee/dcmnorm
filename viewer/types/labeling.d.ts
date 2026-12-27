@@ -1,5 +1,5 @@
 // dcmnorm-viewer/labeling: the viewer as a labeler's tool (docs/viewer.md "Labeling").
-import type { Feature, OwnShape, ViewerExtension } from "./contract.js";
+import type { Feature, OwnShape, SlideRegion, ViewerExtension } from "./contract.js";
 import type { MountOptions } from "./index.js";
 import type { ModelImage, ModelProgress, RunOptions, RunResult, Send, SentImage } from "./model.js";
 
@@ -172,8 +172,11 @@ export interface Labeling {
   /** null: no study is open, or its labels are being loaded. */
   result(): LabelingResult | null;
   progress(): LabelingProgress | null;
-  /** Asks the model about "all" that is to do and wasn't asked about yet, the "current" item, or those with these keys. */
-  suggest(which?: "all" | "current" | string[]): Promise<(Applied & Pick<RunResult, "failed" | "skipped" | "cancelled">) | null>;
+  /**
+   * Asks the model about "all" that is to do and wasn't asked about yet, the "current" item, or those with these keys. Of a whole slide
+   * a part is asked about, for labels alone: the "view" in the active pane, or a region of its largest level (`sop`: the active pane's).
+   */
+  suggest(which?: "all" | "current" | "view" | string[] | (Omit<SlideRegion, "sop"> & { sop?: string })): Promise<(Applied & Pick<RunResult, "failed" | "skipped" | "cancelled">) | null>;
   stop(): void;
   /** Suggestions from elsewhere. `accept: true`: they count at once. */
   apply(labels: GivenLabels[], options?: { by?: string; accept?: boolean }): Applied | null;
