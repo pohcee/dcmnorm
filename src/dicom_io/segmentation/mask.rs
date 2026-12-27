@@ -7,9 +7,9 @@ use std::path::Path;
 use flate2::read::MultiGzDecoder;
 use serde_json::{json, Value as Json};
 
-use super::write::SourceGeometry;
 use super::*;
 use crate::dicom_io::derived_object::ObjectBuildEnv;
+use crate::dicom_io::placed_frames_write::SourceGeometry;
 
 /// The largest mask that is read, in voxels.
 const MAX_MASK_VOXELS: u64 = 1 << 32;

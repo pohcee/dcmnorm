@@ -1,19 +1,22 @@
 //! `readParametricMap`: a Parametric Map described from its header, and the real values of its frames one
-//! at a time from the bytes that the page reads for them.
+//! at a time from the bytes that the page reads for them. `writeParametricMap`: a new one.
 //!
 //! Every error is a JS `Error` with the library's message and a `code`: `DV_PM_CLASS` (another kind of
 //! object), `DV_PM_IO` (the source's `read` failed; `cause` is what it threw), `DV_PM_INVALID` (can't be
-//! read), `DV_PM_FRAME` (no such map or frame, or its bytes can't be decoded).
+//! read or written), `DV_PM_FRAME` (no such map or frame, or its bytes or values are no good).
 
 use std::io::ErrorKind;
 
-use dcmnorm::dicom_io::{read_parametric_map, ParametricMap, ParametricMapError, ReadError};
+use dcmnorm::dicom_io::{
+    build_parametric_map, read_parametric_map, ParametricMap, ParametricMapError, ReadError,
+};
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
 
 use crate::dataset::{Failure, JsDatasetSource, SourceInput};
 use crate::frames::{coded, message_of};
-use crate::segmentation::JsFrameRange;
+use crate::objects::{build_env, file_of, json_of, sources_of};
+use crate::segmentation::{JsFrameRange, JsSourceHeaders};
 
 #[wasm_bindgen(typescript_custom_section)]
 const PARAMETRIC_MAP_TS_TYPES: &'static str = r##"
@@ -47,12 +50,50 @@ export interface ParametricMapDescription extends Omit<SegmentationDescription,
   /** One entry per frame in each list: -1 is none, and all count from 0. */
   frames: Omit<SegmentationDescription['frames'], 'segment'>;
 }
+
+/** A map to write. All that is left out is made up from the rest: a unit is "no units", a range that of the values. */
+export interface ParametricMapInfoSpec {
+  name?: string | null; quantity?: SegmentationCode | null;
+  /** A code of UCUM, such as `{codeValue: "mm2/s", codingSchemeDesignator: "UCUM", codeMeaning: "mm2/s"}`. */
+  unit?: SegmentationCode | null;
+  /** Up to 16 characters, and another one for each map. */
+  label?: string | null;
+  /** Up to 64 characters. */
+  explanation?: string | null;
+  distinction?: { name: string; value: string }[] | null;
+  range?: [number, number] | null;
+  /** Its frames; each frame is of one map. Default, of a single map: all. */
+  frames?: number[] | null;
+}
+
+/**
+ * What `writeParametricMap` writes, in the words of `ParametricMapDescription`. See "Write a parametric
+ * map" in docs/cli.md.
+ */
+export interface ParametricMapSpec extends NewObjectSpec, Pick<SegmentationSpec,
+  'layout' | 'rows' | 'columns' | 'planes' | 'references' | 'frameOfReferenceUid' | 'pixelSpacing' | 'sliceThickness' |
+  'spacingBetweenSlices' | 'totalPixelMatrix' | 'spatialLocationsPreserved'> {
+  maps: ParametricMapInfoSpec[];
+  /** Bits of a value: 32 unless it is "double". */
+  stored?: 'integer' | 'float' | 'double' | null;
+  /** One entry per frame in each list. `column` and `row` on a slide only. */
+  frames: Omit<SegmentationSpec['frames'], 'segment'>;
+  contentQualification?: 'PRODUCT' | 'RESEARCH' | 'SERVICE' | null;
+}
 "##;
 
 #[wasm_bindgen]
 extern "C" {
     #[wasm_bindgen(typescript_type = "ParametricMapDescription")]
     pub type JsParametricMapDescription;
+
+    #[wasm_bindgen(typescript_type = "ParametricMapSpec | string")]
+    pub type JsParametricMapSpec;
+
+    #[wasm_bindgen(
+        typescript_type = "Float32Array | Float64Array | ((frame: number) => Float32Array | Float64Array)"
+    )]
+    pub type JsFrameValues;
 }
 
 fn parametric_map_error(error: &ParametricMapError) -> JsValue {
@@ -131,4 +172,65 @@ pub fn read_parametric_map_js(source: JsDatasetSource) -> Result<JsParametricMap
     }
     let map = result.map_err(|error| parametric_map_error(&error))?;
     Ok(JsParametricMap { map })
+}
+
+/// Values as an array of numbers has them, from `start` on, `count` of them; or all.
+fn values_in(array: &JsValue, part: Option<(u32, u32)>) -> Option<Vec<f64>> {
+    if let Some(floats) = array.dyn_ref::<js_sys::Float32Array>() {
+        let part = part.map(|(start, end)| floats.subarray(start, end));
+        let floats = part.as_ref().unwrap_or(floats).to_vec();
+        return Some(floats.into_iter().map(f64::from).collect());
+    }
+    let doubles = array.dyn_ref::<js_sys::Float64Array>()?;
+    let part = part.map(|(start, end)| doubles.subarray(start, end));
+    Some(part.as_ref().unwrap_or(doubles).to_vec())
+}
+
+/// Writes a parametric map and returns the file. `spec` says what it is in the words of `describe()`;
+/// `sources` are the headers of the images that it is of, for the patient, the study and the geometry.
+/// `data` is the real values, in the units that `spec` says, one frame after the other and each row by row,
+/// or a function that gives those of one frame. NaN stands for no value. A wrong `spec` or `sources` is
+/// `DV_PM_INVALID`, wrong values are `DV_PM_FRAME`.
+#[wasm_bindgen(js_name = writeParametricMap)]
+pub fn write_parametric_map_js(
+    spec: JsParametricMapSpec,
+    sources: JsSourceHeaders,
+    data: JsFrameValues,
+) -> Result<Vec<u8>, JsValue> {
+    const CODE: &str = "DV_PM_INVALID";
+    const WANTED: &str = "must be a Float32Array or a Float64Array";
+    let spec = json_of(&spec.into(), "spec", CODE)?;
+    let sources = sources_of(&sources.into(), CODE)?;
+    let data: JsValue = data.into();
+    let ask = data.dyn_ref::<js_sys::Function>();
+    let mut length = 0;
+    if ask.is_none() {
+        let total = js_sys::Reflect::get(&data, &"length".into()).ok();
+        let total = total.and_then(|n| n.as_f64()).unwrap_or(0.0) as usize;
+        if values_in(&data, Some((0, 0))).is_none() {
+            return Err(coded(CODE, &format!("data {WANTED}, or a function")));
+        }
+        let planes = spec.pointer("/frames/plane");
+        let count = planes.and_then(|p| p.as_array()).map_or(0, Vec::len);
+        // Without frames, building it says what is missing.
+        if count > 0 && !total.is_multiple_of(count) {
+            let why =
+                format!("the data has {total} values, which {count} frames can't share evenly");
+            return Err(coded(CODE, &why));
+        }
+        length = total / count.max(1);
+    }
+    let values = |at: usize| {
+        let Some(ask) = ask else {
+            let part = ((at * length) as u32, ((at + 1) * length) as u32);
+            return Ok(values_in(&data, Some(part)).unwrap_or_default());
+        };
+        let given = ask
+            .call1(&JsValue::NULL, &JsValue::from_f64(at as f64))
+            .map_err(|error| message_of(&error))?;
+        values_in(&given, None).ok_or_else(|| format!("what data(frame) returns {WANTED}"))
+    };
+    let object = build_parametric_map(&spec, &sources, &build_env(), values)
+        .map_err(|error| parametric_map_error(&error))?;
+    file_of(object, CODE)
 }

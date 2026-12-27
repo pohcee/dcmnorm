@@ -9,13 +9,14 @@ use dcmnorm_dictionary::{tags, uids};
 use dcmnorm_object::DefaultDicomObject;
 use serde_json::{json, Value as Json};
 
-use super::write::{color_of, copy_specimen, laterality_of, property_type, put_cielab, Algorithm};
+use super::write::{color_of, laterality_of, property_type, put_cielab, Algorithm};
 use super::*;
 use crate::dicom_io::derived_object::{
     check_class, check_offsets, derived_uid, hex_color, identity_json, put_instance_references,
     put_ul, reference_item, references_of, NewObject, ObjectBuildEnv, ObjectKind, PointObjectError,
     References, Spec, SpecResult,
 };
+use crate::dicom_io::placed_frames_write::copy_specimen;
 use crate::dicom_io::spatial_registration::{code_item, put_sequence, put_str};
 
 pub const ANNOTATIONS_SOP_CLASS_UID: &str = uids::MICROSCOPY_BULK_SIMPLE_ANNOTATIONS_STORAGE;

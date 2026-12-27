@@ -136,6 +136,8 @@ pub(super) struct Placing<'a> {
     /// One frame that can't be a tile of the matrix that the file names, but has its proportions, lies
     /// over the whole slide.
     pub over_all: bool,
+    /// Every object of the kind has a frame of reference, also where the frames have no positions in it.
+    pub always_in_a_frame: bool,
 }
 
 /// Why a source gives no frames.
@@ -490,7 +492,7 @@ impl PlacedFrames {
             self.lay_out_planes(groups)?;
             return Ok(FrameLayout::Planes);
         }
-        self.lay_out_images()?;
+        self.lay_out_images(placing)?;
         Ok(FrameLayout::Image)
     }
 
@@ -581,8 +583,8 @@ impl PlacedFrames {
         Ok(())
     }
 
-    fn lay_out_images(&mut self) -> Result<(), String> {
-        if self.frame_of_reference_uid.is_some() {
+    fn lay_out_images(&mut self, placing: Placing) -> Result<(), String> {
+        if self.frame_of_reference_uid.is_some() && !placing.always_in_a_frame {
             // A.51.5.1 wants planes then; without them only the images can say where the pixels are.
             self.warnings.push(
                 "it names a frame of reference, but its frames have no positions in it".to_owned(),

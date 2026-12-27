@@ -293,6 +293,7 @@ fn describe(
     let placing = Placing {
         segments: None,
         over_all: true,
+        always_in_a_frame: true,
     };
     placed.place(object, &groups, placing, problem);
 
@@ -707,7 +708,9 @@ impl ParametricMap {
                     layers[at] = layer as u32;
                 }
                 let words = dimensions.iter().zip(indices).enumerate();
-                let words = words.filter(|(d, _)| differs[*d]);
+                // What the mapping says is the map's own name, label and unit.
+                let of_mapping = Some(tags::REAL_WORLD_VALUE_MAPPING_SEQUENCE);
+                let words = words.filter(|(d, _)| differs[*d] && dimensions[*d].2 != of_mapping);
                 let words = words.map(|(_, ((_, pointer, group, name), index))| {
                     let name = name.clone().unwrap_or_else(|| pointer.to_string());
                     let value = dimension_text(groups, frames[0], *pointer, *group);

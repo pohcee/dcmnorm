@@ -44,7 +44,11 @@ mod normalized_tests;
 mod parametric_map;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod parametric_map_tests;
+mod parametric_map_write;
+#[cfg(test)]
+mod parametric_map_write_tests;
 mod placed_frames;
+mod placed_frames_write;
 mod redact;
 #[cfg(test)]
 mod redact_tests;
@@ -192,6 +196,7 @@ pub use parametric_map::{
     is_parametric_map_sop_class, read_parametric_map, MapInfo, ParametricMap, ParametricMapError,
     StoredPixels, PARAMETRIC_MAP_SOP_CLASS_UID,
 };
+pub use parametric_map_write::build_parametric_map;
 pub use placed_frames::{FrameLayout, FramePlane, NamedImage, PlacedFrame, PlacedFrames};
 pub use region::{plane_params_for_region, Region};
 #[cfg(not(target_arch = "wasm32"))]
