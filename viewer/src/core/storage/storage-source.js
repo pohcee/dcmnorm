@@ -77,7 +77,7 @@ const VC = viewerCore;
 
 // No `render`: a pane draws the stored image or nothing. (studies.render still answers: the series list's small pictures and
 // the colour images that the browser draws itself come from it.)
-export const STORAGE_CAPABILITIES = Object.freeze(["textureFirst", "metadata", "imageTexture", "imageStackTexture", "mprVolumeTexture", "pdf", "histogram", "addObjects", "wsi", "register"]);
+export const STORAGE_CAPABILITIES = Object.freeze(["textureFirst", "metadata", "imageTexture", "imageStackTexture", "mprVolumeTexture", "pdf", "histogram", "addObjects", "wsi", "register", "segmentations", "parametricMaps"]);
 
 // How long what the host failed for good is asked for once more after the reader's "Try again" (contract section 4):
 // with no answer by then, it is failed again as the host last said.
@@ -2358,6 +2358,21 @@ export class StorageStudySource extends WasmStudySource {
   async _parametricMapFrames(entry, payload) {
     await this._openAsked(payload);
     return super._parametricMapFrames(entry, payload);
+  }
+
+  async _structureSet(entry, payload) {
+    await this._openAsked(payload);
+    return super._structureSet(entry, payload);
+  }
+
+  async _surfaces(entry, payload) {
+    await this._openAsked(payload);
+    return super._surfaces(entry, payload);
+  }
+
+  async _annotations(entry, payload) {
+    await this._openAsked(payload);
+    return super._annotations(entry, payload);
   }
 
   async _openAsked(payload) {
