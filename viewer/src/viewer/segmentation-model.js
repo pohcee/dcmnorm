@@ -89,6 +89,36 @@
     return stated > 0 && stated < smallest ? stated : smallest;
   }
 
+  /**
+   * How thick each plane counts, in mm: half of the way to the next one on both sides, so that slices unevenly far apart have the volume that they stand for.
+   * Of a file, which may leave out planes that have nothing, a way of two steps or more is taken for such a gap and not for a thick slice.
+   */
+  function thicknessOf({ planes, stepMm, isOfImages = false }) {
+    const first = planes.find((p) => p.geometry);
+    if (!first || !(stepMm > 0)) return planes.map(() => stepMm);
+    const normal = cross(first.geometry.row, first.geometry.column);
+    const at = planes.map((p) => (p.geometry ? dot(p.geometry.position, normal) : null));
+    const places = at.filter((v) => v !== null).sort((a, b) => a - b).filter((v, i, all) => !i || v - all[i - 1] > PLANE_TOLERANCE_MM);
+    const way = (i) => {
+      const mm = i > 0 && i < places.length ? places[i] - places[i - 1] : null;
+      return mm !== null && (isOfImages || mm < 1.9 * stepMm) ? mm : null;
+    };
+    const mm = places.map((_, i) => {
+      const [before, after] = [way(i), way(i + 1)];
+      return ((before ?? after ?? stepMm) + (after ?? before ?? stepMm)) / 2;
+    });
+    return at.map((v) => {
+      if (v === null) return stepMm;
+      let [low, high] = [0, places.length - 1];
+      while (low < high) {
+        const half = (low + high + 1) >> 1;
+        if (places[half] <= v) low = half;
+        else high = half - 1;
+      }
+      return mm[low];
+    });
+  }
+
   class Segmentation {
     constructor({ id, title = "", grid, wide = false, readOnly = false, origin = null, extension = null, on = null, encoding = "binary" }) {
       Object.assign(this, { id, title, grid, wide, readOnly, origin, extension, on, encoding });
@@ -385,7 +415,7 @@
     }
 
     /**
-     * What there is of a segment: {pixels, planes, volumeMl, areaMm2, middle}. A volume only over planes with an even step, an area only on
+     * What there is of a segment: {pixels, planes, volumeMl, areaMm2, middle}. A volume only over planes with a step between them, an area only on
      * one plane whose pixels have a size; else null. middle: the plane that has the most of it.
      */
     measure(slot) {
@@ -395,20 +425,32 @@
       let most = 0;
       let middle = null;
       let mm2 = 0;
+      let mm3 = 0;
       let isSized = true;
+      const isStack = kind === "planes" && stepMm > 0;
+      const thickness = isStack && byPlane.size ? this._thickness() : null;
       for (const [plane, n] of byPlane) {
         pixels += n;
         if (n > most) [most, middle] = [n, plane];
         const spacing = planes[plane].geometry ? planes[plane].geometry.spacing : planes[plane].spacing;
-        if (spacing) mm2 += n * spacing[0] * spacing[1];
-        else isSized = false;
+        if (!spacing) isSized = false;
+        else {
+          mm2 += n * spacing[0] * spacing[1];
+          if (thickness) mm3 += n * spacing[0] * spacing[1] * thickness[plane];
+        }
       }
-      const isVolume = kind === "planes" && stepMm > 0 && isSized;
+      const isVolume = isStack && isSized;
       return {
         pixels, planes: byPlane.size, middle,
-        volumeMl: isVolume ? (mm2 * stepMm) / 1000 : null,
+        volumeMl: isVolume ? mm3 / 1000 : null,
         areaMm2: !isVolume && isSized && byPlane.size === 1 ? mm2 : null,
       };
+    }
+
+    _thickness() {
+      const held = this._thick;
+      if (!held || held.grid !== this.grid || held.mm.length !== this.grid.planes.length) this._thick = { grid: this.grid, mm: thicknessOf(this.grid) };
+      return this._thick.mm;
     }
 
     /** The patient position of the middle of a segment on a plane (of all of them with slot null), or null: nothing there, or no geometry. */
@@ -995,5 +1037,5 @@
     return best && { plane: best.plane, matrix: best.matrix };
   }
 
-  return { TILE, HALF, COLORS, Segmentation, Edit, extendGrid, fromDescription, planeFor, toGrid, invert, apply, patientPoint, imagePoint, stepOf, hexToRgb, rgbToHex };
+  return { TILE, HALF, COLORS, Segmentation, Edit, extendGrid, fromDescription, planeFor, toGrid, invert, apply, patientPoint, imagePoint, stepOf, thicknessOf, hexToRgb, rgbToHex };
 });

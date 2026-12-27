@@ -126,7 +126,8 @@ export function markOf(dataset, { facts, model, user, by, supersedes = [], empty
 export function buildSegmentation({ facts, metadata, model, title, headerOf, by, user, supersedes = [], now, seriesInstanceUid: series, number = 0, empty = false, sum = "", copyOf = null }) {
   if (!facts || !facts.studyUid) throw new Error("source has no StudyInstanceUID");
   const when = now instanceof Date && !Number.isNaN(now.getTime()) ? now : new Date();
-  const { grid } = model;
+  // A tombstone of surfaces is of an image that they name.
+  const grid = model.isSurfaces ? { ...model.grid, kind: "image" } : model.grid;
   const isSlide = grid.kind === "slide";
   if (isSlide && !grid.planes[0].spacing) refuse("seg_slide");
   const type = empty ? "binary" : model.encoding;
@@ -160,7 +161,7 @@ export function buildSegmentation({ facts, metadata, model, title, headerOf, by,
     seriesNumber: SERIES.seg.number, seriesDescription: SERIES.seg.description, instanceNumber,
     contentLabel: "SEGMENTATION", contentDescription: lo(title), ...(pn(by) ? { contentCreator: pn(by) } : {}),
     manufacturer: EQUIPMENT_DEFAULT.manufacturer, manufacturerModelName: EQUIPMENT_DEFAULT.model,
-    rows: isSlide ? TILE : planes[0].rows, columns: isSlide ? TILE : planes[0].columns,
+    rows: isSlide ? TILE : planes[0].rows || sources[0].Rows, columns: isSlide ? TILE : planes[0].columns || sources[0].Columns,
     segments,
     planes: isSlide ? planes.map(({ zOffset }) => (Number.isFinite(zOffset) ? { zOffset } : {})) : planes.map(({ sources: [source], geometry }) => ({
       ...(source ? { source: indexOf(source.sop), sourceFrame: source.frame } : {}),
@@ -179,7 +180,7 @@ export function buildSegmentation({ facts, metadata, model, title, headerOf, by,
     const { plane, slot, index } = frames[i];
     if (isSlide && empty) return new Uint8Array(TILE * TILE);
     if (isSlide) return isLabels ? labelsOf(numbers, (s) => model.tileMask(s, plane, index), TILE * TILE) : model.tileMask(slot, plane, index, { fraction: type === "fractional" });
-    if (empty) return new Uint8Array(planes[0].rows * planes[0].columns);
+    if (empty) return new Uint8Array(spec.rows * spec.columns);
     return isLabels ? labelsOf(numbers, (s) => model.maskOf(s, plane), planes[0].rows * planes[0].columns) : model.maskOf(slot, plane, { fraction: type === "fractional" });
   };
   return { kind: "seg", dataset, spec, sources, data, sopInstanceUid, seriesInstanceUid };

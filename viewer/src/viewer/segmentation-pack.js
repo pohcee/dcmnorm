@@ -7,13 +7,13 @@
  *   deflate(bytes), inflate(bytes) -> Promise<Uint8Array>   as they are where the browser can't compress
  *
  * Bytes: "DVSG", the length of the head (4, little-endian), the head (JSON, UTF-8), then the tiles' runs, or the arrays of its
- * shapes. A tile's runs are kept with it until it
+ * shapes or surfaces. A tile's runs are kept with it until it
  * changes, so that after a stroke only the tiles under it are gone through.
  */
 (function (root, factory) {
-  if (typeof module === "object" && module.exports) module.exports = factory(require("./segmentation-model.js"), require("./segmentation-shapes.js"));
-  else root.DVSegmentationPack = factory(root.DVSegmentationModel, root.DVSegmentationShapes);
-})(typeof self !== "undefined" ? self : this, function (M, Shapes) {
+  if (typeof module === "object" && module.exports) module.exports = factory(require("./segmentation-model.js"), require("./segmentation-shapes.js"), require("./segmentation-surfaces.js"));
+  else root.DVSegmentationPack = factory(root.DVSegmentationModel, root.DVSegmentationShapes, root.DVSegmentationSurfaces);
+})(typeof self !== "undefined" ? self : this, function (M, Shapes, Surfaces) {
   "use strict";
 
   const MAGIC = [0x44, 0x56, 0x53, 0x47];
@@ -82,15 +82,16 @@
       })]),
     }));
     const shapes = model.isShapes ? Shapes.toParts(model) : null;
-    if (shapes) {
-      parts.push(...shapes.parts);
+    const surfaces = model.isSurfaces ? Surfaces.toParts(model) : null;
+    if (shapes || surfaces) {
+      parts.push(...(shapes || surfaces).parts);
       length = parts.reduce((n, p) => n + p.length, 0);
     }
     const head = new TextEncoder().encode(JSON.stringify({
       v: VERSION, id: record.id, studyUid: record.studyUid, title: record.title, copyOf: record.copyOf || null,
       model: {
         grid: model.grid, on: model.on, wide: model.wide, readOnly: model.readOnly, extension: model.extension, encoding: model.encoding,
-        segments: model.segments.map(({ visible, ...s }) => s), lastSlot: model._lastSlot, layers, ...(shapes ? { shapes: shapes.head } : {}),
+        segments: model.segments.map(({ visible, ...s }) => s), lastSlot: model._lastSlot, layers, ...(shapes ? { shapes: shapes.head } : {}), ...(surfaces ? { surfaces: surfaces.head } : {}),
       },
     }));
     const out = new Uint8Array(8 + head.length + length);
@@ -111,7 +112,7 @@
     const head = JSON.parse(new TextDecoder().decode(bytes.subarray(8, 8 + size)));
     if (head.v !== VERSION) throw new Error("a newer version of the viewer wrote them");
     const m = head.model;
-    const model = new (m.shapes ? Shapes.Shapes : M.Segmentation)({ ...(m.shapes ? { space: m.shapes.space } : {}), id: head.id, title: head.title, grid: m.grid, on: m.on, wide: m.wide, readOnly: m.readOnly, extension: m.extension, encoding: m.encoding });
+    const model = new (m.shapes ? Shapes.Shapes : m.surfaces ? Surfaces.Surfaces : M.Segmentation)({ ...(m.shapes ? { space: m.shapes.space } : {}), id: head.id, title: head.title, grid: m.grid, on: m.on, wide: m.wide, readOnly: m.readOnly, extension: m.extension, encoding: m.encoding });
     model.segments = m.segments.map((s) => ({ ...s, visible: true }));
     model._lastSlot = m.lastSlot;
     let at = 8 + size;
@@ -131,8 +132,8 @@
         }
       }
     });
-    if (m.shapes) {
-      Shapes.fromParts(m.shapes, model, (size) => {
+    if (m.shapes || m.surfaces) {
+      (m.shapes ? Shapes : Surfaces).fromParts(m.shapes || m.surfaces, model, (size) => {
         if (at + size > bytes.length) throw new Error("the shapes end too early");
         return bytes.subarray(at, (at += size));
       });

@@ -19,6 +19,7 @@
  *
  * One of a slide has `slide` (segmentation-slide.js): {levels: [{model, reader, sop, ids}], references}. The levels are the files of one pyramid, the largest
  * first, whose model is the record's; they share their segments. onSlide() gives what to draw. Only what a view needs is read.
+ * Surfaces (segmentation-surfaces.js, model.isSurfaces) lie in the patient, on no image: shownFor() gives the lines in which an image's plane cuts them.
  * Slide annotations are one of those whose model has shapes in place of pixels (segmentation-shapes.js, model.isShapes), read whole.
  *
  * A file can hold thousands of frames. The header says what they are of; the pixels of a plane are read when it is shown, and then the
@@ -33,7 +34,7 @@
   const MODES = ["both", "outline", "fill"];
   const DEFAULT_STYLE = Object.freeze({ mode: "both", width: 2, opacity: 0.35 });
   const MAX_BYTES = 512 * 1024 * 1024; // of tiles, all segmentations together
-  const OUR_SERIES = ["Segmentations", "Structure Sets", "Slide Annotations"]; // src/core/objects/common.js SERIES.seg, SERIES.rtstruct, SERIES.ann
+  const OUR_SERIES = ["Segmentations", "Structure Sets", "Slide Annotations", "Surface Segmentations"]; // src/core/objects/common.js SERIES
   const BATCH_FRAMES = 24; // frames asked for at once
   const BATCHES = 2; // requests of one file on their way
 
@@ -47,9 +48,13 @@
   const STRUCTURES = "1.2.840.10008.5.1.4.1.1.481.3"; // RT Structure Set
   const ANNOTATIONS = "1.2.840.10008.5.1.4.1.1.91.1"; // Microscopy Bulk Simple Annotations
 
+  const SURFACES = "1.2.840.10008.5.1.4.1.1.66.5"; // Surface Segmentation
+
   const slides = () => (typeof DVSegmentationSlide !== "undefined" ? DVSegmentationSlide : require("./segmentation-slide.js")); // eslint-disable-line no-undef
 
   const shapes = () => (typeof DVSegmentationShapes !== "undefined" ? DVSegmentationShapes : require("./segmentation-shapes.js")); // eslint-disable-line no-undef
+
+  const surfaces = () => (typeof DVSegmentationSurfaces !== "undefined" ? DVSegmentationSurfaces : require("./segmentation-surfaces.js")); // eslint-disable-line no-undef
 
   let givenId = 0;
   const coded = (code, message) => Object.assign(new Error(message), { code });
@@ -167,6 +172,7 @@
     hasPixels(record) {
       const { model } = record;
       if (model.isShapes) return model.hasShapes;
+      if (model.isSurfaces) return model.hasMeshes;
       if (!record.pixels || record.pixels.version !== model.version) {
         const isFull = (tile) => (typeof tile.v === "number" ? tile.v > 0 : tile.v.some((v) => v > 0));
         const any = model.layers.some((layer) => [...layer.planes.values()].some((tiles) => [...tiles.values()].some(isFull)));
@@ -239,13 +245,14 @@
     _newRecord(studyUid, series, inst) {
       const isStructures = inst.sopClassUID === STRUCTURES;
       const isAnnotations = inst.sopClassUID === ANNOTATIONS;
-      const isSeg = SEG_CLASSES.has(inst.sopClassUID) || isStructures || isAnnotations;
+      const isSurfaces = inst.sopClassUID === SURFACES;
+      const isSeg = SEG_CLASSES.has(inst.sopClassUID) || isStructures || isAnnotations || isSurfaces;
       const state = isSeg && this.canRead ? "listed" : "unshown";
       return {
         id: inst.sopInstanceUID, studyUid, seriesUid: series.seriesInstanceUID, sop: inst.sopInstanceUID, sopClass: inst.sopClassUID,
         seriesNumber: series.seriesNumber, title: series.seriesDescription || "", state, visible: true, model: null, isOwn: false,
         problem: state === "listed" ? "" : isSeg ? t("This source can't show segmentations") : t("This kind of segmentation can't be shown yet"),
-        loading: null, isStructures, isAnnotations, seriesTitle: series.seriesDescription || "",
+        loading: null, isStructures, isAnnotations, isSurfaces, seriesTitle: series.seriesDescription || "",
       };
     }
 
@@ -306,10 +313,12 @@
       if (record.state !== "listed") throw coded("DV_SEG_ENCODING", record.problem);
       let d;
       const annotations = await this.source.wsRequest("studies.annotations", this._idsOf(record)).catch(() => null); // refused for any other object
-      const structures = annotations ? null : await this.source.wsRequest("studies.structureSet", this._idsOf(record)).catch(() => null); // refused for any other object
+      const meshes = annotations ? null : await this.source.wsRequest("studies.surfaces", this._idsOf(record)).catch(() => null); // the same
+      const structures = annotations || meshes ? null : await this.source.wsRequest("studies.structureSet", this._idsOf(record)).catch(() => null); // refused for any other object
       try {
-        d = annotations || structures ? (annotations || structures).description : await this.source.wsRequest("studies.segmentation", this._idsOf(record));
-        if (!annotations && !structures && !d.layout) throw new Error(d.problem || "it doesn't say where its frames are");
+        const whole = annotations || meshes || structures;
+        d = whole ? whole.description : await this.source.wsRequest("studies.segmentation", this._idsOf(record));
+        if (!whole && !d.layout) throw new Error(d.problem || "it doesn't say where its frames are");
       } catch (error) {
         throw coded("DV_SEG_ENCODING", `it can't be read: ${(error && error.message) || error}`);
       }
@@ -317,6 +326,7 @@
       const patient = text(entry && entry.metadata && entry.metadata.PatientID);
       if (d.patientId && patient && d.patientId !== patient) throw coded("DV_SEG_GRID", "it is of another patient");
       if (annotations) this._takeShapes(record, annotations);
+      else if (meshes) this._takeSurfaces(record, meshes);
       else if (!structures) this._take(record, d);
       else if (!this._takeStructures(record, structures)) throw coded("DV_SEG_GRID", "the images it belongs to are not in the studies that are open");
       record.model.extension = extension;
@@ -333,7 +343,7 @@
       record.state = "reading";
       const ids = this._idsOf(record);
       const mine = (record.describing = this.source
-        .wsRequest(record.isStructures ? "studies.structureSet" : record.isAnnotations ? "studies.annotations" : "studies.segmentation", ids)
+        .wsRequest(record.isStructures ? "studies.structureSet" : record.isAnnotations ? "studies.annotations" : record.isSurfaces ? "studies.surfaces" : "studies.segmentation", ids)
         .then((d) => {
           if (this.closed || record.describing !== mine) return record;
           if (record.isStructures) {
@@ -341,8 +351,9 @@
             this._tell(record.state === "ready" ? [{ segmentation: record.id, what: "added", by: "code" }] : []);
             return record;
           }
-          if (record.isAnnotations) {
-            this._takeShapes(record, d);
+          if (record.isAnnotations || record.isSurfaces) {
+            if (record.isSurfaces) this._takeSurfaces(record, d);
+            else this._takeShapes(record, d);
             this._tell([{ segmentation: record.id, what: "added", by: "code" }]);
             return record;
           }
@@ -464,6 +475,26 @@
         loading: { left: byPlane, coming: new Set(), wanted: [], running: 0, values, at: 0, scale: d.type === "fractional" ? 255 / (d.maxFractionalValue || 255) : 1, total: byPlane.size },
       });
       if (d.type === "fractional") model.encoding = "fractional";
+    }
+
+    _takeSurfaces(record, given) {
+      const { description: d } = given;
+      const title = this._nameOf(record, d, d.contentDescription);
+      Object.assign(record, {
+        model: surfaces().fromSurfaces(given, { id: record.id, title }), title, state: "ready", problem: "", kind: "surface", warnings: d.warnings || [], patientId: d.patientId || "", loading: null,
+      });
+    }
+
+    // Whether surfaces are of the space that an image lies in, and what its plane cuts of them: {record, cuts: [{segment, lines}]}, or null.
+    _cutBy(record, studyUid, image) {
+      const { grid, segments } = record.model;
+      if (!image.geometry || !grid.frameOfReference || grid.frameOfReference !== image.frameOfReference) return null;
+      if (record.studyUid !== studyUid) {
+        const entry = this.studyStore.getEntry(studyUid);
+        if (!record.patientId || text(entry && entry.metadata && entry.metadata.PatientID) !== record.patientId) return null;
+      }
+      const cuts = segments.filter((s) => s.visible && s.opacity > 0).map((segment) => ({ segment, lines: record.model.meshesOf(segment.slot).map((mesh) => surfaces().sectionOnImage(mesh, image.geometry)).filter((l) => l.length) }));
+      return { record, cuts: cuts.filter((c) => c.lines.length) };
     }
 
     // ---- on a slide ----
@@ -862,7 +893,7 @@
     /** The plane of a record that is of `image`: {plane, matrix} or null. Remembered: a pane asks for every picture that it draws. */
     placeOn(record, image) {
       const { model } = record;
-      if (!model) return null;
+      if (!model || model.isSurfaces) return null;
       if (record.placesOf !== model) Object.assign(record, { placesOf: model, places: new Map() });
       const key = `${image.sop}/${image.frame}/${image.geometry ? image.geometry.position.join() : ""}`;
       if (!record.places.has(key)) record.places.set(key, M.planeFor(model.grid, image));
@@ -875,6 +906,11 @@
       for (const record of this.all()) {
         if (!record.visible || record.state === "unshown" || record.state === "failed") continue;
         if (record.state === "listed" && record.studyUid === studyUid) this.describe(record);
+        if (record.state === "ready" && record.model.isSurfaces) {
+          const cut = this._cutBy(record, studyUid, image);
+          if (cut && cut.cuts.length) out.push(cut);
+          continue;
+        }
         if (record.state !== "ready" || record.slide || !this._isFor(record, studyUid, image.sop)) continue;
         const place = this.placeOn(record, image);
         if (!place) continue;
@@ -887,7 +923,7 @@
     /** Resolves once what shownFor gives for the image is read, or can't be. */
     async readyFor(studyUid, image) {
       await Promise.all(this.records(studyUid).filter((r) => r.visible && (r.state === "listed" || r.state === "reading")).map((r) => this.describe(r)));
-      const isWaiting = () => this.shownFor(studyUid, image).some(({ record, plane }) => !record.isPartial && record.loading && (record.loading.left.has(plane) || record.loading.coming.has(plane)));
+      const isWaiting = () => this.shownFor(studyUid, image).some(({ record, plane, cuts }) => !cuts && !record.isPartial && record.loading && (record.loading.left.has(plane) || record.loading.coming.has(plane)));
       while (!this.closed && isWaiting()) await this._change();
     }
 
@@ -1101,6 +1137,17 @@
         if (found.segment) this.setVisible(ref, true, by);
         return true;
       }
+      if (record.model.isSurfaces) {
+        const pane = controller && !controller.destroyed ? controller : this.grid.activeController;
+        const middle = record.model.middleOf(0, found.segment ? found.segment.slot : null);
+        if (!pane || !middle) return false;
+        const isInVolume = !!DV.showSegmentInVolume && DV.showSegmentInVolume(pane, record, 0, found.segment ? found.segment.slot : null);
+        const image = isInVolume ? null : this._imageAt(record, middle, pane);
+        if (!isInVolume && !image) return false;
+        this.setVisible({ segmentation: record.id }, true, by);
+        if (found.segment) this.setVisible(ref, true, by);
+        return isInVolume || this._showImage(pane, image);
+      }
       const plane = await this._middleOf(record, found.segment);
       if (plane == null || this.closed || record.state !== "ready") return false;
       const image = this.imageOfPlane(record, plane);
@@ -1112,6 +1159,30 @@
       if (found.segment && !found.segment.visible) this.setVisible(ref, true, by);
       if (isInVolume) return true;
       return this._showImage(pane, image);
+    }
+
+    // The image nearest to a place in the patient, of the frame of reference of surfaces: of the pane's own series if that is one, else of one that they name.
+    _imageAt({ studyUid, model: { grid } }, point, pane) {
+      const entry = this.studyStore.getEntry(studyUid);
+      const named = new Set(grid.planes.flatMap((p) => p.sources.map((s) => s.sop)));
+      let best = null;
+      ((entry && entry.seriesList) || []).forEach((series, seriesIndex) => {
+        if (series.slide) return;
+        const instances = DV.getSeriesImageInstances(series);
+        const rank = series === pane.selectedSeries ? 2 : instances.some((i) => named.has(i.sopInstanceUID)) ? 1 : 0;
+        if (best && best.rank > rank) return;
+        for (const instance of instances) {
+          const metadata = DV.findInstanceMetadataInStudy(entry.metadata, instance.seriesInstanceUID, instance.sopInstanceUID);
+          for (let frame = 0; frame < DV.getFrameCountForInstance(instance); frame++) {
+            const { geometry: g, frameOfReference } = imageOf(instance.sopInstanceUID, frame, metadata);
+            if (!g || !grid.frameOfReference || frameOfReference !== grid.frameOfReference) break;
+            const normal = [g.row[1] * g.column[2] - g.row[2] * g.column[1], g.row[2] * g.column[0] - g.row[0] * g.column[2], g.row[0] * g.column[1] - g.row[1] * g.column[0]];
+            const away = Math.abs(normal.reduce((sum, n, k) => sum + n * (point[k] - g.position[k]), 0));
+            if (!best || rank > best.rank || away < best.away) best = { entry, seriesIndex, series, instance, frame, rank, away };
+          }
+        }
+      });
+      return best;
     }
 
     async _showImage(pane, { entry, seriesIndex, series, instance, frame }) {
@@ -1160,10 +1231,10 @@
     }
   }
 
-  /** The kind of object that a record is saved as (StoredObjectKind). `isEmpty`: nothing is left of it, which no file of shapes can say. */
+  /** The kind of object that a record is saved as (StoredObjectKind). `isEmpty`: nothing is left of it, which no file of shapes or surfaces can say. */
   const kindOf = (record, isEmpty = false) => {
     const { encoding } = record.model || {};
-    return encoding === "rtstruct" || (encoding === "ann" && !isEmpty) ? encoding : "seg";
+    return encoding === "rtstruct" || (["ann", "surface"].includes(encoding) && !isEmpty) ? encoding : "seg";
   };
 
   Object.assign(DV, { segmentationKindOf: kindOf, SEGMENTATION_MAX_BYTES: MAX_BYTES, SegmentationStore, segmentationImageOf: imageOf, segmentationDate: dateOf, SEGMENTATION_STYLE: DEFAULT_STYLE });

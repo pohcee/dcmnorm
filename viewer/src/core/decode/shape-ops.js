@@ -1,8 +1,8 @@
-// The decode worker's op on masks and outlines, dcmnorm-wasm's shape functions (removeIslands, fillHoles, smoothMask, interpolateSlices...):
+// The decode worker's op on masks and outlines, dcmnorm-wasm's shape functions (removeIslands, fillHoles, smoothMask, interpolateSlices, maskToMesh):
 //
 //   shape  {name, args: [...]}  -> what the function gives. Typed arrays of the answer are handed over, not copied.
 //          fillContours: [[{points, offsets}], columns, rows] -> [{x, y, w, h, data} | null], the inside of the closed lines of each group on an image
-const NAMES = new Set(["removeIslands", "fillHoles", "smoothMask", "interpolateSlices"]);
+const NAMES = new Set(["removeIslands", "fillHoles", "smoothMask", "interpolateSlices", "maskToMesh"]);
 
 function fillContours(wasm, groups, columns, rows) {
   return groups.map(({ points, offsets }) => {

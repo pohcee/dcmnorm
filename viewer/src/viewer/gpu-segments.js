@@ -443,6 +443,8 @@ void main() { fragColor = texelFetch(uPicture, ivec2(gl_FragCoord.xy), 0); }
     constructor(gl, epoch) {
       this.gl = gl;
       this.epoch = epoch;
+      this.meshes = new Map(); // a surface's mesh -> its buffers, gpu-surfaces.js
+      this.lines = null; // the same file's, for the lines on a plane
       this.layers = new Map(); // layer -> {model, tiles, index, pool..., stacks}
       this.programs = {};
       this.targets = {};
@@ -463,6 +465,13 @@ void main() { fragColor = texelFetch(uPicture, ivec2(gl_FragCoord.xy), 0); }
     dispose() {
       const { gl } = this;
       for (const layer of [...this.layers.keys()]) this.drop(layer);
+      for (const held of this.meshes.values()) DV.dropSurfaceBuffers(gl, held);
+      this.meshes.clear();
+      if (this.lines) {
+        gl.deleteVertexArray(this.lines.vao);
+        gl.deleteBuffer(this.lines.buffer);
+        this.lines = null;
+      }
       for (const target of Object.values(this.targets)) this._dropTarget(target);
       for (const { program } of Object.values(this.programs)) gl.deleteProgram(program);
       this.programs = {};
@@ -472,6 +481,11 @@ void main() { fragColor = texelFetch(uPicture, ivec2(gl_FragCoord.xy), 0); }
     /** Frees what is of segmentations that are no more. */
     prune(isHeld) {
       for (const [layer, held] of [...this.layers]) if (!isHeld(held.model, layer)) this.drop(layer);
+      for (const [mesh, held] of [...this.meshes]) {
+        if (isHeld(held.model, null)) continue;
+        DV.dropSurfaceBuffers(this.gl, held);
+        this.meshes.delete(mesh);
+      }
     }
 
     drop(layer) {
@@ -485,12 +499,13 @@ void main() { fragColor = texelFetch(uPicture, ivec2(gl_FragCoord.xy), 0); }
     get bytes() {
       let sum = 0;
       for (const held of this.layers.values()) sum += held.depth * POOL * POOL * (held.isWide ? 2 : 1);
+      for (const held of this.meshes.values()) sum += held.bytes;
       return sum;
     }
 
-    program(name, source, uniforms) {
+    program(name, source, uniforms, vertex = DV.FULLSCREEN_TRIANGLE_VS) {
       if (!this.programs[name]) {
-        const program = DV.gpuCompileProgram(this.gl, DV.FULLSCREEN_TRIANGLE_VS, source);
+        const program = DV.gpuCompileProgram(this.gl, vertex, source);
         this.programs[name] = { program, u: DV.gpuCollectUniformLocations(this.gl, program, uniforms) };
       }
       const held = this.programs[name];
@@ -752,6 +767,7 @@ void main() { fragColor = texelFetch(uPicture, ivec2(gl_FragCoord.xy), 0); }
   // The layers to draw, each with its textures: fn(held, stack, layer, matrix).
   function eachStack(textures, items, fn) {
     for (const { model, matrix = null, known = [] } of items) {
+      if (model.isSurfaces) continue; // gpu-surfaces.js
       for (const layer of model.layers) {
         if (!layer.planes.size) continue;
         const held = textures.take(model, layer, known);
@@ -766,6 +782,19 @@ void main() { fragColor = texelFetch(uPicture, ivec2(gl_FragCoord.xy), 0); }
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
   };
 
+  // A picture of `target` over the pane.
+  function laidOver(textures, picture, width, height) {
+    const { gl } = textures;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, width, height);
+    over(gl);
+    const u = textures.program("copy", COPY_FS, ["uPicture"]);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, picture.texture);
+    gl.uniform1i(u.uPicture, 0);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+
   // A pane without its segments is better than none; said once.
   let isTold = false;
   function guarded(renderer, fn) {
@@ -777,6 +806,8 @@ void main() { fragColor = texelFetch(uPicture, ivec2(gl_FragCoord.xy), 0); }
       isTold = true;
     } finally {
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.bindVertexArray(null);
+      gl.blendEquation(gl.FUNC_ADD);
       gl.disable(gl.BLEND);
       gl.disable(gl.DEPTH_TEST);
       gl.activeTexture(gl.TEXTURE0);
@@ -792,6 +823,7 @@ void main() { fragColor = texelFetch(uPicture, ivec2(gl_FragCoord.xy), 0); }
       const { width, height } = canvas;
       const spacing = DV.gpuPlaneSpacing(canvas, params);
       const slab = params.slabThicknessMm > 0 ? params.slabThicknessMm : 0;
+      const line = Math.min(2 * (MAX_LINE - 1), (style.width * width) / (params.viewWidth || width));
       eachStack(textures, items, (held, stack, layer, matrix) => {
         // Which segment each pixel of the pane is of.
         const labels = textures.target("labels", width, height, { format: gl.RG16UI });
@@ -823,8 +855,11 @@ void main() { fragColor = texelFetch(uPicture, ivec2(gl_FragCoord.xy), 0); }
         gl.uniform1i(u.uLabels, 0);
         gl.uniform2i(u.uSize, width, height);
         gl.uniform1f(u.uFill, style.mode === "outline" ? 0 : style.opacity);
-        gl.uniform1f(u.uLine, style.mode === "fill" ? 0 : Math.min(2 * (MAX_LINE - 1), (style.width * width) / (params.viewWidth || width)));
+        gl.uniform1f(u.uLine, style.mode === "fill" ? 0 : line);
         gl.drawArrays(gl.TRIANGLES, 0, 3);
+      });
+      DV.drawSurfacesOnPlane(textures, items, {
+        plane: { origin: params.origin, rowDir: DV.normalize3(params.rowDir), colDir: DV.normalize3(params.colDir), spacing, width, height }, line, show: (picture) => laidOver(textures, picture, width, height),
       });
     });
   };
@@ -853,19 +888,13 @@ void main() { fragColor = texelFetch(uPicture, ivec2(gl_FragCoord.xy), 0); }
       gl.enable(gl.DEPTH_TEST);
       gl.depthFunc(gl.LESS);
       const reach = segmentReach(params.origin, meta);
-      eachStack(textures, items, (held, stack, layer, matrix) => {
-        const box = textures.boxOf(held, stack);
-        if (!box) return;
-        const u = textures.program("rays", RAY_FS, RAY_UNIFORMS);
-        textures.bind(u, held, stack, layer, matrix);
+      // The camera, the depth's range, the crop box and the clip plane, for a program.
+      const put = (u) => {
         gl.uniform2f(u.uCanvasSize, width, height);
         gl.uniform3fv(u.uPlaneOrigin, params.origin);
         gl.uniform3fv(u.uPlaneRowDir, rowDir);
         gl.uniform3fv(u.uPlaneColDir, colDir);
         gl.uniform1f(u.uPlaneSpacingMm, spacing);
-        gl.uniform1f(u.uStepMm, Math.max(0.05, Math.min(...stack.spacing, stackStep(stack)) * (renderScale < 1 ? 0.9 : 0.6)));
-        gl.uniform3fv(u.uBoxMin, box.min);
-        gl.uniform3fv(u.uBoxMax, box.max);
         gl.uniform2f(u.uNearFar, -reach, reach);
         gl.uniform3fv(u.uVolumeOrigin, meta.origin);
         gl.uniform3fv(u.uVolumeRow, meta.rowDir);
@@ -880,16 +909,21 @@ void main() { fragColor = texelFetch(uPicture, ivec2(gl_FragCoord.xy), 0); }
         gl.uniform1i(u.uClipEnabled, clip ? 1 : 0);
         gl.uniform3fv(u.uClipPoint, clip ? clip.point : [0, 0, 0]);
         gl.uniform3fv(u.uClipNormal, clip ? DV.normalize3(clip.normal) : [0, 0, 1]);
+      };
+      eachStack(textures, items, (held, stack, layer, matrix) => {
+        const box = textures.boxOf(held, stack);
+        if (!box) return;
+        const u = textures.program("rays", RAY_FS, RAY_UNIFORMS);
+        textures.bind(u, held, stack, layer, matrix);
+        put(u);
+        gl.uniform1f(u.uStepMm, Math.max(0.05, Math.min(...stack.spacing, stackStep(stack)) * (renderScale < 1 ? 0.9 : 0.6)));
+        gl.uniform3fv(u.uBoxMin, box.min);
+        gl.uniform3fv(u.uBoxMax, box.max);
         gl.drawArrays(gl.TRIANGLES, 0, 3);
       });
+      DV.drawSurfacesInVolume(textures, items, { put, pixelRatio: (renderScale * this.canvas.width) / (params.viewWidth || this.canvas.width) });
       gl.disable(gl.DEPTH_TEST);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-      gl.viewport(0, 0, width, height);
-      over(gl);
-      const u = textures.program("copy", COPY_FS, ["uPicture"]);
-      gl.bindTexture(gl.TEXTURE_2D, picture.texture);
-      gl.uniform1i(u.uPicture, 0);
-      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      laidOver(textures, picture, width, height);
     });
   };
 
@@ -904,6 +938,8 @@ void main() { fragColor = texelFetch(uPicture, ivec2(gl_FragCoord.xy), 0); }
     const size = [meta.width * meta.colSpacingMm, meta.height * meta.rowSpacingMm, meta.depth * (meta.sliceSpacingMm || 1)];
     return 2 * (Math.hypot(...size) + Math.hypot(...minus(origin, meta.origin)));
   }
+
+  DV.segmentStacksOf = stacksOf;
 
   /** Frees the textures of segmentations that aren't there any more, in the context that `renderer` draws with. */
   DV.pruneSegmentTextures = (renderer, isHeld) => {

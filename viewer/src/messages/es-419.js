@@ -1756,4 +1756,13 @@ globalThis.DVI18n.add("es-419", {
   "No labels here.": "No hay etiquetas aquí.",
   "Next": "Siguiente",
   "none": "ninguno",
+  // Surfaces
+  "Make surfaces": "Crear superficies",
+  "surfaces": "superficies",
+  "open": "abierta",
+  "Saved as a surface segmentation": "Se guarda como segmentación de superficies",
+  "{title}, surfaces": "{title}, superficies",
+  "Surfaces need slices of one volume": "Las superficies necesitan cortes de un mismo volumen",
+  "There is nothing to make a surface of": "No hay nada de lo que crear una superficie",
+  "The surfaces are made. The segments they were made from are hidden, not gone.": "Las superficies están creadas. Los segmentos de los que se crearon están ocultos, no borrados.",
 });

@@ -479,7 +479,7 @@ or `window.DV_AUTOSTART = false` before `page.js` runs.
 
 ```ts
 interface StoredObject {
-  kind: "gsps" | "kos" | "reg" | "sr" | "sc" | "pdf" | "seg" | "rtstruct" | "ann";
+  kind: "gsps" | "kos" | "reg" | "sr" | "sc" | "pdf" | "seg" | "rtstruct" | "ann" | "surface";
   sopInstanceUid: string; studyUid: string; seriesUid: string;
   bytes: Uint8Array;        // a DICOM Part 10 file, built in the browser
   suggestedPath: string;    // "dcmnorm-viewer/<SeriesInstanceUID>/<SOPInstanceUID>.dcm"; "" for an unsafe UID
@@ -532,7 +532,7 @@ interface StudySink {
     failed while the viewer was closed is offered again the next time.
 - `capabilities` is a set, tested with `sink.capabilities.has("kos")`. A kind the sink lacks hides its UI: no `kos`, no
   key images; no `sc`, no Save as DICOM; no `reg`, no "Save registration to study" (unless the host has a
-  `registrationStore`); no `sr`, no Report tab; no `pdf`, no "Also save a PDF". Without `seg` (`rtstruct` for contours, `ann` for shapes on a slide) segments can still be drawn: they count as
+  `registrationStore`); no `sr`, no Report tab; no `pdf`, no "Also save a PDF". Without `seg` (`rtstruct` for contours, `ann` for shapes on a slide, `surface` for surfaces) segments can still be drawn: they count as
   unsaved, and the Segments tab offers them as a download.
 - `otherStudies: true` says that `store()` takes an object of another study of the patient than the open one, by its `studyUid`.
   Only an image (`sc`) is ever that ([which study it goes to](#saving)). Without it every object is of the open study, and
@@ -2085,6 +2085,7 @@ re-opens it as editable work.
 | "Also save a PDF" | Encapsulated PDF of the report | 9906 "Report PDF" |
 | Segments | Segmentation (SEG, binary or fractional) or Label Map Segmentation; one for each segmentation that changed | 9910 "Segmentations" |
 | Segments saved as contours | RT Structure Set | 9911 "Structure Sets" |
+| Segments made into surfaces | Surface Segmentation | 9912 "Surface Segmentations" |
 | Shapes on a slide | Microscopy Bulk Simple Annotations (ANN) | 9913 "Slide Annotations" |
 
 A picture that is saved (Save as DICOM, Save Image, Save Movie) is of the images as they are when it is stored. Over a host's
@@ -2813,7 +2814,7 @@ Error codes: `LOCAL_UNSUPPORTED_VIDEO` (with `reason` where there is one to give
 
 ## Segmentations
 
-A DICOM Segmentation (SEG: binary, or fractional with probabilities), Label Map Segmentation or [RT Structure Set](#contours-rt-structure-sets) of
+A DICOM Segmentation (SEG: binary, or fractional with probabilities), Label Map Segmentation, [RT Structure Set](#contours-rt-structure-sets) or [Surface Segmentation](#surfaces) of
 the study is drawn over the images it was made from, whatever they are: CT, MR and PET stacks, X-rays and mammograms without a frame of reference, single
 frames of an ultrasound loop, [whole slides](#segmentations-on-slides). `dcmnorm-wasm` reads it in the decode workers.
 
@@ -2831,14 +2832,15 @@ frames of an ultrasound loop, [whole slides](#segmentations-on-slides). `dcmnorm
   opacity makes it clearer. The crop box and the clip plane cut segments as well. MPR and 3D need WebGL2: a plane that a server makes has no segments.
 - **The Segments tab** (beside Findings, there when the study has a segmentation) lists every segment with its color, name, code and volume, or
   its area when it is on one image. The eye hides one, or all of a segmentation; a click on a name goes to the image that has the most of it. How segments
-  are drawn is remembered in the browser. A volume is given only over slices with an even step.
+  are drawn is remembered in the browser. A volume is given over parallel slices, each as thick
+  as half the way to its neighbors, so uneven distances are right too.
 - **In the series list** a segmentation has its own icon. A click shows it on its images, and says so when they aren't here. "Show as plain
   frames" in the tab lists its frames as images, as they are stored. A hanging protocol doesn't choose one for a pane.
 - A saved picture of a pane (Save Image, Save to study, `view.capture`) and a movie of a loop have the segments that are shown.
 - The header is read first and then the frames, those of the image on the screen before the others, so a file of 100 MB shows its first slice
   at once. Up to 512 MB of masks are held; what is beyond isn't drawn, and the tab says so.
 - `panels.hide: ["segments"]` takes the tab away. A `source` of the host's own shows segmentations when it has the capability `segmentations`
-  (`studies.segmentation` and `studies.segmentationFrames`; `studies.structureSet` for contours, `studies.annotations` for those of slides; see `viewer/src/viewer/study-source.js`); the package's own do.
+  (`studies.segmentation` and `studies.segmentationFrames`; `studies.structureSet` for contours, `studies.annotations` for those of slides, `studies.surfaces` for surfaces; see `viewer/src/viewer/study-source.js`); the package's own do.
 
 ### Segmentations on slides
 
@@ -2910,6 +2912,23 @@ An RT Structure Set of the study is in the Segments tab too, each region of inte
   is made up between them.
 - A structure set that comes before its images says that they aren't here, and is placed when they come.
 
+### Surfaces
+
+A Surface Segmentation (meshes of triangles, in mm in the patient) is in the Segments tab too. The code is `viewer/src/viewer/segmentation-surfaces.js`
+(meshes and what a plane cuts of them) and `gpu-surfaces.js` (drawing them).
+
+- **In 3D** the surfaces are solid and lit, with the depth of the segments that are pixels: what is nearer hides what is behind it, whichever it is. The crop box, the
+  clip plane and the "Segments" choice hold for them too. A segment that is a cloud of points without triangles is drawn as points, in 3D only.
+- **Over images and in MPR** a surface is the line in which the plane cuts it, exact at any angle, and never a fill. A slab shows the cut in its middle.
+  Over a fused series it follows the registration, like the other segments. Any image of the same frame of reference has it.
+- **Volume** is that inside a closed surface; one that isn't closed says "open".
+- **"Make surfaces"**, for a segmentation on slices of one volume, makes a smooth surface of each of its segments, as a segmentation of its own in the study, and
+  hides the one that it was made from. One undo takes it back. Where slices are unevenly far apart the smoothing is approximate. Drawing on the pixels later doesn't change the
+  surfaces: make them again.
+- A surface can be renamed, recolored, deleted and saved, or copied from someone else's; its form can't be changed, and it can't be made into pixels again. There are none of slides
+  and of images without a place in the patient.
+- A file that asks for wireframe or points of a mesh is shown solid all the same.
+
 ### Drawing segments
 
 The toolbar's Segment button has the tools, and its arrow their settings. They work on every image that is shown by itself: stacks, single
@@ -2962,7 +2981,7 @@ one that is drawn there. **Ball** paints in all directions. In a slab the stroke
 | `remove({ segmentation, segment? })` | The segment, or all of it |
 | `mask(ref, { frames?, encoding?, order? })` | The segment's mask at the image's own size, only of frames that have some: `"bytes"`, `"bits"`, `"rle"` or `"fraction"` |
 | `setActive(ref \| null)` | What the reader draws next. With `tools.mouse.left: "segment-brush"` a page can open with the brush in hand |
-| `importObject(bytes)` | A DICOM SEG, Label Map Segmentation, RT Structure Set or [slide annotations](#shapes-on-slides-annotations) as a file, from a model for example. Read-only; the reader can edit a copy. Shapes have no mask: `mask()` and `update` with one are refused (`DV_SEG_ENCODING`), and `list()` has their number |
+| `importObject(bytes)` | A DICOM SEG, Label Map Segmentation, RT Structure Set, Surface Segmentation or [slide annotations](#shapes-on-slides-annotations) as a file, from a model for example. Read-only; the reader can edit a copy. Shapes and surfaces have no mask: `mask()` and `update` with one are refused (`DV_SEG_ENCODING`), and `list()` has their number |
 
 Each call is one step of the undo. One that is refused has changed nothing, and its error has a `code`: `DV_SEG_GRID`, `DV_SEG_ENCODING`, `DV_SEG_LABEL`,
 `DV_SEG_LOCKED` or `DV_SEG_LIMIT`. An extension, and the page, changes only what it made itself. The reader can change it too: `edited` of the segment is true

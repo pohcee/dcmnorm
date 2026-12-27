@@ -12,6 +12,7 @@ export const SOP_CLASS = Object.freeze({
   ENCAPSULATED_PDF: "1.2.840.10008.5.1.4.1.1.104.1",
   REG: "1.2.840.10008.5.1.4.1.1.66.1",
   SEG: "1.2.840.10008.5.1.4.1.1.66.4",
+  SURFACE: "1.2.840.10008.5.1.4.1.1.66.5",
   LABELMAP: "1.2.840.10008.5.1.4.1.1.66.7",
   RTSTRUCT: "1.2.840.10008.5.1.4.1.1.481.3",
   ANN: "1.2.840.10008.5.1.4.1.1.91.1",
@@ -28,6 +29,7 @@ export const SERIES = Object.freeze({
   slideSr: Object.freeze({ number: 9909, description: "Slide Measurements", modality: "SR" }),
   seg: Object.freeze({ number: 9910, description: "Segmentations", modality: "SEG" }),
   rtstruct: Object.freeze({ number: 9911, description: "Structure Sets", modality: "RTSTRUCT" }),
+  surface: Object.freeze({ number: 9912, description: "Surface Segmentations", modality: "SEG" }),
   ann: Object.freeze({ number: 9913, description: "Slide Annotations", modality: "ANN" }),
 });
 

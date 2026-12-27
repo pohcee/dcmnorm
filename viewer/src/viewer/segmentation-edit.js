@@ -29,6 +29,7 @@
   const slides = () => (typeof DVSegmentationSlide !== "undefined" ? DVSegmentationSlide : require("./segmentation-slide.js")); // eslint-disable-line no-undef
 
   const shapes = () => (typeof DVSegmentationShapes !== "undefined" ? DVSegmentationShapes : require("./segmentation-shapes.js")); // eslint-disable-line no-undef
+  const surfaces = () => (typeof DVSegmentationSurfaces !== "undefined" ? DVSegmentationSurfaces : require("./segmentation-surfaces.js")); // eslint-disable-line no-undef
 
   const MAX_STEPS = 100;
   const MAX_HISTORY_BYTES = 128 * 1024 * 1024;
@@ -36,6 +37,8 @@
   const SAME_MM = 0.02;
   const MAX_FILL = 2 ** 27; // pixels of an outline's rectangle on a slide
   const FILL_ROWS = 1024; // of it at once
+  const MAX_VOLUME = 2 ** 28; // and that a surface is made of
+  const SMOOTHING = 10; // times, of a surface
   const MAX_BLOCK = 2 ** 26; // pixels that islands, holes and smoothing work on at once
   const TISSUE = Object.freeze({ value: "85756007", scheme: "SCT", meaning: "Tissue" });
 
@@ -646,10 +649,10 @@
     }
 
     /** The record of a new segmentation, not in the store yet. */
-    newRecord(studyUid, { grid, on, title = "", readOnly = false, extension = null, id = newUid(), isShapes = false }) {
+    newRecord(studyUid, { grid, on, title = "", readOnly = false, extension = null, id = newUid(), isShapes = false, isSurfaces = false }) {
       const own = this.store.all().filter((r) => r.isOwn).length;
       const name = title || (own ? t("Segmentation {number}", { number: own + 1 }) : t("Segmentation"));
-      const Model = isShapes ? shapes().Shapes : M.Segmentation;
+      const Model = isSurfaces ? surfaces().Surfaces : isShapes ? shapes().Shapes : M.Segmentation;
       const model = new Model({ id, title: name, grid, on, readOnly, extension, encoding: this._encodingOn(grid) });
       const record = {
         id, studyUid, seriesUid: "", sop: null, sopClass: null, seriesNumber: null, title: name, state: "ready", visible: true, model, isOwn: true,
@@ -1000,7 +1003,7 @@
     /** What the active segment can be worked on: {record, segment, model}, or why not, as an error. */
     _whole() {
       const found = this.activeFound;
-      if (!found || found.record.model.isShapes) throw segError("DV_SEG_GRID", t("Choose a segment first"));
+      if (!found || found.record.model.isShapes || found.record.model.isSurfaces) throw segError("DV_SEG_GRID", t("Choose a segment first"));
       const { record, segment } = this._own(this.active);
       if (segment.locked) throw segError("DV_SEG_LOCKED", t("{name} is locked", { name: segment.name }));
       return { record, segment, model: record.model };
@@ -1210,7 +1213,7 @@
       const { model: from } = record;
       const mine = store.mine.get(record.sop);
       const given = { title: record.title, extension, ...(mine && !store.record(mine) ? { id: mine } : {}) };
-      const copy = from.isShapes ? this._copyShapes(record, given) : this._copyPixels(record, given, !!mine);
+      const copy = from.isSurfaces ? this._copySurfaces(record, given) : from.isShapes ? this._copyShapes(record, given) : this._copyPixels(record, given, !!mine);
       if (mine) Object.assign(copy, { from: record.sop, savedVersion: copy.model.version });
       else copy.copyOf = { sop: record.sop, sopClass: record.sopClass, seriesUid: record.seriesUid };
       this.change(by, (step) => {
@@ -1220,6 +1223,77 @@
       const [first] = copy.model.segments;
       if (first) this._setActive({ segmentation: copy.id, segment: first.uid }, by);
       return copy;
+    }
+
+    _copySurfaces(record, given) {
+      const { grid, on } = record.model;
+      const copy = this.newRecord(record.studyUid, { grid, on, isSurfaces: true, ...given });
+      copy.model.copySurfaces(record.model);
+      return copy;
+    }
+
+    // ---- surfaces ----
+
+    canMakeSurfaces(record) {
+      return record.state === "ready" && !record.isPartial && !record.model.isSurfaces && hasPlace(record.model.grid) && this.store.hasPixels(record);
+    }
+
+    /**
+     * The surfaces of a segmentation's segments, smoothed, as one of its own: the mask stays as it is, and is hidden. Slices needn't be even: the mesh is made on
+     * even ones and its points are moved to where they are. -> the new record
+     */
+    async makeSurfaces(id, { by = "reader" } = {}) {
+      const { store } = this;
+      const record = store.record(id);
+      if (!record) throw segError("DV_SEG_GRID", "there is no such segmentation");
+      await store.whole(record);
+      if (record.state !== "ready" || record.isPartial || !store.isWhole(record)) throw segError("DV_SEG_LIMIT", t("{title} is too large to show whole", { title: record.title }));
+      const { model } = record;
+      if (!hasPlace(model.grid)) throw segError("DV_SEG_GRID", t("Surfaces need slices of one volume"));
+      const { version } = model;
+      const S = surfaces();
+      const made = this.newRecord(record.studyUid, {
+        grid: S.gridOf(model.grid.frameOfReference, model.grid.planes.flatMap((p) => p.sources.slice(0, 1).map((s) => s.sop))), on: model.on, isSurfaces: true,
+        title: t("{title}, surfaces", { title: record.title }).slice(0, 64),
+      });
+      const stacks = DV.segmentStacksOf(model.grid, store.placesOfSource(record));
+      const wide = 2; // pixels of room: the mesh of what ends at the block's edge would be closed there all the same, but not smoothed alike
+      for (const segment of model.segments) {
+        this.setStatus(t("Working on {name}...", { name: segment.name }));
+        const meshes = [];
+        for (const stack of stacks) {
+          const used = [...model.pixelsByPlane(segment.slot).keys()];
+          const [first, last] = [stack.entries.findIndex((e) => used.includes(e.plane)), stack.entries.findLastIndex((e) => used.includes(e.plane))];
+          if (first < 0) continue;
+          const part = { ...stack, entries: stack.entries.slice(Math.max(0, first - 1), last + 2) };
+          const planes = part.entries.filter((e) => e.plane >= 0).map((e) => e.plane);
+          const block = this._block(model, segment.slot, planes, wide);
+          if (!block) continue;
+          const [w, h] = block.size;
+          if (w * h * part.entries.length > MAX_VOLUME) throw segError("DV_SEG_LIMIT", t("{name} is too large for this", { name: segment.name }));
+          const mask = new Uint8Array(w * h * part.entries.length);
+          part.entries.forEach((e, k) => {
+            const z = planes.indexOf(e.plane);
+            if (z >= 0) mask.set(block.mask.subarray(z * w * h, (z + 1) * w * h), k * w * h);
+          });
+          const { positions, triangles } = await this.ask("studies.shape", { name: "maskToMesh", args: [mask, [w, h, part.entries.length], { toPatient: S.affineOfStack(part, block), smoothing: SMOOTHING }] });
+          if (this.store.record(record.id) !== record || model.version !== version) throw segError("DV_SEG_LOCKED", t("{name} was changed in the meantime: try again", { name: segment.name }));
+          if (!triangles.length) continue;
+          const points = S.placeOnStack(part, positions);
+          meshes.push({ points, triangles, volumeMl: S.volumeOf({ points, triangles }), processing: `Taubin smoothing, ${SMOOTHING} times`, algorithmName: "Marching cubes" });
+        }
+        if (!meshes.length) continue;
+        const { slot, number, uid, layer, fraction, label, ...props } = segment; // eslint-disable-line no-unused-vars
+        const own = made.model.addSegment({ ...props, uid: newUid(), visible: true, locked: false });
+        for (const mesh of meshes) made.model.addMesh(own.slot, mesh);
+      }
+      if (!made.model.hasMeshes) throw segError("DV_SEG_GRID", t("There is nothing to make a surface of"));
+      this.change(by, (step) => {
+        step.addRecord(made);
+        step.set(record, null, { visible: false }, "visible");
+      });
+      this.setStatus(t("The surfaces are made. The segments they were made from are hidden, not gone."));
+      return made;
     }
 
     _copyPixels(record, given, mine) {

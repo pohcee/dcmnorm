@@ -62,9 +62,9 @@
     const measured = isWhole ? record.model.measure(segment.slot) : null;
     const name = segment.name || t("Segment {number}", { number: segment.number });
     const isChosen = ctx.chosen === key;
-    const { isShapes } = record.model;
+    const { isShapes, isSurfaces } = record.model;
     const kind = isShapes && DV.shapeNames().find((n) => n.type && n.type === segment.shape);
-    const size = !measured ? "" : !measured.pixels ? t("empty") : isShapes ? tn("{n} shape", "{n} shapes", measured.shapes) : segmentSize(measured);
+    const size = !measured ? "" : !measured.pixels ? t("empty") : isShapes ? tn("{n} shape", "{n} shapes", measured.shapes) : segmentSize(measured) || (isSurfaces ? t("open") : "");
     const about = [kind && kind.label, segment.type && segment.type.meaning, segment.anatomicRegion && segment.anatomicRegion.meaning, segment.source.name].filter((x, i, all) => x && x !== name && all.indexOf(x) === i).join(" · ");
     const color = DVSegmentationModel.rgbToHex(segment.color); // eslint-disable-line no-undef
     const canEdit = canChange(record);
@@ -109,6 +109,7 @@
   // What it is saved as; one that it can't be is there, and says why.
   function encodingHtml(record) {
     if (record.model.isShapes) return `<div class="seg-note">${esc(t("Saved as slide annotations"))}</div>`;
+    if (record.model.isSurfaces) return `<div class="seg-note">${esc(t("Saved as a surface segmentation"))}</div>`;
     const names = { binary: t("Yes or no for each pixel"), labelmap: t("Label map"), fractional: t("Probabilities"), rtstruct: t("Contours (RT Structure Set)") };
     const options = Object.entries(names).map(([id, name]) => {
       const why = editor().whyNotAs(record, id);
@@ -123,11 +124,13 @@
     if (!e || !e.canDraw || !record.model) return "";
     if (canChange(record)) {
       const canDownload = saving() && !saving().can(DV.segmentationKindOf(record)) && ctx.store.needsSave(record);
-      return `${encodingHtml(record)}<div class="seg-actions">${button("new", record.id, t("New segment"))}${button("remove", record.id, t("Delete all"))}${canDownload ? button("download", record.id, t("Download")) : ""}</div>`;
+      return `${encodingHtml(record)}<div class="seg-actions">${record.model.isSurfaces ? "" : button("new", record.id, t("New segment"))}${surfacesButton(record)}${button("remove", record.id, t("Delete all"))}${canDownload ? button("download", record.id, t("Download")) : ""}</div>`;
     }
     if (record.isPartial) return "";
-    return `<div class="seg-actions">${button("copy", record.id, ctx.store.mine.has(record.sop) ? t("Edit") : t("Edit a copy"))}</div>`;
+    return `<div class="seg-actions">${button("copy", record.id, ctx.store.mine.has(record.sop) ? t("Edit") : t("Edit a copy"))}${surfacesButton(record)}</div>`;
   }
+
+  const surfacesButton = (record) => (editor().canMakeSurfaces(record) ? button("surfaces", record.id, t("Make surfaces")) : "");
 
   // Whether the study has it as it is here.
   function savedText(record) {
@@ -165,7 +168,7 @@
     const isWhole = store.isWhole(record);
     const { model } = record;
     const title = record.title || t("Segmentation");
-    const about = [model && model.origin && model.origin.creator.split("=")[0].split("^").filter(Boolean).join(" "), DV.segmentationDate(record), record.kind === "fractional" ? t("probabilities") : record.kind === "rtstruct" ? t("contours") : record.kind === "ann" ? t("shapes") : "", savedText(record), isOneOfTwo(record) ? t("one of two versions") : ""].filter(Boolean).join(" · ");
+    const about = [model && model.origin && model.origin.creator.split("=")[0].split("^").filter(Boolean).join(" "), DV.segmentationDate(record), record.kind === "fractional" ? t("probabilities") : record.kind === "rtstruct" ? t("contours") : record.kind === "ann" ? t("shapes") : record.kind === "surface" ? t("surfaces") : "", savedText(record), isOneOfTwo(record) ? t("one of two versions") : ""].filter(Boolean).join(" · ");
     let state = "";
     if (record.state === "reading" || record.state === "listed") state = t("Reading...");
     else if (record.problem) state = record.problem;
@@ -177,7 +180,7 @@
       else if (isShort) state = t("Not all of it can be shown at once: zoom in");
     } else if (!isWhole) state = tn("Reading: {n} image left", "Reading: {n} images left", record.loading.left.size);
     const isPlain = DV.plainSegmentations.has(record.sop);
-    const canBePlain = !record.isOwn && !record.isStructures && !record.isAnnotations && record.state !== "unshown";
+    const canBePlain = !record.isOwn && !record.isStructures && !record.isAnnotations && !record.isSurfaces && record.state !== "unshown";
     return `<section class="seg-group${record.visible ? "" : " seg-off"}" data-seg-record="${esc(record.id)}">
       <div class="seg-head">${model ? eye(record.visible, record.id, title) : ""}<span class="seg-title" dir="auto" title="${esc(title)}">${esc(title)}</span></div>
       ${about ? `<div class="seg-note" dir="auto">${esc(about)}</div>` : ""}
@@ -302,6 +305,9 @@
           if (ctx && copy.model.segments[0]) ctx.chosen = `${copy.id}|${copy.model.segments[0].uid}`;
           schedule();
         }, failed);
+        break;
+      case "surfaces":
+        editor().makeSurfaces(ref.segmentation).then(schedule, failed);
         break;
       case "download":
         saving().downloadPart("segmentations").then(schedule, failed);

@@ -12,6 +12,7 @@
 //   studies.segmentation       what a SEG or label map says of itself (dcmnorm-wasm's SegmentationDescription), from its header
 //   studies.segmentationFrames {frames: [{index, crop}]} of the asked `frames` (segmentation-ops.js)
 //   studies.annotations        slide annotations: {description, points, offsets} (dcmnorm-wasm's readAnnotations)
+//   studies.surfaces           a surface segmentation: {description, points, triangles} (dcmnorm-wasm's readSurfaceSegmentation)
 //   studies.structureSet       an RT Structure Set: {description, points, offsets} (dcmnorm-wasm's readStructureSet)
 //   studies.register           {mode, engine, type, matrix, ...}  (registration-match.js: one series registered to another, in a
 //                              worker of its own, registration-worker.js; offered when the source can start one)
@@ -106,6 +107,7 @@ const DEFAULT_PRIORITY = Object.freeze({
   "studies.segmentationFrames": "texture",
   "studies.structureSet": "texture",
   "studies.annotations": "texture",
+  "studies.surfaces": "texture",
   "studies.shape": "interactive",
 });
 
@@ -937,6 +939,7 @@ export class WasmStudySource {
       "studies.segmentationFrames": this._segmentationFrames,
       "studies.structureSet": this._structureSet,
       "studies.annotations": this._annotations,
+      "studies.surfaces": this._surfaces,
       "studies.shape": this._shape,
       "studies.register": this._registrar && this._register,
     }[action];
@@ -1502,6 +1505,10 @@ export class WasmStudySource {
 
   async _structureSet(entry, payload) {
     return this._job(entry, "structureSet", { file: this._segmentationFile(payload) });
+  }
+
+  async _surfaces(entry, payload) {
+    return this._job(entry, "surfaces", { file: this._segmentationFile(payload) });
   }
 
   async _annotations(entry, payload) {

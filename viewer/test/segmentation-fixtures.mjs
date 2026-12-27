@@ -143,6 +143,43 @@ export function ballStructures(wasm, { series = BALL.series, frame = `${BALL_ROO
   return { bytes, circle, lines };
 }
 
+/** A ball of triangles around `centre`, as seen from outside anticlockwise: {points, triangles}. */
+export function sphere(centre, radius, times = 4) {
+  const g = (1 + Math.sqrt(5)) / 2;
+  const at = [[-1, g, 0], [1, g, 0], [-1, -g, 0], [1, -g, 0], [0, -1, g], [0, 1, g], [0, -1, -g], [0, 1, -g], [g, 0, -1], [g, 0, 1], [-g, 0, -1], [-g, 0, 1]].map((p) => p.map((v) => v / Math.hypot(1, g)));
+  let faces = [[0, 11, 5], [0, 5, 1], [0, 1, 7], [0, 7, 10], [0, 10, 11], [1, 5, 9], [5, 11, 4], [11, 10, 2], [10, 7, 6], [7, 1, 8], [3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8], [3, 8, 9], [4, 9, 5], [2, 4, 11], [6, 2, 10], [8, 6, 7], [9, 8, 1]];
+  const between = new Map();
+  const middle = (a, b) => {
+    const key = a < b ? `${a}/${b}` : `${b}/${a}`;
+    if (!between.has(key)) {
+      const m = at[a].map((v, i) => v + at[b][i]);
+      between.set(key, at.push(m.map((v) => v / Math.hypot(...m))) - 1);
+    }
+    return between.get(key);
+  };
+  for (let i = 0; i < times; i++) faces = faces.flatMap(([a, b, c]) => [[a, middle(a, b), middle(c, a)], [b, middle(b, c), middle(a, b)], [c, middle(c, a), middle(b, c)], [middle(a, b), middle(b, c), middle(c, a)]]);
+  return { points: Float32Array.from(at.flatMap((p) => p.map((v, i) => centre[i] + v * radius))), triangles: Uint32Array.from(faces.flat()) };
+}
+
+/** The ball of ballImages as a Surface Segmentation: "Ball" red, "Core" blue, half as wide, in the middle of it, and "Marks", three green points. */
+export function ballSurfaces(wasm, { series = BALL.series, frame = `${BALL_ROOT}.3`, sop = `${BALL_ROOT}.21.1`, radius = BALL.radius } = {}) {
+  const { centre, rows, columns } = BALL;
+  const parts = [sphere(centre, radius), sphere(centre, radius / 2, 3), { points: Float32Array.from([30, 20, 40, 30, 26, 40, 30, 20, 46]), triangles: new Uint32Array(0) }];
+  let from = 0;
+  const triangles = Uint32Array.from(parts.flatMap((p) => {
+    const own = [...p.triangles].map((i) => i + from);
+    from += p.points.length / 3;
+    return own;
+  }));
+  const words = [["Ball", "#ff0000", "Marcher"], ["Core", "#0000ff"], ["Marks", "#00ff00"]];
+  return wasm.writeSurfaceSegmentation({
+    sopInstanceUid: sop, seriesInstanceUid: `${BALL_ROOT}.21`, studyInstanceUid: BALL.study, seriesNumber: 4, seriesDescription: "Model", contentCreator: "MESHER^SAM", contentDate: "20261203", frameOfReferenceUid: frame,
+    segments: words.map(([label, color, name], i) => ({ number: i + 1, label, color, ...(name ? { algorithmType: "AUTOMATIC", algorithmName: name } : {}) })),
+    surfaces: parts.map((p, i) => ({ segment: i + 1, points: p.points.length / 3, triangles: p.triangles.length / 3 })),
+  }, BALL.z.map((_, k) => ({ SOPClassUID: "1.2.840.10008.5.1.4.1.1.2", SOPInstanceUID: `${series}.${k + 1}`, StudyInstanceUID: BALL.study, SeriesInstanceUID: series, Rows: rows, Columns: columns, PatientID: "SYN-BALL", PatientName: "SYNTHETIC^BALL" })),
+  Float32Array.from(parts.flatMap((p) => [...p.points])), triangles);
+}
+
 // ---- masks on a slide ----
 
 /** What is on the slide of slideMask, by the point of the base level (4100 x 3070): "Tumor" 1, a disc; "Nuclei" 2, dots; "Speck" 3, 4 x 4 pixels. */

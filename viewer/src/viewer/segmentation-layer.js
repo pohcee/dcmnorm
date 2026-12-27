@@ -265,6 +265,26 @@
     return any;
   }
 
+  // Where the image's plane cuts surfaces. They have no fill: what is inside isn't known of an open one.
+  function drawCuts(ctx, cuts, place, style) {
+    for (const { segment, lines } of cuts) {
+      const path = new Path2D();
+      for (const line of lines) {
+        for (let i = 0; i < line.length; i += 4) {
+          path.moveTo(...M.apply(place, [line[i], line[i + 1]]));
+          path.lineTo(...M.apply(place, [line[i + 2], line[i + 3]]));
+        }
+      }
+      ctx.save();
+      ctx.strokeStyle = `rgb(${segment.color.join()})`;
+      ctx.lineWidth = style.width;
+      ctx.lineCap = "round";
+      ctx.globalAlpha *= segment.opacity;
+      ctx.stroke(path);
+      ctx.restore();
+    }
+  }
+
   /**
    * Draws segmentations over one image. items: SegmentationStore.shownFor's. toScreen: the affine from the image's points to the
    * context's units; image: {columns, rows}; clip: {x, y, w, h} in those units. style: {mode, width, opacity}. -> whether anything was drawn
@@ -273,7 +293,15 @@
     let any = false;
     const base = ctx.getTransform();
     const unit = [base.a, base.b, base.c, base.d, base.e, base.f];
-    for (const { record, plane, matrix } of items) {
+    for (const { record, plane, matrix, cuts } of items) {
+      if (cuts) {
+        ctx.save();
+        clipTo(ctx, { clip, image, toScreen });
+        drawCuts(ctx, cuts, toScreen, style);
+        ctx.restore();
+        any = true;
+        continue;
+      }
       const { model } = record;
       const place = multiply(toScreen, M.invert(matrix)); // from the segmentation's grid
       const total = multiply(unit, place);

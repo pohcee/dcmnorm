@@ -1592,7 +1592,7 @@ export class StorageStudySource extends WasmStudySource {
     let series = null;
     if (action === "studies.render" || action === "studies.imageTexture" || action === "studies.wsiTile") entries = of(sopOf(payload), one(payload.frameIndex));
     else if (action === "studies.histogram") entries = of(sopOf(payload), payload.frameIndex == null ? null : one(payload.frameIndex));
-    else if (action === "studies.pdf" || action === "studies.videoInfo" || action === "studies.segmentation" || action === "studies.segmentationFrames" || action === "studies.structureSet" || action === "studies.annotations") entries = of(sopOf(payload), null);
+    else if (action === "studies.pdf" || action === "studies.videoInfo" || action === "studies.segmentation" || action === "studies.segmentationFrames" || action === "studies.structureSet" || action === "studies.annotations" || action === "studies.surfaces") entries = of(sopOf(payload), null);
     else if (action === "studies.imageStackTexture") {
       const start = Number(payload.frameStart);
       const size = Number(payload.frameCount);

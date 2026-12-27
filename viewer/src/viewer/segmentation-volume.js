@@ -47,11 +47,12 @@
       for (const record of store.records(uid)) if (record.visible && record.state === "listed") store.describe(record);
     }
     for (const record of store.all()) {
-      if (!record.visible || record.state !== "ready" || record.model.grid.kind !== "planes") continue;
+      if (!record.visible || record.state !== "ready" || (record.model.grid.kind !== "planes" && !record.model.isSurfaces)) continue;
       const isOwn = isIn(record, own);
       if (!isOwn && !isIn(record, other)) continue;
-      store.want(record, nearestPlane(record, isOwn ? mpr.origin : null));
-      items.push({ model: record.model, matrix: isOwn ? null : fusion.overlay.matrix, known: store.placesOfSource(record) });
+      const { isSurfaces } = record.model;
+      if (!isSurfaces) store.want(record, nearestPlane(record, isOwn ? mpr.origin : null));
+      items.push({ model: record.model, matrix: isOwn ? null : fusion.overlay.matrix, known: isSurfaces ? [] : store.placesOfSource(record) });
     }
     if (!items.length) return null;
     return { items, style: store.style, only: show === "only" };
@@ -86,7 +87,7 @@
       mpr._showsSegments = now;
       if (DV.pruneSegmentTextures && DV.segmentations) {
         const held = new Set(DV.segmentations.all().map((r) => r.model).filter(Boolean));
-        DV.pruneSegmentTextures(mpr.gpuRenderer, (model, layer) => held.has(model) && model.layers.includes(layer));
+        DV.pruneSegmentTextures(mpr.gpuRenderer, (model, layer) => held.has(model) && (!layer || model.layers.includes(layer)));
       }
       if (mpr.isVolumeRendering()) {
         mpr._drawGpuVolume("full");
