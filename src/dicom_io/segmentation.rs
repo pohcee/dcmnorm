@@ -387,7 +387,7 @@ fn describe(
     let numbers: Vec<u16> = segmentation.segments.iter().map(|s| s.number).collect();
     let placing = Placing {
         segments: (kind != SegmentationKind::LabelMap).then_some(&numbers),
-        over_all: false,
+        can_be_a_picture: false,
         always_in_a_frame: false,
     };
     segmentation.placed.place(object, &groups, placing, problem);

@@ -11,7 +11,7 @@ use serde_json::Value as Json;
 use super::io::{read_dicom_bytes, transcode_dicom_bytes, write_dicom_bytes};
 use super::parametric_map::{read_parametric_map, ParametricMap, ParametricMapError, StoredPixels};
 use super::placed_frames::{FrameLayout, FramePlane};
-use super::spatial_registration::Item;
+use super::spatial_registration::{put_sequence, Item};
 
 const NAMES: [&str; 4] = ["integer", "two", "double", "table"];
 
@@ -408,7 +408,72 @@ fn a_picture_of_the_whole_slide_isnt_its_first_tile() {
     let map = read(&on_a_slide(35, 33, Some("TILED_FULL")));
     assert_eq!(map.total_pixel_matrix, Some([35, 33]));
     assert_eq!(map.warnings, Vec::<String>::new());
-    // Of other proportions it is a tile, and the others are missing.
+    // With an origin, its spacing says how far it reaches: the proportions needn't be the slide's.
+    let placed = |place: Option<[i32; 2]>| {
+        let bytes = on_a_slide(3700, 3320, Some("TILED_SPARSE"));
+        let mut object = read_dicom_bytes(bytes).unwrap();
+        let mut origin = Item::new_empty();
+        put(
+            &mut origin,
+            tags::X_OFFSET_IN_SLIDE_COORDINATE_SYSTEM,
+            VR::DS,
+            "12",
+        );
+        put(
+            &mut origin,
+            tags::Y_OFFSET_IN_SLIDE_COORDINATE_SYSTEM,
+            VR::DS,
+            "40",
+        );
+        put_sequence(
+            &mut object,
+            tags::TOTAL_PIXEL_MATRIX_ORIGIN_SEQUENCE,
+            vec![origin],
+        );
+        put(
+            &mut object,
+            tags::IMAGE_ORIENTATION_SLIDE,
+            VR::DS,
+            "0\\-1\\0\\-1\\0\\0",
+        );
+        items(
+            &mut object,
+            tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE,
+            |list| {
+                let Some([column, row]) = place else { return };
+                let mut item = Item::new_empty();
+                put(
+                    &mut item,
+                    tags::COLUMN_POSITION_IN_TOTAL_IMAGE_PIXEL_MATRIX,
+                    VR::SL,
+                    column,
+                );
+                put(
+                    &mut item,
+                    tags::ROW_POSITION_IN_TOTAL_IMAGE_PIXEL_MATRIX,
+                    VR::SL,
+                    row,
+                );
+                put_sequence(
+                    &mut list[0],
+                    tags::PLANE_POSITION_SLIDE_SEQUENCE,
+                    vec![item],
+                );
+            },
+        );
+        read(&write_dicom_bytes(&mut object).unwrap())
+    };
+    for place in [None, Some([1, 1])] {
+        let map = placed(place);
+        assert_eq!(map.total_pixel_matrix, Some([35, 33]));
+        assert!(map.warnings[0].contains("its pixel spacing say"));
+    }
+    // One tile that lies elsewhere is a tile, though it is the only one.
+    let map = placed(Some([1001, 501]));
+    assert_eq!(map.total_pixel_matrix, Some([3700, 3320]));
+    assert_eq!((map.frames[0].column, map.frames[0].row), (1000, 500));
+    assert_eq!(map.warnings, Vec::<String>::new());
+    // Of other proportions and without a place on the glass it is a tile, and the others are missing.
     let map = read(&on_a_slide(3500, 1000, Some("TILED_FULL")));
     assert!(map.problem.as_ref().unwrap().contains("every tile"));
 }

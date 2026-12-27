@@ -252,6 +252,40 @@ export function slideMask(wasm, { columns, rows, tile = 256, slide = null, type 
   }, sources, data);
 }
 
+// ---- parametric maps ----
+
+const UCUM = (codeValue, codeMeaning = codeValue) => ({ codeValue, codingSchemeDesignator: "UCUM", codeMeaning });
+
+/** The value of slideMap at a point of the base level; NaN: none. It goes up evenly, so the mean of a few pixels is the value in their middle. */
+export const slideValueAt = (x, y) => (x < 600 && y < 500 ? NaN : (x + 2 * y) / 1000);
+
+/** That as a parametric map of the slide of slideMask, of a matrix as there; or, isOne, in one frame. `maps`: how many, the next one 10 higher than the one before. */
+export function slideMap(wasm, { columns, rows, tile = 256, slide = null, from = null, step = null, isOne = false, maps = 1, sop = `${ROOT}.98.1`, series = `${ROOT}.98`, study, more = {} }) {
+  const [sx, sy] = from ? [step, step] : [SLIDE.columns / columns, SLIDE.rows / rows];
+  const [x0, y0] = from || [0, 0];
+  const [wide, high] = isOne ? [columns, rows] : [tile, tile];
+  const frames = [];
+  for (let map = 0; map < maps; map++) for (let row = 0; row < rows; row += high) for (let column = 0; column < columns; column += wide) frames.push({ map, row, column });
+  const { corner, orientation: o, frameOfReference } = SLIDE.place;
+  const mm = SLIDE.pixelSpacingMm;
+  const at = (i) => corner[i] + (x0 + 0.5 * sx) * mm * o[i] + (y0 + 0.5 * sy) * mm * o[3 + i];
+  const header = { StudyInstanceUID: study, PatientID: "SYN-SLIDE", PatientName: "SYNTHETIC^SLIDE" };
+  const sources = (slide || [{ sop: "2.25.1" }]).map((f) => ({ ...header, SOPClassUID: "1.2.840.10008.5.1.4.1.1.77.1.6", SOPInstanceUID: f.sop, SeriesInstanceUID: `${study}.1` }));
+  return wasm.writeParametricMap({
+    layout: "slide", rows: high, columns: wide, studyInstanceUid: study, seriesInstanceUid: series, sopInstanceUid: sop, seriesNumber: 14, seriesDescription: "Slide map",
+    maps: Array.from({ length: maps }, (_, m) => ({ name: ["Attention", "Stiffness"][m] || `Map ${m + 1}`, unit: m ? UCUM("kPa") : null, range: [0, 10], frames: frames.flatMap((f, i) => (f.map === m ? [i] : [])) })),
+    planes: [{ zOffset: 0 }], frameOfReferenceUid: frameOfReference, pixelSpacing: [mm * sy, mm * sx], totalPixelMatrix: { columns, rows, origin: [at(0), at(1)], orientation: o },
+    frames: { plane: frames.map(() => 0), column: frames.map((f) => f.column), row: frames.map((f) => f.row) }, ...more,
+  }, sources, (i) => {
+    const { map, row, column } = frames[i];
+    const values = new Float32Array(wide * high).fill(NaN);
+    for (let y = 0; y < high; y++) for (let x = 0; x < wide; x++) {
+      if (column + x < columns && row + y < rows) values[y * wide + x] = slideValueAt(x0 + (column + x + 0.5) * sx, y0 + (row + y + 0.5) * sy) + 10 * map;
+    }
+    return values;
+  });
+}
+
 /**
  * Slide annotations on the slide of slideMask, in the pixels of `level` (one of the slide's files; its base by default), or in mm on the glass (inMm): "Nuclei", a ring of 12 points
  * around each dot, with its area; "Marks", points; "Edge", a line; "Glands", an ellipse that is turned; "Fields", a rectangle. -> {bytes, dots: [[x, y]], groups}, in pixels of the base level

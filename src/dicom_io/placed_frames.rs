@@ -133,9 +133,9 @@ pub struct PlacedFrames {
 pub(super) struct Placing<'a> {
     /// The numbers of the segments, when every frame is of one of them.
     pub segments: Option<&'a [u16]>,
-    /// One frame that can't be a tile of the matrix that the file names, but has its proportions, lies
-    /// over the whole slide.
-    pub over_all: bool,
+    /// One frame that is much smaller than the matrix that the file names can be a small picture of the
+    /// slide, not a tile of it.
+    pub can_be_a_picture: bool,
     /// Every object of the kind has a frame of reference, also where the frames have no positions in it.
     pub always_in_a_frame: bool,
 }
@@ -635,12 +635,16 @@ impl PlacedFrames {
                 Some([x, y])
             });
         self.read_measures(groups)?;
-        if placing.over_all && self.is_over_all([columns, rows]) {
+        let is_picture = placing.can_be_a_picture && self.is_picture(groups, [columns, rows]);
+        if let Some(where_it_lies) = is_picture
+            .then(|| self.picture_lies([columns, rows]))
+            .flatten()
+        {
             self.total_pixel_matrix = Some([self.columns, self.rows].map(u32::from));
             self.planes = vec![FramePlane::Slide { z_offset: None }];
             self.frames[0].plane = Some(0);
             self.warnings.push(format!(
-                "its one frame of {} x {} pixels can't fill the {columns} x {rows} that it names: taken as lying over the whole slide",
+                "its one frame of {} x {} pixels can't fill the {columns} x {rows} that it names: {where_it_lies}",
                 self.columns, self.rows
             ));
             return Ok(());
@@ -673,17 +677,37 @@ impl PlacedFrames {
         Ok(())
     }
 
-    /// Whether the only frame is a small picture of the whole matrix, not a tile of it: writers name the
-    /// matrix of the slide's own pixels then. Of that the frame's size can't tell, its proportions can.
-    fn is_over_all(&self, matrix: [u32; 2]) -> bool {
+    /// Whether the only frame doesn't lie elsewhere than at the matrix's corner, and is smaller than it.
+    fn is_picture(&self, groups: &Groups<'_>, [columns, rows]: [u32; 2]) -> bool {
+        let place = groups.get(0, tags::PLANE_POSITION_SLIDE_SEQUENCE);
+        let is_first = |tag| {
+            place
+                .and_then(|item| number_of::<i64>(item, tag))
+                .unwrap_or(1)
+                == 1
+        };
+        self.frames.len() == 1
+            && columns > u32::from(self.columns)
+            && rows > u32::from(self.rows)
+            && is_first(tags::COLUMN_POSITION_IN_TOTAL_IMAGE_PIXEL_MATRIX)
+            && is_first(tags::ROW_POSITION_IN_TOTAL_IMAGE_PIXEL_MATRIX)
+    }
+
+    /// Where such a frame lies. Its writer named the matrix of the slide's pixels, not of its own; the
+    /// spacing of its pixels says how far it reaches (published heat maps end up to a twentieth short of
+    /// the slide's edge, and fit the tissue only so). Without it the proportions have to be the slide's.
+    fn picture_lies(&self, matrix: [u32; 2]) -> Option<&'static str> {
+        if self.pixel_spacing.is_some()
+            && self.total_pixel_matrix_origin.is_some()
+            && self.slide_orientation.is_some()
+        {
+            return Some("it lies where its origin and its pixel spacing say");
+        }
         let frame = [self.columns, self.rows].map(f64::from);
         let [across, down] = [0, 1].map(|at| f64::from(matrix[at]) / frame[at]);
         // A side of the frame is rounded to whole pixels, up or down.
         let allowed = 0.01 + 1.0 / frame[0].min(frame[1]);
-        self.frames.len() == 1
-            && across > 1.0
-            && down > 1.0
-            && (across / down - 1.0).abs() <= allowed
+        ((across / down - 1.0).abs() <= allowed).then_some("taken as lying over the whole slide")
     }
 
     /// C.7.6.17.3: tiles along a row, then the rows, the focal planes, the optical paths and the

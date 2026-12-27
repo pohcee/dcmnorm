@@ -292,7 +292,7 @@ fn describe(
     let problem = placed.check_groups(&groups).err();
     let placing = Placing {
         segments: None,
-        over_all: true,
+        can_be_a_picture: true,
         always_in_a_frame: true,
     };
     placed.place(object, &groups, placing, problem);
