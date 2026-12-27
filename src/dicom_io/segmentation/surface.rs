@@ -784,7 +784,8 @@ pub fn surface_segmentation_from_segmentation<R: Read + Seek + ?Sized>(
     }
 
     let mut spec = segmentation.to_json();
-    super::rtstruct::begin_new_object(&mut spec, changes);
+    super::rtstruct::begin_new_object(&mut spec, changes, &segmentation.known_geometry())
+        .map_err(invalid)?;
     let has_surface = |segment: &Json| {
         surfaces
             .iter()

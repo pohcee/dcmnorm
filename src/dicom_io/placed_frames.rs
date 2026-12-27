@@ -854,6 +854,24 @@ impl PlacedFrames {
         Ok(())
     }
 
+    /// What an object that is made from this one can't say otherwise in its description.
+    pub(super) fn known_geometry(&self) -> Json {
+        let mut told = self.to_json();
+        let mut known = json!({});
+        for key in [
+            "layout",
+            "rows",
+            "columns",
+            "pixelSpacing",
+            "spacingBetweenSlices",
+            "frameOfReferenceUid",
+            "totalPixelMatrix",
+        ] {
+            known[key] = told[key].take();
+        }
+        known
+    }
+
     /// The SOP Instance UIDs of its `references`.
     pub(super) fn images(&self) -> Vec<Option<String>> {
         let uid = |image: &NamedImage| Some(image.sop_instance_uid.clone());

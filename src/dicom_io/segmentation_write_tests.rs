@@ -739,6 +739,165 @@ fn frames_stay_with_their_images_in_any_order_of_the_references() {
 }
 
 #[test]
+fn places_among_the_references_of_a_change_are_taken_as_they_are() {
+    use SegmentationKind::{Binary, Fractional, LabelMap};
+    let mask = mask_of(&nifti_mask([0, 1, 2], [false; 3], f32::from)).unwrap();
+    let plain = from_mask(&mask, &ct(true), Binary, json!({})).unwrap();
+    let (from, header) = (read(&plain), read_dicom_bytes(&plain).unwrap());
+    let told = from.to_json();
+    // As files may have them, with spaces.
+    let named = |i: usize| json!({ "sopInstanceUid": format!(" 1.2.3.{i} "), "sopClassUid": "1.2.840.10008.5.1.4.1.1.2" });
+    let references: Vec<Json> = (1..=5).rev().map(named).collect();
+    let place = |source: &Json| {
+        let uid = &told["references"][source.as_u64().unwrap() as usize]["sopInstanceUid"];
+        let same = |r: &Json| r["sopInstanceUid"].as_str().map(str::trim) == uid.as_str();
+        references.iter().position(same).unwrap()
+    };
+    let mut frames = told["frames"].clone();
+    let sources = told["frames"]["source"].as_array().unwrap();
+    frames["source"] = sources.iter().map(place).collect();
+    // The planes are images 2 to 5, which are 3 to 0 here.
+    let mut planes = told["planes"].as_array().unwrap().to_vec();
+    for (at, plane) in planes.iter_mut().enumerate() {
+        plane["source"] = json!(3 - at);
+    }
+    for (kind, explicit) in [
+        (Fractional, json!({ "frames": frames })),
+        (Fractional, json!({ "planes": planes })),
+        (Fractional, json!({ "frames": frames, "planes": planes })),
+        (LabelMap, json!({ "planes": planes })),
+    ] {
+        let convert = |more: &Json| {
+            let mut changes = json!({ "sopInstanceUid": "1.9.1", "seriesInstanceUid": "1.9.2" });
+            for (key, value) in more.as_object().unwrap() {
+                changes[key] = value.clone();
+            }
+            let mut file = Cursor::new(&plain);
+            let made = convert_segmentation(&from, &mut file, kind, &changes, &header, &env());
+            images_of(&write_dicom_bytes(&mut made.unwrap()).unwrap())
+        };
+        let mut explicit = explicit;
+        explicit["references"] = json!(references);
+        assert_eq!(convert(&explicit), convert(&json!({})), "{kind:?}");
+    }
+    let padded = json!({ "references": references });
+    let written = from_mask(&mask, &ct(true), Binary, padded).unwrap();
+    assert_eq!(images_of(&written), images_of(&plain));
+}
+
+#[test]
+fn a_description_cannot_move_the_pixels() {
+    use SegmentationKind::{Binary, LabelMap};
+    let mask = mask_of(&nifti_mask([0, 1, 2], [false; 3], f32::from)).unwrap();
+    let plain = from_mask(&mask, &ct(true), Binary, json!({})).unwrap();
+    let (from, header) = (read(&plain), read_dicom_bytes(&plain).unwrap());
+    let own = json!({ "sopInstanceUid": "1.9.1", "seriesInstanceUid": "1.9.2" });
+    let regions =
+        structure_set_from_segmentation(&from, &mut Cursor::new(&plain), &own, &header, &env());
+    let regions = read_structure_set(&regions.unwrap()).unwrap();
+    // One of each way to make an object of pixels that lie on something.
+    let make = |more: Json| -> [Result<Vec<u8>, String>; 5] {
+        let mut changes = own.clone();
+        for (key, value) in more.as_object().unwrap() {
+            changes[key] = value.clone();
+        }
+        let file = || Cursor::new(&plain);
+        let words = |e: SegmentationError| e.to_string();
+        let env = env();
+        let made = [
+            build_segmentation_from_mask(&mask, &ct(true), Binary, &changes, &env),
+            segmentation_from_structure_set(&regions, &ct(true), &changes, &env).map(|m| m.0),
+            convert_segmentation(&from, &mut file(), LabelMap, &changes, &header, &env),
+            structure_set_from_segmentation(&from, &mut file(), &changes, &header, &env),
+            super::surface_segmentation_from_segmentation(
+                &from,
+                &mut file(),
+                &changes,
+                &header,
+                &env,
+            )
+            .map(|m| m.0),
+        ];
+        made.map(|made| Ok(write_dicom_bytes(&mut made.map_err(words)?).unwrap()))
+    };
+    for (key, value) in [
+        ("pixelSpacing", json!([0.4, 0.35])),
+        ("frameOfReferenceUid", json!("1.2.99")),
+        ("spacingBetweenSlices", json!(5)),
+        ("rows", json!(32)),
+        ("columns", json!(36)),
+        ("layout", json!("image")),
+    ] {
+        for (way, made) in make(json!({ key: value })).into_iter().enumerate() {
+            let error = made.unwrap_err();
+            assert!(error.contains(key), "{way}: {error}");
+        }
+    }
+    let same = make(
+        json!({ "pixelSpacing": [0.8, 0.7001], "frameOfReferenceUid": " 1.2.9 ",
+        "spacingBetweenSlices": 2.5, "rows": 33, "columns": 35, "layout": "planes",
+        "type": "fractional" }),
+    );
+    let same: Vec<_> = same.into_iter().map(Result::unwrap).collect();
+    for (at, kind) in [(0, Binary), (1, Binary), (2, LabelMap)] {
+        let written = read(&same[at]);
+        assert_eq!(
+            (written.kind, written.pixel_spacing),
+            (kind, Some([0.8, 0.7]))
+        );
+    }
+    // Where a mask or a region lies follows from the images.
+    let [of_mask, of_regions, ..] = make(json!({ "planes": [], "frames": { "plane": [7] } }));
+    assert_eq!(images_of(&of_mask.unwrap()), images_of(&plain));
+    assert_eq!(images_of(&of_regions.unwrap()), images_of(&plain));
+
+    let of_another = json!({ "references": (1..=5).map(|i| json!({
+        "sopInstanceUid": format!("1.2.3.{i}"), "seriesInstanceUid": "1.2.77" })).collect::<Vec<_>>() });
+    let error = from_mask(&mask, &ct(true), Binary, of_another).unwrap_err();
+    assert!(error.contains("references[0].seriesInstanceUid"), "{error}");
+}
+
+#[test]
+fn changes_of_a_conversion_keep_what_the_pixels_mean() {
+    use SegmentationKind::{Binary, Fractional, LabelMap};
+    let mask = mask_of(&nifti_mask([0, 1, 2], [false; 3], f32::from)).unwrap();
+    let labels = from_mask(&mask, &ct(true), LabelMap, json!({})).unwrap();
+    let convert = |bytes: &[u8], kind, more: Json| {
+        let mut changes = json!({ "sopInstanceUid": "1.9.1", "seriesInstanceUid": "1.9.2" });
+        for (key, value) in more.as_object().unwrap() {
+            changes[key] = value.clone();
+        }
+        let header = read_dicom_bytes(bytes).unwrap();
+        let file = &mut Cursor::new(bytes);
+        let made = convert_segmentation(&read(bytes), file, kind, &changes, &header, &env());
+        Ok::<_, String>(write_dicom_bytes(&mut made.map_err(|e| e.to_string())?).unwrap())
+    };
+    let named = |numbers: &[u16]| {
+        let name = |n: &u16| json!({ "number": n, "label": format!("Organ {n}") });
+        json!({ "segments": numbers.iter().map(name).collect::<Vec<_>>() })
+    };
+    // Segments go by their numbers, in whatever order they are described.
+    let one = convert(&labels, Binary, named(&[7, 300])).unwrap();
+    let other = convert(&labels, Binary, named(&[300, 0, 7])).unwrap();
+    assert_eq!(
+        read(&other).to_json()["segments"],
+        read(&one).to_json()["segments"]
+    );
+    assert_eq!(read(&other).segments[0].label.as_deref(), Some("Organ 7"));
+    assert_eq!(frames(&other), frames(&one));
+    let error = convert(&labels, Binary, named(&[7, 300, 8])).unwrap_err();
+    assert!(error.contains("describes 8"), "{error}");
+    assert!(convert(&labels, Binary, named(&[7])).is_err());
+
+    // 1 is all of a pixel, and stays it.
+    let error = convert(&one, Fractional, json!({ "maxFractionalValue": 255 })).unwrap_err();
+    assert!(error.contains("maxFractionalValue is 255"), "{error}");
+    let shares = convert(&one, Fractional, json!({ "maxFractionalValue": 1 })).unwrap();
+    assert!(convert(&shares, Fractional, json!({ "maxFractionalValue": 2 })).is_err());
+    convert(&shares, Binary, json!({ "maxFractionalValue": 255 })).unwrap();
+}
+
+#[test]
 fn a_mask_that_does_not_fit_is_refused() {
     use SegmentationKind::Binary;
     let bytes = nifti_mask([0, 1, 2], [false; 3], f32::from);

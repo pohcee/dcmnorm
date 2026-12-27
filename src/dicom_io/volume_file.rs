@@ -8,7 +8,7 @@ use std::path::Path;
 use dcmnorm_dictionary::tags;
 use flate2::read::MultiGzDecoder;
 
-use super::placed_frames::{dot, halves, number_of};
+use super::placed_frames::{dot, halves, number_of, FrameLayout};
 use super::placed_frames_write::{frame_counts, SourceGeometry};
 use super::spatial_registration::{text_of, Item};
 use super::types::ReadError;
@@ -561,11 +561,11 @@ pub(super) struct PlacedImages {
 
 impl PlacedImages {
     /// The `layout` of an object on them.
-    pub fn layout(&self) -> &'static str {
+    pub fn layout(&self) -> FrameLayout {
         if self.in_patient {
-            "planes"
+            FrameLayout::Planes
         } else {
-            "image"
+            FrameLayout::Image
         }
     }
 }

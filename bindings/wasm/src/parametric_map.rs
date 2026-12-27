@@ -151,13 +151,29 @@ impl JsParametricMap {
     }
 
     /// The values of frame `frame` in map `map` (its number in `maps`), row by row, from the bytes of the
-    /// frame's `frameRange`, in the map's unit. NaN where there is no value.
+    /// frame's `frameRange`, in the map's unit. NaN where there is no value, infinity where a value of a
+    /// `double` map doesn't fit in 32 bits: `decodeFrameF64` has it.
     #[wasm_bindgen(js_name = decodeFrame)]
     pub fn decode_frame(&self, map: f64, frame: f64, bytes: &[u8]) -> Result<Vec<f32>, JsValue> {
         let map = number_from_0(map, "map", "DV_PM_FRAME")?;
         let frame = number_from_0(frame, "frame", "DV_PM_FRAME")?;
         self.map
             .decode_frame(map, frame, bytes)
+            .map_err(|error| parametric_map_error(&error))
+    }
+
+    /// `decodeFrame` with all 64 bits of each value: to write them again.
+    #[wasm_bindgen(js_name = decodeFrameF64)]
+    pub fn decode_frame_f64(
+        &self,
+        map: f64,
+        frame: f64,
+        bytes: &[u8],
+    ) -> Result<Vec<f64>, JsValue> {
+        let map = number_from_0(map, "map", "DV_PM_FRAME")?;
+        let frame = number_from_0(frame, "frame", "DV_PM_FRAME")?;
+        self.map
+            .decode_frame_f64(map, frame, bytes)
             .map_err(|error| parametric_map_error(&error))
     }
 }

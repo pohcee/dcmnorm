@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use dcmnorm_core::{DataElement, PrimitiveValue, Tag, VR};
 use dcmnorm_dictionary::tags;
-use serde_json::Value as Json;
+use serde_json::{json, Value as Json};
 
 use super::derived_object::{put_at, put_ul, reference_item, ImageReference, Spec, SpecResult};
 use super::placed_frames::*;
@@ -69,16 +69,71 @@ pub(super) fn frame_counts(sources: &[Item]) -> SpecResult<Vec<u32>> {
     Ok(counts)
 }
 
+/// Puts the members of `changes` in a description, except those that `known` has: what the pixels are
+/// known to lie on. They may say the same, but nothing else.
+pub(super) fn put_changes(spec: &mut Json, changes: &Json, known: &Json) -> SpecResult<()> {
+    for (key, value) in changes.as_object().into_iter().flatten() {
+        match known.get(key).filter(|known| !known.is_null()) {
+            None => spec[key.as_str()] = value.clone(),
+            Some(known) if value.is_null() || says_the_same(value, known) => {}
+            Some(known) => {
+                return Err(format!(
+                    "{key} is {value}, but what the pixels lie on has {known}"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether two values of a description are equal, numbers to a thousandth of them.
+fn says_the_same(a: &Json, b: &Json) -> bool {
+    match (a, b) {
+        (Json::Number(a), Json::Number(b)) => a.as_f64().zip(b.as_f64()).is_some_and(|(a, b)| {
+            // Those of a direction or of a place can be 0 but for rounding.
+            (a - b).abs() <= (1e-3 * a.abs().max(b.abs()).min(1.0)).max(1e-9)
+        }),
+        (Json::String(a), Json::String(b)) => a.trim() == b.trim(),
+        (Json::Array(a), Json::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| says_the_same(a, b))
+        }
+        (Json::Object(a), Json::Object(b)) => a
+            .iter()
+            .all(|(key, a)| b.get(key).is_some_and(|b| says_the_same(a, b))),
+        _ => a == b,
+    }
+}
+
+/// What the images say of where the pixels of an object lie that has one plane for each of their frames.
+pub(super) fn geometry_of(sources: &[Item], layout: FrameLayout) -> Json {
+    let in_patient = layout == FrameLayout::Planes;
+    let first = sources.first();
+    let number = |tag| number_of::<u32>(first?, tag);
+    let of_frame = first.map(|source| SourceGeometry::of(source, 0));
+    json!({
+        "layout": layout.name(),
+        "rows": number(tags::ROWS),
+        "columns": number(tags::COLUMNS),
+        "pixelSpacing": of_frame.and_then(|geometry| geometry.spacing),
+        "spacingBetweenSlices": in_patient.then(|| step_of(sources)).flatten(),
+        "frameOfReferenceUid": first.and_then(|source| text_of(source, tags::FRAME_OF_REFERENCE_UID)),
+    })
+}
+
 /// Lets a description, in which images are named by their place among `images` (SOP Instance UIDs), name
-/// them by their place in its own `references`, if it has them.
-pub(super) fn name_by_references(spec: &mut Json, images: &[Option<String>]) -> SpecResult<()> {
+/// them by their place in its own `references`, if it has them. The lists in `kept` do that already.
+pub(super) fn name_by_references(
+    spec: &mut Json,
+    images: &[Option<String>],
+    kept: &[&str],
+) -> SpecResult<()> {
     let Some(references) = spec.get("references").and_then(Json::as_array) else {
         return Ok(());
     };
     let mut at_uid = HashMap::new();
     for (at, reference) in references.iter().enumerate() {
         if let Some(uid) = reference.get("sopInstanceUid").and_then(Json::as_str) {
-            at_uid.entry(uid.to_owned()).or_insert(at);
+            at_uid.entry(uid.trim().to_owned()).or_insert(at);
         }
     }
     let rename = |source: &mut Json| -> SpecResult<()> {
@@ -86,20 +141,26 @@ pub(super) fn name_by_references(spec: &mut Json, images: &[Option<String>]) -> 
         let Some(at) = source.as_u64() else {
             return Ok(());
         };
-        let uid = images.get(at as usize).and_then(Option::as_ref);
+        let uid = images.get(at as usize).and_then(Option::as_deref);
+        let uid = uid.map(str::trim);
         let found = uid.and_then(|uid| at_uid.get(uid));
         *source = Json::from(*found.ok_or_else(|| {
-            let uid = uid.map_or("without a SOP Instance UID", String::as_str);
+            let uid = uid.unwrap_or("without a SOP Instance UID");
             format!("references lacks the image {uid}, on which a frame lies")
         })?);
         Ok(())
     };
-    let planes = spec.get_mut("planes").and_then(Json::as_array_mut);
-    let mut of_planes = planes.into_iter().flatten();
-    of_planes.try_for_each(|plane| plane.get_mut("source").map_or(Ok(()), rename))?;
-    for list in ["/frames/source", "/contours/source"] {
-        let list = spec.pointer_mut(list).and_then(Json::as_array_mut);
-        list.into_iter().flatten().try_for_each(rename)?;
+    if !kept.contains(&"planes") {
+        let planes = spec.get_mut("planes").and_then(Json::as_array_mut);
+        let mut of_planes = planes.into_iter().flatten();
+        of_planes.try_for_each(|plane| plane.get_mut("source").map_or(Ok(()), rename))?;
+    }
+    for list in ["frames", "contours"] {
+        if !kept.contains(&list) {
+            let sources = spec.pointer_mut(&format!("/{list}/source"));
+            let sources = sources.and_then(Json::as_array_mut);
+            sources.into_iter().flatten().try_for_each(rename)?;
+        }
     }
     Ok(())
 }
@@ -107,7 +168,7 @@ pub(super) fn name_by_references(spec: &mut Json, images: &[Option<String>]) -> 
 /// [`name_by_references`], of the headers of the images.
 pub(super) fn name_sources_by_references(spec: &mut Json, sources: &[Item]) -> SpecResult<()> {
     let uid = |source| text_of(source, tags::SOP_INSTANCE_UID);
-    name_by_references(spec, &sources.iter().map(uid).collect::<Vec<_>>())
+    name_by_references(spec, &sources.iter().map(uid).collect::<Vec<_>>(), &[])
 }
 
 /// The step between the planes of all sources, when they are parallel and evenly spaced.
