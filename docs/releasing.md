@@ -43,7 +43,8 @@ One GitHub Actions workflow, [`.github/workflows/release.yml`](../.github/workfl
     - the static WebAssembly demo site (`bindings/wasm/demo/`) deployed to GitHub Pages
       (`https://pohcee.com/dcmnorm/`), with the dcmnorm Viewer (`viewer/`) built into it at
       `https://pohcee.com/dcmnorm/viewer/` and its labeling demo (`viewer/examples/labeling/`) at
-      `https://pohcee.com/dcmnorm/labeling/`.
+      `https://pohcee.com/dcmnorm/labeling/`. The samples of the viewer's page (`viewer/app/samples/`) and the labeling demo's
+      images are made in the browser: there are no files of them to publish.
     - the `claude-plugin` branch, rebuilt from this release's `plugin/` folder
       (`scripts/update-plugin-branch.sh`): the Claude plugin directory tracks that branch, since it
       downloads a whole ref and this repository is over its size limit. The directory reviews every

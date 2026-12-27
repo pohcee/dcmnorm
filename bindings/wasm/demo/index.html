@@ -109,10 +109,14 @@
         <h2 id="viewer-callout-title">Need a deeper look? Open the whole study in the dcmnorm Viewer</h2>
         <p>This page works on one file at a time. The <a class="ext-link" href="./viewer/">dcmnorm Viewer</a> opens folders,
           patient discs (DICOMDIR) and <code>.zip</code>/<code>.tgz</code> files: every series and the patient's prior studies
-          side by side, stack scrolling, MPR and 3D, fusion, measurements, key images and reports. It runs on the same WebAssembly build, locally in your browser, with
+          side by side, stack scrolling, MPR and 3D, fusion, measurements, segmentations, key images and reports. It runs on the same WebAssembly build, locally in your browser, with
           nothing uploaded. Not for diagnostic use.</p>
+        <p>No study at hand? Open a made-up one with segments to look at, paint and save: a
+          <a class="ext-link" href="./viewer/?sample=organs">CT with organs</a>, a
+          <a class="ext-link" href="./viewer/?sample=plan">radiotherapy plan</a> or a
+          <a class="ext-link" href="./viewer/?sample=slide">tissue slide</a>.</p>
         <p>To have images labeled, see the <a class="ext-link" href="./labeling/">labeling demo</a>: the same viewer with
-          instructions, labels, questions and a model's suggestions, and the result as JSON.</p>
+          instructions, labels, areas to paint, questions and a model's suggestions, and the result as JSON.</p>
       </div>
       <a class="btn btn-primary viewer-callout-btn" href="./viewer/">Open the Viewer →</a>
     </section>

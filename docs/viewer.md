@@ -443,6 +443,12 @@ screen. There `window.DcmnormViewer` has the same API, with `start(options)`, wh
 To have that page wait for your `DcmnormViewer.start(options)`, set `data-dv-autostart="false"` on `<html>` or `<body>`,
 or `window.DV_AUTOSTART = false` before `page.js` runs.
 
+**The samples** of that page are three made-up studies with segments, linked on its start screen: `?sample=organs` (a CT with six segments,
+shown on a slice, in two planes and in 3D), `?sample=plan` (a CT with a radiotherapy [structure set](#contours-rt-structure-sets)) and `?sample=slide` (a small
+[slide](#segmentations-on-slides) with a tiled segmentation and its nuclei as [annotations](#shapes-on-slides-annotations)). A bar above the viewer says what to try. Drawing works as on
+any study, and Save downloads what was drawn. The studies are made in the browser by `viewer/app/samples/`, so nothing but that code is loaded for them. They aren't offered with a `DV_BRANDING`, on a patient disc, or
+when the page is started by `DcmnormViewer.start(options)`, and aren't a part of the npm package.
+
 **What to open.** Pass at most one of these:
 - `storage`: the host's studies by the [host contract](viewer-host-contract.md), also while they are still arriving; see
   [A study from the host's storage](#a-study-from-the-hosts-storage).

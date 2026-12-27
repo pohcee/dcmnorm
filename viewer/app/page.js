@@ -13,7 +13,8 @@ const api = () => globalThis.DV.DcmnormViewer;
 
 // This page's own choice of language: ?lang=es-419 (or es, es-MX, ...), unless the options name one. A host's page
 // chooses it through config.language; the viewer never takes the browser's.
-const asked = new URLSearchParams(location.search).get("lang");
+const query = new URLSearchParams(location.search);
+const asked = query.get("lang");
 
 function start(options = {}) {
   const branding = options.branding || window.DV_BRANDING;
@@ -45,6 +46,43 @@ for (const name of ["can", "plugins", "sink", "identity", "missingFeatures"]) {
 const off = (el) => (el.getAttribute("data-dv-autostart") || "").toLowerCase() === "false";
 const isOff = window.DV_AUTOSTART === false || off(document.documentElement) || off(document.body);
 
+// The made-up studies of app/samples: offered on the start screen, and opened by ?sample=organs (plan, slide). Only on this
+// page as it is: not under another name, and not as a patient disc's viewer.
+const isPublic = !window.DV_BRANDING && !window.DV_DISC_CONTENT && location.protocol !== "file:";
+let sample = null; // its bar and its provider, also for "Try again"
+async function begin() {
+  if (!isPublic) return start();
+  const { SAMPLES, offerSamples, plainPage, sampleBar, sampleProvider, showSample } = await import("./samples/index.js").catch((error) => {
+    console.warn(`The samples could not be loaded: ${error.message}`);
+    return { SAMPLES: [] };
+  });
+  const id = query.get("sample");
+  if (!SAMPLES.includes(id)) {
+    const session = await start();
+    if (offerSamples) offerSamples(element, asked);
+    return session;
+  }
+  if (!sample) {
+    const bar = sampleBar(id, asked);
+    try {
+      sample = { provider: await sampleProvider(id) };
+      bar.made();
+    } catch (error) {
+      bar.failed(error);
+      return start();
+    }
+  }
+  const session = await start({
+    provider: sample.provider,
+    onOpen: async () => {
+      if (await session.close()) location.assign(plainPage());
+    },
+  });
+  // What goes wrong with the study the viewer says itself.
+  session.opened.then(() => showSample(session, id)).catch((error) => console.warn(error.message));
+  return session;
+}
+
 // Not started by itself: the scripts are loaded ahead. Those that fail are loaded by start(), which says so. A file of
 // the viewer that could not be loaded: mount has said so in the element, the button is this page's. That this script
 // or one of its imports doesn't load is page-load.js's.
@@ -53,7 +91,7 @@ function run() {
     load(element).catch((error) => console.warn(error.message));
     return;
   }
-  start().catch((error) => {
+  begin().catch((error) => {
     if (error.code !== "DV_LOAD_FAILED") throw error;
     const button = document.createElement("button");
     button.type = "button";
