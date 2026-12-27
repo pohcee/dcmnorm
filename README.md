@@ -36,7 +36,7 @@ are saved as a DICOM SR (TID 1500). Not for diagnostic use. See [docs/viewer.md]
 [labeling demo](https://pohcee.com/dcmnorm/labeling/), which has made-up images and a stand-in for a model. You describe
 the task (instructions, steps, labels, questions), and the viewer shows only what the task needs and hands your page the
 result as JSON. A model of yours can suggest labels: it gets small copies of many images with your instructions, and a
-person accepts, changes or rejects each suggestion. The same interface can ask a model about a study, for a finding or the
+person accepts, changes or rejects each suggestion. What several people labeled can be compared side by side. The same interface can ask a model about a study, for a finding or the
 text of a draft report. See [Labeling](docs/viewer.md#labeling) and [Asking a model](docs/viewer.md#asking-a-model).
 
 ## Install

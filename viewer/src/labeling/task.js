@@ -9,7 +9,7 @@ import { readKey } from "../config/schema.js";
 export const UNITS = Object.freeze(["image", "frame", "series", "study"]);
 export const QUESTION_TYPES = Object.freeze(["choice", "choices", "text", "number"]);
 // Told apart by most people, on grey images too.
-const COLORS = ["#4fc3f7", "#ffb74d", "#81c784", "#f06292", "#ba68c8", "#fff176", "#4db6ac", "#ff8a65", "#90a4ae"];
+export const COLORS = ["#4fc3f7", "#ffb74d", "#81c784", "#f06292", "#ba68c8", "#fff176", "#4db6ac", "#ff8a65", "#90a4ae"];
 
 function need(right, what) {
   if (!right) throw new TypeError(`task: ${what}`);

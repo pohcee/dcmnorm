@@ -1434,7 +1434,7 @@ and open `examples/extension/`.
 | `view.open(reference, { onMissing? })` | Shows it again in the active pane: any of `study`, `series`, `sop`, `frame`, `window`, a `view` that was kept, or a `measurement` by its id. Resolves with whether it is shown. |
 | `view.capture(pane?)` | What a pane shows, as a PNG `Blob`, without the text in its corners: the active one, the one with that number, or a place as `view.state()` or `text` gave it. `null` without an image, when the pane doesn't show that image any more, and when the image or the patient's details were replaced, corrected or withdrawn before the picture was made, or may have been (the host told of a change and didn't say within 5 s what it is). |
 | `annotations.list()`, `keyImages.list()` | The measurements, with their [values](#measurements-as-values), and the key images of the opened study. |
-| `annotations.add({ type, sop, frame?, points, label?, id? })` | Puts a shape of [the extension's own](#own-annotations) on an image, and gives its id; `null` when the image isn't in the study. `update(id, { points?, label? })` and `remove(id)` change and take away its own ones. |
+| `annotations.add({ type, sop, frame?, points, label?, id?, readOnly? })` | Puts a shape of [the extension's own](#own-annotations) on an image, and gives its id; `null` when the image isn't in the study. `update(id, { points?, label? })` and `remove(id)` change and take away its own ones. |
 | `tools.use(tool, { label? })` | Gives the left button a drawing tool: what the reader draws with it is the extension's, until the reader takes another tool. `use(null)` gives it back. `tools.current()` is the active pane's tool. |
 | `images.list()` | The images of the opened study: `{ study, series, sop, frames, columns, rows, modality, description, number, burnedIn, here, slide?, version? }`. `burnedIn` is what the header says about text in the pixels, `null` when it says nothing. |
 | `images.render({ sop, frame? }, { maxSize?, format?, window?, signal? })` | A frame as a small picture, `{ blob, width, height, columns, rows, burnedIn }`, whether a pane shows it or not, after everything that a pane waits for. Its longer side is `maxSize` (64 to 4096, default 1024) or the image's own. `null` when the image isn't here, for a slide, and while `allow.exportImage` is false. |
@@ -1535,7 +1535,7 @@ it saves, worked out from the header of now: a corrected patient weight changes 
 
 <a id="own-annotations"></a>**An extension's own annotations.** `annotations.add` and what is drawn with `tools.use` make shapes that belong to the extension. `type` is
 `"rect"` or `"ellipse"` (two opposite corners), `"polygon"`, `"freehand"`, `"arrow"` (the tip first), `"length"`, `"angle"` or `"cobb"`; `points` are `[column, row]` in pixels of the image, from the
-outer corner of its first one, on a slide of its largest level. `label` is `{ id?, name, color?, dashed?, values? }`: `name` is shown at the shape, `values: false` leaves out lengths and statistics.
+outer corner of its first one, on a slide of its largest level. With `readOnly: true` the reader can't move or delete it. `label` is `{ id?, name, color?, dashed?, values? }`: `name` is shown at the shape, `values: false` leaves out lengths and statistics.
 
 ```js
 session.tools.use("ellipse", { label: { id: "nodule", name: "Nodule", color: "#4fc3f7", values: false } });
@@ -1735,6 +1735,29 @@ until the reader decides, and an item isn't done before that.
 
 **Limits.** A whole slide image can be labeled by hand, but isn't sent to a model. Areas are outlines: there are no pixel masks. The patient bar always has the
 patient's name, so give labelers de-identified studies. The build for a page opened from disk doesn't have it.
+
+### Several labelers
+
+`reviewing()` shows a reviewer what several labelers did on the same study: each one's marks in a colour of their own, which can be hidden, their answers side by side,
+and where they differ. "Next difference" (J) goes to the next image they don't agree on. Nothing can be changed, and nothing is saved.
+
+```js
+import { reviewing } from "dcmnorm-viewer/labeling";
+
+const review = reviewing({
+  task, // the labelers'
+  load: async ({ studyUid }) => (await server.allOf(studyUid)).map(({ name, json }) => ({ reader: name, result: json })),
+});
+await mount(element, review.options({ storage, studyUid }));
+```
+
+`review.comparison()` is what it shows, as data. `compareResults(readTask(task), results, { overlap })` gives the same without a viewer or a page, for example in Node:
+`{ readers, items, compared, differing }`. Each item has its `labels` as findings, `{ label, agreed, marks }` with a mark or `null` for each reader, and its `answers`, `{ question, agreed, values }`.
+
+- Only those who have finished an item (`"done"`) count for it, and it takes two of them: otherwise `agreed` and `differs` are `null`. Suggestions that nobody has accepted aren't compared.
+- Two areas are one finding when they have the same label and frame, and their bounding boxes share at least `overlap` (0.5) of what they cover together. Lines, angles and arrows are one when each point is
+  within 2% of the image's longer side.
+- It throws when a result is of another task or study.
 
 ## Asking a model
 
