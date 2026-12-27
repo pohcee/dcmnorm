@@ -241,6 +241,24 @@ test("the Segments tab: a new segment, its name and code, one takes pixels from 
   expect((await masks(page))[0].planes).toEqual(first.planes);
 });
 
+test("the Segments tab: a list that is drawn again while a name is being typed keeps the field, its text and what is selected", async ({ page }, testInfo) => {
+  await open(page, testInfo, "dx", []);
+  await setBrush(page, 6);
+  await press(page, "b");
+  await stroke(page, [[10.2, 10.3]]);
+  await page.getByRole("tab", { name: "Segments" }).click();
+  await row(page, "Segment 1").locator(".seg-name").click();
+  const name = page.getByRole("combobox", { name: "Name of the segment" });
+  await name.selectText();
+  await page.evaluate(() => DV.segmentationPanel.refresh()); // as when sizes come in, or the storage answers
+  await page.keyboard.insertText("Lun");
+  await page.evaluate(() => DV.segmentationPanel.refresh());
+  await page.keyboard.insertText("g");
+  await press(page, "Enter");
+  await expect(page.locator("#segments-list .seg-row .seg-text")).toHaveText("Lung");
+  expect(await page.evaluate(() => DV.segmentations.all()[0].model.segments.map((s) => [s.type.value, s.category.value]))).toEqual([["39607008", "91723000"]]);
+});
+
 test("a file's segmentation is changed in a copy, which has the same pixels and can be copied to the next image", async ({ page }, testInfo) => {
   const S = await open(page, testInfo, "ct", ["binary"]);
   await page.evaluate(() => DV.segmentations.goTo({ segmentation: DV.segmentations.all()[0].id }));

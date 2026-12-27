@@ -206,12 +206,17 @@
     for (const record of list) if (record.state === "listed") ctx.store.describe(record);
     // Read whole now, for the sizes.
     for (const record of list) if (record.state === "ready" && !ctx.store.isWhole(record) && !record.isPartial) ctx.store.wantSizes(record);
-    const focused = box.contains(document.activeElement) ? document.activeElement.getAttribute("data-seg-key") : null;
+    const before = box.contains(document.activeElement) ? document.activeElement : null;
+    const focused = before && before.getAttribute("data-seg-key");
+    // Where the reader is in a name they are about to type over: without it their letters would go before the old name.
+    const at = before && before.hasAttribute("data-seg-name") ? [before.selectionStart, before.selectionEnd, before.selectionDirection] : null;
+    const isAll = at && at[0] === 0 && at[1] === before.value.length;
     const names = `<datalist id="seg-names">${DV.segmentCodes.names().map((name) => `<option value="${esc(name)}"></option>`).join("")}</datalist>`;
     box.innerHTML = list.length ? styleHtml(ctx.store.style) + heldHtml() + list.map(recordHtml).join("") + names : `<div class="fm-hint">${esc(t("No segmentations in this study."))}</div>`;
     if (focused) {
       const again = [...box.querySelectorAll("[data-seg-key]")].find((el) => el.getAttribute("data-seg-key") === focused);
       if (again) again.focus();
+      if (again && at) again.setSelectionRange(at[0], isAll ? again.value.length : at[1], at[2]);
     }
   }
 
