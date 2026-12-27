@@ -617,6 +617,18 @@ function convertSlideFile(path, outputDir, attrs, options = {}) {
   return native.convertSlideFileNative(path, outputDir, attrsJson, options.rawEncoding ?? null, options.includeExtras ?? null);
 }
 
+// ---------------------------------------------------------------------------------------------
+// Edits of a DICOM whole slide image
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * Writes the DICOM files of one slide to `outputDir` with regions redacted on every magnification
+ * level, images left out by kind and attributes edited, as `options` say.
+ */
+function editWsi(filePaths, outputDir, options = {}) {
+  return native.editWsiNative(filePaths, outputDir, JSON.stringify(options ?? {}));
+}
+
 module.exports = {
   ...native,
   ...constants,
@@ -640,5 +652,6 @@ module.exports = {
   indexFrames,
   decodeFrame,
   convertSlideFile,
+  editWsi,
   sopClassName: (uid) => SOP_CLASS_NAMES[uid] ?? null,
 };

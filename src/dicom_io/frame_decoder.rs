@@ -696,7 +696,7 @@ fn write_rgba(
 }
 
 /// The values of the whole items a span consists of, from its first item tag to its end.
-fn span_items(span: &[u8]) -> Result<Vec<&[u8]>, FrameDecodeError> {
+pub(super) fn span_items(span: &[u8]) -> Result<Vec<&[u8]>, FrameDecodeError> {
     let bad = |detail: String| Err(FrameDecodeError::BadSpan(detail));
     let mut items = Vec::new();
     let mut pos = 0usize;

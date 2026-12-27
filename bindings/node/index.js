@@ -866,6 +866,7 @@ module.exports.describeWsi = nativeBinding.describeWsi
 module.exports.describeWsiLayout = nativeBinding.describeWsiLayout
 module.exports.echoScu = nativeBinding.echoScu
 module.exports.editTags = nativeBinding.editTags
+module.exports.editWsiNative = nativeBinding.editWsiNative
 module.exports.estimateTranslation = nativeBinding.estimateTranslation
 module.exports.exportFrameStackTexture = nativeBinding.exportFrameStackTexture
 module.exports.exportFrameStackTextureRgb = nativeBinding.exportFrameStackTextureRgb

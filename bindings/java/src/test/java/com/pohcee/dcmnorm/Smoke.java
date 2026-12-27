@@ -408,6 +408,27 @@ public final class Smoke {
         check(roiWsi.getLevel().getIndex() == 2, "a 4x downsampled region picks level 2");
         check(roiWsi.getLevelRegion().equals(Region.of(200, 150, 50, 38)), "level region " + roiWsi.getLevelRegion());
 
+        Path editedDir = Files.createTempDirectory("dcmnorm-edit-wsi");
+        String label = editedDir.resolve("label.dcm").toString();
+        Dcmnorm.editTags(pyramid.get(0), new EditTagsOptions().outputPath(label)
+            .set(Map.of("ImageType", "ORIGINAL\\PRIMARY\\LABEL\\NONE"))
+            .remove(List.of("SpecimenDescriptionSequence.SpecimenIdentifier")));
+        List<EditedWsiFile> edited = Dcmnorm.editWsi(List.of(pyramid.get(1), pyramid.get(2), label),
+            editedDir.resolve("out").toString(), new EditWsiOptions().redact(480, 480, 64, 64)
+                .redactPercent(0, 0, 1.0, 1.0).redactColor("#00C828").drop(List.of("LABEL"))
+                .set(Map.of("ContainerIdentifier", "C1")).remove(List.of("BarcodeValue")).removePrivateTags(true));
+        check(edited.size() == 3 && edited.get(0).getTilesRedacted() == 5 && !edited.get(0).isAllTilesEncoded(),
+            "editWsi redacts the touched tiles of the base level");
+        check(edited.get(2).isDropped() && edited.get(2).getOutput() == null, "editWsi leaves the label out");
+        check(Dcmnorm.readTags(edited.get(1).getOutput(), List.of("ContainerIdentifier")).contains("C1"),
+            "editWsi sets attributes on every level");
+        try {
+            Dcmnorm.editWsi(pyramid, editedDir.resolve("no").toString(), new EditWsiOptions().redact(5000, 0, 1, 1));
+            check(false, "editWsi should refuse a region beside the slide");
+        } catch (DcmnormException error) {
+            check(error.getMessage().contains("covers no pixel"), error.getMessage());
+        }
+
         System.out.println("region/wsi: OK");
     }
 

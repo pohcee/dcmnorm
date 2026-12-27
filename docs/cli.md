@@ -170,6 +170,10 @@ Vendor slide files (see [Vendor slide files](#vendor-slide-files-svs-tiff-ome-ti
 
 - `dcmnorm wsi convert SLIDE -o DIR [--attrs FILE|JSON] [--raw-encoding native|jpeg2000|htj2k] [--no-extras]`
 
+Edit a slide (see [Edit a slide with `wsi edit`](#edit-a-slide-with-wsi-edit)):
+
+- `dcmnorm wsi edit FILES... -o DIR [--redact-box X,Y,W,H]... [--redact-color COLOR] [--drop label,overview,thumbnail] [--set KEY=VALUE]... [--remove KEY]... [--remove-private-tags]`
+
 ### JSON conversion defaults
 
 DICOM to JSON defaults to:
@@ -722,8 +726,9 @@ gives its VR.
 - US, SS, UL, SL, UV, SV, FL, FD: numbers, several separated by backslashes (`--set 'RedPaletteColorLookupTableDescriptor=256\0\16'`).
 - AT: tags or keywords (`--set "FrameIncrementPointer=(0018,1063)"` or `FrameIncrementPointer=FrameTime`).
 - Text VRs (PN, LO, DS, IS, ...): the text as given.
-- An empty `VALUE` (`--set Manufacturer=`) makes an empty element. Use `--remove` to delete one.
-- OB, OW, OF, OD, OL, OV, UN and SQ have no text form and are refused; edit them through
+- An empty `VALUE` (`--set Manufacturer=`) makes an empty element, or a sequence without items. Use
+  `--remove` to delete one.
+- OB, OW, OF, OD, OL, OV, UN and SQ (unless empty) have no text form and are refused; edit them through
   [DICOM JSON](#convert-dicom--json).
 
 A value that does not fit (`Rows=abc`, `Rows=70000`) is an error that names the element, its VR and
@@ -857,6 +862,86 @@ ls slide/*.dcm | dcmnorm -I --wsi overview.png --scale-max-size 512
 
 `--verbose` reports the chosen level, the region in base and level pixels and the number of
 tiles decoded.
+
+### Edit a slide with `wsi edit`
+
+`dcmnorm wsi edit FILES... -o DIR` reads the DICOM files of one slide (its magnification levels,
+label, overview and thumbnail) and writes them to `DIR` under the same names, with the changes you
+ask for:
+
+```bash
+dcmnorm wsi edit slide/*.dcm -o edited/ \
+  --redact-box 52000,1200,8000,3000 \
+  --drop label,overview \
+  --set PatientID=ANON-1 --set ContainerIdentifier=ANON-1-A \
+  --set SpecimenDescriptionSequence.SpecimenIdentifier=ANON-1-A-1 \
+  --remove BarcodeValue --remove LabelText --remove-private-tags
+```
+
+You decide what to redact, leave out and change: the command looks for nothing by itself, and only
+does what it is given.
+
+**Regions.** `--redact-box X,Y,W,H` (repeatable) is in pixels of the base level, the largest total
+pixel matrix. It is painted on every level that shows it, the thumbnail included, in every focal
+plane and optical path. On a smaller level a region grows to whole pixels and by one more, because
+those pixels mix in their neighbours. Negative `X` or `Y` count from the right or bottom, `W` and `H`
+may be percentages (`25%`), and `--redact-color` sets the color (default black).
+
+- Give all the levels, the base level included: a level that isn't among the inputs is not painted.
+- A label or overview is taken by another camera, so a place on the slide says nothing about it.
+  Regions are not painted there: leave these images out with `--drop`, or paint one on its own with
+  [`--redact-box`](#redaction).
+- An input on which the regions can't be placed (another slide, a level that starts elsewhere or whose
+  pixel spacing contradicts its size, a file that is no slide image) is an error, and so is a region that covers no pixel. Nothing is written
+  then.
+
+Only the tiles that a region touches are decoded and encoded again. The others are copied byte for
+byte. The new tiles are held in memory until the file is written, and nothing else of the slide is, so
+memory use follows the size of the regions. JPEG tiles are encoded with their own quantization
+tables and chroma subsampling, so what the region doesn't cover in them changes very little; an ICC
+profile or other metadata inside such a tile isn't kept (the profile in the header is). Where a tile
+can't be encoded to fit the file's header, or the file is deflated or big endian, all tiles of that
+file are encoded again, in memory, and `allTilesEncoded` says so. RLE Lossless slides can't be
+redacted, as dcmnorm doesn't write RLE: transcode them first.
+
+A redacted file also loses the other copies of its pixels, as with [`--redact-box`](#redaction): icon
+images, former pixel data and overlays inside the regions.
+
+**Images.** `--drop label,overview,thumbnail` leaves out images of these kinds, by the third value of
+their Image Type. A label or overview that stays is copied with its pixels as they are.
+`specimenLabelInImage` in the output repeats what a file says about itself (Specimen Label in Image,
+`0048,0010`): with `YES` it shows the label of the slide, whatever its kind.
+
+**Attributes.** `--set KEY=VALUE`, `--remove KEY` and `--remove-private-tags` work as for
+[single files](#edit-dicom-elements-with---set), on every file written. `--set KEY=` empties an
+attribute, a sequence too, which suits those that must be present but may be empty. Attributes that
+describe the pixels or place the tiles (`Rows`, `NumberOfFrames`, `TotalPixelMatrixColumns`,
+`PerFrameFunctionalGroupsSequence`, ...) can't be changed, and
+`SOPInstanceUID` can be set for one file at a time only. Besides the patient and study attributes,
+these often identify a slide:
+
+- `ContainerIdentifier`, `IssuerOfTheContainerIdentifierSequence`,
+  `AlternateContainerIdentifierSequence`, `ContainerDescription`
+- `BarcodeValue` and `LabelText`
+- in `SpecimenDescriptionSequence`: `SpecimenIdentifier`, `SpecimenUID`,
+  `IssuerOfTheSpecimenIdentifierSequence`, `SpecimenShortDescription`, `SpecimenDetailedDescription`,
+  `SpecimenPreparationSequence`
+
+The inputs are never changed. The files appear in `DIR` when all are complete, or, on an error, none
+does. `DIR` can't be the directory of an input, and a file of the same name that is there already is an
+error: nothing is replaced. **File names are kept**, so check those too. The
+command prints what it did:
+
+```json
+{"files": [
+  {"input": "slide/level-0.dcm", "output": "edited/level-0.dcm", "inputIndex": 0, "kind": "LEVEL",
+   "dropped": false, "tiles": 4096, "tilesRedacted": 170, "allTilesEncoded": false,
+   "specimenLabelInImage": "NO", "notes": []}
+]}
+```
+
+The bindings do the same with the same options: Node `editWsi`, Python `edit_wsi`, Java
+`Dcmnorm.editWsi`, and the wasm build's `editWsi` for files in memory.
 
 ### Export a GPU texture (`.gputex`)
 
@@ -1106,6 +1191,7 @@ output pixels, which are those of the matrix if it is neither cropped nor scaled
 other images with a total pixel matrix. **The other files of a slide are separate images and are not
 redacted with it**: other resolutions, the label, which often has the patient's name on it, and the
 overview. Other resolutions need boxes of their own size.
+[`dcmnorm wsi edit`](#edit-a-slide-with-wsi-edit) paints a region on all of them at once.
 
 Raw output is painted too: the covered samples get the value for the color, or black where the image
 has no colors. It is never scaled, so boxes can't be combined with an output size there. In native

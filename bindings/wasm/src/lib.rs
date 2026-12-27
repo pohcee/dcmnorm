@@ -14,9 +14,9 @@ pub use registration::{write_spatial_registration_impl, WrittenRegistration};
 use dcmnorm::dicom_io::{
     apply_filter_to_object, build_volume_from_bytes, build_volume_from_objects,
     can_build_volume_from_object, canonical_view_basis, check_dicom_bytes, display_frame_rate,
-    frame_time_vector, list_transfer_syntax_support, parse_filter_requests, parse_tag_key,
+    frame_time_vector, list_transfer_syntax_support, parse_filter_requests,
     read_dcmnorm_bytes_for_filter, read_dicom_bytes, read_dicom_json_with_options,
-    reformat_plane as dcm_reformat_plane, reformat_plane_pixels, remove_attribute,
+    reformat_plane as dcm_reformat_plane, reformat_plane_pixels, remove_attribute_path,
     remove_private_tags_inplace, render_dicom_frame as dcm_render_dicom_frame,
     render_dicom_frame_pixels, set_attributes_from_map, transcode_dicom_bytes,
     video_conversion_note as dcm_video_conversion_note,
@@ -26,10 +26,11 @@ use dcmnorm::dicom_io::{
     RenderOutputFormat, RenderPipelineOptions, SlabProjection, Volume,
 };
 use dcmnorm::dicom_io::{
-    describe_wsi, describe_wsi_layout, find_matches_json, plane_params_for_region,
+    describe_wsi, describe_wsi_layout, edit_wsi_bytes, find_matches_json, plane_params_for_region,
     render_volume as dcm_render_volume, render_volume_pixels, render_wsi,
-    resolve_volume_render_params, wsi_layout_json, FindMatchOptions, Region, VolumeRenderOptions,
-    WsiLevelInfo, WsiRenderOptions, WsiRenderOutput, DEFAULT_WSI_MAX_OUTPUT_PIXELS,
+    resolve_volume_render_params, wsi_edit_report_json, wsi_layout_json, FindMatchOptions, Region,
+    VolumeRenderOptions, WsiEditOptions, WsiLevelInfo, WsiRenderOptions, WsiRenderOutput,
+    DEFAULT_WSI_MAX_OUTPUT_PIXELS,
 };
 use dcmnorm_core::Tag;
 use dcmnorm_core::{DataElement, PrimitiveValue, VR};
@@ -165,9 +166,12 @@ export interface FindMatchesOptions {
 }
 
 export interface EditTagsOptions {
-  /** Map of DICOM keyword or tag expression (e.g. "(0010,0010)") to new value. */
+  /**
+   * Map of DICOM keyword, tag expression (e.g. "(0010,0010)") or path into sequences
+   * ("Seq.Keyword", "Seq[0].Keyword") to new value.
+   */
   set?: Record<string, string>;
-  /** DICOM keywords or tag expressions to remove. */
+  /** DICOM keywords, tag expressions or paths to remove. */
   remove?: string[];
   /** Strip all odd-group private tags when true. */
   removePrivateTags?: boolean;
@@ -1796,6 +1800,116 @@ pub fn describe_wsi_layout_js(
     Ok(value.unchecked_into())
 }
 
+#[wasm_bindgen(typescript_custom_section)]
+const TS_EDIT_WSI: &'static str = r##"
+/** A region of a slide in pixels of its base level (the largest). */
+export interface WsiRegionToRedact {
+  /** Left edge; a negative value counts from the right end. */
+  x: number;
+  /** Top edge; a negative value counts from the bottom. */
+  y: number;
+  /** Pixels, or a percentage of the base level such as "25%". */
+  width: number | string;
+  height: number | string;
+}
+
+export interface EditWsiOptions {
+  /** Painted over on every magnification level that shows them. */
+  redact?: WsiRegionToRedact[];
+  /** "#RRGGBB", "R,G,B" or [R, G, B] (default black). */
+  redactColor?: string | [number, number, number];
+  /** Images to leave out, by the third value of their Image Type. */
+  drop?: Array<"LABEL" | "OVERVIEW" | "THUMBNAIL">;
+  /**
+   * Attributes to set in every file: keyword, tag or path into sequences
+   * ("SpecimenDescriptionSequence.SpecimenIdentifier" for every item, "Seq[0].Keyword" for one) to
+   * value. "" empties the attribute, a sequence too.
+   */
+  set?: Record<string, string | number | boolean | null | Array<string | number>>;
+  /** Attributes to remove from every file: keywords, tags or paths. */
+  remove?: string[];
+  /** Remove all private attributes at the top level. */
+  removePrivateTags?: boolean;
+}
+
+export interface EditedWsiFile {
+  /** The file read, and the one written: null when it was left out, or for files in memory. */
+  input: string | null;
+  output: string | null;
+  inputIndex: number;
+  /** "OTHER": not a VL Whole Slide Microscopy Image. */
+  kind: "LEVEL" | "THUMBNAIL" | "LABEL" | "OVERVIEW" | "OTHER";
+  dropped: boolean;
+  tiles: number;
+  /** Tiles that a region touches. */
+  tilesRedacted: number;
+  /** All tiles were encoded again, not only those that a region touches. */
+  allTilesEncoded: boolean;
+  /** Specimen Label in Image: "YES" when the image says that it shows the label of the slide. */
+  specimenLabelInImage: string | null;
+  /** What did not go as asked but is no error. */
+  notes: string[];
+}
+
+export interface EditedWsi extends EditedWsiFile {
+  /** The changed DICOM file; null when it was left out. */
+  bytes: Uint8Array | null;
+}
+"##;
+
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(typescript_type = "EditWsiOptions | undefined")]
+    pub type JsEditWsiOptions;
+    #[wasm_bindgen(typescript_type = "EditedWsi[]")]
+    pub type JsEditedWsis;
+}
+
+/// Changes the DICOM files of one slide (`files`: `Uint8Array`s of its levels, label, overview,
+/// thumbnail) as `options` say: regions painted over on every magnification level that shows them,
+/// images left out by kind, attributes set or removed. Only the tiles that a region touches are
+/// encoded again. With regions, give all the levels. The result is in the order of `files`.
+#[wasm_bindgen(js_name = editWsi)]
+pub fn edit_wsi_js(
+    files: Array,
+    options: Option<JsEditWsiOptions>,
+) -> Result<JsEditedWsis, JsError> {
+    let options = match options.map(JsValue::from) {
+        Some(value) if !value.is_null() && !value.is_undefined() => {
+            let json = js_sys::JSON::stringify(&value)
+                .ok()
+                .and_then(|text| text.as_string())
+                .ok_or_else(|| JsError::new("the options can't be written as JSON"))?;
+            WsiEditOptions::from_json(&json).map_err(to_js_err)?
+        }
+        _ => WsiEditOptions::default(),
+    };
+    let inputs = files
+        .iter()
+        .enumerate()
+        .map(|(index, file)| {
+            file.dyn_into::<Uint8Array>()
+                .map(|bytes| bytes.to_vec())
+                .map_err(|_| JsError::new(&format!("files[{index}] is not a Uint8Array")))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let edited = edit_wsi_bytes(&inputs, &options).map_err(to_js_err)?;
+    let out = Array::new();
+    for (report, bytes) in edited {
+        let json = wsi_edit_report_json(std::slice::from_ref(&report));
+        let value = json["files"][0]
+            .serialize(&serde_wasm_bindgen::Serializer::json_compatible())
+            .map_err(to_js_err)?;
+        let bytes = bytes.map_or(JsValue::NULL, |bytes| {
+            Uint8Array::from(bytes.as_slice()).into()
+        });
+        Reflect::set(&value, &JsValue::from_str("bytes"), &bytes)
+            .map_err(|_| JsError::new("the result can't be made"))?;
+        out.push(&value);
+    }
+    Ok(JsValue::from(out).unchecked_into())
+}
+
 /// Stitches a VL Whole Slide Microscopy image into one JPEG/PNG/raw image: `files` are the
 /// pyramid levels (one or more `Uint8Array`s of the same series). The region (base level pixels,
 /// default the whole slide) renders from the coarsest level that still has the requested output
@@ -1954,8 +2068,7 @@ pub fn edit_tags(bytes: &[u8], options: Option<JsEditTagsOptions>) -> Result<Uin
 
     if let Some(removes) = opts.remove {
         for key in removes {
-            let tag = parse_tag_key(&key).map_err(to_js_err)?;
-            remove_attribute(&mut object, tag);
+            remove_attribute_path(&mut object, &key).map_err(to_js_err)?;
         }
     }
 

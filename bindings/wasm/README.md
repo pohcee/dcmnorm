@@ -112,6 +112,7 @@ All functions operate synchronously on in-memory `Uint8Array` buffers after `awa
   fit, or a nested path (`"Seq[0].Attribute"`) to an item that does not exist, is an error and nothing is
   returned. A path without an index (`"Seq.Attribute"`) sets every item; when there is none, nothing is
   set for it and nothing reports that (the CLI warns).
+  `remove` takes the same paths. An empty value empties the attribute, a sequence too.
 - `transcode(bytes: Uint8Array, transferSyntaxUid: string): Uint8Array` —
   converting a video corrects NumberOfFrames to the frames that are there, without a warning;
   ask `videoFrameCountNote` about the file first if you need to know about missing frames.
@@ -164,6 +165,12 @@ All functions operate synchronously on in-memory `Uint8Array` buffers after `awa
   const { levels } = slide.layout();
   const { data, transferSyntax } = slide.readTile(levels.length - 1, 0, 0);
   ```
+- `editWsi(files: Uint8Array[], options?: EditWsiOptions): EditedWsi[]` — the DICOM files of
+  one slide with the changes you ask for, as the CLI's `dcmnorm wsi edit`
+  ([docs/cli.md](../../docs/cli.md#edit-a-slide-with-wsi-edit)): `redact` (`[{ x, y, width, height }]`
+  in **base level** pixels, painted on every magnification level), `redactColor`, `drop`
+  (`["LABEL", "OVERVIEW", "THUMBNAIL"]`), `set`, `remove` and `removePrivateTags`. Pass all the levels
+  when you redact. One entry per input, with the new file in `bytes` (`null` where it was dropped).
 - `new DicomInstance(bytes: Uint8Array)` — parses once for fast repeated multi-frame rendering:
   - `metadata(): InstanceMetadata` (detects Cine FPS / `FrameTimeVector`, WSI tile layout, and volumetric MPR eligibility)
   - `renderFrameRgba(options?: RenderFrameOptions): RenderedRgba` (8-bit RGBA pixels directly for `<canvas>` Cine playback and WSI tiling)
