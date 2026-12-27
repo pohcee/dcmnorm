@@ -408,6 +408,47 @@ bytes, the longest `byte[]`, so a header claiming e.g. 65535 x 65535 RGB is refu
 anything is allocated; a span over 2 GiB is `codec`, "frame span too large", not `bad_span`, since
 re-indexing can't help).
 
+### Segmentations
+
+- `readSegmentation(String filePath | Path) -> String` - a segmentation (SEG, or label map) described
+  from its header, as JSON: its segments with their codes and colours, the images it was made from,
+  and the segment and place of every frame. The form is that of
+  [`dcmnorm --seg-info`](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#describe-a-segmentation-with---seg-info).
+- `readSegmentationFrames(String filePath | Path, int... frames) -> byte[]` - the pixels of these
+  frames (from 0), one frame after the other, each row by row: 0 or 1 (binary), 0 to
+  `maxFractionalValue` (fractional) or segment numbers (label map), in `bytesPerPixel` bytes each.
+  Only the bytes of these frames are read.
+- `writeSegmentation(String specJson, List<String> sourcePaths, byte[] data[, String outputPath]) -> WrittenObject` -
+  writes a segmentation of a description ([its members](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#write-a-segmentation-with---seg-create)),
+  the images that it is of (only their headers are read) and the pixels, one frame after the other as
+  `readSegmentationFrames` gives them. The JSON of `readSegmentation` is such a description. Without
+  `outputPath`, `getData()` has the file's bytes; `getSopInstanceUid()` and `getSeriesInstanceUid()`
+  are always there.
+
+- `readStructureSet(String filePath | Path) -> PointObject` - an RT Structure Set: `getJson()` is
+  [its description](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#structure-sets)
+  (the regions, and the type and the image of every contour), `getPoints()` x, y and z of all points (mm in the
+  patient), `getOffsets()` where each contour begins, counted in points, and where the last one ends.
+- `writeStructureSet(String specJson, List<String> sourcePaths, double[] points, int[] offsets, String outputPath) -> WrittenObject` -
+  writes a structure set of what `readStructureSet` gives, or of a new description, and of the images that it
+  is about. `outputPath` may be `null`.
+- `readSurfaceSegmentation(String filePath | Path) -> SurfaceObject` - a surface segmentation: `getJson()` is
+  [its description](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#surface-segmentations) (the
+  segments and their surfaces), `getPoints()` x, y and z of all points (`float[]`, mm in the patient),
+  `getTriangles()` three points for each triangle, counted from 0.
+- `writeSurfaceSegmentation(String specJson, List<String> sourcePaths, float[] points, int[] triangles, String outputPath) -> WrittenObject` -
+  writes what `readSurfaceSegmentation` gives, or a new description and its surfaces.
+- `readAnnotations(String filePath | Path) -> PointObject` - slide annotations (Microscopy Bulk Simple
+  Annotations): `getJson()` is [their description](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#slide-annotations)
+  (the groups, with how many shapes of which type each has), `getPoints()` the column and row of all points (x,
+  y and z in mm when `dimensions` is 3), `getOffsets()` where each shape begins.
+- `writeAnnotations(String specJson, List<String> sourcePaths, double[] points, int[] offsets, String outputPath) -> WrittenObject` -
+  writes what `readAnnotations` gives, or a new description and its shapes. `sourcePaths` is the one image that
+  they are on, the base level of the slide.
+
+All throw `DcmnormException`: the readers for any other object, the writers for a description, pixels or
+points that make none.
+
 ### Spatial Registration
 
 - `writeSpatialRegistration(String specJson[, String outputPath]) -> WrittenSpatialRegistration`

@@ -303,3 +303,116 @@ test("places on a picture of a part of a slide become places on the slide", asyn
   assert.deepEqual(cutToSlide([900, 400, 1e6, 1e6], size), [900, 400, 100, 100]);
   assert.equal(cutToSlide([1000, 0, 10, 10], size), null);
 });
+
+// ---- masks (docs/viewer.md "Masks in a task") ----
+
+const runs = (counts, size = [2, 4]) => ({ size, encoding: "rle", order: "rows", counts });
+const liver = { id: "m", name: "Liver", shape: "mask", min: 1, type: { value: "10200004", scheme: "SCT", meaning: "Liver" } };
+const masked = { id: "t", labels: [liver, { id: "n", shape: "mask" }, { id: "a", shape: "ellipse" }] };
+
+test("a label that is painted: its codes are read, and it has no more than one on an image", async () => {
+  const { readTask } = await load();
+  const [kind] = readTask(masked).labels;
+  assert.deepEqual([kind.shape, kind.min, kind.max, kind.type.value, kind.shortcut], ["mask", 1, null, "10200004", "1"]);
+  for (const [more, message] of [[{ min: 2 }, /min is 0 or 1/], [{ max: 3 }, /no max/], [{ type: { value: "1" } }, /label "m"\.type/], [{ laterality: "X" }, /laterality/]]) {
+    assert.throws(() => readTask({ id: "t", labels: [{ ...liver, ...more }] }), (e) => e instanceof TypeError && message.test(e.message), String(message));
+  }
+});
+
+test("a mask is kept and restored; one that is damaged, or of a label that isn't painted, isn't", async () => {
+  const { readTask, createWork } = await load();
+  const task = readTask(masked);
+  const work = createWork(task, "S");
+  work.setImages([image(1)]);
+  const [item] = work.items;
+  work.addLabel(item, { id: "1", label: "m", type: "mask", sop: "S.1.1", frame: 1, mask: runs([1, 2, 5]), source: "model", state: "suggested", by: "M 1" });
+  work.changeLabel("1", { mask: runs([1, 3, 4]) });
+  assert.deepEqual([item.labels[0].state, item.labels[0].edited, item.labels[0].by], ["accepted", true, "M 1"]);
+  const json = work.toJson();
+  const tile = { row: 0, column: 256, rows: 2, columns: 4, encoding: "rle", order: "rows", counts: [0, 8] };
+  const others = [
+    { mask: runs([1, 2, 4]) }, { mask: runs([8]) }, { mask: runs([1, 0, 7]) }, { mask: null }, { mask: { ...runs([1, 2, 5]), order: "columns" } }, { type: "ellipse", points: [[1, 1], [2, 2]] }, { label: "a" },
+    { mask: { size: [100, 200], tiles: [tile] } }, { mask: { size: [100, 400], tiles: [] } }, { mask: { size: [100, 400], tiles: [tile] } },
+  ];
+  json.items[0].labels.push(...others.map((more, i) => ({ ...json.items[0].labels[0], id: `x${i}`, ...more })));
+  const again = createWork(task, "S");
+  again.setImages([image(1)]);
+  again.restore(JSON.parse(JSON.stringify(json)));
+  assert.deepEqual(again.items[0].labels.map(({ id }) => id), ["1", "x9"]);
+  assert.deepEqual(again.items[0].labels[0].mask, runs([1, 3, 4]));
+});
+
+test("a model's masks are brought to the image, those of a label put together, and what doesn't fit is counted", async () => {
+  const { readTask, readLabels, askFor } = await load();
+  const { decodePngs } = await import("../src/labeling/mask.js");
+  const task = readTask(masked);
+  const { instructions, schema } = askFor(task);
+  assert.match(instructions, /"m": Liver Give "polygons"|"m": Liver.*"polygons"/);
+  assert.ok(schema.properties.images.items.properties.labels.items.properties.polygons);
+  const sent = { id: "i", image: image(1, { columns: 8, rows: 4 }), width: 4, height: 2, columns: 8, rows: 4 };
+  const read = (labels) => readLabels({ images: [{ id: "i", labels }] }, [sent], task)[0];
+  // One pixel of the picture is four of the image.
+  assert.deepEqual(read([{ label: "m", mask: { encoding: "rle", order: "rows", counts: [1, 1, 6] }, confidence: 0.9 }]).labels, [{ label: "m", type: "mask", mask: runs([2, 2, 6, 2, 20], [4, 8]), confidence: 0.9 }]);
+  const both = read([
+    { label: "m", polygons: [[[0, 0], [1, 0], [1, 1], [0, 1]]], confidence: 0.9 }, { label: "m", polygons: [[[3, 1], [4, 1], [4, 2], [3, 2]]], confidence: 0.4, note: "second" },
+    { label: "n", mask: { size: [4, 8], encoding: "bits", data: new Uint8Array([1, 0, 0, 0]) } },
+  ]);
+  assert.deepEqual(both.labels, [{ label: "m", type: "mask", mask: runs([0, 2, 6, 2, 12, 2, 6, 2], [4, 8]), confidence: 0.4, note: "second" }, { label: "n", type: "mask", mask: runs([0, 1, 31], [4, 8]) }]);
+  const wrong = [
+    { label: "m" }, { label: "m", box: [0, 0, 2, 2] }, { label: "m", polygons: [[[0, 0], [1, 0]]] }, { label: "m", polygons: [[[0, 0], [90, 0], [90, 9]]] }, { label: "m", mask: { encoding: "rle", order: "rows", counts: [8] } },
+    { label: "m", mask: { encoding: "rle", order: "rows", counts: [1, 1] } }, { label: "m", mask: { size: [8, 4], encoding: "rle", order: "rows", counts: [0, 32] } }, { label: "m", mask: { size: [2, 4], encoding: "png", data: "AAAA" } }, { label: "a", mask: runs([0, 8]) },
+  ];
+  assert.deepEqual([read(wrong).labels.length, read(wrong).refused], [0, wrong.length]);
+  // Of a slide the part that was sent: 4 x 2 pixels of the picture are 16 x 8 of the base level from (512, 256), and 8 x 4 of the level from (256, 128).
+  const part = { ...sent, image: image(1, { slide: true }), columns: 2048, rows: 1024, region: [512, 256, 16, 8] };
+  const onSlide = (label, more = {}) => readLabels({ images: [{ id: "i", labels: [label] }] }, [{ ...part, ...more }], task)[0];
+  const { middleOf, isMask, joined } = await import("../src/labeling/mask.js");
+  const wanted = { size: [512, 1024], tiles: [{ row: 0, column: 256, rows: 256, columns: 256, encoding: "rle", order: "rows", counts: [128 * 256 + 2, 2, 254, 2, 127 * 256 - 4] }] };
+  for (const label of [{ label: "m", mask: runs([1, 1, 6]) }, { label: "m", polygons: [[[1, 0], [2, 0], [2, 1], [1, 1]]] }]) {
+    const [{ mask }] = onSlide(label, { level: [512, 1024] }).labels;
+    assert.deepEqual(mask, wanted);
+    assert.ok(isMask(mask));
+    assert.deepEqual(middleOf(mask, part), [518, 258]);
+  }
+  const beside = { size: [512, 1024], tiles: [{ ...wanted.tiles[0], counts: [0, 3, 256 * 256 - 3] }, { ...wanted.tiles[0], column: 512 }] };
+  assert.deepEqual(joined(wanted, beside).tiles.map(({ column, counts }) => [column, counts.slice(0, 2)]), [[256, [0, 3]], [512, [128 * 256 + 2, 2]]]);
+  assert.equal(onSlide({ label: "m", polygons: [[[0, 0], [2, 0], [2, 2]]] }).refused, 1); // no level
+  assert.deepEqual(onSlide({ label: "m", mask: wanted }, { region: undefined }).labels[0].mask, wanted); // what a result has
+  // 2 rows of 4 grey pixels, 0 9 0 0 over 0 0 0 0, as other programs write it.
+  const { deflateSync, crc32 } = require("node:zlib");
+  const chunk = (name, data) => {
+    const body = Buffer.concat([Buffer.from(name), data]);
+    const [length, crc] = [Buffer.alloc(4), Buffer.alloc(4)];
+    length.writeUInt32BE(data.length);
+    crc.writeUInt32BE(crc32(body));
+    return Buffer.concat([length, body, crc]);
+  };
+  const head = Buffer.from([0, 0, 0, 4, 0, 0, 0, 2, 8, 0, 0, 0, 0]);
+  const png = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", head), chunk("IDAT", deflateSync(Buffer.from([0, 0, 9, 0, 0, 0, 0, 0, 0, 0]))), chunk("IEND", Buffer.alloc(0))]).toString("base64");
+  const answer = await decodePngs({ images: [{ id: "i", labels: [{ label: "m", mask: { size: [2, 4], encoding: "png", data: png } }, { label: "n", mask: { size: [2, 4], encoding: "png", data: "AAAA" } }] }] });
+  const [{ labels, refused }] = readLabels(answer, [sent], task);
+  assert.deepEqual([labels.map((l) => [l.label, l.mask.counts]), refused], [[["m", [2, 2, 6, 2, 20]]], 1]);
+});
+
+test("masks are compared by their pixels, on a slide by tiles of one level", async () => {
+  const { sharePart } = await import("../src/labeling/mask.js");
+  assert.equal(sharePart(runs([0, 4, 4]), runs([2, 4, 2])), 2 / 6);
+  assert.equal(sharePart(runs([0, 8]), runs([0, 8])), 1);
+  assert.equal(sharePart(runs([0, 2, 6]), runs([6, 2])), 0);
+  const tile = (column, counts) => ({ row: 0, column, rows: 2, columns: 4, encoding: "rle", order: "rows", counts });
+  const slide = (size, ...tiles) => ({ size, tiles });
+  assert.equal(sharePart(slide([2, 8], tile(0, [0, 8]), tile(4, [0, 4, 4])), slide([2, 8], tile(0, [4, 4]))), 4 / 12);
+  assert.equal(sharePart(slide([2, 8], tile(0, [0, 8])), slide([4, 16], tile(0, [0, 8]))), 0);
+});
+
+test("the preset shows the tools that paint only to a task that has something to paint", async () => {
+  const { readTask, presetFor } = await load();
+  const of = (task, config) => presetFor(readTask(task), {}, { config }).config;
+  assert.ok(of(TASK).tools.hide.includes("segment"));
+  const { tools, segmentation, shortcuts } = of(masked, { segmentation: { labels: [{ id: "other" }], overlap: "replace" } });
+  assert.ok(!tools.hide.includes("segment") && tools.hide.includes("segment-shape"));
+  assert.deepEqual([segmentation.labels.map(({ id }) => id), segmentation.overlap], [["m", "n"], "replace"]);
+  assert.deepEqual([shortcuts["segment-brush"], shortcuts["segment-eraser"]], ["D", "E"]);
+  const { bindKeys } = await import("../src/config/schema.js");
+  assert.deepEqual(bindKeys(shortcuts).problems, []);
+});

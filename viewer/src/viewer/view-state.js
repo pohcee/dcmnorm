@@ -8,7 +8,7 @@
  *     presentationState: "<GSPS SOP UID>" | null, layout: "<cols>x<rows>",
  *     mpr: {plane, basis: [row, col, normal], origin: [x, y, z], slabMm, projection, seriesUid, vr?} | null }
  *   A 3D pane is plane "3d" (basis/origin = its camera) with
- *     vr: {preset, shading, spacingMm, crop?: [minX, minY, minZ, maxX, maxY, maxZ], clip?: {flip}}
+ *     vr: {preset, shading, spacingMm, crop?: [minX, minY, minZ, maxX, maxY, maxZ], clip?: {flip}, segments?: "only" | "off"}
  *   (crop in fractions along the volume's texel axes, clip = cut at the MPR plane of the series moved last).
  * Units, chosen so a view reproduces in a pane of another size:
  *   zoom  - multiple of the fit-to-pane scale (the viewer's own viewerImageState.zoom; 1 = fit);
@@ -28,6 +28,7 @@
   const OBJECT_ID = /^[0-9a-fA-F]{24}$/;
   const LAYOUT = /^[1-9]x[1-9]$/;
   const PLANES = ["axial", "coronal", "sagittal", "oblique", "3d"];
+  const VR_SEGMENTS = ["only", "off"]; // "over", the usual, isn't kept
   const VR_PRESET = /^[a-z0-9][a-z0-9-]{0,31}$/;
   const PROJECTIONS = ["mip", "minip", "average"];
   const ZOOM_MIN = 0.001;
@@ -94,6 +95,7 @@
       out.crop = crop.min.concat(crop.max).map((v) => round(Math.max(0, Math.min(1, v)), 4));
     }
     if (vr.clip) out.clip = { flip: !!vr.clip.flip };
+    if (VR_SEGMENTS.includes(vr.segments)) out.segments = vr.segments;
     return out;
   }
 
@@ -106,6 +108,7 @@
       out.crop = { min: vr.crop.slice(0, 3), max: vr.crop.slice(3, 6) };
     }
     out.clip = vr.clip && typeof vr.clip === "object" ? { flip: !!vr.clip.flip } : null;
+    out.segments = VR_SEGMENTS.includes(vr.segments) ? vr.segments : "over";
     return out;
   }
 

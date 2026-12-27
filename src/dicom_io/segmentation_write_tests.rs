@@ -1,0 +1,767 @@
+//! Writing segmentations: what `test/files/seg` holds is described, written and read again; and
+//! objects made from nothing but a description and source images.
+
+use std::io::Cursor;
+use std::path::PathBuf;
+
+use dcmnorm_dictionary::tags;
+use dcmnorm_object::{DefaultDicomObject, InMemDicomObject};
+use serde_json::{json, Value as Json};
+
+use super::segmentation::{
+    build_segmentation, build_segmentation_from_mask, convert_segmentation, read_mask_volume,
+    read_segmentation, MaskSamples, MaskVolume, Segmentation, SegmentationError, SegmentationKind,
+};
+use super::spatial_registration::{items_of, text_of};
+use super::{read_dicom_bytes, source_header_from_json, write_dicom_bytes, ObjectBuildEnv};
+
+const ROWS: usize = 33;
+const COLUMNS: usize = 35;
+const FIXTURES: [&str; 9] = [
+    "binary",
+    "binary_deflated",
+    "overlap",
+    "fractional",
+    "labelmap",
+    "labelmap_rle",
+    "labelmap16",
+    "xray",
+    "cine",
+];
+
+fn fixture(name: &str) -> Vec<u8> {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("test/files/seg")
+        .join(format!("{name}.dcm"));
+    std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+fn env() -> ObjectBuildEnv<'static> {
+    ObjectBuildEnv {
+        date: "20261224".to_owned(),
+        time: "083000".to_owned(),
+        new_uid: None,
+    }
+}
+
+fn read(bytes: &[u8]) -> Segmentation {
+    read_segmentation(&mut Cursor::new(bytes)).unwrap()
+}
+
+/// All frames of the file `bytes`.
+fn frames(bytes: &[u8]) -> Vec<Vec<u8>> {
+    let segmentation = read(bytes);
+    (0..segmentation.frames.len())
+        .map(|at| {
+            segmentation
+                .read_frame(&mut Cursor::new(bytes), at)
+                .unwrap()
+        })
+        .collect()
+}
+
+fn write(
+    spec: &Json,
+    sources: &[InMemDicomObject],
+    pixels: &[Vec<u8>],
+) -> Result<Vec<u8>, SegmentationError> {
+    let mut object = build_segmentation(spec, sources, &env(), |at| Ok(pixels[at].clone()))?;
+    Ok(write_dicom_bytes(&mut object).unwrap())
+}
+
+fn problem_of(spec: &Json, sources: &[InMemDicomObject], pixels: &[Vec<u8>]) -> String {
+    match write(spec, sources, pixels) {
+        Ok(_) => panic!("it was written: {spec}"),
+        Err(error) => error.to_string(),
+    }
+}
+
+/// What is read can be written again: the same description, the same pixels.
+#[test]
+fn what_was_read_is_written_the_same() {
+    for name in FIXTURES {
+        let bytes = fixture(name);
+        let mut wanted = read(&bytes).to_json();
+        let pixels = frames(&bytes);
+        let written = write(&wanted, &[], &pixels).unwrap();
+        let mut found = read(&written).to_json();
+        // The file's own, and what every new object has.
+        for json in [&mut wanted, &mut found] {
+            json["transferSyntaxUid"] = Json::Null;
+            json["seriesDescription"] = Json::Null;
+            json["patientId"] = Json::Null;
+        }
+        assert_eq!(found, wanted, "{name}");
+        assert_eq!(frames(&written), pixels, "{name}");
+        // The same bytes every time.
+        assert_eq!(
+            write(&read(&bytes).to_json(), &[], &pixels).unwrap(),
+            written
+        );
+    }
+}
+
+/// Five slices of 33 x 35, as in the fixtures, as the page's DICOM JSON or its flat form.
+fn ct(flat: bool) -> Vec<InMemDicomObject> {
+    (0..5)
+        .map(|i| {
+            let z = 100.0 + 2.5 * f64::from(i);
+            let sop = format!("1.2.3.{}", i + 1);
+            let json = if flat {
+                json!({ "SOPClassUID": "1.2.840.10008.5.1.4.1.1.2", "SOPInstanceUID": sop,
+                    "StudyInstanceUID": "1.2.1", "SeriesInstanceUID": "1.2.2", "PatientName": "A^B",
+                    "PatientID": "P1", "FrameOfReferenceUID": "1.2.9", "Rows": 33, "Columns": 35,
+                    "ImagePositionPatient": [-10.5, 20.25, z], "ImageOrientationPatient": [1, 0, 0, 0, 1, 0],
+                    "PixelSpacing": [0.8, 0.7], "SliceThickness": 2.5, "madeUpMember": { "a": 1 },
+                    "PixelData": { "BulkDataURI": "?offset=1500&length=8192" } })
+            } else {
+                json!({
+                    "00080016": { "vr": "UI", "Value": ["1.2.840.10008.5.1.4.1.1.2"] },
+                    "00080018": { "vr": "UI", "Value": [sop] },
+                    "0020000D": { "vr": "UI", "Value": ["1.2.1"] },
+                    "0020000E": { "vr": "UI", "Value": ["1.2.2"] },
+                    "00100010": { "vr": "PN", "Value": [{ "Alphabetic": "A^B" }] },
+                    "00100020": { "vr": "LO", "Value": ["P1"] },
+                    "00200052": { "vr": "UI", "Value": ["1.2.9"] },
+                    "00200032": { "vr": "DS", "Value": [-10.5, 20.25, z] },
+                    "00200037": { "vr": "DS", "Value": [1, 0, 0, 0, 1, 0] },
+                    "00280030": { "vr": "DS", "Value": [0.8, 0.7] },
+                    "00180050": { "vr": "DS", "Value": [2.5] },
+                    "00280010": { "vr": "US", "Value": [33] },
+                    "00280011": { "vr": "US", "Value": [35] },
+                    "7FE00010": { "vr": "OW", "BulkDataURI": "?offset=1500&length=8192" },
+                })
+            };
+            source_header_from_json(&json).unwrap()
+        })
+        .collect()
+}
+
+fn square(from: usize) -> Vec<u8> {
+    (0..ROWS * COLUMNS)
+        .map(|at| u8::from(at / COLUMNS >= from && at % COLUMNS >= from))
+        .collect()
+}
+
+/// Two segments on two slices of [`ct`].
+fn small() -> Json {
+    json!({
+        "type": "binary", "layout": "planes",
+        "sopInstanceUid": "1.9.1", "seriesInstanceUid": "1.9.2",
+        "segments": [
+            { "number": 1, "label": "Lesion" },
+            { "number": 2, "label": "Kidney", "laterality": "L", "color": "#0a64c8",
+              "type": { "codeValue": "64033007", "codingSchemeDesignator": "SCT", "codeMeaning": "Kidney" },
+              "algorithmType": "AUTOMATIC", "algorithmName": "model", "algorithmVersion": "3",
+              "trackingUid": "1.9.3" },
+        ],
+        "planes": [{ "source": 3 }, { "source": 1 }],
+        "frames": { "segment": [1, 2], "plane": [0, 1] },
+    })
+}
+
+#[test]
+fn geometry_and_patient_come_from_the_images() {
+    let pixels = [square(4), square(9)];
+    let written = write(&small(), &ct(false), &pixels).unwrap();
+    assert_eq!(write(&small(), &ct(true), &pixels).unwrap(), written);
+    let json = read(&written).to_json();
+    assert_eq!(json["patientId"], "P1");
+    assert_eq!(json["studyInstanceUid"], "1.2.1");
+    assert_eq!(json["frameOfReferenceUid"], "1.2.9");
+    assert_eq!(json["contentDate"], "20261224");
+    assert_eq!(json["contentLabel"], "SEGMENTATION");
+    assert_eq!(json["pixelSpacing"], json!([0.8, 0.7]));
+    assert_eq!(json["sliceThickness"], json!(2.5));
+    assert_eq!(json["spacingBetweenSlices"], json!(2.5));
+    // The reader sorts the planes along their normal.
+    assert_eq!(json["planes"][0]["position"], json!([-10.5, 20.25, 102.5]));
+    assert_eq!(json["frames"]["plane"], json!([1, 0]));
+    assert_eq!(json["frames"]["source"], json!([3, 1]));
+    assert_eq!(json["references"].as_array().unwrap().len(), 5);
+    assert_eq!(json["references"][3]["seriesInstanceUid"], "1.2.2");
+    assert_eq!(json["segmentsOverlap"], "NO");
+    let [first, second] = [&json["segments"][0], &json["segments"][1]];
+    assert_eq!(first["type"]["codeMeaning"], "Tissue");
+    assert_eq!(first["algorithmType"], "MANUAL");
+    assert_eq!(second["laterality"], "L");
+    assert_eq!(second["color"], "#0a64c8");
+    assert_eq!(second["trackingId"], "Kidney");
+    assert_eq!(second["algorithmFamily"]["codeValue"], "123110");
+    assert_eq!(json["warnings"], json!([]));
+    assert_eq!(frames(&written), pixels);
+
+    // A plane that lies elsewhere than the image that it names isn't that image's pixels.
+    let preserved = |spec: &Json| -> Vec<Option<String>> {
+        let object = read_dicom_bytes(write(spec, &ct(false), &pixels).unwrap()).unwrap();
+        items_of(&object, tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE)
+            .iter()
+            .map(|frame| {
+                let derivation = &items_of(frame, tags::DERIVATION_IMAGE_SEQUENCE)[0];
+                let source = &items_of(derivation, tags::SOURCE_IMAGE_SEQUENCE)[0];
+                text_of(source, tags::SPATIAL_LOCATIONS_PRESERVED)
+            })
+            .collect()
+    };
+    let yes = || Some("YES".to_owned());
+    let mut spec = small();
+    assert_eq!(preserved(&spec), [yes(), yes()]);
+    spec["planes"][1]["position"] = json!([-10.5, 20.35, 102.5]);
+    assert_eq!(preserved(&spec), [yes(), None]);
+    spec["pixelSpacing"] = json!([0.4, 0.35]);
+    assert_eq!(preserved(&spec), [None, None]);
+}
+
+/// An image that has a frame of reference but no planes (PS3.3 A.51.5.1), and the frames of a cine.
+#[test]
+fn pixel_for_pixel_names_no_frame_of_reference() {
+    let image = |frames: u32| {
+        source_header_from_json(&json!({
+            "SOPClassUID": "1.2.840.10008.5.1.4.1.1.1.1", "SOPInstanceUID": "1.2.3",
+            "StudyInstanceUID": "1.2.1", "SeriesInstanceUID": "1.2.2", "FrameOfReferenceUID": "1.2.9",
+            "Rows": 33, "Columns": 35, "NumberOfFrames": frames, "PixelSpacing": [0.1, 0.1],
+        }))
+        .unwrap()
+    };
+    let mut spec = small();
+    spec["layout"] = json!("image");
+    spec["planes"] = json!([{ "source": 0, "sourceFrame": 0 }]);
+    spec["frames"] = json!({ "segment": [1, 2], "plane": [0, 0] });
+    let pixels = [square(4), square(9)];
+    let written = write(&spec, &[image(1)], &pixels).unwrap();
+    let json = read(&written).to_json();
+    assert_eq!(json["layout"], "image");
+    assert_eq!(json["frameOfReferenceUid"], Json::Null);
+    assert_eq!(json["segmentsOverlap"], "YES");
+    assert_eq!(json["warnings"], json!([]));
+    let object = read_dicom_bytes(&written).unwrap();
+    assert!(object.get(tags::FRAME_OF_REFERENCE_UID).is_none());
+    let number = |object: &DefaultDicomObject| {
+        let groups = items_of(object, tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE);
+        let derivation = &items_of(&groups[0], tags::DERIVATION_IMAGE_SEQUENCE)[0];
+        let source = &items_of(derivation, tags::SOURCE_IMAGE_SEQUENCE)[0];
+        text_of(source, tags::REFERENCED_FRAME_NUMBER)
+    };
+    assert_eq!(number(&object), None);
+
+    // The first frame of a cine is named, too.
+    spec["planes"] = json!([{ "source": 0, "sourceFrame": 0 }, { "source": 0, "sourceFrame": 6 }]);
+    spec["frames"]["plane"] = json!([0, 1]);
+    let written = write(&spec, &[image(7)], &pixels).unwrap();
+    assert_eq!(
+        number(&read_dicom_bytes(&written).unwrap()),
+        Some("1".into())
+    );
+    let json = read(&written).to_json();
+    assert_eq!(json["frames"]["sourceFrame"], json!([0, 6]));
+    spec["planes"][1]["sourceFrame"] = json!(7);
+    let problem = problem_of(&spec, &[image(7)], &pixels);
+    assert!(problem.contains("planes[1].sourceFrame"), "{problem}");
+    spec["planes"][1]["sourceFrame"] = json!(6);
+    spec["rows"] = json!(34);
+    let problem = problem_of(&spec, &[image(7)], &pixels);
+    assert!(problem.contains("another size"), "{problem}");
+}
+
+#[test]
+fn a_header_may_have_sequences_without_items() {
+    let header = source_header_from_json(&json!({
+        "SOPInstanceUID": "1.2.3", "IssuerOfTheContainerIdentifierSequence": [], "OtherPatientIDs": [],
+        "SpecimenDescriptionSequence": [{
+            "SpecimenIdentifier": "A-1", "IssuerOfTheSpecimenIdentifierSequence": [], "SpecimenPreparationSequence": null,
+        }],
+    }))
+    .unwrap();
+    let is_empty =
+        |item: &InMemDicomObject, tag| item.get(tag).unwrap().items().unwrap().is_empty();
+    assert!(is_empty(
+        &header,
+        tags::ISSUER_OF_THE_CONTAINER_IDENTIFIER_SEQUENCE
+    ));
+    let specimen = &items_of(&header, tags::SPECIMEN_DESCRIPTION_SEQUENCE)[0];
+    assert!(is_empty(
+        specimen,
+        tags::ISSUER_OF_THE_SPECIMEN_IDENTIFIER_SEQUENCE
+    ));
+    assert!(is_empty(specimen, tags::SPECIMEN_PREPARATION_SEQUENCE));
+}
+
+#[test]
+fn tiles_of_a_slide_are_sparse() {
+    let slide = source_header_from_json(&json!({
+        "SOPClassUID": "1.2.840.10008.5.1.4.1.1.77.1.6", "SOPInstanceUID": "1.2.3",
+        "StudyInstanceUID": "1.2.1", "SeriesInstanceUID": "1.2.2", "FrameOfReferenceUID": "1.2.9",
+        "Rows": 256, "Columns": 256, "NumberOfFrames": 4, "ContainerIdentifier": "GLASS-1",
+        "TotalPixelMatrixColumns": 500, "TotalPixelMatrixRows": 400,
+        "ImageOrientationSlide": [0, -1, 0, -1, 0, 0],
+        "TotalPixelMatrixOriginSequence": [{ "XOffsetInSlideCoordinateSystem": 20, "YOffsetInSlideCoordinateSystem": 40 }],
+        "SharedFunctionalGroupsSequence": [{ "PixelMeasuresSequence": [{ "PixelSpacing": [0.001, 0.002], "SliceThickness": 0.004 }] }],
+    }))
+    .unwrap();
+    for kind in ["binary", "labelmap"] {
+        let mut spec = small();
+        spec["type"] = json!(kind);
+        spec["layout"] = json!("slide");
+        spec["rows"] = json!(33);
+        spec["columns"] = json!(35);
+        spec["planes"] = json!([{}]);
+        spec["frames"] =
+            json!({ "segment": [1, 2], "plane": [0, 0], "column": [35, 490], "row": [66, 0] });
+        let written = write(&spec, std::slice::from_ref(&slide), &[square(4), square(9)]).unwrap();
+        let json = read(&written).to_json();
+        assert_eq!(json["problem"], Json::Null, "{kind}");
+        assert_eq!(json["layout"], "slide");
+        assert_eq!(json["frames"]["column"], json!([35, 490]));
+        assert_eq!(json["frames"]["row"], json!([66, 0]));
+        assert_eq!(json["pixelSpacing"], json!([0.001, 0.002]));
+        assert_eq!(
+            json["totalPixelMatrix"],
+            json!({ "columns": 500, "rows": 400, "origin": [20.0, 40.0], "orientation": [0.0, -1.0, 0.0, -1.0, 0.0, 0.0] })
+        );
+        let object = read_dicom_bytes(&written).unwrap();
+        assert_eq!(
+            text_of(&object, tags::CONTAINER_IDENTIFIER).as_deref(),
+            Some("GLASS-1")
+        );
+        let frame = &items_of(&object, tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE)[0];
+        let place = &items_of(frame, tags::PLANE_POSITION_SLIDE_SEQUENCE)[0];
+        // The level as a whole, not its first tile.
+        let derivation = &items_of(frame, tags::DERIVATION_IMAGE_SEQUENCE)[0];
+        let source = &items_of(derivation, tags::SOURCE_IMAGE_SEQUENCE)[0];
+        assert!(source.get(tags::REFERENCED_FRAME_NUMBER).is_none());
+        assert_eq!(json["frames"]["source"], json!([0, 0]));
+        // 66 rows down go along -X, 35 columns across along -Y.
+        let x = text_of(place, tags::X_OFFSET_IN_SLIDE_COORDINATE_SYSTEM).unwrap();
+        let y = text_of(place, tags::Y_OFFSET_IN_SLIDE_COORDINATE_SYSTEM).unwrap();
+        assert_eq!((x.as_str(), y.as_str()), ("19.934", "39.93"));
+        spec["frames"]["column"] = json!([35, 500]);
+        let problem = problem_of(&spec, std::slice::from_ref(&slide), &[]);
+        assert!(problem.contains("frames.column[1]"), "{problem}");
+    }
+}
+
+#[test]
+fn attributes_are_added_and_checked() {
+    let mut spec = small();
+    let pixels = [square(4), square(9)];
+    spec["attributes"] = json!({
+        "00020010": { "vr": "UI", "Value": ["1.2.840.10008.1.2.1"] },
+        "00080016": { "vr": "UI", "Value": ["1.2.840.10008.5.1.4.1.1.66.4"] },
+        "00080201": { "vr": "SH", "Value": ["-0600"] },
+        "00100010": { "vr": "PN", "Value": [{ "Alphabetic": "C^D", "Ideographic": "山" }] },
+        "00990020": { "vr": "LO", "Value": ["SOME CREATOR"] },
+        "00992011": { "vr": "UT", "Value": ["{\"v\":1}"] },
+    });
+    let written = write(&spec, &ct(false), &pixels).unwrap();
+    let object = read_dicom_bytes(&written).unwrap();
+    assert_eq!(
+        text_of(&object, tags::PATIENT_NAME).as_deref(),
+        Some("C^D=山")
+    );
+    assert_eq!(
+        text_of(&object, dcmnorm_core::Tag(0x0099, 0x2011)).as_deref(),
+        Some("{\"v\":1}")
+    );
+    for (tag, vr, value) in [
+        ("00080018", "UI", json!("1.2.99")),
+        ("00280010", "US", json!(7)),
+        ("52009230", "SQ", json!({})),
+    ] {
+        spec["attributes"] = json!({ tag: { "vr": vr, "Value": [value] } });
+        let problem = problem_of(&spec, &ct(false), &pixels);
+        assert!(problem.contains("attributes"), "{problem}");
+    }
+}
+
+/// Every wrong description says what is wrong and where.
+#[test]
+fn wrong_descriptions_are_refused() {
+    let pixels = [square(4), square(9)];
+    let cases: Vec<(&str, Json, &str)> = vec![
+        ("/type", json!("surface"), "type"),
+        ("/type", Json::Null, "type is missing"),
+        ("/layout", json!("volume"), "layout"),
+        ("/sopInstanceUid", Json::Null, "sopInstanceUid is missing"),
+        ("/sopInstanceUid", json!("1.02"), "valid UID"),
+        ("/segments", json!([]), "at least one segment"),
+        ("/segments/0/number", json!(3), "numbered 1, 2, 3"),
+        ("/segments/1/number", json!(1), "there twice"),
+        ("/segments/0/label", Json::Null, "segments[0].label"),
+        ("/segments/0/label", json!("a\\b"), "segments[0].label"),
+        ("/segments/1/color", json!("blue"), "segments[1].color"),
+        ("/segments/1/laterality", json!("X"), "laterality"),
+        ("/segments/1/algorithmName", Json::Null, "algorithmName"),
+        (
+            "/segments/1/type/codeMeaning",
+            Json::Null,
+            "segments[1].type.codeMeaning",
+        ),
+        ("/planes", json!([]), "planes"),
+        ("/planes/0/source", json!(5), "planes[0].source"),
+        (
+            "/planes/0",
+            json!({ "position": [0, 0, 0] }),
+            "planes[0].orientation",
+        ),
+        (
+            "/planes/0",
+            json!({ "position": [0, 0, 0], "orientation": [1, 0, 0, 1, 0, 0] }),
+            "right angles",
+        ),
+        ("/frames", Json::Null, "frames is missing"),
+        ("/frames/plane", json!([]), "at least one frame"),
+        ("/frames/plane", json!([0, 2]), "frames.plane[1]"),
+        ("/frames/segment", json!([1]), "frames.segment has 1"),
+        ("/frames/segment", json!([1, 3]), "frames.segment[1]"),
+    ];
+    for (at, value, wanted) in cases {
+        let mut spec = small();
+        match spec.pointer_mut(at) {
+            Some(place) => *place = value,
+            None => panic!("{at}"),
+        }
+        let problem = problem_of(&spec, &ct(false), &pixels);
+        assert!(problem.contains(wanted), "{at}: {problem}");
+    }
+    // The pixels.
+    let problem = problem_of(&small(), &ct(false), &[square(4), vec![0; 10]]);
+    assert!(problem.starts_with("frame 1: it has 10 bytes"), "{problem}");
+    let mut spec = small();
+    spec["type"] = json!("labelmap");
+    let problem = problem_of(&spec, &ct(false), &[square(4), vec![3; ROWS * COLUMNS]]);
+    assert!(problem.contains("value 3"), "{problem}");
+    spec["type"] = json!("fractional");
+    spec["maxFractionalValue"] = json!(100);
+    let problem = problem_of(&spec, &ct(false), &[square(4), vec![101; ROWS * COLUMNS]]);
+    assert!(problem.contains("over maxFractionalValue"), "{problem}");
+    // Without images, the description has to say it all.
+    let problem = problem_of(&small(), &[], &pixels);
+    assert!(problem.contains("rows is missing"), "{problem}");
+}
+
+fn convert(bytes: &[u8], kind: SegmentationKind) -> Result<Vec<u8>, SegmentationError> {
+    let changes = json!({ "sopInstanceUid": "1.9.1", "seriesInstanceUid": "1.9.2" });
+    let header = read_dicom_bytes(bytes).unwrap();
+    let mut object = convert_segmentation(
+        &read(bytes),
+        &mut Cursor::new(bytes),
+        kind,
+        &changes,
+        &header,
+        &env(),
+    )?;
+    Ok(write_dicom_bytes(&mut object).unwrap())
+}
+
+#[test]
+fn a_segmentation_becomes_one_of_another_kind() {
+    use SegmentationKind::{Binary, Fractional, LabelMap};
+    let volume = |bytes: &[u8]| {
+        let samples = read(bytes)
+            .read_volume(&mut Cursor::new(bytes), &[])
+            .unwrap()
+            .samples;
+        format!("{samples:?}")
+    };
+    for name in ["binary", "labelmap", "labelmap_rle"] {
+        let from = fixture(name);
+        let labels = convert(&from, LabelMap).unwrap();
+        let binary = convert(&labels, Binary).unwrap();
+        assert_eq!(volume(&labels), volume(&from), "{name}");
+        assert_eq!(volume(&binary), volume(&from), "{name}");
+        let json = read(&binary).to_json();
+        assert_eq!(json["patientId"], "SYN-SEG");
+        assert_eq!(json["segments"].as_array().unwrap().len(), 2, "{name}");
+        assert_eq!(json["segments"][0]["trackingId"], "track-1", "{name}");
+    }
+    // 300 becomes 2.
+    let binary = convert(&fixture("labelmap16"), Binary).unwrap();
+    assert_eq!(volume(&binary), volume(&fixture("binary")));
+    // Pixel for pixel, and overlapping ones.
+    for name in ["xray", "cine"] {
+        let labels = convert(&fixture(name), LabelMap).unwrap();
+        let back = convert(&labels, Binary).unwrap();
+        assert_eq!(frames(&back), frames(&fixture(name)), "{name}");
+        assert_eq!(
+            read(&back).to_json()["frames"],
+            read(&fixture(name)).to_json()["frames"]
+        );
+    }
+    let error = convert(&fixture("overlap"), LabelMap).unwrap_err();
+    assert!(error.to_string().contains("share a pixel"), "{error}");
+    // A share of 100 of 200 and more is inside.
+    let fractional = fixture("fractional");
+    let binary = convert(&fractional, Binary).unwrap();
+    for (from, to) in frames(&fractional).iter().zip(frames(&binary)) {
+        assert!(from.iter().zip(to).all(|(&f, t)| (f >= 100) == (t == 1)));
+    }
+    let shares = convert(&fixture("overlap"), Fractional).unwrap();
+    assert_eq!(read(&shares).max_fractional_value, Some(1));
+    assert_eq!(frames(&shares), frames(&fixture("overlap")));
+}
+
+#[test]
+fn colours_come_back() {
+    use super::segmentation::{cielab_to_srgb, srgb_to_cielab};
+    let steps = || (0..=255u8).step_by(5);
+    for r in steps() {
+        for g in steps() {
+            for b in steps() {
+                assert_eq!(cielab_to_srgb(srgb_to_cielab([r, g, b])), [r, g, b]);
+            }
+        }
+    }
+}
+
+/// What the voxel at the image's column, row and slice holds: 7 and 300, each a box.
+fn box_at(column: usize, row: usize, slice: usize) -> u16 {
+    match (column, row, slice) {
+        (3..=12, 5..=9, 1..=2) => 7,
+        (20..=34, 9..=32, 2..=4) => 300,
+        _ => 0,
+    }
+}
+
+/// A NIfTI-1 mask of the images of [`ct`], whose axes are those of the images in the order `axes`,
+/// each one backwards where `flip` says so.
+fn nifti_mask(axes: [usize; 3], flip: [bool; 3], value: impl Fn(u16) -> f32) -> Vec<u8> {
+    let sizes = [COLUMNS, ROWS, 5];
+    // The images' steps and first pixel, in the patient.
+    let steps = [[0.7, 0.0, 0.0], [0.0, 0.8, 0.0], [0.0, 0.0, 2.5]];
+    let mut origin = [-10.5, 20.25, 100.0];
+    let mut bytes = vec![0; 352];
+    bytes[0..4].copy_from_slice(&348i32.to_le_bytes());
+    bytes[40..42].copy_from_slice(&3i16.to_le_bytes());
+    let mut matrix = [[0.0f64; 4]; 3];
+    for (at, &axis) in axes.iter().enumerate() {
+        bytes[42 + 2 * at..44 + 2 * at].copy_from_slice(&(sizes[axis] as i16).to_le_bytes());
+        for i in 0..3 {
+            let step: f64 = steps[axis][i];
+            matrix[i][at] = if flip[axis] { -step } else { step };
+            if flip[axis] {
+                origin[i] += step * (sizes[axis] - 1) as f64;
+            }
+        }
+    }
+    for i in 0..3 {
+        matrix[i][3] = origin[i];
+        for k in 0..4 {
+            let ras = if i < 2 { -matrix[i][k] } else { matrix[i][k] };
+            let at = 280 + 16 * i + 4 * k;
+            bytes[at..at + 4].copy_from_slice(&(ras as f32).to_le_bytes());
+        }
+    }
+    bytes[70..72].copy_from_slice(&16i16.to_le_bytes());
+    bytes[108..112].copy_from_slice(&352f32.to_le_bytes());
+    bytes[254..256].copy_from_slice(&1i16.to_le_bytes());
+    bytes[344..348].copy_from_slice(b"n+1\0");
+    let [a, b, c] = axes.map(|axis| sizes[axis]);
+    for k in 0..c {
+        for j in 0..b {
+            for i in 0..a {
+                let mut at = [0; 3];
+                for (axis, index) in axes.iter().zip([i, j, k]) {
+                    at[*axis] = if flip[*axis] {
+                        sizes[*axis] - 1 - index
+                    } else {
+                        index
+                    };
+                }
+                bytes.extend(value(box_at(at[0], at[1], at[2])).to_le_bytes());
+            }
+        }
+    }
+    bytes
+}
+
+fn mask_of(bytes: &[u8]) -> Result<MaskVolume, SegmentationError> {
+    static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let count = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let name = format!("dcmnorm-mask-{}-{count}", std::process::id());
+    let path = std::env::temp_dir().join(name);
+    std::fs::write(&path, bytes).unwrap();
+    let mask = read_mask_volume(&path);
+    std::fs::remove_file(&path).unwrap();
+    mask
+}
+
+fn from_mask(
+    mask: &MaskVolume,
+    sources: &[InMemDicomObject],
+    kind: SegmentationKind,
+    changes: Json,
+) -> Result<Vec<u8>, String> {
+    let mut spec = json!({ "sopInstanceUid": "1.9.1", "seriesInstanceUid": "1.9.2" });
+    for (key, value) in changes.as_object().unwrap() {
+        spec[key] = value.clone();
+    }
+    let object = build_segmentation_from_mask(mask, sources, kind, &spec, &env());
+    Ok(write_dicom_bytes(&mut object.map_err(|e| e.to_string())?).unwrap())
+}
+
+#[test]
+fn a_mask_of_another_program_lies_on_its_images() {
+    use SegmentationKind::{Binary, Fractional, LabelMap};
+    let mut wanted: Option<Vec<u8>> = None;
+    for axes in [[0, 1, 2], [1, 0, 2], [2, 0, 1], [2, 1, 0]] {
+        for flips in 0..8 {
+            let flip = [flips & 1 != 0, flips & 2 != 0, flips & 4 != 0];
+            let mask = mask_of(&nifti_mask(axes, flip, f32::from)).unwrap();
+            // The files in any order.
+            let mut sources = ct(false);
+            sources.rotate_left(flips % 5);
+            let written = from_mask(&mask, &sources, LabelMap, json!({})).unwrap();
+            let json = read(&written).to_json();
+            assert_eq!(json["bytesPerPixel"], 2);
+            // The background, 7 and 300.
+            assert_eq!(json["segments"][2]["number"], 300);
+            assert_eq!(json["segments"][2]["label"], "Segment 300");
+            // Slices 1 to 4; the first is empty.
+            assert_eq!(json["planes"].as_array().unwrap().len(), 4);
+            for (at, frame) in frames(&written).iter().enumerate() {
+                for (pixel, value) in frame.chunks_exact(2).enumerate() {
+                    let value = u16::from_le_bytes([value[0], value[1]]);
+                    let wanted = box_at(pixel % COLUMNS, pixel / COLUMNS, at + 1);
+                    assert_eq!(value, wanted, "{axes:?} {flip:?} {at} {pixel}");
+                }
+            }
+            if flips % 5 == 0 {
+                assert_eq!(wanted.get_or_insert_with(|| written.clone()), &written);
+            }
+        }
+    }
+
+    let mask = mask_of(&nifti_mask([0, 1, 2], [false; 3], f32::from)).unwrap();
+    let segments = json!({ "segments": [
+        { "number": 0, "label": "Background" }, { "number": 300, "label": "Liver" }, { "number": 7, "label": "Lesion" }] });
+    let written = from_mask(&mask, &ct(true), Binary, segments.clone()).unwrap();
+    let json = read(&written).to_json();
+    assert_eq!(json["segments"][0]["label"], "Liver");
+    // 300 on three slices, 7 on two.
+    assert_eq!(json["frames"]["segment"], json!([1, 1, 1, 2, 2]));
+    assert_eq!(json["frames"]["source"], json!([2, 3, 4, 1, 2]));
+    let one = json!({ "segments": [{ "number": 7, "label": "Lesion" }] });
+    let problem = from_mask(&mask, &ct(true), Binary, one).unwrap_err();
+    assert!(problem.contains("the value 300"), "{problem}");
+
+    let shares = nifti_mask([0, 1, 2], [true; 3], |value| f32::from(value.min(1)) * 0.5);
+    let shares = mask_of(&shares).unwrap();
+    let written = from_mask(&shares, &ct(true), Fractional, json!({})).unwrap();
+    assert!(frames(&written)
+        .iter()
+        .flatten()
+        .all(|&v| v == 0 || v == 128));
+    let problem = from_mask(&shares, &ct(true), Binary, json!({})).unwrap_err();
+    assert!(problem.contains("fractional"), "{problem}");
+}
+
+#[test]
+fn a_mask_that_does_not_fit_is_refused() {
+    use SegmentationKind::Binary;
+    let bytes = nifti_mask([0, 1, 2], [false; 3], f32::from);
+    let mask = mask_of(&bytes).unwrap();
+    let problem = |mask: &MaskVolume, sources: &[InMemDicomObject]| {
+        from_mask(mask, sources, Binary, json!({})).unwrap_err()
+    };
+    let with = |at: usize, value: f32| {
+        let mut bytes = bytes.clone();
+        bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        mask_of(&bytes).unwrap()
+    };
+    for (moved, wanted) in [
+        (with(280, -0.75), "aren't the images' pixels"),
+        (with(292, 10.2), "aren't the images' pixels"),
+        (with(292, 10.5 - 0.7), "only a part"),
+        (with(292, 10.5 + 70.0), "where there is no image"),
+    ] {
+        let found = problem(&moved, &ct(true));
+        assert!(found.contains(wanted), "{found}");
+    }
+    let found = problem(&mask, &ct(true)[..3]);
+    assert!(found.contains("where there is no image"), "{found}");
+    let twice: Vec<_> = ct(true).into_iter().chain(ct(true)).collect();
+    assert!(problem(&mask, &twice).contains("one slice of the mask"));
+    let nowhere = MaskVolume {
+        to_patient: None,
+        ..mask.clone()
+    };
+    assert!(problem(&nowhere, &ct(true)).contains("where it lies"));
+    let empty = MaskVolume {
+        samples: MaskSamples::Labels(vec![0; ROWS * COLUMNS * 5]),
+        ..mask.clone()
+    };
+    assert!(problem(&empty, &ct(true)).contains("empty"));
+
+    // The files.
+    let refused = |bytes: &[u8]| mask_of(bytes).unwrap_err().to_string();
+    assert!(refused(b"\x89PNG....").contains("neither"));
+    assert!(refused(&bytes[..bytes.len() - 1]).contains("ends before"));
+    let mut four = bytes.clone();
+    four[40..42].copy_from_slice(&4i16.to_le_bytes());
+    four[48..50].copy_from_slice(&2i16.to_le_bytes());
+    assert!(refused(&four).contains("more than three"));
+    let mut large = bytes.clone();
+    for at in [42, 44, 46] {
+        large[at..at + 2].copy_from_slice(&i16::MAX.to_le_bytes());
+    }
+    assert!(refused(&large).contains("too large"));
+    let mut negative = bytes.clone();
+    negative[352..356].copy_from_slice(&(-1f32).to_le_bytes());
+    assert!(refused(&negative).contains("the value -1"));
+}
+
+/// An NRRD file, and one gzipped as a whole and in its data, of a cine: columns, rows, frames.
+#[test]
+fn an_nrrd_mask_without_a_place_is_pixel_for_pixel() {
+    use std::io::Write;
+    let gzip = |bytes: &[u8]| {
+        let mut out = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        out.write_all(bytes).unwrap();
+        out.finish().unwrap()
+    };
+    let cine = source_header_from_json(&json!({
+        "SOPClassUID": "1.2.840.10008.5.1.4.1.1.3.1", "SOPInstanceUID": "1.2.3",
+        "StudyInstanceUID": "1.2.1", "SeriesInstanceUID": "1.2.2",
+        "Rows": 33, "Columns": 35, "NumberOfFrames": 3,
+    }))
+    .unwrap();
+    let file = |data: &[u8], encoding: &str| {
+        let mut bytes = format!(
+            "NRRD0004\n# made here\ntype: unsigned short\ndimension: 3\nsizes: 35 33 3\nendian: big\nkey:=type: float\nencoding: {encoding}\n\n"
+        )
+        .into_bytes();
+        bytes.extend_from_slice(data);
+        bytes
+    };
+    let mut data = Vec::new();
+    for at in 0..ROWS * COLUMNS * 3 {
+        let value = u16::from(at >= ROWS * COLUMNS && at % COLUMNS > 30) * 2;
+        data.extend(value.to_be_bytes());
+    }
+    for bytes in [
+        file(&data, "raw"),
+        file(&gzip(&data), "gzip"),
+        gzip(&file(&data, "raw")),
+    ] {
+        let mask = mask_of(&bytes).unwrap();
+        assert_eq!(mask.dims, [35, 33, 3]);
+        let sources = std::slice::from_ref(&cine);
+        let written = from_mask(&mask, sources, SegmentationKind::Binary, json!({})).unwrap();
+        let json = read(&written).to_json();
+        assert_eq!(json["layout"], "image");
+        assert_eq!(json["frames"]["sourceFrame"], json!([1, 2]));
+        assert_eq!(json["segments"][0]["label"], "Segment 2");
+        for frame in frames(&written) {
+            let right = |at: usize| u8::from(at % COLUMNS > 30);
+            assert!(frame.iter().enumerate().all(|(at, &v)| v == right(at)));
+        }
+        let problem = from_mask(&mask, &ct(true), SegmentationKind::Binary, json!({})).unwrap_err();
+        assert!(problem.contains("where it lies"), "{problem}");
+    }
+    let detached =
+        b"NRRD0004\ntype: uchar\ndimension: 3\nsizes: 2 2 2\nencoding: raw\ndata file: a.raw\n\n";
+    assert!(mask_of(detached)
+        .unwrap_err()
+        .to_string()
+        .contains("another file"));
+}

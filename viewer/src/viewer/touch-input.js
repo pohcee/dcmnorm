@@ -383,6 +383,7 @@ class TouchInput {
     this.own = null;
     const overlay = this.c.measureOverlay;
     if (overlay && overlay.dropUnfinished) overlay.dropUnfinished();
+    if (this.c.segmentTool) this.c.segmentTool.dropUnfinished();
     const where = at || { x: 0, y: 0 };
     this._mouse("mouseup", this._at(where), where);
     this._leave(where);
@@ -399,6 +400,7 @@ class TouchInput {
     // A measurement half made by taps is not left behind.
     const overlay = this.c.measureOverlay;
     if (overlay && overlay.dropUnfinished) overlay.dropUnfinished();
+    if (this.c.segmentTool) this.c.segmentTool.dropUnfinished();
   }
 
   _pinch({ from, to }) {

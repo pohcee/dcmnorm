@@ -19,6 +19,7 @@
 import { viewerConfig } from "../config/apply.js";
 import { keyOfEvent } from "../config/schema.js";
 import { createRegistry, OPENED } from "./registry.js";
+import { segmentCalls } from "./segmentations.js";
 import { clearCorners, cut, make, setBadges, setCorners } from "./texts.js";
 import { createView, placeIn } from "./view.js";
 import "../viewer/i18n.js";
@@ -304,12 +305,15 @@ function paint() {
 
 // ---- events ----
 
-const READS = { "annotations-changed": "annotations", "key-images-changed": "keyImages", "view-changed": "state", "tool-changed": "tool" };
+const READS = { "annotations-changed": "annotations", "key-images-changed": "keyImages", "segmentations-changed": "segmentations", "active-segment-changed": "activeSegment", "view-changed": "state", "tool-changed": "tool" };
+const SEGMENTS = "segmentations-changed"; // told with what was done, `changes`, since it was told last
 const reads = (mine, event) => JSON.stringify(mine.view[READS[event]]());
 
 // What the host is given: the view has its study in it, if there is one.
 function payload(mine, event) {
   const now = mine.view[READS[event]]();
+  if (event === "active-segment-changed") return JSON.stringify(now);
+  if (event === SEGMENTS) return JSON.stringify({ study: DV.getStudyUid() || null, segmentations: now, changes: mine.segmentChanges });
   return JSON.stringify(event === "view-changed" ? now : { study: DV.getStudyUid() || null, [READS[event]]: now });
 }
 
@@ -320,17 +324,22 @@ function mayHaveChanged(event) {
   const isHeard = mine.started && mine.registry.hears(event);
   if (isHeard) mine.changed.add(event);
   if (mine.hosts[event].size) mine.hostChanged.add(event);
-  else if (!isHeard) return;
+  else if (!isHeard) {
+    if (event === SEGMENTS) mine.segmentChanges = [];
+    return;
+  }
   mine.telling = mine.telling || setTimeout(tell, 0, mine, mine.grid);
 }
 
 function tellHost(mine, grid, event) {
   mine.hostChanged.delete(event);
   const now = payload(mine, event);
+  const isDone = event === SEGMENTS && mine.segmentChanges.length > 0; // the same list can be of other pixels
+  const is = event === SEGMENTS ? reads(mine, event) : now;
   for (const listener of [...mine.hosts[event]]) {
     if (session !== mine || mine.grid !== grid) return; // a listener closed the viewer, or left the study
-    if (listener.said === now || !mine.hosts[event].has(listener)) continue;
-    listener.said = now;
+    if ((listener.said === is && !isDone) || !mine.hosts[event].has(listener)) continue;
+    listener.said = is;
     const failed = (error) => console.error(`[viewer] a listener of "${event}" failed:`, error);
     try {
       Promise.resolve(listener.fn(JSON.parse(now))).catch(failed);
@@ -351,11 +360,15 @@ function tell(mine, grid) {
     mine.changed.delete(event); // until then who begins to listen to it is told too (onHear)
     safely(() => {
       const now = reads(mine, event);
-      if (mine.said.get(event) === now) return;
+      const changes = event === SEGMENTS ? mine.segmentChanges : [];
+      if (mine.said.get(event) === now && !changes.length) return;
       mine.said.set(event, now);
-      mine.registry.tell(event);
+      if (event === SEGMENTS) mine.registry.tell(event, { changes: structuredClone(changes) });
+      else if (event === "active-segment-changed") mine.registry.tell(event, structuredClone(mine.view.activeSegment()));
+      else mine.registry.tell(event);
     });
   }
+  mine.segmentChanges = [];
 }
 
 // The panels that start() asked for are there by then, and what asked for the study is done with it.
@@ -379,6 +392,9 @@ function endEvents(mine) {
   for (const listeners of Object.values(mine.hosts)) for (const listener of listeners) listener.said = null;
   mine.records();
   mine.records = () => {};
+  mine.segments();
+  mine.segments = () => {};
+  mine.segmentChanges = [];
 }
 
 function switchedOff(id, what, error) {
@@ -514,6 +530,11 @@ function askReader(mine, moment, objections) {
   });
 }
 
+const pageSegments = () => {
+  if (!session || !session.grid) throw Object.assign(new Error("no study is open"), { code: "DV_SEG_GRID" });
+  return session.view.segments;
+};
+
 const api = {
   /** A session's extensions; nothing of them runs before start(). */
   open(extensions) {
@@ -544,6 +565,8 @@ const api = {
       hostChanged: new Set(), // the events that the host's listeners may have to be told
       followed: false,
       records: () => {}, // ends following the study's measurements
+      segmentChanges: [], // what was done to the segmentations and isn't told yet
+      segments: () => {}, // ends following them
     };
     // What is asked of a study that is left has no answer any more.
     const ofStudy = async (none, ask) => {
@@ -589,6 +612,13 @@ const api = {
     mine.grid = DV.viewportGrid;
     const records = DV.studyStore && DV.studyStore.getMeasurementStore();
     if (records) mine.records = records.onAny(() => mayHaveChanged("annotations-changed"));
+    if (DV.segmentations) {
+      mine.segments = DV.segmentations.on(({ changes }) => {
+        if (!changes.length) return;
+        mine.segmentChanges.push(...changes);
+        mayHaveChanged(SEGMENTS);
+      });
+    }
     if (!mine.followed) {
       mine.followed = true;
       // They may be allowed now, or not any more.
@@ -644,6 +674,17 @@ const api = {
     mayHaveChanged(event);
     return () => void mine.hosts[event].delete(listener);
   },
+
+  /** The segmentations for the page around the viewer (session.segmentations), as ctx.session.segmentations. */
+  segmentations: Object.freeze({
+    list: () => (session && session.grid ? structuredClone(session.view.segmentations()) : []),
+    setVisible: (ref, visible) => void (session && session.view.showSegment(ref, visible)),
+    goTo: async (ref) => !!session && session.view.goToSegment(ref),
+    ...segmentCalls(async (fn) => fn(pageSegments(), null)),
+    setActive: (ref) => pageSegments().setActive(null, ref),
+  }),
+
+  activeSegmentChanged: () => mayHaveChanged("active-segment-changed"),
 
   /** What the pane shows may be another view now. Said often: it costs nothing while nobody listens. */
   viewMayHaveChanged(controller) {

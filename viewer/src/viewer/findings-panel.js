@@ -14,9 +14,10 @@
  *
  * Global `DVFindingsPanel` (classic script, after measurements.js, view-state.js and key-images.js):
  *   DVFindingsPanel.init({config, studyUid, grid, studyStore}) -> boolean
- *   DVFindingsPanel.showTab("series" | "findings" | "report") / currentTab / showMeasurements
+ *   DVFindingsPanel.showTab("series" | "findings" | "segments" | "report") / currentTab / showMeasurements
  *   DVFindingsPanel.open(id) -> Promise<boolean>: shows a measurement in the active pane
- *   DVFindingsPanel.enableTab("report"): the Report tab (src/viewer/report-tab.js) is there; until then "report" is not a tab
+ *   DVFindingsPanel.enableTab("report" | "segments"): the Report tab (src/viewer/report-tab.js), or the Segments tab
+ *     (src/viewer/segmentation-panel.js), is there; until then it is not a tab
  *     (a remembered one reads as Series, the arrow keys skip it)
  * Pure helpers (node tests): imageLabel(record), seriesHeading(info), groupMeasurements(records, seriesInfo), findingsCount,
  *   normalizeTab, tabs(), enableTab, TAB_KEY.
@@ -32,7 +33,7 @@
   const TAB_KEY = "dv-viewer-sidebar-tab";
   // The tabs there are, in order: Series and Findings always, the others only once enabled (enableTab: the Report tab,
   // src/viewer/report-tab.js, when the session can save a report). A remembered tab that isn't there reads as Series.
-  const OPTIONAL_TABS = ["report"];
+  const OPTIONAL_TABS = ["segments", "report"];
   const enabled = new Set();
   const tabs = () => ["series", "findings", ...OPTIONAL_TABS.filter((t) => enabled.has(t))];
   const normalizeTab = (v) => (tabs().includes(v) ? v : "series");
@@ -189,6 +190,7 @@
       writeTab(tab);
     }
     if (tab === "findings") render();
+    if (tab === "segments" && DV.segmentationPanel) DV.segmentationPanel.refresh();
   }
 
   function store() {

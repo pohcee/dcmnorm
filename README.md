@@ -25,7 +25,12 @@ Ships as a CLI, a Rust library, and Node.js/Python/Java/WebAssembly bindings.
 
 **🩻 dcmnorm Viewer:** to look deeper at a whole study, open a folder, patient disc or `.zip` in the
 [dcmnorm Viewer](https://pohcee.com/dcmnorm/viewer/): every series and the patient's prior studies side by side, MPR
-and 3D, fusion, measurements, key images and reports, saved back as DICOM. It runs on the same WebAssembly build,
+and 3D, fusion, measurements, key images and reports, saved back as DICOM. Segmentations, radiotherapy structure sets,
+surfaces and slide annotations are drawn over the images, in every plane and in 3D, and you can paint, correct and save
+your own. No study at hand? The page has made-up samples: a
+[CT with organs](https://pohcee.com/dcmnorm/viewer/?sample=organs), a
+[radiotherapy plan](https://pohcee.com/dcmnorm/viewer/?sample=plan) and a
+[tissue slide](https://pohcee.com/dcmnorm/viewer/?sample=slide). It runs on the same WebAssembly build,
 locally in your browser, with nothing uploaded. Whole slide images open in a deep-zoom viewport, as DICOM or straight
 from the scanners' own files (Aperio SVS, Hamamatsu NDPI, tiled TIFF, OME-TIFF, Philips TIFF, Leica SCN, Ventana BIF), reading only the
 tiles in view; a study's slides are a tray of thumbnails named by specimen and stain, the next one loaded ahead;
@@ -33,8 +38,8 @@ two slides side by side can move in step, matched in micrometres, and lengths, a
 are saved as a DICOM SR (TID 1500). Not for diagnostic use. See [docs/viewer.md](docs/viewer.md).
 
 **🏷️ Labeling:** the same viewer, embedded in your own page as a labeler's tool. Try the
-[labeling demo](https://pohcee.com/dcmnorm/labeling/), which has made-up images and a stand-in for a model. You describe
-the task (instructions, steps, labels, questions), and the viewer shows only what the task needs and hands your page the
+[labeling demo](https://pohcee.com/dcmnorm/labeling/), which has made-up images, areas to paint and a stand-in for a model that suggests them. You describe
+the task (instructions, steps, labels, questions), and people mark shapes or paint masks; the viewer shows only what the task needs and hands your page the
 result as JSON. A model of yours can suggest labels: it gets small copies of many images, or a part of a slide, with your instructions, and a
 person accepts, changes or rejects each suggestion. What several people labeled can be compared side by side. The same interface can ask a model about a study, for a finding or the
 text of a draft report. See [Labeling](docs/viewer.md#labeling) and [Asking a model](docs/viewer.md#asking-a-model).

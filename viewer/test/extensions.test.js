@@ -58,7 +58,7 @@ test("ctx.session has what the contract names and nothing else, and can't be cha
   let ctx;
   await started([extension("host.a", (given) => (ctx = given))]);
   assert.deepEqual(Object.keys(ctx).sort(), ["session", "signal"]);
-  const names = ["annotations", "badges", "before", "commands", "images", "keyImages", "on", "overlay", "paneMenu", "panels", "toolbar", "tools", "view"];
+  const names = ["annotations", "badges", "before", "commands", "images", "keyImages", "on", "overlay", "paneMenu", "panels", "segmentations", "toolbar", "tools", "view"];
   assert.deepEqual(Object.keys(ctx.session).sort(), names);
   assert.deepEqual(Object.keys(ctx.session.view).sort(), ["capture", "open", "state"]);
   for (const part of [ctx, ctx.session, ...Object.values(ctx.session)]) assert.ok(Object.isFrozen(part));

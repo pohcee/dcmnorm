@@ -30,6 +30,7 @@ export const SOURCES = [
   "app/css/viewer.css",
   "app/css/local.css",
   "app/css/panels.css",
+  "app/css/segments.css",
   "app/css/phone.css",
   "app/css/tablet.css",
 ];

@@ -12,17 +12,19 @@ const KEPT = "dcmnorm-labeling-demo";
 
 const task = {
   id: "demo-spots",
-  version: 1,
+  version: 2,
   title: "Find the round spots",
-  instructions: "Mark every bright, round spot in the two dark areas. Thin lines are not spots.",
+  instructions: "Mark every bright, round spot in the two dark areas, and paint the dark areas. Thin lines are not spots.",
   steps: [
     { title: "Judge the image", text: "Say whether it can be used.", questions: ["quality", "reason"] },
     { title: "Mark the spots", text: "Choose the label and draw around each spot. Move it by its edge. An image may have none.", labels: ["spot"] },
+    { title: "Paint the dark areas", text: "Choose Dark area and paint with the brush, or let the model suggest it and correct that: it leaves out the spots, which belong to the area.", labels: ["area"] },
     { title: "Go on", text: "Look at each suggestion, then choose Done, next." },
   ],
   labels: [
     { id: "spot", name: "Round spot", description: "Bright, and as wide as it is high", shape: "ellipse", color: "#4fc3f7" },
     { id: "unsure", name: "Not sure", description: "For a second reader", shape: "rect", color: "#ffb74d" },
+    { id: "area", name: "Dark area", description: "Both of them, painted, with all that is inside", shape: "mask", color: "#81c784" },
   ],
   questions: [
     { id: "quality", text: "How is the image?", type: "choice", options: [{ value: "good", name: "Good" }, { value: "limited", name: "Limited" }, { value: "unusable", name: "Not usable" }] },

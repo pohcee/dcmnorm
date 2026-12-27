@@ -75,21 +75,21 @@ impl std::error::Error for SpatialRegistrationError {}
 // Element helpers
 // ---------------------------------------------------------------------------------------------
 
-type Item = InMemDicomObject;
+pub(super) type Item = InMemDicomObject;
 
-fn text_of(item: &Item, tag: Tag) -> Option<String> {
+pub(super) fn text_of(item: &Item, tag: Tag) -> Option<String> {
     let value = item.get(tag)?.to_str().ok()?;
     let value = value.trim_matches(|c: char| c == '\0' || c.is_whitespace());
     (!value.is_empty()).then(|| value.to_owned())
 }
 
-fn items_of(item: &Item, tag: Tag) -> &[Item] {
+pub(super) fn items_of(item: &Item, tag: Tag) -> &[Item] {
     item.get(tag)
         .and_then(|element| element.value().items())
         .unwrap_or(&[])
 }
 
-fn floats_of(item: &Item, tag: Tag) -> Option<Vec<f64>> {
+pub(super) fn floats_of(item: &Item, tag: Tag) -> Option<Vec<f64>> {
     let text = item.get(tag)?.to_str().ok()?;
     let values: Vec<f64> = text
         .split('\\')
@@ -98,16 +98,16 @@ fn floats_of(item: &Item, tag: Tag) -> Option<Vec<f64>> {
     (!values.is_empty()).then_some(values)
 }
 
-fn str_value(value: &str) -> PrimitiveValue {
+pub(super) fn str_value(value: &str) -> PrimitiveValue {
     PrimitiveValue::Strs(vec![value.to_owned()].into())
 }
 
-fn put_str(item: &mut Item, tag: Tag, vr: VR, value: &str) {
+pub(super) fn put_str(item: &mut Item, tag: Tag, vr: VR, value: &str) {
     item.put(DataElement::new(tag, vr, str_value(value)));
 }
 
 /// A type 2 attribute: present, empty when there is no value.
-fn put_type2(item: &mut Item, tag: Tag, vr: VR, value: Option<&str>) {
+pub(super) fn put_type2(item: &mut Item, tag: Tag, vr: VR, value: Option<&str>) {
     match value {
         Some(value) if !value.is_empty() => put_str(item, tag, vr, value),
         _ => {
@@ -116,7 +116,7 @@ fn put_type2(item: &mut Item, tag: Tag, vr: VR, value: Option<&str>) {
     }
 }
 
-fn put_sequence(item: &mut Item, tag: Tag, items: Vec<Item>) {
+pub(super) fn put_sequence(item: &mut Item, tag: Tag, items: Vec<Item>) {
     item.put(DataElement::new(
         tag,
         VR::SQ,
@@ -124,7 +124,7 @@ fn put_sequence(item: &mut Item, tag: Tag, items: Vec<Item>) {
     ));
 }
 
-fn ds_value(values: &[f64]) -> PrimitiveValue {
+pub(super) fn ds_value(values: &[f64]) -> PrimitiveValue {
     // DS is at most 16 characters per value: `{:.10e}`-style would overflow, so use the shortest
     // representation that still round-trips and fits.
     PrimitiveValue::Strs(
@@ -231,10 +231,11 @@ fn combined_type(types: &[String]) -> String {
     }
 }
 
-fn code_json(item: Option<&Item>) -> Json {
+pub(super) fn code_json(item: Option<&Item>) -> Json {
     match item {
         Some(code) => json!({
-            "codeValue": text_of(code, tags::CODE_VALUE),
+            "codeValue": text_of(code, tags::CODE_VALUE)
+                .or_else(|| text_of(code, tags::LONG_CODE_VALUE)),
             "codingSchemeDesignator": text_of(code, tags::CODING_SCHEME_DESIGNATOR),
             "codeMeaning": text_of(code, tags::CODE_MEANING),
         }),
@@ -253,7 +254,7 @@ fn references_json(items: &[Item]) -> Vec<Json> {
 // Read
 // ---------------------------------------------------------------------------------------------
 
-fn sop_class_of(object: &DefaultDicomObject) -> String {
+pub(super) fn sop_class_of(object: &DefaultDicomObject) -> String {
     text_of(object, tags::SOP_CLASS_UID).unwrap_or_else(|| {
         object
             .meta()
@@ -450,7 +451,7 @@ pub fn read_spatial_registration(
 // Validate
 // ---------------------------------------------------------------------------------------------
 
-fn is_valid_uid(uid: &str) -> bool {
+pub(super) fn is_valid_uid(uid: &str) -> bool {
     !uid.is_empty()
         && uid.len() <= 64
         && uid.split('.').all(|component| {
@@ -782,7 +783,7 @@ struct SeriesRef {
     instances: Vec<(String, String)>,
 }
 
-fn spec_str<'a>(spec: &'a Json, key: &str) -> Option<&'a str> {
+pub(super) fn spec_str<'a>(spec: &'a Json, key: &str) -> Option<&'a str> {
     spec.get(key)
         .and_then(Json::as_str)
         .map(str::trim)
@@ -827,7 +828,7 @@ fn parse_series(spec: &Json, key: &str) -> Result<SeriesRef, SpatialRegistration
     })
 }
 
-fn code_item(value: &str, scheme: &str, meaning: &str) -> Item {
+pub(super) fn code_item(value: &str, scheme: &str, meaning: &str) -> Item {
     let mut code = Item::new_empty();
     put_str(&mut code, tags::CODE_VALUE, VR::SH, value);
     put_str(&mut code, tags::CODING_SCHEME_DESIGNATOR, VR::SH, scheme);
@@ -995,6 +996,69 @@ const COPIED_ATTRIBUTES: &[(Tag, VR)] = &[
     (tags::PATIENT_SIZE, VR::DS),
     (tags::PATIENT_WEIGHT, VR::DS),
 ];
+
+/// Copies the patient's and the study's attributes that `source` has.
+pub(super) fn copy_patient_and_study(object: &mut Item, source: &Item) {
+    for &(tag, vr) in COPIED_ATTRIBUTES {
+        if let Some(value) = text_of(source, tag) {
+            put_str(object, tag, vr, &value);
+        }
+    }
+}
+
+/// Sets what `spec.patient` and `spec.study` say, and leaves no type 2 attribute of the two out.
+pub(super) fn put_patient_and_study(object: &mut Item, spec: &Json) {
+    let overrides: [(&str, &[OverrideField]); 2] = [
+        (
+            "patient",
+            &[
+                ("patientName", tags::PATIENT_NAME, VR::PN),
+                ("patientId", tags::PATIENT_ID, VR::LO),
+                ("patientBirthDate", tags::PATIENT_BIRTH_DATE, VR::DA),
+                ("patientSex", tags::PATIENT_SEX, VR::CS),
+            ],
+        ),
+        (
+            "study",
+            &[
+                ("studyDate", tags::STUDY_DATE, VR::DA),
+                ("studyTime", tags::STUDY_TIME, VR::TM),
+                ("accessionNumber", tags::ACCESSION_NUMBER, VR::SH),
+                (
+                    "referringPhysicianName",
+                    tags::REFERRING_PHYSICIAN_NAME,
+                    VR::PN,
+                ),
+                ("studyId", tags::STUDY_ID, VR::SH),
+                ("studyDescription", tags::STUDY_DESCRIPTION, VR::LO),
+            ],
+        ),
+    ];
+    for (group, fields) in overrides {
+        if let Some(values) = spec.get(group).and_then(Json::as_object) {
+            for &(key, tag, vr) in fields {
+                if let Some(value) = values.get(key).and_then(Json::as_str) {
+                    put_type2(object, tag, vr, Some(value));
+                }
+            }
+        }
+    }
+    for (tag, vr) in [
+        (tags::PATIENT_NAME, VR::PN),
+        (tags::PATIENT_ID, VR::LO),
+        (tags::PATIENT_BIRTH_DATE, VR::DA),
+        (tags::PATIENT_SEX, VR::CS),
+        (tags::STUDY_DATE, VR::DA),
+        (tags::STUDY_TIME, VR::TM),
+        (tags::REFERRING_PHYSICIAN_NAME, VR::PN),
+        (tags::STUDY_ID, VR::SH),
+        (tags::ACCESSION_NUMBER, VR::SH),
+    ] {
+        if object.get(tag).is_none() {
+            put_type2(object, tag, vr, None);
+        }
+    }
+}
 
 /// What `build_spatial_registration_in` takes from its surroundings instead of the system: the
 /// UTC date (`YYYYMMDD`) and time (`HHMMSS`) written to Instance Creation, Series and Content
@@ -1172,11 +1236,7 @@ pub fn build_spatial_registration_in(
                 "copyPatientStudyFrom has no StudyInstanceUID: it must be an instance of the fixed study".into(),
             ));
         }
-        for &(tag, vr) in COPIED_ATTRIBUTES {
-            if let Some(value) = text_of(source, tag) {
-                put_str(&mut object, tag, vr, &value);
-            }
-        }
+        copy_patient_and_study(&mut object, source);
         if let Some(copied_study) = text_of(source, tags::STUDY_INSTANCE_UID) {
             if copied_study != fixed.study_instance_uid {
                 return Err(invalid(format!(
@@ -1186,62 +1246,13 @@ pub fn build_spatial_registration_in(
             }
         }
     }
-    let overrides: [(&str, &[OverrideField]); 2] = [
-        (
-            "patient",
-            &[
-                ("patientName", tags::PATIENT_NAME, VR::PN),
-                ("patientId", tags::PATIENT_ID, VR::LO),
-                ("patientBirthDate", tags::PATIENT_BIRTH_DATE, VR::DA),
-                ("patientSex", tags::PATIENT_SEX, VR::CS),
-            ],
-        ),
-        (
-            "study",
-            &[
-                ("studyDate", tags::STUDY_DATE, VR::DA),
-                ("studyTime", tags::STUDY_TIME, VR::TM),
-                ("accessionNumber", tags::ACCESSION_NUMBER, VR::SH),
-                (
-                    "referringPhysicianName",
-                    tags::REFERRING_PHYSICIAN_NAME,
-                    VR::PN,
-                ),
-                ("studyId", tags::STUDY_ID, VR::SH),
-                ("studyDescription", tags::STUDY_DESCRIPTION, VR::LO),
-            ],
-        ),
-    ];
-    for (group, fields) in overrides {
-        if let Some(values) = spec.get(group).and_then(Json::as_object) {
-            for &(key, tag, vr) in fields {
-                if let Some(value) = values.get(key).and_then(Json::as_str) {
-                    put_type2(&mut object, tag, vr, Some(value));
-                }
-            }
-        }
-    }
+    put_patient_and_study(&mut object, spec);
     put_str(
         &mut object,
         tags::STUDY_INSTANCE_UID,
         VR::UI,
         &fixed.study_instance_uid,
     );
-    for (tag, vr) in [
-        (tags::PATIENT_NAME, VR::PN),
-        (tags::PATIENT_ID, VR::LO),
-        (tags::PATIENT_BIRTH_DATE, VR::DA),
-        (tags::PATIENT_SEX, VR::CS),
-        (tags::STUDY_DATE, VR::DA),
-        (tags::STUDY_TIME, VR::TM),
-        (tags::REFERRING_PHYSICIAN_NAME, VR::PN),
-        (tags::STUDY_ID, VR::SH),
-        (tags::ACCESSION_NUMBER, VR::SH),
-    ] {
-        if object.get(tag).is_none() {
-            put_type2(&mut object, tag, vr, None);
-        }
-    }
 
     // General Series + Spatial Registration Series.
     put_str(&mut object, tags::MODALITY, VR::CS, "REG");

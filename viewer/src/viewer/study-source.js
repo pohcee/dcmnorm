@@ -69,7 +69,7 @@
  *   capabilities / can(capability)   the frozen list of what the source can do; can of an unknown one is false
  *
  * Capabilities (DV_SOURCE_CAPABILITIES): metadata, render, imageTexture, imageStackTexture, mprVolumeTexture,
- * mprReformat, pdf, histogram, movie, register, warm, wsi, and `server` (an API-backed feature of a host). A remote source has
+ * mprReformat, pdf, histogram, movie, register, warm, wsi, segmentations, and `server` (an API-backed feature of a host). A remote source has
  * the remote ones; the viewer keeps their capability-gated paths (lossy render first, studies.mprReformat, Save Movie),
  * so a host's remote source plugs straight in. `warm`: no viewer consumer — a host that sets it brings its own warmer. Callers check a capability at a feature's entry point (hide the UI
  * or skip the call), never scattered through its code.
@@ -93,6 +93,18 @@
  *          Rejects with code REGISTRATION_NO_OVERLAP, REGISTRATION_TOO_FEW_SLICES, REGISTRATION_SIDE_UNKNOWN, SINGLE_IMAGE or another.
  *          The controller cancels one that it no longer wants (cancel([promise.requestId])), and calls the optional
  *          releaseRegistration() when the last pair it asked about has left the screen (the local source's worker ends).
+ * `segmentations`: SEG and label map objects drawn on their images (segmentation-store.js), RT Structure Sets, slide annotations and surfaces:
+ *   studies.segmentation { studyInstanceUID, seriesInstanceUID, sopInstanceUID }
+ *       -> what dcmnorm says of the object (readSegmentation in any of its bindings, `dcmnorm --seg-info`), from its header
+ *   studies.segmentationFrames { ..., frames: [index from 0...] }
+ *       -> { frames: [{ index, crop: { x, y, w, h, data } | null }] }: the part of each frame that isn't 0 (null: none is), a value a
+ *          pixel, Uint8Array, or Uint16Array of a label map of 16 bits
+ *   studies.structureSet { the same } -> { description, points, offsets }: what dcmnorm's readStructureSet gives
+ *   studies.annotations { the same } -> { description, points, offsets }: what dcmnorm's readAnnotations gives
+ *   studies.surfaces { the same } -> { description, points, triangles }: what dcmnorm's readSurfaceSegmentation gives
+ *   studies.shape { name, args } -> what dcmnorm-wasm's removeIslands, fillHoles, smoothMask and interpolateSlices give for `args`, and
+ *          fillContours (src/core/decode/shape-ops.js):
+ *          masks as one byte a pixel, row by row, slice by slice, with their size [columns, rows, slices] (segmentation-work.js)
  * `wsi`: the slide viewport's two actions (the slide viewport and tile layer read them only when can("wsi")):
  *   studies.wsiLayout { studyInstanceUID, seriesInstanceUID }
  *       -> { layout, sopByInputIndex }: layout is dcmnorm-wasm's describeWsiLayout (levels with their tile layouts, LABEL/OVERVIEW
@@ -125,6 +137,7 @@ const DV_SOURCE_CAPABILITIES = Object.freeze([
   "register",
   "warm",
   "wsi",
+  "segmentations",
   "server",
 ]);
 

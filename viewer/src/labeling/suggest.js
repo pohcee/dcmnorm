@@ -4,10 +4,12 @@
 //   askFor(task, { instructions, name }) -> { kind, instructions, input, schema }     of runModel
 //   readLabels(answer, images, task) -> [{ sop, frame, labels: [{ label, type, points, confidence?, note? }], answers, refused }]
 //     images: those that were sent, { id, image, width, height, columns, rows, region? }. The answer's points are in pixels of the picture
-//     that was sent; these are in pixels of the image. What doesn't fit the task or the picture is refused, and counted
+//     that was sent; these are in pixels of the image. Of a label that is painted it is `mask` (mask.js), all of a label on an
+//     image in one, and "png" has to be read before (decodePngs). What doesn't fit the task or the picture is refused, and counted
 //   sample(list, n) -> n of them, evenly spaced, the first and the last among them
 import { readJson } from "../model/index.js";
-import { readAnswer } from "./task.js";
+import { joined, readMask } from "./mask.js";
+import { MASK, readAnswer } from "./task.js";
 import { SHAPES } from "../extensions/own-annotations.js";
 
 const MOST = 200; // labels of one image
@@ -16,6 +18,7 @@ const AREAS = ["rect", "ellipse"];
 const isAreaShape = (shape) => [...AREAS, "polygon", "freehand"].includes(shape);
 
 const shapeText = (shape) => {
+  if (shape === MASK) return '"polygons": [[[x, y], ...], ...], the outline of each of its parts, closely, with 3 or more points; a hole is an outline inside another';
   if (AREAS.includes(shape)) return '"box": [left, top, right, bottom]';
   const [least, most] = SHAPES[shape];
   return `"points": [[x, y], ...], ${least === most ? least : `${least} or more`} points${shape === "arrow" ? ", the tip first" : ""}`;
@@ -76,6 +79,7 @@ function schemaOf({ labels, questions }) {
       label: { enum: labels.map(({ id }) => id) },
       box: numbers(4),
       points: { type: "array", items: numbers(2) },
+      ...(labels.some(({ shape }) => shape === MASK) ? { polygons: { type: "array", items: { type: "array", items: numbers(2), minItems: 3 } } } : {}),
       confidence,
       note: { type: "string" },
     },
@@ -141,6 +145,15 @@ function answersOf(given, task) {
   return { answers, refused };
 }
 
+// A mask on the image, or null: there is none, or it doesn't fit.
+function maskOf(one, sent) {
+  try {
+    return readMask(one, sent);
+  } catch {
+    return null;
+  }
+}
+
 export function readLabels(answer, images, task) {
   const said = readJson(answer);
   if (!said || typeof said !== "object" || !Array.isArray(said.images)) throw new Error('the answer has no list "images"');
@@ -150,10 +163,23 @@ export function readLabels(answer, images, task) {
     const labels = [];
     for (const one of entries.flatMap((entry) => (Array.isArray(entry.labels) ? entry.labels : []))) {
       const kind = one && task.labels.find(({ id }) => id === one.label);
+      const about = { ...confidenceOf(one && one.confidence), ...(one && typeof one.note === "string" && one.note ? { note: one.note.slice(0, 500) } : {}) };
+      if (kind && kind.shape === MASK) {
+        const mask = maskOf(one, sent);
+        const before = mask && labels.find((label) => label.label === kind.id);
+        if (!mask) refused += 1;
+        else if (!before) labels.push({ label: kind.id, type: MASK, mask, ...about });
+        else {
+          // As sure as of the part it is least sure of.
+          const sure = [before.confidence, about.confidence].filter((c) => c !== undefined);
+          Object.assign(before, { mask: joined(before.mask, mask) }, sure.length ? { confidence: Math.min(...sure) } : {}, !before.note && about.note ? { note: about.note } : {});
+        }
+        continue;
+      }
       const found = kind && labels.length < MOST ? pointsOf(one, kind.shape) : null;
       const points = found && onImage(found, isAreaShape(kind.shape), sent);
       if (!points) refused += 1;
-      else labels.push({ label: kind.id, type: kind.shape, points, ...confidenceOf(one.confidence), ...(typeof one.note === "string" && one.note ? { note: one.note.slice(0, 500) } : {}) });
+      else labels.push({ label: kind.id, type: kind.shape, points, ...about });
     }
     const read = answersOf(Object.assign({}, ...entries.map((entry) => entry.answers)), task);
     return { sop: sent.image.sop, frame: sent.image.frame || 1, labels, answers: read.answers, refused: refused + read.refused };

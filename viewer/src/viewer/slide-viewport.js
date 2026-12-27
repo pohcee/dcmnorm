@@ -34,6 +34,7 @@
  *                                    that are cached already: nothing is requested. -> number of those tiles, or -1 when
  *                                    nothing could be drawn (no shared GPU context, the layer is gone, or the coarsest
  *                                    level has more than PLACEHOLDER_PRELOAD_MAX_TILES tiles)
+ *   showBox({x, y, w, h})            a rectangle of the base level, as large as it fits
  *   zoomTo("fit" | "1:1" | number), rotate(deg), flip("h" | "v"), resetView()
  *   setWindow(center, width)         monochrome only: one window for the whole slide, every level; (null, null) drops it
  *   setInvert(on), invert            the slide drawn inverted (in the tile layer's shader)
@@ -413,6 +414,7 @@
       this._ownKeys.clear();
       if (this.canvas) this.canvas.classList.add("hidden");
       this._resetState();
+      if (this.controller && this.controller.segmentationLayer) this.controller.segmentationLayer.render();
       const waiters = this._idleWaiters || [];
       this._idleWaiters = [];
       for (const resolve of waiters) resolve();
@@ -595,6 +597,16 @@
     centerOn(x, y) {
       if (!this._active || !Number.isFinite(Number(x)) || !Number.isFinite(Number(y))) return;
       this._setCamera({ ...this._camera, centerX: Number(x), centerY: Number(y) });
+    }
+
+    /** Shows a rectangle of the base level, as large as it fits with some room around it; one that is small at 1:1. */
+    showBox({ x, y, w, h }) {
+      if (!this._active) return;
+      const size = this._cssSize();
+      const turn = this._camera.rotation || 0;
+      const [cos, sin] = [Math.abs(Math.cos(turn)), Math.abs(Math.sin(turn))];
+      const scale = 0.8 * Math.min(size.width / Math.max(1, w * cos + h * sin), size.height / Math.max(1, w * sin + h * cos));
+      this._setCamera({ ...this._camera, centerX: x + w / 2, centerY: y + h / 2, scale: Math.min(this.nativeScale, scale) });
     }
 
     zoomTo(target) {
@@ -1135,6 +1147,10 @@
       const moved = camKey !== this._overlayKey;
       this._overlayKey = camKey;
       if (overlay && (moved || overlay.pending || overlay.drag || overlay.hasSlideRecords())) overlay.render();
+      const segments = this.controller && this.controller.segmentationLayer;
+      if (segments) segments.render(); // in the same task: they never lag behind the picture
+      const tool = this.controller && this.controller.segmentTool;
+      if (tool && moved) tool.onSlideMoved();
       for (const callback of [...this._listeners]) {
         try {
           callback(this);

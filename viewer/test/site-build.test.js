@@ -38,6 +38,7 @@ test("precache lists every app file", async () => {
     const m = /const PRECACHE = (\[[\s\S]*?\]);/.exec(sw);
     assert.deepEqual(JSON.parse(m[1].replace(/,\s*\]$/, "]")), ["index.html", "manifest.webmanifest", ...files]);
     assert.ok(files.some((f) => f.startsWith(`app-${hash}/src/`)), "src/ files are precached too");
+    for (const f of ["index", "worker", "body", "slide", "write", "words"]) assert.ok(files.includes(`app-${hash}/app/samples/${f}.js`), `the samples' ${f}.js`);
     for (const f of files) assert.ok(fs.statSync(path.join(out, f)).isFile(), f);
     assert.ok(fs.readFileSync(path.join(out, "index.html"), "utf8").includes('<meta name="dv-service-worker" content="sw.js"'));
   } finally {

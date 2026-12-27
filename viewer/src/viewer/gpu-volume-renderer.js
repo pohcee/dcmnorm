@@ -1477,6 +1477,7 @@ class GpuVolumeRenderer {
     gl.disable(gl.DEPTH_TEST);
     gl.disable(gl.BLEND);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+    if (params.segments) this._drawSegmentsOnPlane(params); // gpu-segments.js
     this._present();
   }
 
@@ -1567,6 +1568,7 @@ class GpuVolumeRenderer {
     gl.disable(gl.DEPTH_TEST);
     gl.disable(gl.BLEND);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+    if (params.segments) this._drawSegmentsInVolume(params, renderScale); // gpu-segments.js
     this._present(renderScale);
   }
 
@@ -4155,5 +4157,5 @@ Object.assign(DV, { GpuVolumeRenderer, gpuRebiasedLayerRescale, gpuGunzipBytes, 
   GPU_CONTEXT_STATS, gpuCountContext, gpuCreateContext, gpuCompileProgram, gpuCollectUniformLocations,
   gpuSharedContextEnabled, gpuPaneContextsShared, GpuSharedContext, gpuIsColorSampleFormat, gpuColorFormat,
   gpuStackTextureRangeReadable, normalize3, SLAB_PROJECTION_CODES, FULLSCREEN_TRIANGLE_VS, VOI_WINDOW_GLSL,
-  gpuWindowWidth, gpuPlaneSpacing, GPU_VOLUME_EDGE, gpuFilledLayers });
+  gpuWindowWidth, gpuPlaneSpacing, gpuScaledSize, GPU_VOLUME_EDGE, gpuFilledLayers });
 })((globalThis.DV = globalThis.DV || {}));

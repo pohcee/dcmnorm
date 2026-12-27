@@ -832,6 +832,11 @@ jobs:
           node bindings/wasm/test/find-matches-parity.mjs
           node bindings/wasm/test/registration-parity.mjs
           node bindings/wasm/test/frames-prefix.mjs
+          node bindings/wasm/test/segmentation.mjs
+          node bindings/wasm/test/shapes.mjs
+          node bindings/wasm/test/structure-set.mjs
+          node bindings/wasm/test/annotations.mjs
+          node bindings/wasm/test/surface.mjs
 
       - name: Install the independent DICOMDIR readers (pydicom, dcmtk)
         run: |
@@ -853,6 +858,7 @@ jobs:
           node bindings/wasm/test/frames-parity.mjs
           node bindings/wasm/test/wsi-layout-parity.mjs
           node bindings/node/test/frames.js
+          node bindings/node/test/segmentation.js
 
   video-reference:
     name: Video decoder against FFmpeg

@@ -26,7 +26,17 @@ export type ErrorCode =
   /** The files are not what their headers said when the item was planned: plan again. */
   | "DV_PLAN_MISMATCH"
   /** A prepared asset is cut short or damaged: drop it. */
-  | "DV_ASSET_INVALID";
+  | "DV_ASSET_INVALID"
+  /** Of the calls that change segmentations; a refused call has changed nothing. The sizes, frames or images don't fit, or there is no such segment. */
+  | "DV_SEG_GRID"
+  /** The data isn't what its encoding says, or can't be read. */
+  | "DV_SEG_ENCODING"
+  /** The label or the source of a segment can't be used. */
+  | "DV_SEG_LABEL"
+  /** It is read-only, locked or another extension's. */
+  | "DV_SEG_LOCKED"
+  /** There is no room in memory for more. */
+  | "DV_SEG_LIMIT";
 
 /** Codes of files opened from disk, which the contract doesn't have (docs/viewer.md "Errors"). */
 export type LocalErrorCode =
@@ -54,7 +64,7 @@ export interface DicomJsonElement {
 
 // ---- 3. Storage -----------------------------------------------------------------------------------------------------
 
-/** The host's studies (`mount`'s `storage`). `contract` is the version it was written for, "1.0", "1.1", "1.2" or "1.3". */
+/** The host's studies (`mount`'s `storage`). `contract` is the version it was written for, "1.0", "1.1", "1.2", "1.3" or "1.4". */
 export interface StudyStorage {
   contract: string;
   open(studyUid: string, opts?: { signal?: AbortSignal }): Promise<StudyHandle>;
@@ -263,19 +273,24 @@ export interface StationScreen {
 export type MeasureToolId =
   | "measure-length" | "measure-angle" | "measure-cobb" | "measure-ellipse" | "measure-rect" | "measure-freehand"
   | "measure-polygon" | "measure-arrow" | "measure-text" | "measure-count";
+/** What draws segments; "segment-shape" shapes on a slide. */
+export type SegmentToolId = "segment-brush" | "segment-eraser" | "segment-freehand" | "segment-polygon" | "segment-grow" | "segment-shape";
 /** What a drag can do. */
 export type DragToolId = "scroll" | "window" | "zoom" | "pan" | "rotate" | "crosshair";
-export type ToolId = DragToolId | MeasureToolId
+export type ToolId = DragToolId | MeasureToolId | SegmentToolId
+  | "segment" | "segment-range" | "segment-interpolate" | "segment-cleanup" | "segment-copy" | "segment-undo"
   | "measure" | "navigate" | "cine" | "transform" | "mpr" | "link" | "fusion" | "overlay" | "tiles" | "metadata"
   | "histogram" | "save-image" | "save-image-dicom" | "save-movie" | "layout" | "protocol";
-export type CommandId = MeasureToolId | `window-preset-${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9}`
+export type CommandId = MeasureToolId | SegmentToolId
+  | "segment-interpolate" | "segment-islands" | "segment-holes" | "segment-smooth"
+  | "segment-copy-previous" | "segment-copy-next" | "segment-undo" | "segment-redo" | `window-preset-${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9}`
   | "previous-series" | "next-series" | "previous-page" | "next-page" | "previous-image" | "next-image"
   | "previous-instance" | "next-instance" | "first-image" | "last-image" | "tool-scroll" | "tool-window"
   | "tool-zoom" | "tool-pan" | "tool-crosshair" | "delete-measurement" | "cancel" | "window-auto"
   | "window-default" | "key-image" | "link-group" | "volume-3d" | "fusion-toggle" | "fusion-less" | "fusion-more"
   | "count-next-class"
   | "previous-slide" | "next-slide";
-export type PanelId = "series" | "findings" | "report" | "documents";
+export type PanelId = "series" | "findings" | "segments" | "report" | "documents";
 export type PatientField = "name" | "id" | "sex" | "birthDate" | "accession";
 /** The first four are the pane's own values, the others plain text. */
 export type OverlayField =
@@ -285,7 +300,7 @@ export type ThemeToken =
   | "primary" | "background" | "backgroundDeep" | "text" | "textMuted" | "border" | "card" | "bar" | "font";
 export type DateFormat = "YYYYMMDD" | "YYYY-MM-DD" | "MM/DD/YYYY" | "DD/MM/YYYY";
 export type AllowId =
-  | "save" | "measure" | "keyImages" | "registrationStore" | "editOrgProtocols" | "exportImage" | "exportMovie";
+  | "save" | "measure" | "segment" | "keyImages" | "registrationStore" | "editOrgProtocols" | "exportImage" | "exportMovie";
 export type Corner = "tl" | "tr" | "bl" | "br";
 /** A value, or `null` for the viewer's own again. */
 type OrOwn<T> = { [K in keyof T]?: T[K] | null };
@@ -298,7 +313,7 @@ export interface ViewerConfig {
   tools?: OrOwn<{
     hide: ToolId[];
     mouse: OrOwn<{
-      left: DragToolId | MeasureToolId | "measure";
+      left: DragToolId | MeasureToolId | SegmentToolId | "measure" | "segment";
       middle: DragToolId;
       right: DragToolId;
       wheel: "scroll" | "zoom";
@@ -326,6 +341,18 @@ export interface ViewerConfig {
    */
   messages?: Record<string, string | ({ other: string } & Partial<Record<"zero" | "one" | "two" | "few" | "many", string>>)> | null;
   theme?: OrOwn<Record<ThemeToken, string>> | null;
+  /** How the reader draws segments. Feature "segmentations". */
+  segmentation?: OrOwn<{
+    /** The segments that the reader can make; without a list they name them freely. */
+    labels: SegmentLabel[];
+    /**
+     * Whether a pixel can be in two segments. "replace" (the default): what is drawn takes it from the other. Left out, a copy of a file whose segments
+     * overlap goes on as with "allow".
+     */
+    overlap: "replace" | "allow";
+    /** Of new segmentations; "binary" is the default. */
+    encoding: SegmentationEncoding;
+  }> | null;
   notice?: string | null;
   /** `false` hides the feature. It is no access control: that is the host's, behind its sink and stores. */
   allow?: OrOwn<Record<AllowId, boolean>> | null;
@@ -461,8 +488,13 @@ export interface ExtensionSession {
      * reader takes another tool; `null` gives it back. -> whether the active pane has it now.
      */
     use(tool: OwnShape | null, options?: { label?: AnnotationLabel | null }): boolean;
+    /**
+     * A tool that paints segments. With `label` what is painted goes to the extension's segment of that label, a new one if there is none, and
+     * the reader can change between these tools with it; without, it is the reader's own. `keep: false`: as of segmentations.create.
+     */
+    use(tool: SegmentTool, options?: { label?: NewSegment["label"] | null; keep?: boolean }): boolean;
     /** The active pane's tool, and whose it is; null without an image. */
-    current(): { tool: string; extension?: string; label?: AnnotationLabel } | null;
+    current(): { tool: string; extension?: string; label?: AnnotationLabel | SegmentLabel } | null;
   };
   readonly images: {
     /** The images of the opened study, in the order of its series. */
@@ -475,6 +507,16 @@ export interface ExtensionSession {
     render(image: { sop: string; frame?: number } | SlideRegion, options?: RenderOptions): Promise<ImagePicture | null>;
   };
   readonly keyImages: { list(): KeyImageSummary[] };
+  /** Feature "segmentations". */
+  readonly segmentations: Segmentations;
+  /**
+   * Calls `listener` with what was done to the segmentations since the last time, once for all changes of a turn. Else as below.
+   */
+  on(event: "segmentations-changed", listener: (told: { changes: SegmentationChange[] }) => void): () => void;
+  /**
+   * Calls `listener` when the segment that is drawn is another, chosen by the reader or by code; null: none is.
+   */
+  on(event: "active-segment-changed", listener: (active: Required<SegmentRef> | null) => void): () => void;
   /**
    * Calls `listener`, once for all changes of a turn, when annotations.list(), keyImages.list(), tools.current() or view.state() of the
    * active pane gives something else than before: they can be read in it. -> ends it. It also ends when the viewer closes
@@ -490,6 +532,157 @@ export interface ExtensionSession {
   before(moment: "close" | "change-study", answer: () => boolean | string | Promise<boolean | string>): void;
 }
 
+/**
+ * The segmentations of the study and of the priors that are open: DICOM objects of the study that were read, and what was drawn
+ * or made by code here. A change by a call is one step of the reader's undo. A call that can't be done rejects with a `code`
+ * (DV_SEG_...) and has changed nothing. An extension changes only what it made itself, the page what no
+ * extension has, also what the reader drew; neither a locked segment (DV_SEG_LOCKED).
+ */
+export interface Segmentations {
+  list(): SegmentationSummary[];
+  /** A segment, or without `segment` the whole segmentation. */
+  setVisible(ref: SegmentRef, visible: boolean): void;
+  /** Shows the middle of it in the active pane. -> whether it is shown: `false` when the images aren't there. */
+  goTo(ref: SegmentRef): Promise<boolean>;
+  /**
+   * A new one, without segments, on the images of a series, or with `sop` on that instance alone. On a slide it is of one level: `level`, that
+   * of `sop`, or the one that the reader would paint at. `readOnly`: the reader can't change it, its maker can. `keep: false`: its maker keeps what is in
+   * it: it is in no draft and no save, and a change by code is no step of the undo. -> its id
+   */
+  create(options: { on: { study?: string; series: string; sop?: string }; level?: SlideLevel; title?: string; readOnly?: boolean; encoding?: SegmentationEncoding; keep?: boolean }): Promise<string>;
+  /** A new segment in it. -> its uid, which is saved as its Tracking UID */
+  add(id: string, segment: NewSegment, mask?: Mask): Promise<string>;
+  /**
+   * `mode`: what becomes of the segment's mask with `mask`. "replace" (the default) also empties the frames that aren't named.
+   * `dashed`: the images on which its outline is dashed; on all others it isn't.
+   */
+  update(ref: Required<SegmentRef>, change: Partial<NewSegment> & { mask?: Mask; mode?: "replace" | "add" | "subtract"; dashed?: FrameRef[] }): Promise<void>;
+  /** A segment, or without `segment` the whole segmentation. */
+  remove(ref: SegmentRef): Promise<void>;
+  /** The frames that have some of it, or those of `frames` that do. "bytes" unless asked otherwise; `order` is of "rle". */
+  mask(ref: Required<SegmentRef>, options?: { frames?: FrameRef[]; encoding?: "bytes" | "bits" | "rle" | "fraction"; order?: "rows" | "columns" }): Promise<Mask>;
+  /** What the reader draws next. */
+  setActive(ref: Required<SegmentRef> | null): void;
+  /** A DICOM SEG, Label Map Segmentation, Surface Segmentation, RT Structure Set or Microscopy Bulk Simple Annotations as a file, of a model for example. It is read-only; the reader can edit a copy. -> its id */
+  importObject(bytes: ArrayBuffer | ArrayBufferView): Promise<string>;
+}
+
+export type SegmentationEncoding = "binary" | "labelmap" | "fractional" | "rtstruct"; // "rtstruct": contours, of images with a place in the patient
+
+/** A level of a whole slide, by the size of its total pixel matrix. */
+export interface SlideLevel {
+  totalRows: number;
+  totalColumns: number;
+}
+
+/** `frame` counts from 0. */
+export interface FrameRef {
+  sop: string;
+  frame?: number;
+}
+
+export interface NewSegment {
+  /** With config.segmentation.labels one of the list, by its `id`. */
+  label: SegmentLabel | { id: string };
+  source: { kind: "manual" } | { kind: "semiautomatic" | "automatic"; name: string; version?: string };
+}
+
+/** Masks of one segment, one plane for each frame (docs/viewer.md "Masks from code"). */
+export interface Mask {
+  /** Of the data: of the picture that was given to a model, for example. */
+  size: [rows: number, columns: number];
+  /** Of the image itself; needed when it isn't `size`. */
+  sourceSize?: [rows: number, columns: number];
+  /** Takes a mask with other proportions than the image. */
+  anyAspect?: boolean;
+  planes: MaskPlane[];
+}
+export type MaskPlane = {
+  /** On a slide the image of the segmentation's level. */
+  on: FrameRef;
+  /** On a slide: the mask is of a part of the level only, whose first pixel this is, from 0; `size` (or `sourceSize`) is the part's. */
+  tile?: { row: number; column: number };
+} & (
+  /** The lengths of the runs, the first of them outside the mask (0 when the first pixel is inside). "columns" is COCO's order. */
+  | { encoding: "rle"; order: "rows" | "columns"; counts: number[] | Uint32Array }
+  /** 8 bit grey without transparency; what isn't 0 is inside. */
+  | { encoding: "png"; data: Uint8Array | ArrayBuffer | Blob }
+  /** In pixels of the picture, from the outer corner of its first pixel; by the even-odd rule. */
+  | { encoding: "polygons"; polygons: [x: number, y: number][][] }
+  /** By rows. "bits": eight pixels to a byte, the lowest bit first. "fraction": 0 to 255 for 0 to 1. */
+  | { encoding: "bytes" | "bits" | "fraction"; data: Uint8Array | ArrayBuffer }
+);
+
+/** `segment`: its uid, never its number. */
+export interface SegmentRef {
+  segmentation: string;
+  segment?: string;
+}
+
+export interface SegmentationSummary {
+  id: string;
+  title: string;
+  readOnly: boolean;
+  /** An object of the study, or saved as it is now. */
+  saved: boolean;
+  on: { study: string; series: string; sop?: string };
+  /** Of masks on a slide: the size that they are of. Annotations of a slide have none. */
+  level?: SlideLevel;
+  /** The extension whose code made it; null: the reader, the page or a file. */
+  extension: string | null;
+  visible: boolean;
+  segments: {
+    uid: string;
+    label: SegmentLabel | null;
+    name: string;
+    /** "#rrggbb" */
+    color: string;
+    visible: boolean;
+    locked: boolean;
+    source: { kind: "manual" | "semiautomatic" | "automatic"; name?: string; version?: string };
+    edited: boolean;
+    /** Of annotations of a slide: the one kind of shape that the segment has (null before the first), and how many. */
+    shape?: "POINT" | "POLYLINE" | "POLYGON" | "ELLIPSE" | "RECTANGLE" | null;
+    shapes?: number;
+    /** Images that have some of it; 0 while the file is still being read. */
+    frames: number;
+    /** Over slices with an even step; null otherwise and while the file is still being read. */
+    volumeMl: number | null;
+    /** Of a segment on one image whose pixels have a size. */
+    areaMm2: number | null;
+  }[];
+}
+
+export interface SegmentLabel {
+  id: string;
+  /** At most 64 characters: DICOM's Segment Label. */
+  name: string;
+  /** "#rrggbb" */
+  color: string;
+  /** What it is, Segmented Property Type and Category; "Tissue" without them. */
+  type?: Code;
+  category?: Code;
+  anatomicRegion?: Code;
+  /** Right, left, both, unpaired. */
+  laterality?: "R" | "L" | "B" | "U";
+}
+
+/** { value: "10200004", scheme: "SCT", meaning: "Liver" } */
+export interface Code {
+  value: string;
+  scheme: string;
+  meaning: string;
+}
+
+export interface SegmentationChange {
+  segmentation: string;
+  segment?: string;
+  what: "added" | "removed" | "mask" | "properties" | "visible";
+  by: "reader" | "code";
+  frames?: { sop: string; frame?: number }[];
+}
+
+export type SegmentTool = "segment-brush" | "segment-eraser" | "segment-freehand" | "segment-polygon" | "segment-grow" | "segment-shape";
 /** A shape of an extension's own. "rect" and "ellipse" are two opposite corners, of an "arrow" the tip comes first. */
 export type OwnShape = "length" | "angle" | "cobb" | "ellipse" | "rect" | "freehand" | "polygon" | "arrow";
 export interface AnnotationLabel {
@@ -714,6 +907,8 @@ export interface SavedPlane {
     readonly crop?: readonly [number, number, number, number, number, number];
     /** It is cut at the plane of the same series in another pane; `flip`: the other side is shown. Absent: it isn't. */
     readonly clip?: { readonly flip: boolean };
+    /** Its segments are shown without the tissue, or not at all. Absent: over the tissue. */
+    readonly segments?: "only" | "off";
   };
 }
 export type Vector = readonly [number, number, number];
@@ -952,7 +1147,7 @@ export interface ProtocolWindow {
 
 // ---- 10. Saving -----------------------------------------------------------------------------------------------------
 
-export type StoredObjectKind = "gsps" | "kos" | "reg" | "sr" | "sc" | "pdf";
+export type StoredObjectKind = "gsps" | "kos" | "reg" | "sr" | "sc" | "pdf" | "seg" | "rtstruct" | "ann" | "surface"; // 1.4: "seg", a Segmentation or a Label Map Segmentation; "rtstruct", an RT Structure Set; "ann", Microscopy Bulk Simple Annotations; "surface", a Surface Segmentation
 
 export interface StoredObject {
   kind: StoredObjectKind;
@@ -1015,6 +1210,14 @@ export interface StudySink {
    */
   loadDraft?(studyUid: string): Promise<unknown | null>;
   /**
+   * 1.4: what a draft names and doesn't fit in it (the pixels of drawn segments), by a key of up to 100 characters: digits, letters, dots and a
+   * slash. A key is never given other bytes. `null` removes them, which the viewer asks for once no draft of its own names the key. Both or
+   * neither: without them segments are in no draft, and leaving the study asks first.
+   */
+  saveDraftData?(studyUid: string, key: string, bytes: Uint8Array | null): Promise<void>;
+  /** The bytes, or `null` where there are none. */
+  loadDraftData?(studyUid: string, key: string): Promise<Uint8Array | null>;
+  /**
    * The sink takes a `last` draft (DraftHint) of up to so many bytes, as JSON in UTF-8: what it can still send as the page goes
    * (a `keepalive` request: less than 64 KiB, all that are under way together). Left out: it is never given one, and a change
    * of the last moment is lost with the page.
@@ -1042,4 +1245,4 @@ export type Feature =
   | "save" | "document-titles" | "layout-4x4" | "persistence" | "playback" | "mpr-volumes"
   | "compact-chrome" | "status-slot" | "linked-windows" | "quiet-open" | "touch-input" | "phone-layout" | "tablet-layout"
   | "languages" | "ranged-reads" | "paired-protocols" | "saved-states" | "protocol-files" | "protocol-changes"
-  | "own-annotations" | "image-renders" | "labeling" | "model-runs" | "label-reviews" | "slide-regions";
+  | "own-annotations" | "image-renders" | "labeling" | "model-runs" | "label-reviews" | "segmentations" | "slide-regions";

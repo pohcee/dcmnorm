@@ -900,6 +900,149 @@ public final class Dcmnorm {
     }
 
     // -----------------------------------------------------------------------------------------
+    // Segmentations: readSegmentation / readSegmentationFrames / writeSegmentation
+    // -----------------------------------------------------------------------------------------
+
+    /**
+     * Describes a DICOM segmentation (SEG 1.2.840.10008.5.1.4.1.1.66.4 or label map .66.7) from
+     * its header, as JSON: its segments (number, label, codes, colour), the images it was made
+     * from, and the segment and place of every frame. The same JSON as {@code dcmnorm --seg-info}
+     * (docs/cli.md, "Describe a segmentation"). Throws for any other object.
+     */
+    public static String readSegmentation(String filePath) throws DcmnormException {
+        return nativeReadSegmentation(Objects.requireNonNull(filePath, "filePath"));
+    }
+
+    /** {@link #readSegmentation(String)} for a {@link Path}. */
+    public static String readSegmentation(Path file) throws DcmnormException {
+        return readSegmentation(Objects.requireNonNull(file, "file").toString());
+    }
+
+    /**
+     * The pixels of the segmentation's {@code frames} (from 0), one frame after the other as asked
+     * for, each row by row: 0 or 1 in a binary segmentation, 0 to {@code maxFractionalValue} in a
+     * fractional one, segment numbers in a label map ({@code bytesPerPixel} each, little-endian).
+     * Only their bytes are read.
+     */
+    public static byte[] readSegmentationFrames(String filePath, int... frames) throws DcmnormException {
+        return nativeReadSegmentationFrames(Objects.requireNonNull(filePath, "filePath"),
+            Objects.requireNonNull(frames, "frames"));
+    }
+
+    /** {@link #readSegmentationFrames(String, int...)} for a {@link Path}. */
+    public static byte[] readSegmentationFrames(Path file, int... frames) throws DcmnormException {
+        return readSegmentationFrames(Objects.requireNonNull(file, "file").toString(), frames);
+    }
+
+    /** {@link #writeSegmentation(String, List, byte[], String)} returning the bytes ({@link
+     * WrittenObject#getData()}). */
+    public static WrittenObject writeSegmentation(String specJson, List<String> sourcePaths, byte[] data)
+        throws DcmnormException {
+        return writeSegmentation(specJson, sourcePaths, data, null);
+    }
+
+    /**
+     * Writes a DICOM segmentation (SEG or label map) to {@code outputPath}, or returns its bytes when
+     * {@code outputPath} is {@code null}. {@code specJson} says what it is in the words of {@link
+     * #readSegmentation(String)} (docs/cli.md, "Write a segmentation"); the patient, the study and the
+     * geometry come from the images {@code sourcePaths}, of which only the headers are read. {@code
+     * data} is the pixels as {@link #readSegmentationFrames(String, int...)} gives them, one frame
+     * after the other. UIDs that the description doesn't have are made up.
+     */
+    public static WrittenObject writeSegmentation(String specJson, List<String> sourcePaths, byte[] data,
+        String outputPath) throws DcmnormException {
+        return nativeWriteSegmentation(Objects.requireNonNull(specJson, "specJson"),
+            sourcePaths.toArray(new String[0]), Objects.requireNonNull(data, "data"), outputPath);
+    }
+
+    /**
+     * Reads an RT Structure Set (1.2.840.10008.5.1.4.1.1.481.3): {@link PointObject#getJson()} is what
+     * {@code dcmnorm --seg-info} prints of it (docs/cli.md, "Structure sets"), {@link
+     * PointObject#getPoints()} the x, y and z of all points of all contours in patient coordinates
+     * (millimetres). Throws for any other object.
+     */
+    public static PointObject readStructureSet(String filePath) throws DcmnormException {
+        return nativeReadStructureSet(Objects.requireNonNull(filePath, "filePath"));
+    }
+
+    /** {@link #readStructureSet(String)} for a {@link Path}. */
+    public static PointObject readStructureSet(Path file) throws DcmnormException {
+        return readStructureSet(Objects.requireNonNull(file, "file").toString());
+    }
+
+    /**
+     * Writes an RT Structure Set to {@code outputPath}, or returns its bytes when {@code outputPath} is
+     * {@code null}. {@code specJson} says what it is in the words of {@link #readStructureSet(String)}
+     * (docs/cli.md, "Structure sets"), {@code points} and {@code offsets} are the contours as it gives
+     * them; the patient, the study and the Frame of Reference come from the images {@code sourcePaths}.
+     * UIDs that the description doesn't have are made up.
+     */
+    public static WrittenObject writeStructureSet(String specJson, List<String> sourcePaths, double[] points,
+        int[] offsets, String outputPath) throws DcmnormException {
+        return nativeWriteStructureSet(Objects.requireNonNull(specJson, "specJson"),
+            sourcePaths.toArray(new String[0]), Objects.requireNonNull(points, "points"),
+            Objects.requireNonNull(offsets, "offsets"), outputPath);
+    }
+
+    /**
+     * Reads a surface segmentation (1.2.840.10008.5.1.4.1.1.66.5): {@link SurfaceObject#getJson()} is what
+     * {@code dcmnorm --seg-info} prints of it (docs/cli.md, "Surface segmentations"), {@link
+     * SurfaceObject#getPoints()} the x, y and z of all points in patient coordinates (millimetres), {@link
+     * SurfaceObject#getTriangles()} three points each, counted from 0. Throws for any other object.
+     */
+    public static SurfaceObject readSurfaceSegmentation(String filePath) throws DcmnormException {
+        return nativeReadSurfaceSegmentation(Objects.requireNonNull(filePath, "filePath"));
+    }
+
+    /** {@link #readSurfaceSegmentation(String)} for a {@link Path}. */
+    public static SurfaceObject readSurfaceSegmentation(Path file) throws DcmnormException {
+        return readSurfaceSegmentation(Objects.requireNonNull(file, "file").toString());
+    }
+
+    /**
+     * Writes a surface segmentation to {@code outputPath}, or returns its bytes when {@code outputPath} is
+     * {@code null}. {@code specJson} says what it is in the words of {@link
+     * #readSurfaceSegmentation(String)} (docs/cli.md, "Surface segmentations"), {@code points} and {@code
+     * triangles} are the surfaces as it gives them; the patient, the study and the Frame of Reference come
+     * from the images {@code sourcePaths}. UIDs that the description doesn't have are made up.
+     */
+    public static WrittenObject writeSurfaceSegmentation(String specJson, List<String> sourcePaths, float[] points,
+        int[] triangles, String outputPath) throws DcmnormException {
+        return nativeWriteSurfaceSegmentation(Objects.requireNonNull(specJson, "specJson"),
+            sourcePaths.toArray(new String[0]), Objects.requireNonNull(points, "points"),
+            Objects.requireNonNull(triangles, "triangles"), outputPath);
+    }
+
+    /**
+     * Reads slide annotations (Microscopy Bulk Simple Annotations, 1.2.840.10008.5.1.4.1.1.91.1): {@link
+     * PointObject#getJson()} is what {@code dcmnorm --seg-info} prints of them (docs/cli.md, "Slide
+     * annotations"), {@link PointObject#getPoints()} the columns and rows of all points of all shapes, or
+     * x, y and z when {@code dimensions} is 3. Throws for any other object.
+     */
+    public static PointObject readAnnotations(String filePath) throws DcmnormException {
+        return nativeReadAnnotations(Objects.requireNonNull(filePath, "filePath"));
+    }
+
+    /** {@link #readAnnotations(String)} for a {@link Path}. */
+    public static PointObject readAnnotations(Path file) throws DcmnormException {
+        return readAnnotations(Objects.requireNonNull(file, "file").toString());
+    }
+
+    /**
+     * Writes slide annotations to {@code outputPath}, or returns their bytes when {@code outputPath} is
+     * {@code null}. {@code specJson} says what they are in the words of {@link #readAnnotations(String)}
+     * (docs/cli.md, "Slide annotations"), {@code points} and {@code offsets} are the shapes as it gives
+     * them, {@code sourcePaths} the one image that they are on: the base level of the slide. UIDs that the
+     * description doesn't have are made up.
+     */
+    public static WrittenObject writeAnnotations(String specJson, List<String> sourcePaths, double[] points,
+        int[] offsets, String outputPath) throws DcmnormException {
+        return nativeWriteAnnotations(Objects.requireNonNull(specJson, "specJson"),
+            sourcePaths.toArray(new String[0]), Objects.requireNonNull(points, "points"),
+            Objects.requireNonNull(offsets, "offsets"), outputPath);
+    }
+
+    // -----------------------------------------------------------------------------------------
     // Spatial Registration: readSpatialRegistration / writeSpatialRegistration
     // -----------------------------------------------------------------------------------------
 
@@ -1074,6 +1217,29 @@ public final class Dcmnorm {
 
     static native byte[] nativeSingleFrameObject(byte[] header, int frameIndex, byte[] span, String factsJson)
         throws FrameException;
+
+    private static native String nativeReadSegmentation(String filePath) throws DcmnormException;
+
+    private static native WrittenObject nativeWriteSegmentation(String specJson, String[] sourcePaths, byte[] data,
+        String outputPath) throws DcmnormException;
+
+    private static native SurfaceObject nativeReadSurfaceSegmentation(String filePath) throws DcmnormException;
+
+    private static native WrittenObject nativeWriteSurfaceSegmentation(String specJson, String[] sourcePaths,
+        float[] points, int[] triangles, String outputPath) throws DcmnormException;
+
+    private static native PointObject nativeReadAnnotations(String filePath) throws DcmnormException;
+
+    private static native WrittenObject nativeWriteAnnotations(String specJson, String[] sourcePaths,
+        double[] points, int[] offsets, String outputPath) throws DcmnormException;
+
+    private static native PointObject nativeReadStructureSet(String filePath) throws DcmnormException;
+
+    private static native WrittenObject nativeWriteStructureSet(String specJson, String[] sourcePaths,
+        double[] points, int[] offsets, String outputPath) throws DcmnormException;
+
+    private static native byte[] nativeReadSegmentationFrames(String filePath, int[] frames)
+        throws DcmnormException;
 
     private static native String nativeReadSpatialRegistration(String filePath) throws DcmnormException;
 

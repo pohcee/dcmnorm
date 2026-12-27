@@ -25,6 +25,8 @@ class ToolbarOverflow {
   // Lowest priority first. hide: only leaves the row (its value stays in a title) instead of going in the menu.
   // core: the tools a reader uses on every image; they leave only a row of their own that is too short for them.
   static ITEMS = [
+    // Has a key (B) and its own panel; the readers who don't draw segments keep the row they had.
+    { selector: "#btn-tool-segment-group" },
     { selector: "#btn-nav-group" },
     { selector: "#btn-overlay-select" },
     { selector: "#btn-save-movie" },
@@ -451,6 +453,8 @@ class ToolbarOverflow {
   // first.
   _fitPhone(available) {
     const root = this.root;
+    // Not by its width: a group of the tools' has none while the row is far too full.
+    const isShown = (el) => el.getClientRects().length > 0;
     for (const mark of ["data-tb-over", "data-tb-hide", "data-tb-slot", "data-tb-wrap", "data-tb-id-line", "data-tb-measure"]) {
       root.querySelectorAll(`[${mark}]`).forEach((el) => el.removeAttribute(mark));
       root.removeAttribute(mark);
@@ -466,7 +470,7 @@ class ToolbarOverflow {
     };
     for (const item of ToolbarOverflow.ITEMS) {
       if (kept.includes(item.selector)) continue;
-      Array.from(root.querySelectorAll(item.selector)).filter((el) => el.offsetWidth > 0).forEach(move);
+      Array.from(root.querySelectorAll(item.selector)).filter(isShown).forEach(move);
     }
     // On its side the row is a column at the right: its height is what has to fit.
     const column = this._phoneColumn();
@@ -474,7 +478,7 @@ class ToolbarOverflow {
     const length = () => (column ? this._columnHeight() : this._rowWidth(true));
     for (const selector of kept.slice().reverse()) {
       if (length() <= room) break;
-      Array.from(root.querySelectorAll(selector)).filter((el) => el.offsetWidth > 0).forEach(move);
+      Array.from(root.querySelectorAll(selector)).filter(isShown).forEach(move);
     }
     root.removeAttribute("data-tb-measure");
     return moved;

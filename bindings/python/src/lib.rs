@@ -66,6 +66,7 @@ create_exception!(dcmnorm, DcmnormError, PyException);
 
 mod dataset;
 mod frames;
+mod objects;
 
 fn to_py_err(err: impl std::fmt::Display) -> PyErr {
     DcmnormError::new_err(err.to_string())
@@ -3002,6 +3003,7 @@ fn dcmnorm(module: &Bound<'_, PyModule>) -> PyResult<()> {
 
     dataset::register(module)?;
     frames::register(module)?;
+    objects::register(module)?;
 
     Ok(())
 }

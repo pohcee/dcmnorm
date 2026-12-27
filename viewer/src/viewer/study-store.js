@@ -45,8 +45,21 @@ function isPresentationStateSopClassUid(uid) {
   return PRESENTATION_STATE_SOP_CLASS_UIDS.has(String(uid || "").trim());
 }
 
+// What segments images, or draws on them, and is no image of its own though it may have Rows and Columns: shown on the images it is
+// of (segmentation-store.js). In DV.plainSegmentations: those the reader wants to see as the frames they are.
+const SEGMENTATION_SOP_CLASS_UIDS = new Set([
+  "1.2.840.10008.5.1.4.1.1.66.4", // Segmentation Storage
+  "1.2.840.10008.5.1.4.1.1.66.5", // Surface Segmentation Storage
+  "1.2.840.10008.5.1.4.1.1.66.7", // Label Map Segmentation Storage
+  "1.2.840.10008.5.1.4.1.1.66.8", // Height Map Segmentation Storage
+  "1.2.840.10008.5.1.4.1.1.481.3", // RT Structure Set Storage
+  "1.2.840.10008.5.1.4.1.1.91.1", // Microscopy Bulk Simple Annotations Storage
+]);
+const plainSegmentations = new Set(); // SOP Instance UIDs
+
 function classifyInstanceKind(instance) {
   const sopClassUID = String(instance.SOPClassUID || "").trim();
+  if (SEGMENTATION_SOP_CLASS_UIDS.has(sopClassUID) && !plainSegmentations.has(String(instance.SOPInstanceUID || "").trim())) return "segmentation";
   if (isPdfSopClassUid(sopClassUID) || !!instance.EncapsulatedDocument) return "pdf";
   if (isKeyObjectSelectionSopClassUid(sopClassUID)) return "kos";
   if (isStructuredReportSopClassUid(sopClassUID)) return "sr";
@@ -145,7 +158,7 @@ function getSeriesKosInstances(seriesInfo) {
   return (seriesInfo.instances || []).filter((inst) => inst.kind === "kos");
 }
 function getSeriesOtherInstances(seriesInfo) {
-  return (seriesInfo.instances || []).filter((inst) => inst.kind === "other");
+  return (seriesInfo.instances || []).filter((inst) => inst.kind === "other" || inst.kind === "segmentation");
 }
 function getSeriesPrInstances(seriesInfo) {
   return (seriesInfo.instances || []).filter((inst) => inst.kind === "pr");
@@ -2073,7 +2086,7 @@ class StudyStore {
     const sig = (series) => {
       const g = series.slide;
       const slideUids = g ? [...g.levels, ...(g.members || []), g.label, g.overview].map((inst) => (inst ? inst.sopInstanceUID : "-")).join(",") : "";
-      return `${(series.instances || []).map((inst) => inst.sopInstanceUID).join("|")}#${slideUids}`;
+      return `${(series.instances || []).map((inst) => `${inst.sopInstanceUID}:${inst.kind}`).join("|")}#${slideUids}`;
     };
     const arriving = typeof this.source.studyState === "function";
     const unchanged = new Set();
@@ -4007,14 +4020,14 @@ const api = {
   classifyGpuRenderer, gpuMaxStackBytes, lowerGpuMaxStackBytes, resetGpuMaxStackBytes, getSeriesPdfInstances, getFrameCountForInstance, StudyStore,
   getPresentationStateGroupKey, getDisplayablePresentationStateInstances, resolvePresentationStateForSeries,
   resolveThumbnailReferenceForSeries, mergePresentationStatePlans, collectKeyImageReferences, prEllipsePolygon, buildPresentationStatePlan,
-  splitDicomMultiValue, studySourceDrawsStoredImage, headerFrameRate, withinStudyPriority, nextSeriesIndex,
+  splitDicomMultiValue, studySourceDrawsStoredImage, headerFrameRate, withinStudyPriority, nextSeriesIndex, plainSegmentations,
 };
 if (typeof module !== "undefined" && module.exports) module.exports = api;
 if (isModule) globalThis.DVStudyStoreApi = api;
 // What other files use.
-else Object.assign(DV, { instanceOrderValue, headerFrameRate, getFrameCountForInstance, slideOwnsSop,
+else Object.assign(DV, { classifyGpuRenderer, instanceOrderValue, headerFrameRate, getFrameCountForInstance, slideOwnsSop,
   findSlideSeriesForSop, getSeriesImageInstances, getSeriesPdfInstances, getSeriesSrInstances, getSeriesKosInstances,
-  getSeriesOtherInstances, getSeriesPrInstances, STACK_UNSUPPORTED_CODES, studySourceDrawsStoredImage,
+  getSeriesOtherInstances, getSeriesPrInstances, plainSegmentations, STACK_UNSUPPORTED_CODES, studySourceDrawsStoredImage,
   gpuMaxStackBytes, lowerGpuMaxStackBytes, stackSlabRange, supersededSopUids, getSeriesDisplayLabel,
   findSeriesIndexForInstance, splitDicomMultiValue, collectSrImageReferences,
   getDisplayablePresentationStateInstances, resolvePresentationStateForSeries, escapeHtml, getFrameCacheKey,

@@ -2,7 +2,7 @@
 import { checkedObjectPath } from "./path.js";
 import { localDrafts } from "./drafts.js";
 
-export const SINK_CAPABILITIES = ["gsps", "kos", "reg", "sr", "sc", "pdf", "draft"];
+export const SINK_CAPABILITIES = ["gsps", "kos", "reg", "sr", "sc", "pdf", "seg", "rtstruct", "ann", "surface", "draft"];
 
 const notFound = (e) => e && (e.name === "NotFoundError" || e.code === 8);
 
@@ -33,6 +33,14 @@ export class DirectorySink {
 
   loadDraft(studyUid) {
     return this.drafts.loadDraft(studyUid);
+  }
+
+  async saveDraftData(studyUid, key, bytes) {
+    return this.drafts.saveDraftData(studyUid, key, bytes);
+  }
+
+  async loadDraftData(studyUid, key) {
+    return this.drafts.loadDraftData(studyUid, key);
   }
 
   // A grant is kept for the sink's life; a refusal or a failed request (a dismissed prompt, an expired user activation:

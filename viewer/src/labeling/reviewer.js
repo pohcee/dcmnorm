@@ -2,7 +2,8 @@
 // they differ. It shows and compares (compare.js), and changes nothing: the marks can't be moved or deleted, and nothing is kept.
 import { compareResults } from "./compare.js";
 import { h, partsOf } from "./panel.js";
-import { COLORS } from "./task.js";
+import { putMasks } from "./masks.js";
+import { COLORS, MASK } from "./task.js";
 import { createWork } from "./work.js";
 import "../viewer/i18n.js";
 
@@ -30,6 +31,8 @@ export function createReviewer({ task, load, overlap }) {
       hidden: new Set(), // readers, by their place in the list
       current: null,
       drawn: new Set(),
+      masks: Promise.resolve(), // on the way to the images, one after the other
+      painted: new Map(), // reader, by their place in the list -> the ids of the segmentations with their masks
     };
     open = mine;
     mine.work.setImages(api.session.images.list());
@@ -56,6 +59,7 @@ export function createReviewer({ task, load, overlap }) {
       mine.problem = textOf(error);
     }
     draw();
+    paint();
     follow();
     show();
   }
@@ -67,6 +71,7 @@ export function createReviewer({ task, load, overlap }) {
     open.sign = sign;
     open.work.setImages(now);
     draw();
+    if (open.state === "ready") paint(true);
     follow();
     show();
   }
@@ -84,7 +89,7 @@ export function createReviewer({ task, load, overlap }) {
     for (const { labels } of comparison.items) {
       for (const { label, marks } of labels) {
         marks.forEach((mark, i) => {
-          if (mark && !hidden.has(i)) wanted.set(markId(i, mark.id), { mark, label: { id: label, name: `${nameOf(label)}, ${comparison.readers[i]}`, color: colorOf(i), values: false } });
+          if (mark && mark.type !== MASK && !hidden.has(i)) wanted.set(markId(i, mark.id), { mark, label: { id: label, name: `${nameOf(label)}, ${comparison.readers[i]}`, color: colorOf(i), values: false } });
         });
       }
     }
@@ -99,9 +104,44 @@ export function createReviewer({ task, load, overlap }) {
     }
   }
 
+  // The masks of a reader, once: they are hidden and shown again.
+  function paint(isRetry = false) {
+    const mine = open;
+    if (mine.state !== "ready") return;
+    mine.masks = mine.masks.then(async () => {
+      if (open !== mine) return;
+      const { segmentations } = api.session;
+      if (isRetry || !mine.painted.size) for (const { id } of segmentations.list().filter(({ extension }) => extension === REVIEW_ID)) await segmentations.remove({ segmentation: id });
+      if (isRetry) mine.painted.clear();
+      for (const [i] of mine.comparison.readers.entries()) {
+        if (mine.painted.has(i)) continue;
+        const ids = [];
+        mine.painted.set(i, ids);
+        const groups = new Map();
+        for (const mark of mine.comparison.items.flatMap(({ labels }) => labels.map(({ marks }) => marks[i]))) {
+          const image = mark && mark.type === MASK && mine.work.imageOf(mark.sop);
+          if (!image) continue;
+          const key = `${mark.label}/${image.series}`;
+          if (!groups.has(key)) groups.set(key, { image, masks: [], label: { id: mark.label, name: `${nameOf(mark.label)}, ${mine.comparison.readers[i]}`.slice(0, 64), color: colorOf(i) } });
+          groups.get(key).masks.push({ sop: mark.sop, frame: mark.frame || 1, mask: mark.mask });
+        }
+        for (const { image, masks, label } of groups.values()) {
+          if (open !== mine) return;
+          // A segmentation for each reader: where two have painted, both are seen.
+          const before = new Set(segmentations.list().map(({ id }) => id));
+          const list = () => segmentations.list().filter(({ id, extension }) => extension === REVIEW_ID && (ids.includes(id) || !before.has(id)));
+          await putMasks(segmentations, { list, label, on: { study: image.study, series: image.series }, masks, title: mine.comparison.readers[i] });
+          for (const { id } of list()) if (!ids.includes(id)) ids.push(id);
+        }
+      }
+      for (const [i, ids] of mine.painted) for (const id of ids) segmentations.setVisible({ segmentation: id }, !mine.hidden.has(i));
+    }).catch((error) => console.error("[labeling] the masks could not be shown:", error));
+  }
+
   function toggle(i) {
     if (!open.hidden.delete(i)) open.hidden.add(i);
     draw();
+    paint();
     show();
   }
 
@@ -136,7 +176,10 @@ export function createReviewer({ task, load, overlap }) {
   }
   const actions = {
     toggle, goTo, next, differs,
-    look: (i, id) => api.session.view.open({ measurement: markId(i, id) }),
+    look(i, { id, type, sop, frame }) {
+      const image = type === MASK && open.work.imageOf(sop);
+      return image ? api.session.view.open({ study: open.study, series: image.series, sop, ...(image.frames > 1 ? { frame } : {}) }) : api.session.view.open({ measurement: markId(i, id) });
+    },
     again: () => read(open),
   };
 
@@ -236,7 +279,7 @@ function createReviewPanel(el, task, actions, { colorOf, nameOf }) {
         const { frame } = marks[first];
         const what = `${nameOf(label)} ${n}${task.unit !== "frame" && frame > 1 ? ` (${frame})` : ""}`;
         return h("li", {},
-          button(`show ${marks[first].id}`, h("span", {}, what, lacking.length > 0 && h("br"), lacking.length > 0 && h("small", { className: "problem" }, t("not by {readers}", { readers: lacking.join(", ") }))), () => actions.look(first, marks[first].id), { className: "show", title: t("Show it") }),
+          button(`show ${marks[first].id}`, h("span", {}, what, lacking.length > 0 && h("br"), lacking.length > 0 && h("small", { className: "problem" }, t("not by {readers}", { readers: lacking.join(", ") }))), () => actions.look(first, marks[first]), { className: "show", title: t("Show it") }),
           ...marks.map((mark, i) => mark && h("span", { className: "swatch", mark: colorOf(i), title: comparison.readers[i] })),
           verdict(agreed),
         );

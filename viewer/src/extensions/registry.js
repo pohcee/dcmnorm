@@ -9,8 +9,8 @@
 //
 //   createRegistry({ view, viewerKey, warn, onFail, onLate, onChange, onRemove, onHear, beforeMs,
 //                  now }) -> registry
-//     view       { state, open, capture, annotations, keyImages, annotate, change, remove, use, tool, images, render }:
-//                what ctx.session asks the viewer; the ids of an extension go with what it changes;
+//     view       { state, open, capture, annotations, keyImages, segmentations, showSegment, goToSegment, segments, annotate, change, remove,
+//                use, tool, images, render }: what ctx.session asks the viewer; the ids of an extension go with what it changes;
 //                open(reference, signal, onMissing): the signal says that the one who asked is gone; onMissing(parts):
 //                what of a saved view couldn't be restored
 //     viewerKey  (key) -> the viewer's own command with that key, or null
@@ -32,8 +32,9 @@
 //   registry.hears(event), registry.tell(event, detail?)   whether one listens (session.on); tells all who do
 //   registry.deafen()               the study is left: nobody listens to anything any more but to "study-opened"
 //   registry.close()
-import { CORNERS, MEASURE_TOOLS, readKey } from "../config/schema.js";
+import { CORNERS, MEASURE_TOOLS, SEGMENT_TOOLS, readKey } from "../config/schema.js";
 import { readAnnotation, readChange, readLabel } from "./own-annotations.js";
+import { segmentCalls } from "./segmentations.js";
 
 /** How long an extension has for its answer to `before`. */
 export const BEFORE_MS = 5000;
@@ -48,9 +49,11 @@ export const MOMENTS = Object.freeze(["close", "change-study"]);
  * study is open. Only who listens to the last one still does in the next study.
  */
 export const OPENED = "study-opened";
-export const EVENTS = Object.freeze(["annotations-changed", "key-images-changed", "view-changed", "tool-changed", OPENED]);
+export const EVENTS = Object.freeze(["annotations-changed", "key-images-changed", "segmentations-changed", "active-segment-changed", "view-changed", "tool-changed", OPENED]);
 /** What tools.use takes: the measuring tools but the text, which is typed, and the count, which has classes of its own. */
 export const DRAWING_TOOLS = Object.freeze(MEASURE_TOOLS.filter((name) => name !== "text" && name !== "count"));
+/** And those that draw segments, by the IDs that config.tools has for them. */
+export const SEGMENT_DRAWING_TOOLS = Object.freeze(SEGMENT_TOOLS.map((name) => `segment-${name}`));
 
 const nothing = () => {};
 const isText = (value) => typeof value === "string" && value.trim() !== "";
@@ -135,6 +138,7 @@ export function createRegistry({
     rebind();
     owner.end.abort();
     gone.forEach(onRemove);
+    if (view.segments) view.segments.release(owner.id);
     onChange();
     return true;
   }
@@ -359,7 +363,13 @@ export function createRegistry({
       tools: {
         use: (tool, options) => {
           if (!isOn(owner)) return false;
-          if (tool !== null) needOne(tool, DRAWING_TOOLS, "tools.use: the tool");
+          if (tool !== null) needOne(tool, [...DRAWING_TOOLS, ...SEGMENT_DRAWING_TOOLS], "tools.use: the tool");
+          if (SEGMENT_DRAWING_TOOLS.includes(tool)) {
+            const { label, keep = true } = options || {};
+            need(typeof keep === "boolean", "tools.use: keep must be true or false");
+            const read = label === undefined || label === null ? null : view.segments.labelOf(copy(label));
+            return told(false, () => view.use(owner.id, tool, read, { keep }));
+          }
           const label = tool === null ? null : readLabel(copy((options || {}).label));
           return told(false, () => view.use(owner.id, tool, label));
         },
@@ -370,6 +380,20 @@ export function createRegistry({
         render: (reference, options) => asked(null, (signal) => view.render(readPicture(copy(reference)), readRender(options), withSignal(signal, options))),
       },
       keyImages: { list: () => listed("keyImages") },
+      segmentations: {
+        list: () => listed("segmentations"),
+        setVisible: (ref, visible) => void told(null, () => view.showSegment(copy(ref), !!visible)),
+        goTo: (ref) => asked(false, () => view.goToSegment(copy(ref))),
+        // What is refused is the extension's to hear: an error with a code.
+        ...segmentCalls(async (fn) => {
+          need(isOn(owner), "the extension is switched off");
+          return fn(view.segments, owner.id);
+        }),
+        setActive: (ref) => {
+          need(isOn(owner), "the extension is switched off");
+          view.segments.setActive(owner.id, copy(ref));
+        },
+      },
       on: (event, listener) => {
         if (!isOn(owner)) return nothing;
         needOne(event, EVENTS, "on");

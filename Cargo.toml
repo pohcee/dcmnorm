@@ -181,6 +181,8 @@ opt-level = 2
 
 [dev-dependencies]
 openjph-core = "0.1.0"
+# The hashes of the frames in test/files/seg/expected.json.
+sha2 = "0.10"
 
 [build-dependencies]
 cc = "1.2"

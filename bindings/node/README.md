@@ -512,6 +512,47 @@ in [the CLI docs](../../docs/cli.md#register-two-volumes).
     below 0.3 when the search was too narrow to tell: no shift more than 20 mm from the answer was
     tried, or the answer is within 10 mm of the last one tried. Often low across modalities even
     when right, because the body's outline alone may not tell one height from another.
+- `readSegmentation(filePath): Promise<string>`
+  - What it does: describes a segmentation (SEG `.66.4`, or label map `.66.7`) from its header, as a
+    JSON string: its segments with their codes and colours, the images it was made from, and the
+    segment and place of every frame. The form is that of
+    [`dcmnorm --seg-info`](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#describe-a-segmentation-with---seg-info).
+  - Rejects any other SOP Class.
+- `readSegmentationFrames(filePath, frames: number[]): Promise<Buffer>`
+  - What it does: the pixels of these frames (from 0), one frame after the other, each row by row:
+    0 or 1 (binary), 0 to `maxFractionalValue` (fractional) or segment numbers (label map), in
+    `bytesPerPixel` bytes each. Only the bytes of these frames are read.
+- `writeSegmentation(specJson: string, sourcePaths: string[], data: Buffer, outputPath?): Promise<{ sopInstanceUid, seriesInstanceUid, data? }>`
+  - What it does: writes a segmentation of a description ([its members](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#write-a-segmentation-with---seg-create)),
+    the images that it is of (only their headers are read) and the pixels, one frame after the other
+    as `readSegmentationFrames` gives them. The JSON of `readSegmentation` is such a description.
+  - `data` in the result is the file's bytes when there is no `outputPath`.
+  - Rejects a description or pixels that make no segmentation, with what is wrong.
+- `readStructureSet(filePath): Promise<{ json, points, offsets }>`
+  - What it does: reads an RT Structure Set. `json` is [its description](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#structure-sets):
+    the regions, and the type and the image of every contour. `points` is a `Float64Array` with x, y and z of
+    all points (mm in the patient), `offsets` a `Uint32Array` with where each contour begins, counted in
+    points, and where the last one ends.
+  - Rejects any other SOP Class.
+- `writeStructureSet(specJson: string, sourcePaths: string[], points: Float64Array, offsets: Uint32Array, outputPath?): Promise<{ sopInstanceUid, seriesInstanceUid, data? }>`
+  - What it does: writes a structure set of what `readStructureSet` gives, or of a new description, and of
+    the images that it is about.
+- `readSurfaceSegmentation(filePath): Promise<{ json, points, triangles }>`
+  - What it does: reads a surface segmentation. `json` is [its description](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#surface-segmentations):
+    the segments and their surfaces. `points` is a `Float32Array` with x, y and z of all points (mm in the
+    patient), `triangles` a `Uint32Array` with three points for each triangle, counted from 0.
+  - Rejects any other SOP Class.
+- `writeSurfaceSegmentation(specJson: string, sourcePaths: string[], points: Float32Array, triangles: Uint32Array, outputPath?): Promise<{ sopInstanceUid, seriesInstanceUid, data? }>`
+  - What it does: writes what `readSurfaceSegmentation` gives, or a new description and its surfaces.
+- `readAnnotations(filePath): Promise<{ json, points, offsets }>`
+  - What it does: reads slide annotations (Microscopy Bulk Simple Annotations). `json` is [their description](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#slide-annotations):
+    the groups, with how many shapes of which type each has. `points` has the column and row of all points (x, y
+    and z in mm when `dimensions` is 3), `offsets` where each shape begins, counted in points, and where the last
+    one ends.
+  - Rejects any other SOP Class.
+- `writeAnnotations(specJson: string, sourcePaths: string[], points: Float64Array, offsets: Uint32Array, outputPath?): Promise<{ sopInstanceUid, seriesInstanceUid, data? }>`
+  - What it does: writes what `readAnnotations` gives, or a new description and its shapes. `sourcePaths` is the
+    one image that they are on, the base level of the slide.
 - `readSpatialRegistration(filePath): Promise<string>`
   - What it does: a Spatial Registration object (`.66.1`, or the pre/post matrices of a
     Deformable `.66.3`) as a JSON string.

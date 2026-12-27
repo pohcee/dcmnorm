@@ -197,3 +197,9 @@ test("studyFacts keeps a valid TimezoneOffsetFromUTC; baseDataset writes it and 
     else process.env.TZ = before;
   }
 });
+
+test("the performed procedure step: empty where a series module has it as type 2, left out where an empty one isn't allowed", () => {
+  const tagOf = (series) => C.baseDataset({ facts: { studyUid: "2.25.1", values: {} }, sopClass: "2.25.2", sopInstanceUid: "2.25.3", seriesInstanceUid: "2.25.4", series, instanceNumber: 1, now: new Date(0) })["00081111"];
+  for (const name of ["seg", "surface", "rtstruct", "ann"]) assert.equal(tagOf(C.SERIES[name]), undefined, name);
+  for (const name of ["sr", "slideSr", "kos"]) assert.deepEqual(tagOf(C.SERIES[name]), { vr: "SQ" }, name);
+});

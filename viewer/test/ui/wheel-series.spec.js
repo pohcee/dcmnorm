@@ -149,8 +149,11 @@ const READER = {
     await aim(page);
     await page.mouse.wheel(0, index ? 120 : -120);
   },
-  "the next and previous series buttons": (page, index) =>
-    page.locator(index ? "#btn-nav-series-next" : "#btn-nav-series-prev").click(),
+  "the next and previous series buttons": async (page, index) => {
+    const button = page.locator(index ? "#btn-nav-series-next" : "#btn-nav-series-prev");
+    if (!(await button.isVisible())) await page.locator("#btn-toolbar-more").click();
+    await button.click();
+  },
   "a key image": async (page, index) => {
     await page.locator(`.thumb-item[data-index="${index}"]`).click({ button: "right" });
     await page.locator(".kis-menu button").click();

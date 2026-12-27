@@ -404,6 +404,135 @@ def test_slide_file():
             raise AssertionError("expected DcmnormError")
 
 
+def test_segmentations():
+    """Against test/files/seg/expected.json: pydicom's reading of the files there (make.py)."""
+    with open(fixture("seg/expected.json")) as f:
+        expected = json.load(f)
+    for name, want in expected.items():
+        path = fixture("seg/%s.dcm" % name)
+        description = json.loads(dcmnorm.read_segmentation(path))
+        assert description["type"] == want["type"], name
+        assert description["sopInstanceUid"] == want["sopInstanceUid"], name
+        assert description["numberOfFrames"] == len(want["frames"]), name
+        order = list(reversed(range(len(want["frames"]))))
+        pixels = dcmnorm.read_segmentation_frames(path, order)
+        size = description["rows"] * description["columns"] * description["bytesPerPixel"]
+        assert len(pixels) == size * len(order), name
+        for at, frame in enumerate(order):
+            got = sha256(pixels[at * size:(at + 1) * size])
+            assert got == want["frames"][frame]["sha256"], (name, frame)
+        # Written from its description, and read again.
+        order.reverse()
+        pixels = dcmnorm.read_segmentation_frames(path, order)
+        written = dcmnorm.write_segmentation(description, [], pixels)
+        assert written.sop_instance_uid == want["sopInstanceUid"], name
+        with tempfile.TemporaryDirectory() as folder:
+            out = os.path.join(folder, "seg.dcm")
+            to_file = dcmnorm.write_segmentation(json.dumps(description), [], pixels, out)
+            assert to_file.data is None
+            with open(out, "rb") as f:
+                assert len(f.read()) == len(written.data), name
+            assert dcmnorm.read_segmentation_frames(out, order) == pixels, name
+            assert json.loads(dcmnorm.read_segmentation(out))["planes"] == description["planes"], name
+    spec = {
+        "type": "labelmap", "layout": "planes", "segments": [{"number": 1, "label": "Lesion"}],
+        "planes": [{"source": 0}], "frames": {"plane": [0]},
+    }
+    written = dcmnorm.write_segmentation(spec, [fixture("mr_small.dcm")], bytes(64 * 64))
+    assert written.series_instance_uid.startswith("2.25.")
+    for call, words in (
+        (lambda: dcmnorm.read_segmentation(fixture("ct.dcm")), "not a segmentation"),
+        (lambda: dcmnorm.write_segmentation(spec, [], b""), "is missing"),
+        (lambda: dcmnorm.write_segmentation(spec, [fixture("mr_small.dcm")], b"123"), "3 bytes"),
+        (lambda: dcmnorm.read_segmentation_frames(fixture("seg/binary.dcm"), [99]), "no frame 99"),
+    ):
+        try:
+            call()
+        except dcmnorm.DcmnormError as error:
+            assert words in str(error), str(error)
+        else:
+            raise AssertionError("expected DcmnormError")
+
+
+def test_slide_annotations():
+    with open(fixture("ann/expected.json")) as f:
+        expected = json.load(f)
+    slide = fixture("wsi_synth/pyramid_l0_jpeg.dcm")
+    for name in ("flat.dcm", "space.dcm"):
+        found = dcmnorm.read_annotations(fixture(f"ann/{name}"))
+        assert list(found.points) == expected[name]["points"]
+        assert list(found.offsets) == expected[name]["offsets"]
+        with tempfile.TemporaryDirectory() as folder:
+            out = os.path.join(folder, "ann.dcm")
+            dcmnorm.write_annotations(found.json, [slide], found.points, found.offsets, out)
+            again = dcmnorm.read_annotations(out)
+        assert json.loads(again.json)["groups"] == json.loads(found.json)["groups"]
+        assert again.points == found.points
+        for call, words in (
+            (lambda: dcmnorm.read_annotations(fixture("ct.dcm")), "not slide annotations"),
+            (lambda: dcmnorm.write_annotations(found.json, [slide], found.points, found.offsets[1:]), "offsets"),
+        ):
+            try:
+                call()
+            except dcmnorm.DcmnormError as error:
+                assert words in str(error), str(error)
+            else:
+                raise AssertionError("expected DcmnormError")
+
+
+def test_surface_segmentations():
+    spec = {"segments": [{"number": 1, "label": "Body"}], "surfaces": [{"segment": 1, "points": 4, "triangles": 4}]}
+    points = [0, 0, 0, 10, 0, 0, 0, 10, 0, 0, 0, 10]
+    triangles = [0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3]
+    image = fixture("mr_small.dcm")
+    with tempfile.TemporaryDirectory() as folder:
+        out = os.path.join(folder, "surface.dcm")
+        dcmnorm.write_surface_segmentation(spec, [image], points, triangles, out)
+        found = dcmnorm.read_surface_segmentation(out)
+    assert list(found.points) == points and list(found.triangles) == triangles
+    assert found.points.typecode == "f"
+    assert json.loads(found.json)["surfaces"][0]["finiteVolume"] == "YES"
+    again = dcmnorm.write_surface_segmentation(found.json, [], found.points, found.triangles)
+    assert again.data[128:132] == b"DICM"
+    for call, words in (
+        (lambda: dcmnorm.read_surface_segmentation(image), "not a surface segmentation"),
+        (lambda: dcmnorm.write_surface_segmentation(spec, [image], points, triangles[3:]), "triangles"),
+    ):
+        try:
+            call()
+        except dcmnorm.DcmnormError as error:
+            assert words in str(error), str(error)
+        else:
+            raise AssertionError("expected DcmnormError")
+
+
+def test_structure_sets():
+    found = dcmnorm.read_structure_set(fixture("rtstruct.dcm"))
+    description = json.loads(found.json)
+    assert description["contours"]["roi"] == [1, 1, 1, 2, 3]
+    assert len(found.points) == 3 * found.offsets[-1]
+    for points, offsets in ((found.points, found.offsets), (list(found.points), list(found.offsets))):
+        written = dcmnorm.write_structure_set(description, [], points, offsets)
+        with tempfile.TemporaryDirectory() as folder:
+            out = os.path.join(folder, "set.dcm")
+            with open(out, "wb") as f:
+                f.write(written.data)
+            again = dcmnorm.read_structure_set(out)
+        assert json.loads(again.json)["contours"] == description["contours"]
+        # The file repeats the first point of its three closed lines at their end.
+        assert again.offsets[-1] == found.offsets[-1] - 3
+    for call, words in (
+        (lambda: dcmnorm.read_structure_set(fixture("ct.dcm")), "not an RT Structure Set"),
+        (lambda: dcmnorm.write_structure_set(description, [], found.points[3:], found.offsets), "offsets"),
+    ):
+        try:
+            call()
+        except dcmnorm.DcmnormError as error:
+            assert words in str(error), str(error)
+        else:
+            raise AssertionError("expected DcmnormError")
+
+
 def test_edit_wsi():
     folder = os.path.join(os.path.dirname(__file__), "..", "..", "..", "test", "files", "wsi_synth")
     names = ["pyramid_l0_jpeg.dcm", "pyramid_l1_jpeg.dcm", "pyramid_l2_native.dcm"]
@@ -447,7 +576,7 @@ def main():
     for name, test in sorted(globals().items()):
         if name.startswith("test_") and callable(test):
             test()
-    print("frame, registration, WSI layout and slide file tests passed")
+    print("frame, registration, segmentation, WSI layout and slide file tests passed")
 
 
 if __name__ == "__main__":

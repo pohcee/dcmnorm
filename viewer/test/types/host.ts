@@ -384,3 +384,14 @@ export function own(session: ExtensionSession) {
   session.on("tool-changed", () => session.tools.current()?.label?.name);
   return session.tools.use("ellipse", { label: { name: "A" } });
 }
+
+export async function masks(session: import("dcmnorm-viewer").ViewerSession, result: LabelingResult): Promise<void> {
+  const work = labeling({ task: { id: "m", labels: [{ id: "liver", shape: "mask", min: 1, type: { value: "10200004", scheme: "SCT", meaning: "Liver" } }] } });
+  work.apply([{ sop: "1.2.3", labels: [{ label: "liver", polygons: [[[0, 0], [4, 0], [4, 4]]] }, { label: "liver", mask: { size: [64, 64], encoding: "rle", order: "columns", counts: [4, 4092] } }] }]);
+  const id = await session.segmentations.create({ on: { series: "1.2" }, keep: false });
+  for (const { mask, sop, frame } of result.items[0].labels) {
+    if (!mask || mask.tiles) continue;
+    const { size, ...plane } = mask;
+    await session.segmentations.add(id, { label: { id: "liver" }, source: { kind: "manual" } }, { size, planes: [{ on: { sop, frame: frame - 1 }, ...plane }] });
+  }
+}

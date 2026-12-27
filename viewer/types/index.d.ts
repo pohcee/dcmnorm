@@ -6,6 +6,9 @@ import type {
   HostStation,
   Identity,
   KeyImageSummary,
+  SegmentationChange,
+  SegmentationSummary,
+  Segmentations,
   Protocol,
   ProtocolScope,
   NewSavedState,
@@ -122,7 +125,7 @@ export interface ProtocolsChange {
 }
 
 export interface ViewerSession {
-  /** "1.3". */
+  /** "1.4". */
   readonly contract: string;
   /** `FEATURES`. */
   readonly features: readonly Feature[];
@@ -175,6 +178,8 @@ export interface ViewerSession {
     /** Brings them to the front: the other screens' windows first, this page's last. */
     focusAll(): void;
   };
+  /** The segmentations of the study and of the priors that are open, as an extension has them. Feature "segmentations". */
+  readonly segmentations: Segmentations;
   /** Changes the config: what `partial` names, the rest stays. `null` puts the viewer's own back (ViewerConfig). */
   configure(partial: ViewerConfig): void;
   readonly hanging: {
@@ -318,6 +323,10 @@ export interface LoadEventMap {
 export interface WorkEventMap {
   "annotations-changed": { study: string | null; annotations: AnnotationSummary[] };
   "key-images-changed": { study: string | null; keyImages: KeyImageSummary[] };
+  /** `changes`: what was done since the last time; none the first time. */
+  "segmentations-changed": { study: string | null; segmentations: SegmentationSummary[]; changes: SegmentationChange[] };
+  /** What the reader draws now, or null. */
+  "active-segment-changed": { segmentation: string; segment: string } | null;
   /** The active pane: another one, another image or plane, or another look of it. */
   "view-changed": ViewPlace;
   /** What the left button does in the active pane, as an extension's tools.current(). */

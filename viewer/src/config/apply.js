@@ -12,6 +12,7 @@ import {
   MEASURE_TOOLS,
   PANEL_IDS,
   PATIENT_FIELDS,
+  SEGMENT_TOOLS,
   THEME,
   TOOL_IDS,
   bindKeys,
@@ -39,6 +40,7 @@ const TOOL_PARTS = {
   crosshair: ["#btn-tool-crosshair-group"],
   measure: ["#btn-tool-measure-group", "#measure-tool-panel"],
   ...Object.fromEntries(MEASURE_TOOLS.map((name) => [`measure-${name}`, [`[data-measure-tool="${name}"]`]])),
+  segment: ["#btn-tool-segment-group", "#segment-tool-panel"],
   navigate: ["#btn-nav-group"],
   cine: ["#multiframe-controls"],
   transform: ["#btn-transform-select"],
@@ -92,12 +94,13 @@ const KEY_HINTS = [
   ["#btn-tool-mpr", "volume-3d"],
   ["#btn-mpr-3d", "volume-3d"],
   ...MEASURE_TOOLS.map((name) => [`[data-measure-tool="${name}"]`, `measure-${name}`]),
+  ["#btn-tool-segment", "segment-brush"],
 ];
 const ARROWS = { ArrowUp: "↑", ArrowDown: "↓", ArrowLeft: "←", ArrowRight: "→" };
 const shownKey = (key) => key.replace(/Arrow(Up|Down|Left|Right)/, (name) => ARROWS[name]);
 
 // The modes of ViewportController.viewerToolMode by tool.
-const modeOf = (tool) => (tool === "rotate" ? "mpr-rotate" : tool);
+const modeOf = (tool) => (tool === "rotate" ? "mpr-rotate" : tool === "segment" ? `segment-${SEGMENT_TOOLS.find((name) => !toolOff(`segment-${name}`)) || "brush"}` : tool);
 const toolOfMode = (mode) => (mode === "mpr-rotate" ? "rotate" : mode);
 
 let root = null; // the viewer's element, while there is a session
@@ -108,9 +111,10 @@ let dateFormat = null; // the format there was before the session
 let formatSet = false; // the config has set another since
 let opening = false; // configure() is open()'s: the config the viewer is mounted with
 let listeners = new Set();
-// The tool an extension has given the left button (session.tools.use): { extension, mode, label }. What is drawn with it is that
+// The tool an extension has given the left button (session.tools.use): { extension, mode, label, keep }. What is drawn with it is that
 // extension's, with its label, and it can be used where the config hides the viewer's own measuring tools.
 let pen = null;
+const isSegmentMode = (mode) => String(mode).startsWith("segment-");
 let drawnFor = false; // an extension has annotations of its own in this session: the reader can delete them
 let titles = new Map(); // element -> { title: the viewer's own, wrote: the one with the config's key }
 
@@ -130,6 +134,8 @@ function toolOff(id) {
   if (id === "save-image-dicom") return !allowed("save");
   if (id === "measure") return !allowed("measure") || MEASURE_TOOLS.every((name) => hides(`measure-${name}`));
   if (id.startsWith("measure-")) return !allowed("measure") || hides("measure");
+  if (id === "segment") return !allowed("segment") || SEGMENT_TOOLS.every((name) => hides(`segment-${name}`));
+  if (id.startsWith("segment-")) return !allowed("segment") || hides("segment");
   return false;
 }
 
@@ -150,9 +156,7 @@ function paintHidden() {
     setOff(part, panelOff(id));
   }
   // The sidebar has a place in the row only for what is left in it.
-  const left = ["series", "findings", "report"].filter((id) => !panelOff(id));
-  const reportOnly = left.length === 1 && left[0] === "report";
-  const none = left.length === 0 || (reportOnly && root.querySelector("#sidebar-tab-report").hidden);
+  const none = ["series", "findings", "segments", "report"].every((id) => panelOff(id) || root.querySelector(`#sidebar-tab-${id}`).hidden);
   setOff(".viewer-card-series", none);
   root.querySelector(".viewer-shell").classList.toggle("no-sidebar", none);
   setOff("#dv-save-group", !allowed("save")); // what was downloaded and where it belongs (#dv-save-note) stays
@@ -458,7 +462,7 @@ const api = {
   /** The left button's tool by the config, or null. */
   defaultTool: () => (config.tools && config.tools.mouse && config.tools.mouse.left) || null,
 
-  modeOff: (mode) => !(pen && pen.mode === mode && allowed("measure")) && toolOff(toolOfMode(mode)),
+  modeOff: (mode) => !(pen && pen.mode === mode && allowed(isSegmentMode(mode) ? "segment" : "measure")) && toolOff(toolOfMode(mode)),
 
   /** The extension's tool (above) or null, and setting it. */
   pen: () => pen,
@@ -466,8 +470,8 @@ const api = {
     pen = given;
     if (given) drawnFor = true;
   },
-  /** Whose a new drawing of type `type` is, and its label; null: the reader's own. */
-  penFor: (type) => (pen && pen.mode === `measure-${type}` ? pen : null),
+  /** Whose a new drawing of type `type` is, and its label; null: the reader's own. Of a tool for segments its mode: the others keep the label. */
+  penFor: (type) => (pen && (pen.mode === `measure-${type}` || (isSegmentMode(type) && isSegmentMode(pen.mode))) ? pen : null),
   /** An extension has annotations of its own: the key that deletes one works, whatever tools the config hides. */
   drawsForExtension: () => void (drawnFor = true),
 
@@ -496,7 +500,7 @@ const api = {
       shift = !!id;
     }
     if (!id || commandOff(id)) return null;
-    const known = COMMANDS[id].includes(pressed) ? pressed : COMMANDS[id][0];
+    const known = COMMANDS[id].includes(pressed) ? pressed : COMMANDS[id][0] || id; // one without a key of its own: its name
     const key = known.replace(/^Shift\+/, "");
     return { key, shiftKey: shift || known !== key, preventDefault: () => event.preventDefault() };
   },
@@ -506,6 +510,9 @@ const api = {
 
   /** A key as it is shown: "↑" for "ArrowUp". */
   keyText: (key) => shownKey(key),
+
+  /** What the host says of segments: { labels, overlap, encoding }. */
+  segmentation: () => config.segmentation || {},
 
   /** The key to show where the viewer's own is `key` ("W"): "" when its command has none. */
   keyFor(key) {

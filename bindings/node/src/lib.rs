@@ -3,6 +3,8 @@
 #![cfg_attr(test, allow(dead_code))]
 
 use std::collections::HashMap;
+use std::fs::File;
+use std::io::BufReader;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
@@ -35,7 +37,8 @@ use dcmnorm::dicom_io::{
     pack_volume_texture as dcm_pack_volume_texture, parse_filter_requests,
     plane_params_for_region as dcm_plane_params_for_region, probe_dicom_file_for_sop_class_uid,
     read_dcmnorm_object_for_filter, read_dicom_file, read_dicom_file_for_frame,
-    read_dicom_json_with_options, read_spatial_registration as dcm_read_spatial_registration,
+    read_dicom_json_with_options, read_segmentation as dcm_read_segmentation,
+    read_spatial_registration as dcm_read_spatial_registration,
     reformat_plane as dcm_reformat_plane, register_rigid as dcm_register_rigid,
     remove_attribute_path, remove_private_tags_inplace,
     render_dicom_frame as dcm_render_dicom_frame, render_wsi_files as dcm_render_wsi_files,
@@ -83,6 +86,7 @@ use napi::threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode};
 
 mod dataset;
 mod frames;
+mod objects;
 
 /// Read `path` to render (or texture-export) frame `frame_index` and nothing else: for a native
 /// multi-frame file, only that frame's bytes are read (see dcmnorm's `read_dicom_file_for_frame`),
@@ -3718,6 +3722,80 @@ impl Task for ReadSpatialRegistrationTask {
 pub fn read_spatial_registration(file_path: String) -> AsyncTask<ReadSpatialRegistrationTask> {
     AsyncTask::new(ReadSpatialRegistrationTask {
         file_path: PathBuf::from(file_path),
+    })
+}
+
+// ---------------------------------------------------------------------------------------------
+// DICOM segmentations: readSegmentation / readSegmentationFrames
+// ---------------------------------------------------------------------------------------------
+
+pub struct ReadSegmentationTask {
+    file_path: PathBuf,
+}
+
+impl Task for ReadSegmentationTask {
+    type Output = String;
+    type JsValue = String;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        guarded(|| {
+            let mut file = BufReader::new(File::open(&self.file_path).map_err(to_napi_err)?);
+            let segmentation = dcm_read_segmentation(&mut file).map_err(to_napi_err)?;
+            serde_json::to_string(&segmentation.to_json()).map_err(to_napi_err)
+        })
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output)
+    }
+}
+
+/// Describes a DICOM segmentation (SEG 1.2.840.10008.5.1.4.1.1.66.4 or label map .66.7) from its
+/// header, as a JSON string: its segments (number, label, codes, colour), the images it was made
+/// from, and the segment and place of every frame. The same JSON as `dcmnorm --seg-info` (docs/cli.md,
+/// "Describe a segmentation"). Rejects any other object.
+#[napi(ts_return_type = "Promise<string>")]
+pub fn read_segmentation(file_path: String) -> AsyncTask<ReadSegmentationTask> {
+    AsyncTask::new(ReadSegmentationTask {
+        file_path: PathBuf::from(file_path),
+    })
+}
+
+pub struct ReadSegmentationFramesTask {
+    file_path: PathBuf,
+    frames: Vec<usize>,
+}
+
+impl Task for ReadSegmentationFramesTask {
+    type Output = Vec<u8>;
+    type JsValue = Buffer;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        guarded(|| {
+            let mut file = BufReader::new(File::open(&self.file_path).map_err(to_napi_err)?);
+            let segmentation = dcm_read_segmentation(&mut file).map_err(to_napi_err)?;
+            segmentation
+                .read_frames(&mut file, &self.frames)
+                .map_err(to_napi_err)
+        })
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output.into())
+    }
+}
+
+/// The pixels of the segmentation's `frames` (from 0), one frame after the other as asked for, each row
+/// by row: 0 or 1 in a binary segmentation, 0 to `maxFractionalValue` in a fractional one, segment
+/// numbers in a label map (`bytesPerPixel` each, little-endian). Only their bytes are read.
+#[napi(ts_return_type = "Promise<Buffer>")]
+pub fn read_segmentation_frames(
+    file_path: String,
+    frames: Vec<u32>,
+) -> AsyncTask<ReadSegmentationFramesTask> {
+    AsyncTask::new(ReadSegmentationFramesTask {
+        file_path: PathBuf::from(file_path),
+        frames: frames.into_iter().map(|frame| frame as usize).collect(),
     })
 }
 

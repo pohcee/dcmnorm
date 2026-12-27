@@ -36,6 +36,14 @@ export class DownloadSink {
     return this.drafts.loadDraft(studyUid);
   }
 
+  async saveDraftData(studyUid, key, bytes) {
+    return this.drafts.saveDraftData(studyUid, key, bytes);
+  }
+
+  async loadDraftData(studyUid, key) {
+    return this.drafts.loadDraftData(studyUid, key);
+  }
+
   _download(name, bytes, type) {
     const doc = this.doc;
     const urlApi = (doc.defaultView && doc.defaultView.URL) || globalThis.URL;

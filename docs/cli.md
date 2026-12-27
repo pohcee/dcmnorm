@@ -166,6 +166,19 @@ Frames (see [Index the frames of a file](#index-the-frames-of-a-file-with---inde
 - `--index-frames-scan`
 - `--wsi-layout` (see [Describe a slide's tile layout](#describe-a-slides-tile-layout-with---wsi-layout))
 
+Segmentations (see [Describe a segmentation](#describe-a-segmentation-with---seg-info),
+[Export a segmentation as a volume](#export-a-segmentation-as-a-volume-with---seg-export),
+[Write a segmentation](#write-a-segmentation-with---seg-create), [Structure sets](#structure-sets),
+[Surface segmentations](#surface-segmentations) and [Slide annotations](#slide-annotations)):
+
+- `--seg-info`
+- `--seg-export`
+- `--segment <N[,N...]>`
+- `--seg-create`
+- `--seg-convert`
+- `--seg-type <binary|fractional|labelmap|rtstruct|surface>`
+- `--seg-description <JSON_FILE>`
+
 Vendor slide files (see [Vendor slide files](#vendor-slide-files-svs-tiff-ome-tiff-scn-bif-ndpi)):
 
 - `dcmnorm wsi convert SLIDE -o DIR [--attrs FILE|JSON] [--raw-encoding native|jpeg2000|htj2k] [--no-extras]`
@@ -547,6 +560,279 @@ for reading). Compare layouts as parsed JSON, not as text.
   i is taken to be the base's plane i.
 - `opticalPaths`: the base level's optical paths in order, with `description` and
   `objectiveLensPower` when present and whether the path has an ICC profile.
+
+### Describe a segmentation with `--seg-info`
+
+`dcmnorm --seg-info INPUT [OUTPUT]` describes a DICOM segmentation as JSON, to `OUTPUT` or stdout: a
+Segmentation (`1.2.840.10008.5.1.4.1.1.66.4`, binary or fractional) or a Label Map Segmentation
+(`.66.7`). It reads only the header, so one of thousands of frames takes milliseconds. (A file in
+Deflated Explicit VR Little Endian is inflated whole.) Any other object is refused.
+
+```bash
+dcmnorm --seg-info organs.dcm                    # its segments, images and frames
+dcmnorm --seg-info organs.dcm organs.json
+```
+
+Cut short, for a segmentation of a CT series:
+
+```json
+{
+  "type": "binary",
+  "rows": 512, "columns": 512, "numberOfFrames": 240, "bytesPerPixel": 1,
+  "segments": [{
+    "number": 1, "label": "Liver", "color": "#dd8265",
+    "category": { "codeValue": "123037004", "codingSchemeDesignator": "SCT", "codeMeaning": "Anatomical Structure" },
+    "type": { "codeValue": "10200004", "codingSchemeDesignator": "SCT", "codeMeaning": "Liver" },
+    "algorithmType": "AUTOMATIC", "algorithmName": "organs", "frames": 120
+  }],
+  "layout": "planes",
+  "planes": [{ "position": [-250, -250, 100], "orientation": [1, 0, 0, 0, 1, 0] }],
+  "references": [{ "sopClassUid": "1.2.840.10008.5.1.4.1.1.2", "sopInstanceUid": "1.2.3", "seriesInstanceUid": "1.2" }],
+  "frames": { "segment": [1], "plane": [0], "column": null, "row": null, "source": [0], "sourceFrame": [0] },
+  "problem": null,
+  "warnings": []
+}
+```
+
+- `type`: `binary` (a frame is of one segment, its pixels 0 or 1), `fractional` (of one segment, 0 to
+  `maxFractionalValue`; `fractionalType` says what the share means) or `labelmap` (of all segments: a
+  pixel is the number of its segment, and `background`, if given, the number of none).
+- `segments[]`: `number`, `label`, `description`, the codes `category`, `type` and `anatomicRegion`,
+  the `laterality` of the type (`R`, `L`, `B` for both, `U` for one side), the algorithm (type, name,
+  version and the code `algorithmFamily`), `trackingId` / `trackingUid`, `color` as sRGB (from the CIELab value, or a label map's
+  palette) and how many `frames` it has (null in a label map).
+- `layout` says where the frames lie, and with it what `planes` holds:
+  - `planes`: slices in the patient, each with `position` (the first pixel's centre, mm) and
+    `orientation`. Sorted along the normal when they are parallel.
+  - `image`: frames of an image without a position in the patient (an X-ray, an ultrasound cine), each
+    with the `source` image and its `sourceFrame`.
+  - `slide`: tiles of a whole slide image, placed by `frames.column` / `frames.row` in the
+    `totalPixelMatrix`; a plane is a focal plane (`zOffset`).
+  - `null`: the file doesn't say where the frames lie, or contradicts itself; `problem` says how.
+- `frames` has one list per property with an entry per frame: the `segment`'s number, the index in
+  `planes`, and the index in `references` of the image it was made from, with that image's frame. -1 is
+  none. Everything counts from 0, except the segments' numbers, which are the file's.
+- `warnings`: what is wrong in a file that can still be read, e.g. a frame of a segment that isn't listed.
+
+The bindings give the same description: `readSegmentation` (Node, Java, WebAssembly) and
+`read_segmentation` (Python), with the frames' pixels from `readSegmentationFrames` /
+`read_segmentation_frames`, or `decodeFrame` in WebAssembly.
+
+### Export a segmentation as a volume with `--seg-export`
+
+`dcmnorm --seg-export INPUT OUTPUT` writes a segmentation as one volume that other programs read:
+NIfTI (`.nii`, `.nii.gz`) or NRRD (`.nrrd`). It lies where the images lie in the patient.
+
+```bash
+dcmnorm --seg-export organs.dcm organs.nii.gz                 # all segments, by number
+dcmnorm --seg-export organs.dcm liver.nrrd --segment 1        # only segment 1
+dcmnorm --seg-export organs.dcm two.nii.gz --segment 1,4
+```
+
+- A voxel is the number of its segment (8 bits, or 16 when a number is over 255) or 0. Of a fractional
+  segment it is the share, 0 to 1, as 32-bit float; fractional segments go one at a time.
+- Segments that share a voxel can't be in one volume: they are refused, and `--segment` takes them one
+  at a time.
+- The volume reaches from the first slice in the file to the last. Slices between them that the file
+  leaves out are empty; empty slices of the images beyond them aren't there, since the segmentation
+  doesn't tell of them.
+- Only slices that are parallel, evenly spaced and straight above each other make a volume. Anything
+  else is refused with the reason: segmentations of X-rays, cines and slides too.
+
+### Write a segmentation with `--seg-create`
+
+`dcmnorm --seg-create MASK IMAGES... OUTPUT` makes a DICOM segmentation of a mask from another program
+and the DICOM images that it was made on:
+
+```bash
+dcmnorm --seg-create organs.nii.gz ct-series/ organs.dcm                       # binary
+dcmnorm --seg-create organs.nii.gz ct-series/ organs.dcm --seg-type labelmap
+dcmnorm --seg-create organs.nrrd ct-series/ organs.dcm --seg-description organs.json
+```
+
+- `MASK` is a NIfTI-1 (`.nii`, `.nii.gz`) or NRRD file with one volume whose voxels are the numbers of
+  segments, 0 for none. With `--seg-type fractional` they can also be shares from 0 to 1 of one segment.
+- `IMAGES` are the files or the folder of one DICOM series. The patient, the study, the frame of
+  reference and the positions come from them. Other files in a folder are left aside.
+- The mask has to lie on the images pixel for pixel, with its axes in any order and direction. It is
+  never resampled: another grid is refused, and so is a mask with segments where no image is given.
+  Images without a position (an X-ray, a cine) take a mask of their columns, rows and frames.
+- Slices without a segment aren't written. A binary or fractional segmentation has a frame for each segment
+  and slice, and its segments are numbered 1, 2, 3 in the order of the description.
+
+`--seg-description` names a JSON file with what the object says of itself, in the words of `--seg-info`:
+
+```json
+{
+  "segments": [{
+    "number": 5, "label": "Left kidney", "color": "#c8643c", "laterality": "L",
+    "category": { "codeValue": "123037004", "codingSchemeDesignator": "SCT", "codeMeaning": "Anatomical Structure" },
+    "type": { "codeValue": "64033007", "codingSchemeDesignator": "SCT", "codeMeaning": "Kidney" },
+    "algorithmType": "AUTOMATIC", "algorithmName": "organs", "algorithmVersion": "2"
+  }],
+  "seriesDescription": "Kidneys", "contentLabel": "KIDNEYS", "contentCreator": "Doe^Jane"
+}
+```
+
+- `segments[].number` is the number in the mask. Every number that the mask has must be there. Without
+  `segments` they are "Segment 1" and so on. `category` and `type` default to Tissue, `algorithmType` to `MANUAL`;
+  the others need `algorithmName`.
+- `seriesDescription`, `seriesNumber` (9910), `instanceNumber`, `contentLabel` (upper case, up to 16),
+  `contentDescription`, `contentCreator`, `contentDate`, `contentTime`, `manufacturer`,
+  `manufacturerModelName`, `deviceSerialNumber`, `softwareVersions`.
+- `sopInstanceUid` and `seriesInstanceUid`, else new ones.
+- `maxFractionalValue` (255) and `fractionalType` (`OCCUPANCY` or `PROBABILITY`) of a fractional one.
+- `attributes`: more attributes of the data set as standard DICOM JSON, such as private ones. They can't
+  change what the object is made of.
+
+`dcmnorm --seg-convert INPUT OUTPUT --seg-type KIND` writes a segmentation as another kind: a label map for
+a viewer that wants one, or a binary one for the many that don't know label maps yet. It is a new object
+with UIDs of its own, and says the rest that the first one said; `--seg-description` changes it. A label
+map can't hold segments that overlap, so those are refused. Of a fractional segment, what is in it by half
+or more is taken.
+
+```bash
+dcmnorm --seg-convert organs-labels.dcm organs.dcm --seg-type binary
+```
+
+The bindings write segmentations from pixels: `writeSegmentation` (Node, Java, WebAssembly) and
+`write_segmentation` (Python) take a description, the images and the frames' pixels. The description has the
+members above and those of `--seg-info` that say where the frames lie, so that one that was read can be
+written again:
+
+```json
+{
+  "type": "binary", "layout": "planes",
+  "segments": [{ "number": 1, "label": "Lesion" }],
+  "planes": [{ "source": 11 }, { "source": 12 }],
+  "frames": { "segment": [1, 1], "plane": [0, 1] }
+}
+```
+
+- A plane with `source`, the index of an image (or of `references`, when given), takes its place from that
+  image, and `sourceFrame` from that frame of it. `position` and `orientation` say it outright; then
+  `pixelSpacing` and `frameOfReferenceUid` are needed too if they aren't the first image's.
+- `layout` is `planes`, `image` for images without a position (every plane with its `source`), or `slide`: then
+  the first image is the slide's level that the pixels are of, `rows` and `columns` are a tile's size, and
+  `frames.column` and `frames.row` say where in the level each tile starts.
+- `rows` and `columns` default to the first image's.
+- `bytesPerPixel` is 2 in a label map with numbers over 255.
+- A description that contradicts itself or the images is refused with the reason, and so are pixels that
+  aren't of a segment.
+
+### Structure sets
+
+An RT Structure Set (`1.2.840.10008.5.1.4.1.1.481.3`) holds regions of interest as contours in the patient.
+`--seg-info`, `--seg-create` and `--seg-convert` take it like a segmentation:
+
+```bash
+dcmnorm --seg-info plan-structures.dcm                                  # its regions and contours
+dcmnorm --seg-convert organs.dcm structures.dcm --seg-type rtstruct     # outlines of a segmentation
+dcmnorm --seg-create organs.nii.gz ct-series/ structures.dcm --seg-type rtstruct
+dcmnorm --seg-create structures.dcm ct-series/ organs.dcm               # pixels of its contours
+```
+
+- `--seg-info` lists the regions as `rois[]`, in the words of `segments[]` with `interpretedType` (such as
+  `ORGAN`, `PTV` or `EXTERNAL`), `volume` (cm³, if the file says it) and how many `contours` each has.
+  `contours` has one list per property with an entry per contour: the number of its region (`roi`), its
+  `type` (`CLOSED_PLANAR`, `CLOSEDPLANAR_XOR`, `OPEN_PLANAR`, `OPEN_NONPLANAR` or `POINT`), and the index in
+  `references` of the image it was drawn on with that image's frame, or -1.
+- Outlines of pixels go along the pixels' edges. A hole is joined to the line around it by a channel of no
+  width, which every program reads. Only slices in the patient have outlines: X-rays, cines and slides don't.
+- From contours to pixels, a pixel is in a region when its centre is inside, so that a mask comes back as it
+  was. A contour is of the image it lies on, or of the nearest one by less than half the way to the next;
+  images between contours are left empty. Where a region has one line inside another on an image, the inner
+  one cuts a hole, whichever of the two closed types they are. A warning says what was left out: points, open
+  lines, contours beside the images. The segments are numbered 1, 2, 3.
+- With `--seg-type rtstruct`, `--seg-description` can also have `structureSetName`, and `interpretedType` in
+  its `segments`; `contentLabel` is any text of up to 16 characters.
+
+The bindings read the points too: `readStructureSet` (Node, Java, WebAssembly) and `read_structure_set`
+(Python) give that description, `points` (x, y and z in millimetres of every point, contour after contour) and
+`offsets` (where each contour begins, counted in points, and where the last one ends). `writeStructureSet` /
+`write_structure_set` take the same three and the images. The least description of a new one:
+
+```json
+{
+  "rois": [{ "number": 1, "label": "Lesion", "color": "#ff8000", "interpretedType": "GTV" }],
+  "contours": { "roi": [1, 1] }
+}
+```
+
+Contours are `CLOSED_PLANAR` unless `contours.type` says otherwise, and each is given the image that it lies on
+unless `contours.source` (and `sourceFrame`) names one of `references`, which are the images by default.
+
+### Surface segmentations
+
+A Surface Segmentation (`1.2.840.10008.5.1.4.1.1.66.5`) holds segments as surfaces of triangles in the patient.
+`--seg-info` describes one, and `--seg-type surface` makes one of a mask or of a segmentation:
+
+```bash
+dcmnorm --seg-info organs-surface.dcm
+dcmnorm --seg-convert organs.dcm organs-surface.dcm --seg-type surface
+dcmnorm --seg-create organs.nii.gz ct-series/ organs-surface.dcm --seg-type surface
+```
+
+- A segment gets one closed surface halfway between the pixels inside and outside, smoothed without shrinking it. The
+  slices must be parallel and evenly spaced. A segment without pixels is left out, with a warning.
+- `segments[]` is that of a segmentation, with `surfaces`, the numbers of its surfaces. `surfaces[]` has for each its
+  `segment`, how many `points` and `triangles` it has and which of all is its first (`firstPoint`, `firstTriangle`),
+  `finiteVolume` and `manifold` as the file says them, the `volume` (cm³) when its triangles are closed, `color`,
+  `opacity` (0 to 1), `presentation` (`SURFACE`, `WIREFRAME` or `POINTS`), `comments`, `processing` (what was done to it
+  afterwards), `algorithmName`, `algorithmVersion`, `algorithmFamily`, and `sources`, the images it was made of as
+  indices of `references`.
+- Triangle strips, fans and facets are read as triangles. Lines are left out, with a warning.
+
+The bindings read and write the surfaces: `readSurfaceSegmentation` and `writeSurfaceSegmentation` (Python:
+`read_surface_segmentation`, `write_surface_segmentation`) give and take that description, `points` (x, y and z in
+millimetres, 32 bits) and `triangles` (three points each, counted from 0 through all surfaces, anticlockwise as seen
+from outside). The least description of a new one:
+
+```json
+{
+  "segments": [{ "number": 1, "label": "Liver", "color": "#ff8000" }],
+  "surfaces": [{ "segment": 1, "points": 5202, "triangles": 10400 }]
+}
+```
+
+Whether a surface is closed is found out from its triangles, and one that is closed but inside out is turned.
+
+### Slide annotations
+
+Slide annotations (Microscopy Bulk Simple Annotations, `1.2.840.10008.5.1.4.1.1.91.1`) are groups of points, lines,
+polygons, ellipses and rectangles on a slide, up to millions of them. `--seg-info` describes them:
+
+```bash
+dcmnorm --seg-info nuclei.dcm
+```
+
+- `dimensions` is 2 for pixels: a point is a column and a row, from 0 at the top left corner of the image's
+  total pixel matrix (`pixelOrigin` `VOLUME`) or of its frame `frame` (`FRAME`). With 3 a point is x, y and z in
+  millimetres on the slide (`frameOfReferenceUid`). `references` has the image that they are on.
+- `groups[]` are shapes of one type and meaning, in the words of `segments[]`: `number`, `label`, `description`,
+  `category`, `type`, `laterality`, `anatomicRegion`, `algorithmType`, `algorithmName`, `algorithmVersion`,
+  `algorithmFamily` and `color`. `uid` is the group's own; `graphicType` is `POINT`, `POLYLINE`, `POLYGON`,
+  `ELLIPSE` or `RECTANGLE`; `shapes` is how many it has, and `firstShape` which of all is its first.
+  `coordinates` says whether the file has 32 bits (`float`) or 64 (`double`) for each number.
+- `opticalPaths` has the identifiers of the optical paths that a group is of, or `null` for all. `zPlanes` is
+  the z that all its points have, with other planes that it is of; `allZPlanes` says it is of all.
+- `measurements[]` of a group have a `type` and a `unit` (codes), and `values`: one per shape, `null` where a
+  shape has none, or only those of the `shapes` listed (counted in the group from 0).
+- `warnings[]` says what is wrong. A group whose shapes can't be read has 0 `shapes`.
+
+The bindings read and write the shapes: `readAnnotations` and `writeAnnotations` (Python: `read_annotations`,
+`write_annotations`) give and take that description, `points` (all coordinates in one list, `dimensions` for each
+point, shape after shape, the groups in their order) and `offsets` (where each shape begins, counted in points, and
+where the last one ends). The image is the base level of the slide. The least description of new ones:
+
+```json
+{ "groups": [{ "label": "Nuclei", "graphicType": "POLYGON", "shapes": 2 }] }
+```
+
+- A polygon can't have a hole, a channel to one, or lines that cross: such a one is refused. It may touch itself in a
+  point. Its direction is corrected, and so is where a rectangle begins and which axis of an ellipse comes first.
+- An ellipse is the two ends of its long axis and then those of its short one; a rectangle is its four corners.
+- Numbers are written with 32 bits when all of a group's fit, else with 64, unless `coordinates` says which.
 
 ### Vendor slide files (SVS, TIFF, OME-TIFF, SCN, BIF, NDPI)
 

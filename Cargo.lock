@@ -321,6 +321,7 @@ dependencies = [
  "rayon",
  "serde",
  "serde_json",
+ "sha2",
  "uuid",
  "zune-core",
  "zune-jpegxl",

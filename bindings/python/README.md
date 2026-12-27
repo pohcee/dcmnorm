@@ -402,6 +402,44 @@ e.g. 32-bit RT Dose, or `unsupported:codestream_mismatch`), `bad_span` (not one 
 and `codec` (the codec failed, or "frame too large": a frame decodes to at most 2 GiB - 1
 bytes, so a header claiming e.g. 65535 x 65535 RGB is refused before anything is allocated).
 
+### Segmentations
+
+- `read_segmentation(path) -> str` - a segmentation (SEG, or label map) described from its header, as
+  JSON: its segments with their codes and colours, the images it was made from, and the segment and
+  place of every frame. The form is that of [`dcmnorm --seg-info`](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#describe-a-segmentation-with---seg-info).
+- `read_segmentation_frames(path, frames) -> bytes` - the pixels of these frames (from 0), one frame
+  after the other, each row by row: 0 or 1 (binary), 0 to `maxFractionalValue` (fractional) or segment
+  numbers (label map), in `bytesPerPixel` bytes each. Only the bytes of these frames are read.
+- `write_segmentation(spec, source_paths, data, output_path=None) -> WrittenObject` - writes a
+  segmentation of a description (a dict or JSON, [its members](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#write-a-segmentation-with---seg-create)),
+  the images that it is of (only their headers are read) and the pixels as bytes, one frame after the
+  other as `read_segmentation_frames` gives them. What `read_segmentation` returns is such a
+  description. The result has `sop_instance_uid`, `series_instance_uid` and, without `output_path`, the
+  file's bytes as `data`.
+
+- `read_structure_set(path) -> PointObject` - an RT Structure Set: `json` is [its description](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#structure-sets)
+  (the regions, and the type and the image of every contour), `points` an `array.array` of x, y and z of all
+  points (mm in the patient), `offsets` one of where each contour begins, counted in points, and where the
+  last one ends. `numpy.frombuffer(found.points).reshape(-1, 3)` needs no copy.
+- `write_structure_set(spec, source_paths, points, offsets, output_path=None) -> WrittenObject` - writes a
+  structure set of what `read_structure_set` gives, or of a new description, and of the images that it is
+  about. The numbers may be arrays, numpy arrays (`float64` and `uint32` are the fastest) or lists.
+- `read_surface_segmentation(path) -> SurfaceObject` - a surface segmentation: `json` is [its description](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#surface-segmentations)
+  (the segments and their surfaces), `points` an `array.array` of x, y and z of all points (floats, mm in the
+  patient), `triangles` one of three points for each triangle, counted from 0.
+- `write_surface_segmentation(spec, source_paths, points, triangles, output_path=None) -> WrittenObject` - writes
+  what `read_surface_segmentation` gives, or a new description and its surfaces.
+- `read_annotations(path) -> PointObject` - slide annotations (Microscopy Bulk Simple Annotations): `json` is
+  [their description](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#slide-annotations) (the groups,
+  with how many shapes of which type each has), `points` the column and row of all points (x, y and z in mm
+  when `dimensions` is 3), `offsets` where each shape begins.
+- `write_annotations(spec, source_paths, points, offsets, output_path=None) -> WrittenObject` - writes what
+  `read_annotations` gives, or a new description and its shapes. `source_paths` is the one image that they are
+  on, the base level of the slide.
+
+All raise `DcmnormError`: the readers for any other object, the writers for a description, pixels or points
+that make none.
+
 ### Spatial Registration
 
 - `write_spatial_registration(spec, output_path=None) -> WrittenSpatialRegistration` - builds a

@@ -359,6 +359,12 @@ function initStudyTools({ say }) {
   } catch (error) {
     console.error("Error initializing the findings panel:", error);
   }
+  // The Segments tab, there once the study has a segmentation.
+  try {
+    if (DV.segmentationPanel) DV.segmentationPanel.init({ store: DV.segmentations, studyUid: getStudyUid(), studyStore, grid: viewportGrid });
+  } catch (error) {
+    console.error("Error initializing the segments panel:", error);
+  }
   // Measurements as working copies: every change goes to the save hook (src/viewer/hooks.js).
   try {
     if (window.DVMeasurementSave && clientConfig) DVMeasurementSave.init({ studyUid: getStudyUid(), grid: viewportGrid, studyStore, source: studySource });
@@ -495,6 +501,20 @@ function startViewer(source, studyUid, { station = null, events = null, askedAt 
     source: studySource,
     seriesPanel,
   });
+  if (DV.SegmentationStore) {
+    DV.segmentations = new DV.SegmentationStore({
+      source: studySource, studyStore, grid: viewportGrid, setStatus: (text) => mine.say(text),
+      storage: () => (DV.viewerConfig ? DV.viewerConfig.storage() : window.localStorage),
+    });
+    const source = studySource;
+    const ask = (action, payload) => source.wsRequest(action, payload);
+    DV.segmentationEditor = new DV.SegmentationEditor({
+      store: DV.segmentations, studyStore, grid: viewportGrid, setStatus: (text) => mine.say(text),
+      storage: () => (DV.viewerConfig ? DV.viewerConfig.storage() : window.localStorage),
+      ask, values: new DV.SegmentValues({ ask }),
+    });
+    DV.segmentTools.follow(DV.segmentationEditor, viewportGrid);
+  }
   if (events) loadEvents = new DV.LoadEvents({ events, source: studySource, grid: viewportGrid, studyUid: getStudyUid(), askedAt, isFilling: () => !!surfaceManager && surfaceManager.isFilling });
   revealGate = new DV.RevealGate({ grid: viewportGrid, isFilling: () => !!surfaceManager && (surfaceManager.isFilling || surfaceManager.isHanging) });
   // Built-in protocols + the user's own: the host's protocolStore plugin, else localStorage (with persistence "none" only
@@ -672,6 +692,10 @@ function startViewer(source, studyUid, { station = null, events = null, askedAt 
       () => window.DVReportTab && DVReportTab.close(),
       () => window.DVDocumentsWindow && DVDocumentsWindow.destroy(),
       () => window.DVFindingsPanel && DVFindingsPanel.close(),
+      () => DV.segmentationPanel && DV.segmentationPanel.close(),
+      () => DV.segmentationEditor && DV.segmentationEditor.close(),
+      () => DV.segmentations && DV.segmentations.close(),
+      () => DV.plainSegmentations && DV.plainSegmentations.clear(),
       () => DV.KeyImages && DV.KeyImages.close(),
       () => window.DVMeasurementSave && DVMeasurementSave.close(),
       () => DV.ViewportContextMenu && DV.ViewportContextMenu.close(),
@@ -704,7 +728,7 @@ function startViewer(source, studyUid, { station = null, events = null, askedAt 
     openStudyUid = "";
     studySource = studyStore = seriesPanel = viewportGrid = surfaceManager = hangingController = layoutState = studyArrival = null;
     loadEvents = revealGate = null;
-    DV.toolbarOverflow = DV.diagnostics = null;
+    DV.toolbarOverflow = DV.diagnostics = DV.segmentations = DV.segmentationEditor = null;
     return windows;
   }
 }

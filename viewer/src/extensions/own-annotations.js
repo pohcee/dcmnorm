@@ -7,7 +7,7 @@
 //   createOwnAnnotations({ DV, live, allowed }) -> { annotate, change, remove, use, release, tool }
 //     annotate(extension, annotation) -> its id, or null: the image isn't in the open study
 //     change(extension, id, change), remove(extension, id) -> whether there was one of this extension's
-//     use(extension, tool, label)     the left button draws `tool` with `label`, in every pane, until the reader takes another
+//     use(extension, tool, label, { keep })     the left button draws `tool` with `label`, in every pane, until the reader takes another
 //                                     tool; null gives it back. -> whether the active pane has it now
 //     tool()                          { tool, extension?, label? } of the active pane, or null
 
@@ -166,15 +166,17 @@ export function createOwnAnnotations({ DV, live, allowed }) {
     });
   }
 
-  function use(extension, name, label) {
+  function use(extension, name, label, { keep = true } = {}) {
     if (!live()) return false;
     if (name === null) {
       giveBack(extension);
       return true;
     }
-    if (!allowed("measure")) return false;
-    const mode = `measure-${name}`;
-    DV.viewerConfig.setPen({ extension, mode, label });
+    const isSegment = name.startsWith("segment-");
+    if (!allowed(isSegment ? "segment" : "measure")) return false;
+    const mode = isSegment ? name : `measure-${name}`;
+    if (isSegment && DV.viewerConfig.modeOff(mode)) return false;
+    DV.viewerConfig.setPen({ extension, mode, label, keep });
     DV.eachPane(panes(), "the tool", (c) => {
       if (c._canUseMode(mode)) c.setViewerToolMode(mode);
     });

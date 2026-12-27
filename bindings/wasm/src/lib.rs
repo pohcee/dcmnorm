@@ -1,11 +1,17 @@
 use std::collections::HashMap;
 
+mod annotations;
 mod dataset;
 mod dicomdir;
 mod frames;
 mod movie;
+mod objects;
 mod registration;
+mod segmentation;
+mod shapes;
 mod slide;
+mod structure_set;
+mod surface;
 mod texture;
 mod video;
 

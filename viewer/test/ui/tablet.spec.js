@@ -248,6 +248,8 @@ test("dialogs fit the screen, with a finger's buttons and 16 px fields", async (
   await tap(page.locator('#viewer #protocol-select-menu a[data-action="save"]'));
   const dialog = page.locator("#viewer .modal.in .modal-content");
   await expect(dialog).toBeVisible();
+  // At rest: a box read while the dialog slides in can be a rounding error off its size.
+  await dialog.evaluate((el) => Promise.all(el.closest(".modal").getAnimations({ subtree: true }).map((a) => a.finished.catch(() => {}))));
   await expectOnScreen(page, ".modal.in .modal-content");
   for (const b of await boxes(page, ".modal.in .modal-footer .btn")) expect(Math.round(b.height)).toBeGreaterThanOrEqual(44);
   for (const size of await page.locator("#viewer .modal.in").locator("input:not([type=checkbox]):not([type=radio]), select, textarea").evaluateAll((all) => all.map((el) => getComputedStyle(el).fontSize))) expect(size).toBe("16px");

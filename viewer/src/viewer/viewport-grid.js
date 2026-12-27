@@ -259,6 +259,8 @@ class ViewportGrid {
     });
     $("#measure-tool-panel").on("click", "[data-count-rename]", () => dispatch((c) => c.measureOverlay && c.measureOverlay.promptRenameCountClass()));
     $("#measure-tool-panel").on("click", "[data-count-clear]", () => dispatch((c) => c.measureOverlay && c.measureOverlay.clearCount(c.measureOverlay.countClass)));
+    // Drawing segments: the button, its chevron and the panel (src/viewer/segmentation-tools.js).
+    if (DV.segmentTools) DV.segmentTools.wire(dispatch);
     $("#measure-delete-all").on("click", () => dispatch((c) => c.measureOverlay && c.measureOverlay.deleteAllVisible()));
 
     $("#btn-transform-rotate-cw").on("click", (event) => {
@@ -467,16 +469,18 @@ class ViewportGrid {
       // A pane menu item ("Crop box..." opens the MPR / 3D panel) is gone by the time its click gets here.
       if (event.target && event.target.nodeType === 1 && (!event.target.isConnected || event.target.closest(".vp-ctx-menu"))) return;
       const $target = $(event.target);
-      if (!$target.closest("#viewer-tool-settings, #btn-tool-zoom-toggle, #btn-tool-window-toggle, #btn-tool-mpr-toggle, #btn-tool-measure-toggle").length) {
+      if (!$target.closest("#viewer-tool-settings, #btn-tool-zoom-toggle, #btn-tool-window-toggle, #btn-tool-mpr-toggle, #btn-tool-measure-toggle, #btn-tool-segment-toggle").length) {
         // Drawing on an image keeps the measurement panel open (its list follows what is drawn).
         const keepMeasure = !!$target.closest(".viewport-area").length;
         this.controllers.forEach((c) => {
           const closeMeasure = c.measurePanelOpen && !keepMeasure;
-          if (!c.zoomPanelOpen && !c.windowLevelPanelOpen && !c.mprPanelOpen && !closeMeasure) return;
+          const closeSegment = c.segmentPanelOpen && !keepMeasure && !$target.closest("#sidebar-pane-segments").length;
+          if (!c.zoomPanelOpen && !c.windowLevelPanelOpen && !c.mprPanelOpen && !closeMeasure && !closeSegment) return;
           c.zoomPanelOpen = false;
           c.windowLevelPanelOpen = false;
           c.mprPanelOpen = false;
           if (closeMeasure) c.measurePanelOpen = false;
+          if (closeSegment) c.segmentPanelOpen = false;
           c.updateToolSettingsVisibility();
         });
       }
@@ -616,6 +620,8 @@ class ViewportGrid {
       if (DV.viewerExtensions && DV.viewerExtensions.key(pressed)) return;
       // Enter closes a polygon being drawn (no command's key: it only means something while one is).
       if (!modified && pressed.key === "Enter") {
+        const segmentTool = this.activeController && this.activeController.segmentTool;
+        if (segmentTool && segmentTool.finishPolygon()) return void pressed.preventDefault();
         const overlay = this.activeController && this.activeController.measureOverlay;
         if (overlay && typeof overlay.finishPolygon === "function" && overlay.finishPolygon()) pressed.preventDefault();
         return;
@@ -723,6 +729,8 @@ class ViewportGrid {
       // K (key image), S/W/Z/P/C (tools).
       if (event.key === "Delete" || event.key === "Backspace" || event.key === "Escape") {
         const c = this.activeController;
+        const drawn = c && c.segmentTool && (event.key === "Escape" ? c.segmentTool.cancel() : c.segmentTool.dropCorner());
+        if (drawn) return void event.preventDefault();
         const overlay = c && c.measureOverlay;
         const done = overlay && (event.key === "Escape" ? overlay.cancel() : overlay.deleteSelected());
         if (done) event.preventDefault();
@@ -740,6 +748,12 @@ class ViewportGrid {
       const measureTool = typeof DVMeasurements !== "undefined" && !event.shiftKey ? DVMeasurements.TOOL_KEYS[event.key.toLowerCase()] : null;
       if (measureTool) {
         dispatch((c) => c.toggleMeasureTool(measureTool));
+        event.preventDefault();
+        return;
+      }
+
+      // B, R, Ctrl+Z, Ctrl+Shift+Z: drawing segments.
+      if (DV.segmentTools && DV.segmentTools.key(this.activeController, event.shiftKey ? `Shift+${event.key}` : event.key)) {
         event.preventDefault();
         return;
       }
@@ -1445,6 +1459,8 @@ class ViewportGrid {
       else this.studyStore.initializeStudyPrefetchQueue(entry);
       // The pane's display rule is for this series only; without one (the reader's choice) none.
       if (typeof controller.setDisplayRule === "function") controller.setDisplayRule((options && options.display) || null);
+      // A segmentation the reader chose is shown on its images.
+      if (!byProtocol && DV.segmentations && (await DV.segmentations.openSeries(controller, entry, seriesIndex))) return;
       await controller.loadStudySeries(entry, seriesIndex);
     } catch (error) {
       if (claim && claim.attempt === controller._readerAttempt && !controller.destroyed) {

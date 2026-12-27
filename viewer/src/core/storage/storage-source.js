@@ -1592,7 +1592,7 @@ export class StorageStudySource extends WasmStudySource {
     let series = null;
     if (action === "studies.render" || action === "studies.imageTexture" || action === "studies.wsiTile") entries = of(sopOf(payload), one(payload.frameIndex));
     else if (action === "studies.histogram") entries = of(sopOf(payload), payload.frameIndex == null ? null : one(payload.frameIndex));
-    else if (action === "studies.pdf" || action === "studies.videoInfo") entries = of(sopOf(payload), null);
+    else if (action === "studies.pdf" || action === "studies.videoInfo" || action === "studies.segmentation" || action === "studies.segmentationFrames" || action === "studies.structureSet" || action === "studies.annotations" || action === "studies.surfaces") entries = of(sopOf(payload), null);
     else if (action === "studies.imageStackTexture") {
       const start = Number(payload.frameStart);
       const size = Number(payload.frameCount);
@@ -2335,10 +2335,25 @@ export class StorageStudySource extends WasmStudySource {
   }
 
   async _pdf(entry, payload) {
+    await this._openAsked(payload);
+    return super._pdf(entry, payload);
+  }
+
+  // The whole object: its header says where its frames are, and they are read from the file (segmentation-ops.js).
+  async _segmentation(entry, payload) {
+    await this._openAsked(payload);
+    return super._segmentation(entry, payload);
+  }
+
+  async _segmentationFrames(entry, payload, job) {
+    await this._openAsked(payload);
+    return super._segmentationFrames(entry, payload, job);
+  }
+
+  async _openAsked(payload) {
     const held = this._openLink(studyOf(payload));
     const asked = held && held.catalog.entries.get(sopOf(payload));
     if (asked && asked.record) await this._openFile(asked.record);
-    return super._pdf(entry, payload);
   }
 
   /** What prepared assets were used for and offered, over the open studies: {index, thumb, frames, volume, refused, put, stored}. */

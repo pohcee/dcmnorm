@@ -17,6 +17,7 @@ It shows:
 - 2D stacks, multi-frame images and videos, MPR and 3D;
 - fusion, [hanging protocols](#hanging-protocols-and-saved-states) and measurements;
 - key images, SR, KOS and PDF documents;
+- segmentations over the images they were made from, and tools to draw and change them;
 - whole slide images, DICOM or in the scanners' own file formats, in a deep-zoom viewport;
 - the patient's prior studies from the same files.
 
@@ -442,6 +443,12 @@ screen. There `window.DcmnormViewer` has the same API, with `start(options)`, wh
 To have that page wait for your `DcmnormViewer.start(options)`, set `data-dv-autostart="false"` on `<html>` or `<body>`,
 or `window.DV_AUTOSTART = false` before `page.js` runs.
 
+**The samples** of that page are three made-up studies with segments, linked on its start screen: `?sample=organs` (a CT with six segments,
+shown on a slice, in two planes and in 3D; on a computer without a graphics card on the slice alone), `?sample=plan` (a CT with a radiotherapy [structure set](#contours-rt-structure-sets)) and `?sample=slide` (a small
+[slide](#segmentations-on-slides) with a tiled segmentation and its nuclei as [annotations](#shapes-on-slides-annotations)). A bar above the viewer says what to try. Drawing works as on
+any study, and Save downloads what was drawn. The studies are made in the browser by `viewer/app/samples/`, so nothing but that code is loaded for them. They aren't offered with a `DV_BRANDING`, on a patient disc, or
+when the page is started by `DcmnormViewer.start(options)`, and aren't a part of the npm package.
+
 **What to open.** Pass at most one of these:
 - `storage`: the host's studies by the [host contract](viewer-host-contract.md), also while they are still arriving; see
   [A study from the host's storage](#a-study-from-the-hosts-storage).
@@ -478,7 +485,7 @@ or `window.DV_AUTOSTART = false` before `page.js` runs.
 
 ```ts
 interface StoredObject {
-  kind: "gsps" | "kos" | "reg" | "sr" | "sc" | "pdf";
+  kind: "gsps" | "kos" | "reg" | "sr" | "sc" | "pdf" | "seg" | "rtstruct" | "ann" | "surface";
   sopInstanceUid: string; studyUid: string; seriesUid: string;
   bytes: Uint8Array;        // a DICOM Part 10 file, built in the browser
   suggestedPath: string;    // "dcmnorm-viewer/<SeriesInstanceUID>/<SOPInstanceUID>.dcm"; "" for an unsafe UID
@@ -493,6 +500,8 @@ interface StudySink {
   saveDraft?(studyUid: string, draft: unknown | null,   // null removes it
     hint?: { base: unknown | null | undefined; last?: true }): Promise<void>;
   loadDraft?(studyUid: string): Promise<unknown | null>;
+  saveDraftData?(studyUid: string, key: string, bytes: Uint8Array | null): Promise<void>;   // null removes them
+  loadDraftData?(studyUid: string, key: string): Promise<Uint8Array | null>;
   readonly lastDraftMaxBytes?: number;   // it takes a `last` draft of that size as the page goes
 }
 ```
@@ -529,7 +538,8 @@ interface StudySink {
     failed while the viewer was closed is offered again the next time.
 - `capabilities` is a set, tested with `sink.capabilities.has("kos")`. A kind the sink lacks hides its UI: no `kos`, no
   key images; no `sc`, no Save as DICOM; no `reg`, no "Save registration to study" (unless the host has a
-  `registrationStore`); no `sr`, no Report tab; no `pdf`, no "Also save a PDF".
+  `registrationStore`); no `sr`, no Report tab; no `pdf`, no "Also save a PDF". Without `seg` (`rtstruct` for contours, `ann` for shapes on a slide, `surface` for surfaces) segments can still be drawn: they count as
+  unsaved, and the Segments tab offers them as a download.
 - `otherStudies: true` says that `store()` takes an object of another study of the patient than the open one, by its `studyUid`.
   Only an image (`sc`) is ever that ([which study it goes to](#saving)). Without it every object is of the open study, and
   the Save menu has no "Save images to". The built-in sinks have it.
@@ -545,6 +555,8 @@ interface StudySink {
   UIDs, which for the viewer's own objects are UIDs it makes (or a series UID already in the study), so in practice they
   all pass that check.
 - Without `saveDraft` / `loadDraft` no draft is kept; the work lasts only for the page.
+- `saveDraftData` / `loadDraftData` keep what doesn't fit in a draft: the pixels of drawn segments, which the draft names by `key`. Without
+  them segments are in no draft, and leaving asks first. More in [viewer-host-contract.md](viewer-host-contract.md) section 10.2.
 - `hint` says what a draft was made from, so that a sink whose store is shared can refuse a write over a newer one, and that it is the
   `last` one of a page that goes: [viewer-host-contract.md](viewer-host-contract.md) section 10.2, with an example. Both are optional.
 
@@ -861,13 +873,15 @@ resolves when the study has been asked for already, so a new listener first hear
 study, if that is still so (not `study-changed`). Listeners that are added together hear those in the order in which
 they happened.
 
-**What the reader does.** Three more tell of the study that is open what an [extension](#extensions) can read, with extensions or
+**What the reader does.** Four more tell of the study that is open what an [extension](#extensions) can read, with extensions or
 without, and have all of it, so nothing has to be asked for:
 
 | `name` | With |
 | --- | --- |
 | `annotations-changed` | `{ study, annotations }`: the list of [measurements](#measurements-as-values) |
 | `key-images-changed` | `{ study, keyImages }` |
+| `segmentations-changed` | `{ study, segmentations, changes }`: the list as `segmentations.list()` gives it, and what was done since the last time, `[{ segmentation, segment?, what, by }]`: `what` is `"added"`, `"removed"`, `"mask"`, `"properties"` or `"visible"`, and `by` is `"reader"` or `"code"` |
+| `active-segment-changed` | `{ segmentation, segment }`, what the reader draws now, or `null` |
 | `tool-changed` | What the left button does in the active pane: `{ study, tool }`, as an extension's `tools.current()` |
 | `view-changed` | What the active pane shows: `{ pane, study, series, sop, frame, window, layout, view }`, as `view.state()` |
 
@@ -1167,10 +1181,12 @@ config: {
 - **`tools.hide`** takes a tool from the toolbar, the pane's menu and the keyboard: `scroll`, `window`, `zoom`, `pan`,
   `rotate`, `crosshair`, `measure` (all of them) or one of `measure-length`, `measure-angle`, `measure-cobb`,
   `measure-ellipse`, `measure-rect`, `measure-freehand`, `measure-polygon`, `measure-arrow`, `measure-text`,
-  `measure-count`; `navigate`, `cine`,
+  `measure-count`; `segment` (all that draws segments) or one of `segment-brush`, `segment-eraser`, `segment-freehand`,
+  `segment-polygon`, `segment-grow`, `segment-shape` (shapes on a slide), `segment-range` (the brush within a range of values), `segment-interpolate` (fill between slices),
+  `segment-cleanup` (largest piece, holes, smooth), `segment-copy` (to the next image), `segment-undo`; `navigate`, `cine`,
   `transform`, `mpr`, `link`, `fusion`, `overlay`, `tiles`, `metadata`, `histogram`, `save-image`, `save-image-dicom`,
   `save-movie`, `layout`, `protocol`. The keys that move through the images stay.
-- **`tools.mouse`**: `left` is the tool a pane starts with and goes back to (a drag tool, `measure` or `measure-...`);
+- **`tools.mouse`**: `left` is the tool a pane starts with and goes back to (a drag tool, `measure`, `segment`, or a tool of either);
   `middle` and `right` are a drag tool (`scroll`, `window`, `zoom`, `pan`, `rotate`, `crosshair`); `wheel` is `scroll` or
   `zoom`, whatever the tool is. With a tool on the right button, a click without a drag still opens the pane's menu. On an
   image that a tool does nothing on, the viewer's own choice applies.
@@ -1196,12 +1212,16 @@ config: {
   | `fusion-toggle` | H | `cancel` | Escape |
   | `fusion-less`, `fusion-more` | [, ] | `key-image` | K |
   | `volume-3d` | V | `link-group` | L |
-  | `previous-slide`, `next-slide` | Comma, Period (`,`, `.`) | | |
+  | `previous-slide`, `next-slide` | Comma, Period (`,`, `.`) | `segment-brush` | B |
+  | `segment-undo` | Ctrl+Z, Meta+Z | `segment-eraser` | R |
+  | `segment-redo` | Ctrl+Shift+Z, Meta+Shift+Z | `segment-freehand`, `segment-polygon`, `segment-grow`, `segment-shape` | none |
+  | `segment-interpolate` | none | `segment-copy-previous`, `segment-copy-next` | none |
+  | `segment-islands`, `segment-holes`, `segment-smooth` | none | | |
 
   Enter closes a polygon being drawn; it is no command and can't be given another key.
 
 - **`windowPresets`** replaces the viewer's own windows of a modality. The windows in the image itself always come first.
-- **`panels`**: `series`, `findings`, `report`, `documents`. `open` is the tab the sidebar starts with, the first of the
+- **`panels`**: `series`, `findings`, `segments`, `report`, `documents`. `open` is the tab the sidebar starts with, the first of the
   list there is; the reader's own choice is neither asked for nor overwritten. `documents` can be hidden, not opened: it is
   a window of its own, which a browser only opens on a click.
 - **`patientBar`**: `name`, `id`, `sex`, `birthDate`, `accession`, in this order. The name is put first when it is left out.
@@ -1218,11 +1238,19 @@ config: {
   [Languages](#languages).
 - **`theme`**: the colours `primary`, `background`, `backgroundDeep`, `text`, `textMuted`, `border`, `card` and `bar`, and
   `font`, each a CSS value. A `text` or `textMuted` that can't be seen on `bar`, `background` or `card` is refused.
+- **`segmentation`**, how the reader [draws segments](#drawing-segments):
+  - `labels`: the segments that they can make, `[{ id, name, color, type?, category?, anatomicRegion?, laterality? }]`, with colors as `"#rrggbb"`
+    and codes as `{ value, scheme, meaning }`. They pick one and can't rename or recolor it. Without a list the names are free. Segments that are
+    there already, or that a file has, stay as they are.
+  - `overlap`: `"replace"` (the default; what is drawn takes the pixels from the other segments of that segmentation) or `"allow"`. Without it, a segmentation whose segments
+    overlap when it is opened to be drawn on, as the targets and organs of a radiotherapy plan do, goes on with `"allow"`. The reader can change it.
+  - `encoding` of new segmentations: `"binary"` (the default), `"labelmap"`, `"fractional"` or `"rtstruct"` (contours).
 - **`notice`** is the line in the top bar, before that of `branding`; `null` is none.
 - **`allow`**, each true unless it is set to false. It hides the feature; it is no access control, which is the host's,
   behind its sink and stores.
   - `save`: nothing goes to the sink, drafts neither, and there is no Report tab.
   - `measure`: no measuring tools; what was drawn stays.
+  - `segment`: no tools that draw segments, and nothing to change them in the Segments tab; they are shown, and code can change them.
   - `keyImages`: no star, strip, menu entry or key.
   - `registrationStore`: registrations are kept for the page only, and not offered to the study.
   - `editOrgProtocols`: the organisation's hanging protocols can be used, not made or changed.
@@ -1434,12 +1462,14 @@ and open `examples/extension/`.
 | `view.open(reference, { onMissing? })` | Shows it again in the active pane: any of `study`, `series`, `sop`, `frame`, `window`, a `view` that was kept, or a `measurement` by its id. Resolves with whether it is shown. |
 | `view.capture(pane?)` | What a pane shows, as a PNG `Blob`, without the text in its corners: the active one, the one with that number, or a place as `view.state()` or `text` gave it. `null` without an image, when the pane doesn't show that image any more, and when the image or the patient's details were replaced, corrected or withdrawn before the picture was made, or may have been (the host told of a change and didn't say within 5 s what it is). |
 | `annotations.list()`, `keyImages.list()` | The measurements, with their [values](#measurements-as-values), and the key images of the opened study. |
+| `segmentations` | `list()`, `setVisible({ segmentation, segment? }, visible)`, `goTo({ segmentation, segment? })`: the [segmentations](#segmentations) of the study and of the priors that are open; and `create`, `add`, `update`, `remove`, `mask`, `setActive`, `importObject` ([Segments from code](#segments-from-code)). The page around the viewer has the same as `session.segmentations`. |
 | `annotations.add({ type, sop, frame?, points, label?, id?, readOnly? })` | Puts a shape of [the extension's own](#own-annotations) on an image, and gives its id; `null` when the image isn't in the study. `update(id, { points?, label? })` and `remove(id)` change and take away its own ones. |
 | `tools.use(tool, { label? })` | Gives the left button a drawing tool: what the reader draws with it is the extension's, until the reader takes another tool. `use(null)` gives it back. `tools.current()` is the active pane's tool. |
+| `tools.use("segment-brush", { label?, keep? })` | The same with a tool that draws [segments](#drawing-segments), by its ID in `config.tools`. What is painted goes to the extension's segment with that `label` (as in [`add`](#segments-from-code)), a new one if there is none, and the reader can go on to the eraser or another of these tools with the same label. Without a `label` it is the reader's own work. `keep: false`: as with `create`. |
 | `images.list()` | The images of the opened study: `{ study, series, sop, frames, columns, rows, modality, description, number, burnedIn, here, slide?, version? }`. `burnedIn` is what the header says about text in the pixels, `null` when it says nothing. |
 | `images.render({ sop, frame? }, { maxSize?, format?, window?, signal? })` | A frame as a small picture, `{ blob, width, height, columns, rows, burnedIn }`, whether a pane shows it or not, after everything that a pane waits for. Its longer side is `maxSize` (64 to 4096, default 1024) or the image's own. `null` when the image isn't here, for a slide, and while `allow.exportImage` is false. |
 | `images.render({ sop, region, focalPlane?, opticalPath? }, …)` | A part of a slide. `region` is `[x, y, width, height]` in pixels of its largest level, whose instance `sop` is. It is drawn from the smallest level that has the detail, at most from 1024 tiles. The picture also has `region`, the part that was drawn (cut to the slide), and `micronsPerPixel` when the slide's spacing is known. |
-| `on(event, listener)` | Calls `listener()` after `"annotations-changed"`, `"key-images-changed"`, `"tool-changed"` or `"view-changed"` (another active pane, image or plane, or another look of it), and `listener({ studyUid })` after `"study-opened"`. Gives the function that ends it. |
+| `on(event, listener)` | Calls `listener({ changes })` after `"segmentations-changed"`, `listener({ segmentation, segment } \| null)` after `"active-segment-changed"`, `listener()` after `"annotations-changed"`, `"key-images-changed"`, `"tool-changed"` or `"view-changed"` (another active pane, image or plane, or another look of it), and `listener({ studyUid })` after `"study-opened"`. Gives the function that ends it. |
 | `before("close" \| "change-study", answer)` | Asked before the viewer closes, and before `session.openStudy` or "Open..." leaves the study. `answer()` gives true, or `false` or a reason (or a promise of it): then the reader is asked, and can stay. |
 
 A pane is `{ pane, study, series, sop, frame }`: its number, and what is in it. `frame` counts from 1 and is null for an
@@ -1490,7 +1520,7 @@ goes or gets another meaning it is 2; members may be added to version 1. Give it
 | `rotation`, `flipH`, `flipV` | 0, 90, 180 or 270 degrees clockwise, after the flips. |
 | `invert` | `true` or `false`. |
 | `presentationState` | The SOP Instance UID of the one that was shown, or `null`. |
-| `mpr` | `null` for an image, else a plane or a 3D view: `plane` (`"axial"`, `"coronal"`, `"sagittal"`, `"oblique"`, `"3d"`); `basis`, three unit vectors (right, down, and right x down); `origin`, the point in the middle of the picture; `slabMm`, 0 for none; `projection` (`"mip"`, `"minip"`, `"average"`); `seriesUid`, which may be absent; of `"3d"` only `vr`: `{ preset, shading, spacingMm?, crop?, clip? }`, where `spacingMm` is the zoom (mm for a pixel of the pane), `crop` is `[x0, y0, z0, x1, y1, z1]` from 0 to 1 along the volume's columns, rows and slices, and `clip` is `{ flip }` when it is cut at another pane's plane. |
+| `mpr` | `null` for an image, else a plane or a 3D view: `plane` (`"axial"`, `"coronal"`, `"sagittal"`, `"oblique"`, `"3d"`); `basis`, three unit vectors (right, down, and right x down); `origin`, the point in the middle of the picture; `slabMm`, 0 for none; `projection` (`"mip"`, `"minip"`, `"average"`); `seriesUid`, which may be absent; of `"3d"` only `vr`: `{ preset, shading, spacingMm?, crop?, clip?, segments? }`, where `spacingMm` is the zoom (mm for a pixel of the pane), `crop` is `[x0, y0, z0, x1, y1, z1]` from 0 to 1 along the volume's columns, rows and slices, `clip` is `{ flip }` when it is cut at another pane's plane, and `segments` is `"only"` when the segmentations are shown without the tissue and `"off"` when they aren't shown. |
 
 Vectors and points are in mm in DICOM's patient coordinates: x to the patient's left, y to the back, z to the head.
 
@@ -1687,7 +1717,7 @@ page, and a few lines of image processing stand in for a model. It can also ask 
 | `id`, `version?`, `title?`, `instructions?` | `id` and `version` go into the result. |
 | `unit` | What is finished one after the other: each `"image"` (default), `"frame"`, `"series"`, or the `"study"` as a whole. |
 | `steps` | The method, in order: `{ title?, text?, labels?, questions? }`, or a text. A step is ticked off when what it names is done. |
-| `labels` | `{ id, name?, description?, shape?, color?, shortcut?, min?, max? }`. `shape` is `"rect"` (default), `"ellipse"`, `"polygon"`, `"freehand"`, `"arrow"`, `"length"`, `"angle"` or `"cobb"`. The first nine have the keys 1 to 9. `min` and `max` are per item. |
+| `labels` | `{ id, name?, description?, shape?, color?, shortcut?, min?, max? }`. `shape` is `"rect"` (default), `"ellipse"`, `"polygon"`, `"freehand"`, `"arrow"`, `"length"`, `"angle"`, `"cobb"`, or `"mask"` for [one that is painted](#masks-in-a-task). The first nine have the keys 1 to 9. `min` and `max` are per item. |
 | `questions` | `{ id, text, type?, options?, required?, min?, max?, unit?, when? }`. `type` is `"choice"` (default), `"choices"`, `"text"` or `"number"`. `when: { question, is }` asks it only after that answer to an earlier one. |
 | `images` | `{ modalities?, filter?(image) }`: which images of the study are part of it. |
 
@@ -1730,7 +1760,7 @@ task in words (`instructions`), as data (`input`), and with a JSON Schema of the
   "answers": { "quality": { "value": "good", "confidence": 0.9 } } }] }
 ```
 
-A `box` is `[left, top, right, bottom]`, other shapes are `points`, in pixels of the picture as it was sent. The viewer turns them into pixels of the image.
+A `box` is `[left, top, right, bottom]`, other shapes are `points`, and masks are [below](#masks-in-a-task), in pixels of the picture as it was sent. The viewer turns them into pixels of the image.
 What doesn't fit (an unknown label, a place outside the picture, too few points) is left out, and the reader is told how many. Suggestions are dashed
 until the reader decides, and an item isn't done before that.
 
@@ -1738,7 +1768,28 @@ until the reader decides, and an item isn't done before that.
 asks about any part, in pixels of the largest level. The model gets the picture with `micronsPerPixel`, the viewer puts its labels in their place on the slide, and suggestions that were still open in that part make room for them. Only the labels are
 asked for: the questions are about the whole slide. Slides aren't in "Suggest for all" and `auto`.
 
-**Limits.** Areas are outlines: there are no pixel masks. The patient bar always has the
+<a id="masks-in-a-task"></a>**Masks in a task.** A label with `shape: "mask"` is painted, pixel by pixel:
+
+```js
+labels: [{ id: "liver", name: "Liver", shape: "mask", min: 1, color: "#81c784", type: { value: "10200004", scheme: "SCT", meaning: "Liver" } }],
+```
+
+- `type`, `category`, `anatomicRegion` and `laterality` are optional, as in `config.segmentation.labels`. `min` is 0 or 1 and there is no `max`: all that is painted of a label on an image, or a frame, is
+  one mask, whatever its parts; a slide can have several.
+- Under the label that is chosen are the brush (D), the eraser (E), the freehand and the polygon fill, and Grow region. The size of the brush and its range of values are in the
+  toolbar, under Segment. Undo is Ctrl+Z. The labels are independent: painting one takes nothing from another, unless `config.segmentation.overlap` is `"replace"`.
+- **In the result** the label has `type: "mask"` and a `mask` in place of `points`: `{ size: [rows, columns], encoding: "rle", order: "rows", counts }`, runs as in [Masks from code](#masks-from-code),
+  always at the image's own size. In a study or a series there is one for each image that has some. On a slide it is of one level, `size`, and has `tiles` with
+  `{ row, column, rows, columns, encoding, order, counts }`, and a slide can have several of a label: one for each part that a model was asked about, and one for each level that the reader painted at ("Paints at"
+  in the tool's settings). A model's is of that level too. Choose one in the list to go on with it.
+- **From a model** a mask is `"polygons": [[[x, y], ...], ...]`, the outlines of its parts, which is what the instructions ask for, or `"mask"`:
+  `{ encoding: "rle", order, counts }`, `{ encoding: "png", size, data }` with the PNG in base64, or `{ encoding: "polygons", polygons }`. `size`, `[rows, columns]`, is the
+  picture's unless it says otherwise. All masks of a label on a picture are put together. `work.apply` takes the same, but no PNG, and of a slide only a `mask` with `size` and `tiles`, as a result has it.
+- A mask that is suggested has a dashed outline. The reader accepts it, rejects it, or paints on it: then it is accepted and `edited`, and `by` still names the model. Where the reader has painted that label on
+  an image (not a slide) already, a model's isn't taken.
+- They are the host's, as all labels: they are saved by the page as JSON, not as DICOM. To have a DICOM SEG, give the `mask` as a plane to `segmentations.add`.
+
+**Limits.** Masks are painted on images, not on MPR planes, which the labeling mode hides. The patient bar always has the
 patient's name, so give labelers de-identified studies. The build for a page opened from disk doesn't have it.
 
 ### Several labelers
@@ -1760,7 +1811,8 @@ await mount(element, review.options({ storage, studyUid }));
 `{ readers, items, compared, differing }`. Each item has its `labels` as findings, `{ label, agreed, marks }` with a mark or `null` for each reader, and its `answers`, `{ question, agreed, values }`.
 
 - Only those who have finished an item (`"done"`) count for it, and it takes two of them: otherwise `agreed` and `differs` are `null`. Suggestions that nobody has accepted aren't compared.
-- Two areas are one finding when they have the same label and frame, and their bounding boxes share at least `overlap` (0.5) of what they cover together. Lines, angles and arrows are one when each point is
+- Two areas are one finding when they have the same label and frame, and their bounding boxes share at least `overlap` (0.5) of what they cover together. Of two masks the pixels themselves count, image by
+  image; on a slide only masks of the same level are compared. Lines, angles and arrows are one when each point is
   within 2% of the image's longer side.
 - It throws when a result is of another task or study.
 
@@ -2068,6 +2120,10 @@ re-opens it as editable work.
 | A registration | Spatial Registration (REG) | 9908 "Registration" |
 | The Report tab | Comprehensive SR (TID 2000) | 9902 "Report" |
 | "Also save a PDF" | Encapsulated PDF of the report | 9906 "Report PDF" |
+| Segments | Segmentation (SEG, binary or fractional) or Label Map Segmentation; one for each segmentation that changed | 9910 "Segmentations" |
+| Segments saved as contours | RT Structure Set | 9911 "Structure Sets" |
+| Segments made into surfaces | Surface Segmentation | 9912 "Surface Segmentations" |
+| Shapes on a slide | Microscopy Bulk Simple Annotations (ANN) | 9913 "Slide Annotations" |
 
 A picture that is saved (Save as DICOM, Save Image, Save Movie) is of the images as they are when it is stored. Over a host's
 storage one of them can be replaced, withdrawn or corrected while you give your name or the picture is made, or before
@@ -2292,6 +2348,21 @@ old one. Only your own objects are superseded, never another user's.
 - The report and its PDF go out in one `store()`. If the SR fails and the PDF is stored, the report stays unsaved, and
   the next save supersedes that PDF.
 
+**Segmentations.** Each segmentation that you made or changed is an object of its own, on the images that you drew on, with only the frames that
+have something. (See [Drawing segments](#drawing-segments).)
+- Your next save replaces the object that you started from. A segmentation of someone else, or of another system, is never replaced: "Edit a
+  copy" makes one of your own, which names the original (Referenced Instance Sequence). One of your own has "Edit" instead.
+- Deleting a saved one, or erasing all of it, saves an empty object over it, as with measurements.
+- Saved from two places, or in two windows that didn't know of each other: both are in the Segments tab, marked "one of two versions". Two masks
+  are never merged, and a save replaces only the one that it was made from.
+- How a segment came to be is written with it: manual; automatic with the algorithm's name for one that code made and nobody changed; semi-automatic
+  once you have changed it, or when you made it by the images' values (a range, or Grow region).
+- **In a draft** the pixels are apart from the rest: compressed in IndexedDB (`dcmnorm-viewer-drafts`), under a name that follows from what they
+  are, and the draft names them. They are written half a second after a stroke, and unlike the rest of a draft they can't be written as the page
+  goes: a stroke of that last half second can be lost, and the page asks before it is left. What comes back then is the segmentation before that stroke. Pixels
+  that are damaged or gone aren't shown, and the status line says so.
+- What code made with `readOnly: true` or `keep: false` is no unsaved work, and no save has it.
+
 **What can't be saved.** Measurements on an MPR or 3D view (no source image), on colour images (no grayscale pipeline
 for a GSPS), on an image of unknown SOP class, and on an image whose size (Rows, Columns) is unknown stay in the draft.
 So do a slide's when the sink takes no SR (its capabilities have no `"sr"`): "on a slide: this storage takes no SR".
@@ -2355,6 +2426,8 @@ stack, tile mode, a slide, MPR, 3D and a document.
 | Measure: arrow, text (Q T) | ✓ | ✓ | ✓ | ✓ | – | – |
 | Measure: Cobb angle (O) | ✓ | ✓ | – | ✓ | – | – |
 | Count (D; Shift+D the next class) | – | – | ✓ | – | – | – |
+| Segment: brush, eraser, freehand and polygon fill (B R) | ✓ | ✓ | ✓ | ✓ | – | – |
+| Segment: grow region, by values | ✓ | ✓ | – | ✓ | – | – |
 | Cine controls | ✓ (multi-frame) | – | – | – | – | – |
 | Transform | ✓ | ✓ | ✓ | – | – | – |
 | MPR / 3D (V) | ✓ (a volume) | – | – | ✓ | ✓ | – |
@@ -2776,6 +2849,232 @@ sopInstanceUID}` gives `{frames, declaredFrames, frameRate, codec, incomplete, d
 `videoStatus(studyUid, sopUid)` is the same at once, with the damage found since, or null before the video was opened.
 Error codes: `LOCAL_UNSUPPORTED_VIDEO` (with `reason` where there is one to give), `LOCAL_VIDEO_UNREADABLE`, `LOCAL_VIDEO_FRAME_DAMAGED` (a render of that frame).
 
+## Segmentations
+
+A DICOM Segmentation (SEG: binary, or fractional with probabilities), Label Map Segmentation, [RT Structure Set](#contours-rt-structure-sets) or [Surface Segmentation](#surfaces) of
+the study is drawn over the images it was made from, whatever they are: CT, MR and PET stacks, X-rays and mammograms without a frame of reference, single
+frames of an ultrasound loop, [whole slides](#segmentations-on-slides). `dcmnorm-wasm` reads it in the decode workers.
+
+- **On which image.** By the source image (and frame) that the object names; else, in the same frame of reference, on the parallel slice
+  that is nearest, within half the distance of two slices. An image of another series in that frame of reference has it too, at its place in
+  the patient. Where the frame's own position and the image that it names contradict each other, it is drawn at its position; images named once for all frames, as 3D Slicer does, place none. Without one of these it isn't drawn at all.
+- **Of which patient.** Over another study's images only when both have the same Patient ID and it names those images. One that lies in the study but says another Patient ID is
+  drawn, as after a correction of the ID, and the tab says both IDs. `importObject` refuses it.
+- **How.** A fill and an outline, or one of them. The outline runs along the edges of the mask's own pixels and keeps its width at every
+  zoom; the fill is never smoothed when it is enlarged. Of a fractional segment the fill's opacity is the value, and the outline is at
+  one half. In a loop the mask of a frame is drawn with that frame, and never over another.
+- **Probabilities of only 0 and 1** in a file that counts to 255 (some public MR collections have such masks) would be next to nothing: 1 is taken for the whole pixel, and the tab says so.
+- **In MPR** a segment is drawn at its place in the patient, in every plane and in a slab, where it shows wherever any of it is in the slab. It is read from its own pixels, not
+  from the volume of the pane, so it is as exact over a tilted or unevenly spaced stack. A label at the edge is chosen among the eight pixels around a point, so an
+  edge between slices is smooth. "Go to" moves the plane. A segmentation of the PET is over the CT of the same examination too. Over a fused series of
+  another frame of reference it follows the registration, and like the series itself it isn't shown while nobody has confirmed that.
+- **In 3D** segments are solid, over the tissue, without it or not at all ("Segments" in the 3D panel). A ray stops at the first one, so an opaque segment hides what is behind it; its
+  opacity makes it clearer. The crop box and the clip plane cut segments as well. MPR and 3D need WebGL2: a plane that a server makes has no segments.
+- **The Segments tab** (beside Findings, there when the study has a segmentation) lists every segment with its color, name, code and volume, or
+  its area when it is on one image. The eye hides one, or all of a segmentation; a click on a name goes to the image that has the most of it. How segments
+  are drawn is remembered in the browser. A volume is given over parallel slices, each as thick
+  as half the way to its neighbors, so uneven distances are right too.
+- **In the series list** a segmentation has its own icon. A click shows it on its images, and says so when they aren't here. "Show as plain
+  frames" in the tab lists its frames as images, as they are stored. A hanging protocol doesn't choose one for a pane.
+- A saved picture of a pane (Save Image, Save to study, `view.capture`) and a movie of a loop have the segments that are shown.
+- The header is read first and then the frames, those of the image on the screen before the others, so a file of 100 MB shows its first slice
+  at once. Up to 512 MB of masks are held; what is beyond isn't drawn, and the tab says so.
+- `panels.hide: ["segments"]` takes the tab away. A `source` of the host's own shows segmentations when it has the capability `segmentations`
+  (`studies.segmentation` and `studies.segmentationFrames`; `studies.structureSet` for contours, `studies.annotations` for those of slides, `studies.surfaces` for surfaces; see `viewer/src/viewer/study-source.js`); the package's own do.
+
+### Segmentations on slides
+
+A tiled segmentation or label map (`TILED_SPARSE` or `TILED_FULL`) is drawn over the slide at every zoom, turned and flipped with it, with the same list and
+the same choices as elsewhere. The code is `viewer/src/viewer/segmentation-slide.js`.
+
+- **Of which slide.** Of the one that it names an image of, or that has its frame of reference.
+- **Where.** With the size of one of the slide's levels it is that level's, pixel for pixel. Another size is scaled when it covers the whole slide, and placed by its
+  coordinates on the glass (Total Pixel Matrix Origin, Image Orientation (Slide), Pixel Spacing) when it is of a part. One that says none of this isn't drawn, and the tab says so.
+- **Several files of one pyramid** (one series, the same segments, other sizes) are one segmentation, and the file that fits the zoom is read. A single file is
+  made smaller in the browser: a segment that is there stays to be seen, so when zoomed out something small is shown up to one pixel of the screen larger than it is.
+- **Only what is in view is read**, the middle first, up to 16,384 tiles; with more in view the tab says to zoom in. Masks over 512 MB are let go where no pane shows them. Up to 4,096
+  tiles are read whole when the Segments tab is open, for the areas.
+- **Outlines** aren't drawn while more than 60,000 edges of pixels are in view, as with every nucleus of a slide zoomed out: the fill is, then.
+- A segmentation with one focal plane is shown in all of the slide's; with several, each in its own.
+- A mask lies where its own coordinates say. One whose size fits the whole slide while its coordinates cover only a part has a note in the tab: one of the two files may give a wrong pixel size.
+- A picture of a slide (a key image's, for example) has no segments, as it has no measurements.
+
+They are [drawn](#drawing-segments) with the brush, the eraser and the two outlines, at one size of the slide:
+
+- **"Paints at"** in the tool's settings has the slide's levels by their magnification (10× is 1 µm for a pixel; without a pixel size a part of the largest level, as
+  1/4). It starts with the smallest level whose pixels are 2 µm or finer. The pixels are that level's own, however far the view is zoomed. What is painted
+  at another level is another segmentation, and a click on a segment's name goes back to its level.
+- **The brush is as wide on the screen at every zoom**, so it is finer when zoomed in: from one pixel of the level up to 2,048 of them. Alt + wheel moves one slide alone, as
+  before; the slider changes the size.
+- **An outline** can have up to 134 million pixels of the level around it; a larger one is refused, and a lower magnification takes it.
+- **Not on a slide:** what goes by values (Grow region, a range), as colors are none, and what goes from image to image. Largest piece, Fill holes and Smooth work
+  on a segment whose rectangle has up to 67 million pixels.
+- **All focal planes** have what is painted on one of them.
+- **Saved** is a tiled segmentation (`TILED_SPARSE`, tiles of 256 × 256, only those that hold something) or label map of that level: its Total Pixel Matrix, its place on the glass, its frame
+  of reference, and the slide's container and specimen. A slide without a pixel size takes segments, but they can't be saved.
+- **"Edit a copy"** of a file with the size of a level is of that level; another one keeps its own size and place, and a stroke where it has no pixels says so. All of it is read first, so it has to fit in 512 MB.
+- **A slide that is no DICOM file** (SVS, NDPI) takes segments too. They name this file at this place, as its measurements do, and aren't found again once it is
+  moved; the tab says so. Convert it to DICOM first to keep them together.
+
+### Shapes on slides (annotations)
+
+Microscopy Bulk Simple Annotations (ANN), with every nucleus that a program found for example, are in the Segments tab too, each annotation group as a
+segment of shapes. The code is `viewer/src/viewer/segmentation-shapes.js` (the shapes), `segmentation-shapes-draw.js` and `segmentation-shapes-tool.js`.
+
+- **Shown** are points, open lines, polygons, ellipses and rectangles, as lines with a fill, at every zoom. A shape smaller than 3 pixels of the screen is a dot, as is a
+  smaller one than usual when more than 200,000 points are in view. The points are the file's own, never put on pixels.
+- **Where.** By pixels of the image that the file names, whatever its level, or by mm on the glass (3D coordinates in the slide's frame of reference). Coordinates of one
+  tile are placed when the image has all its tiles in order (`TILED_FULL`). Heights aren't used: every focal plane has all of them.
+- **Labels and measurements.** The tab has each group's name, code, algorithm and number of shapes, and of the chosen group the least, largest and mean of what the file measured.
+  The pointer on a shape shows its group and its own measurements, with any tool. The eye hides a group.
+- **Drawn** with "Shapes" in the Segment button's settings: Polygon, Ellipse, Rectangle, Line, Point. Click the corners, or drag along a polygon or a line; a double-click or Enter
+  ends it. An ellipse and a rectangle are dragged from corner to corner, upright on the screen. A segment has one kind of shape; another kind makes another segment.
+- **"Change a shape"**: click on one, then drag one of its points, or drag inside it to move all of it. Delete removes it, and so do Shift and a click with any of the kinds.
+- **Saved** are pixels of the slide's largest level, with parts of a pixel, as ANN that names that image. Measurements stay with the shapes that weren't
+  changed. Where a polygon crosses itself or goes back on its own line, the smaller loop or the spike is left out: the standard has no crossed ones.
+- **"Edit a copy"** takes the shapes of another's file, its measurements and its codes.
+- **Apart from masks:** the brush doesn't paint on shapes, and one isn't made into the other. An ANN polygon has no holes; what needs them is painted.
+- Lengths and areas that you [measure](#whole-slide-images) are something else: they have their values on the slide and are saved as a report (SR).
+
+### Contours (RT Structure Sets)
+
+An RT Structure Set of the study is in the Segments tab too, each region of interest as a segment with its name and color. The code is
+`viewer/src/viewer/segmentation-contours.js`.
+
+- **Over its images** the lines go through the points that the file has, not along pixels, on the image that lies in the contour's plane: within half the
+  distance of two slices. Images are found by the frame of reference and the place, so a series of the same frame of reference that the file doesn't name has them
+  too. A contour with no image there isn't shown, and the tab says how many there are. Open lines and single points are drawn as such; they have no area.
+- **For MPR, 3D, volumes and the fill** the closed contours are filled: a pixel is in when its center is inside. A contour inside another of the same region
+  and slice is a hole, as is one joined to the outer line by a keyhole, whose seam isn't drawn.
+- **"Edit a copy"** makes pixels of the closed contours, to draw on with every tool. Regions that overlap keep doing so: painting the target takes nothing from the organ around it. "Saved as" is contours then, and can be a segmentation. Open lines and
+  points aren't in a copy.
+- **Saving as contours**: any segmentation on images with a place in the patient (not a single X-ray) can be "Contours (RT Structure Set)". The lines run along the edges
+  of the pixels, so filling them again gives the same pixels. Probabilities are cut at one half. Contours are only on slices that were drawn on; nothing
+  is made up between them.
+- A structure set that comes before its images says that they aren't here, and is placed when they come.
+
+### Surfaces
+
+A Surface Segmentation (meshes of triangles, in mm in the patient) is in the Segments tab too. The code is `viewer/src/viewer/segmentation-surfaces.js`
+(meshes and what a plane cuts of them) and `gpu-surfaces.js` (drawing them).
+
+- **In 3D** the surfaces are solid and lit, with the depth of the segments that are pixels: what is nearer hides what is behind it, whichever it is. The crop box, the
+  clip plane and the "Segments" choice hold for them too. A segment that is a cloud of points without triangles is drawn as points, in 3D only.
+- **Over images and in MPR** a surface is the line in which the plane cuts it, exact at any angle, and never a fill. A slab shows the cut in its middle.
+  Over a fused series it follows the registration, like the other segments. Any image of the same frame of reference has it.
+- **Volume** is that inside a closed surface; one that isn't closed says "open".
+- **"Make surfaces"**, for a segmentation on slices of one volume, makes a smooth surface of each of its segments, as a segmentation of its own in the study, and
+  hides the one that it was made from. One undo takes it back. Where slices are unevenly far apart the smoothing is approximate. Drawing on the pixels later doesn't change the
+  surfaces: make them again.
+- A surface can be renamed, recolored, deleted and saved, or copied from someone else's; its form can't be changed, and it can't be made into pixels again. There are none of slides
+  and of images without a place in the patient.
+- A file that asks for wireframe or points of a mesh is shown solid all the same.
+
+### Drawing segments
+
+The toolbar's Segment button has the tools, and its arrow their settings. They work on every image that is shown by itself: stacks, single
+images in color or grey, the frames of a loop or video (drawing stops it), the cells of the tile mode, [MPR planes](#drawing-on-mpr-planes) and [whole slides](#segmentations-on-slides).
+The viewer code is `viewer/src/viewer/segmentation-edit.js` (changes, undo), `segmentation-tools.js`, `segmentation-space.js` (planes through a
+stack) and `segmentation-values.js`.
+
+- **Brush** (B) and **Eraser** (R), as wide as the ring that is shown; Alt + wheel or the slider changes that. The size is a share of the image's smaller
+  side, so it fits an X-ray as well as a CT. **Ball** paints through the neighboring slices too, on series whose slices have a place in the patient.
+- **Freehand fill** and **Polygon fill** fill an outline, or cut it out. A polygon ends with a double-click, Enter or a click on its first point; Backspace takes
+  the last corner back.
+- **Only values in a range**: the brush paints pixels of such a value alone, in the unit of the readout (HU, SUV, or the stored value where there is
+  none). It starts with the range of the window, and "As the window" takes that again. A color image has no values.
+- **Grow region**: a click takes what hangs together with that point and has a value like it: within "Alike", a share of the window's width, of the
+  middle value of the 3 x 3 pixels around the point, or within the range that was set. On this image, or "Through the slices too". Escape stops it.
+- Shift turns a tool around for one stroke: the brush erases, an outline is cut out, a grown region is taken away. Escape drops what isn't finished.
+- **A pixel is in** when its center is inside the brush or the outline; what is drawn are pixels of the image itself, whatever the zoom, rotation or flip.
+- **The first stroke makes a segmentation** of the series with one segment in it. More segments come from "New segment", in the tool's settings and in the Segments
+  tab, where a click on a name says which one is drawn. The chosen one has its name, color, opacity, a lock and Delete there. The name field offers names with a
+  coded meaning (SNOMED CT); any other name is written as "Tissue".
+- **Copy to next image** and **previous**: the segment as it is on this image, and the image after it is shown.
+- **Fill between slices** draws the empty slices between those that have the segment, by the shapes on both sides. **Keep the largest piece**, **Fill holes**
+  (those closed on all sides) and **Smooth** work on the whole segment, or "Only on this image". What they add never takes a pixel from another segment.
+- **Saved as**, in the Segments tab: yes or no for each pixel (a binary segmentation), a label map (one segment for a pixel; not while two overlap),
+  [contours](#contours-rt-structure-sets), or probabilities (fractional). Probabilities give the brush a **Soft edge**: less and less from half its radius on. Back to yes or no, a pixel is in from one half.
+- **Undo** (Ctrl+Z) and Redo go through the last 100 changes, or 128 MB of them, whoever made them: the reader's, those in the tab, and a call from code each count as one.
+- **What a file has can't be changed.** "Edit a copy" in the tab takes the place of it, and the original is hidden, not lost. One that you saved yourself has "Edit":
+  your next save replaces it.
+- **Save** writes them, and an unsaved one is kept as a draft: [Saving](#saving).
+- Of a series whose images have different sizes a segmentation is of the one image, or of the stack, that was drawn on.
+
+#### Drawing on MPR planes
+
+The tools work on an axial, coronal, sagittal or oblique plane as on an image, once the volume is here. What is drawn are the pixels of the
+images that the plane goes through, one layer of them, so the segment is the same in every view and is saved like any other. Between two layers it is the
+one that is drawn there. **Ball** paints in all directions. In a slab the stroke is on the plane in its middle.
+- The range and Grow region go by the images' own values, not by the picture. For tilted or uneven slices those are read first; a stack too large to
+  hold (384 MB) goes by the values of the volume, which are interpolated at edges.
+- Copying to the next image is for images. Nothing can be drawn in 3D, or on a plane that a server makes.
+
+### Segments from code
+
+`ctx.session.segmentations` of an [extension](#extensions), and `session.segmentations` for the page:
+
+| Call | What it does |
+| --- | --- |
+| `create({ on, title?, readOnly?, encoding?, level?, keep? })` | A new segmentation, empty, on the images of `on: { study?, series, sop? }`; with `sop` on that instance alone. On a slide at the level `{ totalRows, totalColumns }`, or that of `sop`. Gives its id. `readOnly: true`: the reader can't change it, your code can. `keep: false`: you keep what is in it yourself, so it is in no draft and no save and is no unsaved work |
+| `add(id, { label, source }, mask?)` | A new segment. `label` is as in `config.segmentation.labels`, or `{ id }` of one there. `source` is `{ kind: "manual" }`, or `{ kind: "automatic" \| "semiautomatic", name, version? }` with the algorithm's name. Gives the segment's `uid` |
+| `update({ segmentation, segment }, { label?, source?, mask?, mode?, dashed? })` | `mode` is `"replace"` (the default: frames that the mask doesn't name are emptied), `"add"` or `"subtract"`. `dashed: [{ sop, frame? }]`: the images on which its outline is dashed, for example until somebody has looked at it |
+| `remove({ segmentation, segment? })` | The segment, or all of it |
+| `mask(ref, { frames?, encoding?, order? })` | The segment's mask at the image's own size, only of frames that have some: `"bytes"`, `"bits"`, `"rle"` or `"fraction"` |
+| `setActive(ref \| null)` | What the reader draws next. With `tools.mouse.left: "segment-brush"` a page can open with the brush in hand |
+| `importObject(bytes)` | A DICOM SEG, Label Map Segmentation, RT Structure Set, Surface Segmentation or [slide annotations](#shapes-on-slides-annotations) as a file, from a model for example. Read-only; the reader can edit a copy. Shapes and surfaces have no mask: `mask()` and `update` with one are refused (`DV_SEG_ENCODING`), and `list()` has their number |
+
+Each call is one step of the undo, but for one that changes only what has `keep: false`: that is no step, and the reader can't undo what they did before on the same images. One that is refused has changed nothing, and its error has a `code`: `DV_SEG_GRID`, `DV_SEG_ENCODING`, `DV_SEG_LABEL`,
+`DV_SEG_LOCKED` or `DV_SEG_LIMIT`. An extension changes only what it made itself; the page changes what no extension has, also what the reader drew. A locked segment is changed by neither, and a segmentation with one isn't removed. The reader can change what code made: `edited` of the segment is true
+then, and `by` in `segmentations-changed` is `"reader"`.
+
+#### Masks from code
+
+```js
+await session.segmentations.add(id, { label, source: { kind: "automatic", name: "Lung model", version: "2.1" } }, {
+  size: [512, 512],               // rows, columns of the picture that the model had
+  sourceSize: [2048, 2048],       // of the image; needed when it is another
+  planes: [{ on: { sop, frame: 0 }, encoding: "rle", order: "rows", counts: [2, 1, 3] }],
+});
+```
+
+- **`rle`**: the lengths of runs, the first outside the mask; it is 0 when the first pixel is inside, and no other may be. They add up to rows × columns. `order` has to
+  be given: `"rows"` goes along the top row first, `"columns"` down the left column, as COCO's uncompressed counts do. Of 2 rows of 3 pixels with only the top right one
+  inside it is `[2, 1, 3]` by rows and `[4, 1, 1]` by columns.
+- **`png`**: 8 bit grey without transparency; whatever isn't 0 is inside.
+- **`polygons`**: `[[[x, y], ...], ...]` in pixels of the picture from the outer corner of the first one, whose center is (0.5, 0.5). By the even-odd rule: an outline inside
+  another is a hole.
+- **`bytes`**, **`bits`** (eight pixels to a byte, the lowest bit first, rows without padding) and **`fraction`** (0 to 255 for 0 to 1), by rows.
+- **Another size** is brought to the image's by the nearest pixel center; polygons are scaled as points and filled then. The picture has to be the whole image, not cropped,
+  padded, turned or flipped. `sourceSize` that isn't the image's is refused, and so are other proportions, unless `anyAspect: true` says that they are meant.
+- **On a slide** a mask is of the segmentation's level (`level` in `list()`), and `on.sop` that level's image. A plane with `tile: { row, column }`, its first pixel in the level's matrix from 0, is a
+  part of it: `size`, or `sourceSize` when the model had it smaller or larger, is then the tile's. Without `tile` the mask is of the whole level; over 67 million pixels only
+  polygons can be. `mask()` gives tiles of 256 × 256, those that have something.
+- Frames are named, never counted; `frame` starts at 0. A mask is of one segment: a label map takes an `add` for each of its values.
+
+### What segmentations can't do
+
+What a kind can't do is with it above. In short:
+
+- **Objects.** Shown and saved are SEG (binary, fractional), Label Map Segmentation, Surface Segmentation, RT Structure Set and slide annotations (ANN). Height maps, parametric maps and
+  the dose of a radiotherapy plan aren't drawn over images. What a file from elsewhere has is changed only in a copy. Saved masks are written without compression.
+- **One kind into another.** Pixels become contours, surfaces, a label map or probabilities. Contours become pixels in "Edit a copy", without their open lines and points. Surfaces and slide
+  annotations don't become pixels, and pixels don't become annotations.
+- **A copy of a file whose pixels aren't the images' own** (another size or direction) keeps the file's pixels and can only be drawn on where these are; elsewhere on the image a stroke says so. Frames that are only a cut-out of the images grow
+  to all of them.
+- **MPR and 3D.** Planes that a server makes, and browsers without WebGL2, show none. A stroke on a plane is one layer of the images' pixels, so on an oblique one it can look
+  broken between slices: Ball fills them. A slab shows the segment that is nearest its middle, where several are behind each other. "Over the tissue" in 3D shows a segment
+  also where tissue in front of it would hide it. Nothing is drawn in 3D.
+- **Slides.** Up to 16,384 tiles are read for a view, outlines go above 60,000 edges, an outline is of up to 134 million pixels and a cleanup of 67 million. What goes by values, or from image to image, isn't
+  there. A slide without a pixel size can't have its segments saved; those of a slide that is no DICOM file belong to that file at that place. What is painted is on all focal planes, and
+  a file's focal planes are matched by their order. A picture of a slide has no segments.
+- **Slide annotations.** A segment has either pixels or shapes, and shapes of one kind. Polygons have no holes and no corners can be added; in a copy of a 3D file the heights are gone. From code they can be
+  counted, not made or read. Lengths and areas of single shapes that a report needs are [measurements](#whole-slide-images).
+- **Contours** run along the edges of pixels, not smoothed, and are only on the slices that were drawn on.
+- **Labeling.** A task's masks are given to the page as JSON, not as DICOM. Suggestions put in with `apply` aren't PNG, and on a slide are in tiles; masks of two levels of a slide are never one finding; nothing is
+  painted on MPR planes. See [Masks in a task](#masks-in-a-task).
+- **Drafts.** The last half second of a stroke may be missing from the draft when the browser is closed by force.
+
 ## Registering a prior
 
 With Link on, a CT, MR or PET series of another study (or frame of reference) of the same patient is registered to the
@@ -2900,7 +3199,7 @@ Save Movie writes an MP4 file (H.264), which is downloaded. The viewer's own ren
   FrameTimeVector included), or at the pane's cine rate if the file has none. One difference: a FrameTimeVector stored as UN,
   which is how one over 64 KB is written, is not read here, so the rate is then the video stream's or the cine rate. A movie has 0.1 to 120 frames per second; the
   dialog says so if the file's own rate is outside that. The movie has every frame, in order, whole and at the image's own
-  size, in the pane's colours, inverted if the pane is. A window that was set in the pane, or that a presentation state
+  size, in the pane's colours, inverted if the pane is, with the [segments](#segmentations) that are shown. A window that was set in the pane, or that a presentation state
   gives, is for all frames; otherwise each frame has its own, as with the `dcmnorm` command. The pane's zoom, pan, rotation and flips are not applied, and measurements and
   annotations are not drawn. Text that is part of the image, such as names and dates, is in the movie.
 - **A 3D pane**: the dialog asks for the axis (vertical or horizontal on the screen), the seconds for one turn and the

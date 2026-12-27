@@ -4,6 +4,7 @@
 // missing, or the study's UID makes no key), DV_DRAFT_NEWER (a newer viewer's
 // draft is there: it is neither replaced nor removed). loadDraft never rejects: it gives
 // null when it cannot read.
+import { localDraftData, memoryDraftData } from "./draft-data.js";
 
 // Per-user drafts ({v: 2, users}) have their own key, so an older viewer tab (which reads and writes only v1 drafts, and
 // clears its key after a save) never replaces or removes them. A v1 draft is still read: alone, as it is; next to a v2
@@ -67,7 +68,7 @@ export function memoryStorage() {
  * and no `last` draft is handed over (lastDraftMaxBytes 0).
  */
 export function memoryDrafts() {
-  const drafts = localDrafts(memoryStorage());
+  const drafts = localDrafts(memoryStorage(), memoryDraftData());
   return Object.defineProperties(drafts, {
     lastDraftMaxBytes: { value: 0, enumerable: true },
     draftsOutlivePage: { value: false, enumerable: true },
@@ -75,11 +76,17 @@ export function memoryDrafts() {
 }
 
 /**
- * {saveDraft(studyUid, draft, {base, last}), loadDraft(studyUid), lastDraftMaxBytes} over a Storage (default: localStorage, looked up
+ * {saveDraft(studyUid, draft, {base, last}), loadDraft(studyUid), lastDraftMaxBytes, and draft-data.js} over a Storage (default: localStorage, looked up
  * on use), the draft part of a sink (types/contract.d.ts StudySink). saveDraft(uid, null) removes; without `base` it replaces
  * whatever is there. Both do all of their work before they return.
  */
-export function localDrafts(storage) {
+export function localDrafts(storage, data) {
+  // Whether a stored draft of the study names a key of its data.
+  const isNamed = (uid, key) => {
+    const s = resolve(storage);
+    return !s || [DRAFT_PREFIX, DRAFT_PREFIX_LAST].some((prefix) => String(s.getItem(prefix + uid) || "").includes(key));
+  };
+  const { saveDraftData, loadDraftData } = data || localDraftData(isNamed);
   // The v1 draft each study's last loadDraft read (its raw text): a v2 write removes the v1 key only while it still holds
   // that, so what an older tab wrote after the read is never removed unread.
   const v1Read = new Map();
@@ -93,6 +100,8 @@ export function localDrafts(storage) {
   const seenOf = (uid, base) => (isObject(base) ? seen.get(base) : (seenNone.get(uid) ?? NONE));
   const isStill = (s, uid, base) => base !== undefined && seenOf(uid, base) === textOf(s, uid);
   return {
+    saveDraftData,
+    loadDraftData,
     /** 0 while the browser's storage can't be reached: nothing can be handed over then. */
     get lastDraftMaxBytes() {
       return resolve(storage) ? MAX_DRAFT_CHARS : 0;

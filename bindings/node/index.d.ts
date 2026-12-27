@@ -953,6 +953,23 @@ export interface PixelFacts {
   byteSwapped?: boolean
 }
 
+/** An object made of points: its description and all points in one list. */
+export interface PointObject {
+  /** The description, a JSON string. */
+  json: string
+  /** The coordinates of every point, one after the other. */
+  points: Float64Array
+  /** Where each line begins, counted in points, and where the last one ends. */
+  offsets: Uint32Array
+}
+
+/**
+ * Reads slide annotations (Microscopy Bulk Simple Annotations, 1.2.840.10008.5.1.4.1.1.91.1): `json` is what
+ * `dcmnorm --seg-info` prints of them (docs/cli.md, "Slide annotations"), `points` the columns and rows of
+ * all points of all shapes, or x, y and z when `dimensions` is 3. Rejects any other object.
+ */
+export declare function readAnnotations(filePath: string): Promise<PointObject>
+
 /**
  * Reads the full DICOM dataset as JSON. Mirrors plain `dcmnorm file.dcm`
  * (flat/name keys, bulk data as a URI reference, by default) or
@@ -977,6 +994,21 @@ export interface ReadJsonOptions {
 }
 
 /**
+ * Describes a DICOM segmentation (SEG 1.2.840.10008.5.1.4.1.1.66.4 or label map .66.7) from its
+ * header, as a JSON string: its segments (number, label, codes, colour), the images it was made
+ * from, and the segment and place of every frame. The same JSON as `dcmnorm --seg-info` (docs/cli.md,
+ * "Describe a segmentation"). Rejects any other object.
+ */
+export declare function readSegmentation(filePath: string): Promise<string>
+
+/**
+ * The pixels of the segmentation's `frames` (from 0), one frame after the other as asked for, each row
+ * by row: 0 or 1 in a binary segmentation, 0 to `maxFractionalValue` in a fractional one, segment
+ * numbers in a label map (`bytesPerPixel` each, little-endian). Only their bytes are read.
+ */
+export declare function readSegmentationFrames(filePath: string, frames: Array<number>): Promise<Buffer>
+
+/**
  * Reads a DICOM Spatial Registration object (1.2.840.10008.5.1.4.1.1.66.1; for a Deformable
  * one, .66.3, only its pre/post-deformation matrices) and resolves with its JSON form as a
  * string: the REG's own (registered) Frame of Reference, one entry per Registration Sequence
@@ -985,6 +1017,21 @@ export interface ReadJsonOptions {
  * Rejects anything that is not a registration object.
  */
 export declare function readSpatialRegistration(filePath: string): Promise<unknown>
+
+/**
+ * Reads an RT Structure Set (1.2.840.10008.5.1.4.1.1.481.3): `json` is what `dcmnorm --seg-info` prints of
+ * it (docs/cli.md, "Structure sets"), `points` the x, y and z of all points of all contours in patient
+ * coordinates (millimetres). Rejects any other object.
+ */
+export declare function readStructureSet(filePath: string): Promise<PointObject>
+
+/**
+ * Reads a surface segmentation (1.2.840.10008.5.1.4.1.1.66.5): `json` is what
+ * `dcmnorm --seg-info` prints of it (docs/cli.md, "Surface segmentations"), `points` the x, y and z of all points
+ * in patient coordinates (millimetres), `triangles` three points each, counted from 0. Rejects any
+ * other object.
+ */
+export declare function readSurfaceSegmentation(filePath: string): Promise<SurfaceObject>
 
 export declare function readTags(filePath: string, tags: Array<string>): Promise<unknown>
 
@@ -1478,6 +1525,16 @@ export interface StoreScuResult {
  */
 export declare function supportsNormalizedServices(): boolean
 
+/** Surfaces of triangles: their description, and all points and triangles in one list each. */
+export interface SurfaceObject {
+  /** The description, a JSON string. */
+  json: string
+  /** x, y and z of every point. */
+  points: Float32Array
+  /** Three points for each triangle, counted from 0. */
+  triangles: Uint32Array
+}
+
 /** The tag of a standard keyword or tag expression, or null. */
 export declare function tagForKeyword(keyword: string): number | null
 
@@ -1695,6 +1752,14 @@ export interface VolumeRenderOptions {
 export declare function vrOf(tag: number): string | null
 
 /**
+ * Writes slide annotations to `outputPath`, or resolves with their bytes as `data` without one.
+ * `specJson` says what they are in the words of `readAnnotations` (docs/cli.md, "Slide annotations"),
+ * `points` and `offsets` are the shapes as it gives them, `sourcePaths` the one image that they are on:
+ * the base level of the slide. UIDs that the description doesn't have are made up.
+ */
+export declare function writeAnnotations(specJson: string, sourcePaths: Array<string>, points: Float64Array, offsets: Uint32Array, outputPath?: string | undefined | null): Promise<WrittenObject>
+
+/**
  * Writes a DICOMDIR (Media Storage Directory, Explicit VR Little Endian) for a File-set:
  * PATIENT > STUDY > SERIES > one record per entry, its type from the SOP Class (IMAGE, SR
  * DOCUMENT, KEY OBJECT DOC, PRESENTATION, ENCAP DOC, ...; PS3.3 F.5). Type 1 keys the instances
@@ -1748,6 +1813,15 @@ export interface WriteJsonOptions {
 }
 
 /**
+ * Writes a DICOM segmentation (SEG or label map) to `outputPath`, or resolves with its bytes as `data`
+ * without one. `specJson` says what it is in the words of `readSegmentation` (docs/cli.md, "Write a
+ * segmentation"); the patient, the study and the geometry come from the images `sourcePaths`, of
+ * which only the headers are read. `data` is the pixels as `readSegmentationFrames` gives them, one
+ * frame after the other. UIDs that the description doesn't have are made up.
+ */
+export declare function writeSegmentation(specJson: string, sourcePaths: Array<string>, data: Buffer, outputPath?: string | undefined | null): Promise<WrittenObject>
+
+/**
  * Builds a DICOM Spatial Registration instance from `specJson` (a JSON string) and writes it to
  * `outputPath`, or returns its bytes as `data` when `outputPath` is omitted. The REG goes in the
  * FIXED study and Frame of Reference: item 1 maps the fixed frame with the identity, item 2 the
@@ -1765,6 +1839,30 @@ export interface WriteJsonOptions {
  * one Frame of Reference, ...).
  */
 export declare function writeSpatialRegistration(specJson: string, outputPath?: string | undefined | null): Promise<unknown>
+
+/**
+ * Writes an RT Structure Set to `outputPath`, or resolves with its bytes as `data` without one.
+ * `specJson` says what it is in the words of `readStructureSet` (docs/cli.md, "Structure sets"), `points`
+ * and `offsets` are the contours as it gives them; the patient, the study and the Frame of Reference come
+ * from the images `sourcePaths`. UIDs that the description doesn't have are made up.
+ */
+export declare function writeStructureSet(specJson: string, sourcePaths: Array<string>, points: Float64Array, offsets: Uint32Array, outputPath?: string | undefined | null): Promise<WrittenObject>
+
+/**
+ * Writes a surface segmentation to `outputPath`, or resolves with its bytes as `data` without one.
+ * `specJson` says what it is in the words of `readSurfaceSegmentation` (docs/cli.md, "Surface
+ * segmentations"), `points` and `triangles` are the surfaces as it gives them; the patient, the study and
+ * the Frame of Reference come from the images `sourcePaths`. UIDs that the description doesn't have are
+ * made up.
+ */
+export declare function writeSurfaceSegmentation(specJson: string, sourcePaths: Array<string>, points: Float32Array, triangles: Uint32Array, outputPath?: string | undefined | null): Promise<WrittenObject>
+
+export interface WrittenObject {
+  sopInstanceUid: string
+  seriesInstanceUid: string
+  /** The Part 10 file's bytes, when no `outputPath` was given. */
+  data?: Buffer
+}
 
 export interface WrittenSpatialRegistration {
   /** The written object in readSpatialRegistration's JSON form (a string). */

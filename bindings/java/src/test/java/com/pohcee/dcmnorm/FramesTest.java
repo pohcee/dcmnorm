@@ -76,8 +76,12 @@ public final class FramesTest {
         testLimits();
         testSingleFrameObject();
         testSpatialRegistration();
+        testSegmentations();
+        testStructureSets();
+        testSlideAnnotations();
+        testSurfaceSegmentations();
         testDescribeWsiLayout();
-        System.out.println("frame, registration and WSI layout tests passed");
+        System.out.println("frame, registration, segmentation and WSI layout tests passed");
     }
 
     /**
@@ -105,6 +109,133 @@ public final class FramesTest {
             throw new AssertionError("expected DcmnormException");
         } catch (DcmnormException expected) {
             // a missing file is an error, as for describeWsi
+        }
+    }
+
+    /** Against {@code test/files/seg/expected.json}: pydicom's reading of the files there. */
+    private static void testSegmentations() throws Exception {
+        Map<String, Object> expected = Json.asMap(Json.parse(Files.readString(fixture("seg/expected.json"))));
+        check(expected.size() >= 9, "expected.json has the segmentations");
+        for (Map.Entry<String, Object> entry : expected.entrySet()) {
+            String name = entry.getKey();
+            Path file = fixture("seg/" + name + ".dcm");
+            Map<String, Object> want = Json.asMap(entry.getValue());
+            Map<String, Object> description = Json.asMap(Json.parse(Dcmnorm.readSegmentation(file)));
+            checkEquals(want.get("type"), description.get("type"), name + ": type");
+            checkEquals(want.get("sopInstanceUid"), description.get("sopInstanceUid"), name + ": SOP Instance UID");
+            List<Object> frames = Json.asList(want.get("frames"));
+            checkEquals(frames.size(), Json.asInt(description.get("numberOfFrames")), name + ": frames");
+            int[] order = new int[frames.size()];
+            for (int i = 0; i < order.length; i++) {
+                order[i] = order.length - 1 - i;
+            }
+            byte[] pixels = Dcmnorm.readSegmentationFrames(file, order);
+            int size = pixels.length / order.length;
+            for (int i = 0; i < order.length; i++) {
+                checkEquals(Json.asMap(frames.get(order[i])).get("sha256"),
+                    sha256(Arrays.copyOfRange(pixels, i * size, (i + 1) * size)), name + ": frame " + order[i]);
+            }
+            // Written from its description, and read again.
+            Arrays.sort(order);
+            pixels = Dcmnorm.readSegmentationFrames(file, order);
+            WrittenObject written = Dcmnorm.writeSegmentation(Dcmnorm.readSegmentation(file), List.of(), pixels);
+            checkEquals(want.get("sopInstanceUid"), written.getSopInstanceUid(), name + ": written UID");
+            Path out = Files.createTempFile("dcmnorm-seg", ".dcm");
+            Files.write(out, written.getData());
+            check(Arrays.equals(pixels, Dcmnorm.readSegmentationFrames(out, order)), name + ": written pixels");
+            Files.delete(out);
+        }
+        String spec = "{\"type\":\"binary\",\"layout\":\"planes\",\"segments\":[{\"number\":1,\"label\":\"Lesion\"}],"
+            + "\"planes\":[{\"source\":0}],\"frames\":{\"segment\":[1],\"plane\":[0]}}";
+        List<String> image = List.of(fixture("mr_small.dcm").toString());
+        Path file = Files.createTempFile("dcmnorm-seg", ".dcm");
+        WrittenObject toFile = Dcmnorm.writeSegmentation(spec, image, new byte[64 * 64], file.toString());
+        check(toFile.getData() == null, "written to a file");
+        check(Dcmnorm.readSegmentation(file).contains(toFile.getSeriesInstanceUid()), "the file's series");
+        Files.delete(file);
+        try {
+            Dcmnorm.writeSegmentation(spec, image, new byte[3]);
+            throw new AssertionError("expected DcmnormException");
+        } catch (DcmnormException error) {
+            check(error.getMessage().contains("3 bytes"), error.getMessage());
+        }
+        for (int frame : new int[] {99, -1}) {
+            try {
+                Dcmnorm.readSegmentationFrames(fixture("seg/binary.dcm"), frame);
+                throw new AssertionError("expected DcmnormException");
+            } catch (DcmnormException error) {
+                check(error.getMessage().contains("there is no frame " + frame), error.getMessage());
+            }
+        }
+        try {
+            Dcmnorm.readSegmentation(fixture("ct.dcm"));
+            throw new AssertionError("a CT image is not a segmentation");
+        } catch (DcmnormException error) {
+            check(error.getMessage().contains("not a segmentation"), error.getMessage());
+        }
+    }
+
+    private static void testStructureSets() throws Exception {
+        PointObject set = Dcmnorm.readStructureSet(fixture("rtstruct.dcm"));
+        int[] offsets = set.getOffsets();
+        checkEquals(6, offsets.length, "contours");
+        checkEquals(3 * offsets[5], set.getPoints().length, "points");
+        WrittenObject written = Dcmnorm.writeStructureSet(set.getJson(), List.of(), set.getPoints(), offsets, null);
+        Path file = Files.createTempFile("dcmnorm-set", ".dcm");
+        Files.write(file, written.getData());
+        PointObject again = Dcmnorm.readStructureSet(file);
+        Files.delete(file);
+        // The file repeats the first point of its three closed lines at their end.
+        checkEquals(offsets[5] - 3, again.getOffsets()[5], "points of the copy");
+        checkEquals(Json.asMap(Json.parse(set.getJson())).get("contours"),
+            Json.asMap(Json.parse(again.getJson())).get("contours"), "contours of the copy");
+        try {
+            Dcmnorm.writeStructureSet(set.getJson(), List.of(), set.getPoints(), new int[] {0, -1}, null);
+            throw new AssertionError("expected DcmnormException");
+        } catch (DcmnormException error) {
+            check(error.getMessage().contains("offsets"), error.getMessage());
+        }
+    }
+
+    private static void testSlideAnnotations() throws Exception {
+        List<String> slide = List.of(fixture("wsi_synth/pyramid_l0_jpeg.dcm").toString());
+        for (String name : new String[] {"flat.dcm", "space.dcm"}) {
+            PointObject found = Dcmnorm.readAnnotations(fixture("ann/" + name));
+            Path file = Files.createTempFile("dcmnorm-ann", ".dcm");
+            Dcmnorm.writeAnnotations(found.getJson(), slide, found.getPoints(), found.getOffsets(), file.toString());
+            PointObject again = Dcmnorm.readAnnotations(file);
+            Files.delete(file);
+            check(java.util.Arrays.equals(found.getPoints(), again.getPoints()), "points of " + name);
+            check(java.util.Arrays.equals(found.getOffsets(), again.getOffsets()), "offsets of " + name);
+            checkEquals(Json.asMap(Json.parse(found.getJson())).get("groups"),
+                Json.asMap(Json.parse(again.getJson())).get("groups"), "groups of " + name);
+        }
+        try {
+            Dcmnorm.readAnnotations(fixture("ct.dcm"));
+            throw new AssertionError("expected DcmnormException");
+        } catch (DcmnormException error) {
+            check(error.getMessage().contains("not slide annotations"), error.getMessage());
+        }
+    }
+
+    private static void testSurfaceSegmentations() throws Exception {
+        String spec = "{\"segments\":[{\"number\":1,\"label\":\"Body\"}],"
+            + "\"surfaces\":[{\"segment\":1,\"points\":4,\"triangles\":4}]}";
+        float[] points = {0, 0, 0, 10, 0, 0, 0, 10, 0, 0, 0, 10};
+        int[] triangles = {0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3};
+        List<String> image = List.of(fixture("mr_small.dcm").toString());
+        Path file = Files.createTempFile("dcmnorm-surface", ".dcm");
+        Dcmnorm.writeSurfaceSegmentation(spec, image, points, triangles, file.toString());
+        SurfaceObject found = Dcmnorm.readSurfaceSegmentation(file);
+        Files.delete(file);
+        check(java.util.Arrays.equals(points, found.getPoints()), "points of the surface");
+        check(java.util.Arrays.equals(triangles, found.getTriangles()), "triangles of the surface");
+        check(found.getJson().contains("\"finiteVolume\":\"YES\""), found.getJson());
+        try {
+            Dcmnorm.writeSurfaceSegmentation(spec, image, points, new int[] {0, 1, 2}, null);
+            throw new AssertionError("expected DcmnormException");
+        } catch (DcmnormException error) {
+            check(error.getMessage().contains("triangles"), error.getMessage());
         }
     }
 

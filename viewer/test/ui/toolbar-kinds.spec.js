@@ -92,7 +92,7 @@ test("switching the active pane between a slide and a CT swaps the toolbar both 
   await expect(page.locator("#btn-tool-pan")).toBeVisible();
   // only what applyToolbarKind hid is marked, and nothing outside the slide's set is shown
   const slideShown = await shownControls(page);
-  expect(slideShown.filter((id) => !["btn-nav-group", "btn-info-select", "btn-show-metadata", "btn-layout-select", "btn-protocol-select", "btn-tool-zoom-group", "btn-tool-pan", "btn-tool-measure-group", "btn-transform-select", "btn-link-select"].includes(id))).toEqual([]);
+  expect(slideShown.filter((id) => !["btn-nav-group", "btn-info-select", "btn-show-metadata", "btn-layout-select", "btn-protocol-select", "btn-tool-zoom-group", "btn-tool-pan", "btn-tool-measure-group", "btn-tool-segment-group", "btn-transform-select", "btn-link-select"].includes(id))).toEqual([]);
   await page.evaluate(() => DV.viewportGrid.setActiveIndex(1)); // the CT stack
   await expect(page.locator("#btn-tool-scroll")).toBeVisible();
   await expect(page.locator("#btn-tool-window-group")).toBeVisible();

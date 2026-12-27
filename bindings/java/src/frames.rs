@@ -19,11 +19,12 @@
 //! facts as JSON, like the rest of this binding. A `FrameDecoder` is a boxed native decoder held
 //! as a `jlong` handle, freed by `FrameDecoder.close()`.
 
-use std::io::Cursor;
+use std::fs::File;
+use std::io::{BufReader, Cursor};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::PathBuf;
 
-use jni::objects::{JByteArray, JClass, JObject, JString, JThrowable, JValue};
+use jni::objects::{JByteArray, JClass, JIntArray, JObject, JString, JThrowable, JValue};
 use jni::sys::{jbyteArray, jint, jlong, jobject, jstring};
 use jni::JNIEnv;
 use serde::{Deserialize, Serialize};
@@ -31,10 +32,10 @@ use serde_json::{json, Value as Json};
 
 use dcmnorm::dicom_io::{
     build_spatial_registration, frame_decoder_support, index_frames, read_dicom_file,
-    read_spatial_registration, single_frame_part10, write_dicom_bytes, write_dicom_file,
-    write_dicom_json_with_options, DicomJsonFormat, DicomJsonKeyStyle, DicomJsonWriteOptions,
-    FrameDecodeError, FrameDecoder, FrameIndex, FrameIndexMethod, FrameSampleFormat,
-    IndexFramesOptions, PixelFacts, ReadError,
+    read_segmentation, read_spatial_registration, single_frame_part10, write_dicom_bytes,
+    write_dicom_file, write_dicom_json_with_options, DicomJsonFormat, DicomJsonKeyStyle,
+    DicomJsonWriteOptions, FrameDecodeError, FrameDecoder, FrameIndex, FrameIndexMethod,
+    FrameSampleFormat, IndexFramesOptions, PixelFacts, ReadError,
 };
 
 use crate::{get_string, guarded, throw};
@@ -562,6 +563,65 @@ pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeReadSpatialRegistra
     });
     match result.and_then(|text| env.new_string(text).map_err(|e| e.to_string())) {
         Ok(text) => text.into_raw(),
+        Err(message) => throw(&mut env, message),
+    }
+}
+
+/// Describes a segmentation; returns its JSON form.
+#[no_mangle]
+pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeReadSegmentation<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    file_path: JString<'local>,
+) -> jstring {
+    let file_path = match get_string(&mut env, &file_path) {
+        Ok(value) => value,
+        Err(message) => return throw(&mut env, message),
+    };
+    let result = guarded(|| {
+        let mut file = BufReader::new(File::open(&file_path).map_err(|e| e.to_string())?);
+        let segmentation = read_segmentation(&mut file).map_err(|e| e.to_string())?;
+        serde_json::to_string(&segmentation.to_json()).map_err(|e| e.to_string())
+    });
+    match result.and_then(|text| env.new_string(text).map_err(|e| e.to_string())) {
+        Ok(text) => text.into_raw(),
+        Err(message) => throw(&mut env, message),
+    }
+}
+
+/// The pixels of the segmentation's `frames`, one after the other.
+#[no_mangle]
+pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeReadSegmentationFrames<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    file_path: JString<'local>,
+    frames: JIntArray<'local>,
+) -> jbyteArray {
+    let result = (|| {
+        let file_path = get_string(&mut env, &file_path)?;
+        let count = env.get_array_length(&frames).map_err(|e| e.to_string())?;
+        let mut numbers = vec![0; count as usize];
+        env.get_int_array_region(&frames, 0, &mut numbers)
+            .map_err(|e| e.to_string())?;
+        let numbers: Vec<usize> = numbers
+            .into_iter()
+            .map(|n| usize::try_from(n).map_err(|_| format!("there is no frame {n}")))
+            .collect::<Result<_, _>>()?;
+        let pixels = guarded(|| {
+            let mut file = BufReader::new(File::open(&file_path).map_err(|e| e.to_string())?);
+            let segmentation = read_segmentation(&mut file).map_err(|e| e.to_string())?;
+            segmentation
+                .read_frames(&mut file, &numbers)
+                .map_err(|e| e.to_string())
+        })?;
+        if i32::try_from(pixels.len()).is_err() {
+            return Err("the frames are too large for one array: ask for fewer".to_owned());
+        }
+        env.byte_array_from_slice(&pixels)
+            .map_err(|e| e.to_string())
+    })();
+    match result {
+        Ok(array) => array.into_raw(),
         Err(message) => throw(&mut env, message),
     }
 }

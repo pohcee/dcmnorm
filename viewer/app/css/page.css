@@ -10,3 +10,18 @@ html, body { background: #0d1117; }
 .page-slow { animation: page-slow 0s 8s both; }
 @keyframes page-slow { from { visibility: hidden; } to { visibility: visible; } }
 .page-again { margin: 0 24px; padding: 6px 14px; font: 14px/1.5 sans-serif; }
+
+/* The samples (app/samples): what is offered on the start screen, and the bar above an open one. */
+#viewer #local-start .page-samples { margin: 18px 0 0; color: #9aa5b1; font: 14px/1.6 sans-serif; }
+.page-sample-links, #viewer #local-start .page-sample-links { display: inline-flex; flex-wrap: wrap; justify-content: center; gap: 0 14px; margin-left: 8px; }
+.page-sample-links a, #viewer #local-start .page-sample-links a { color: #79c0ff; text-decoration: underline; }
+body.has-sample-bar { display: flex; flex-direction: column; }
+body.has-sample-bar #viewer { flex: 1; height: auto; min-height: 0; }
+.page-sample-bar { position: relative; display: flex; flex-wrap: wrap; gap: 2px 28px; padding: 8px 44px 8px 14px; border-bottom: 1px solid #30363d; background: #161b22; color: #c9d1d9; font: 13px/1.5 sans-serif; }
+.page-sample-about { display: flex; flex-direction: column; }
+.page-sample-about strong { font-size: 14px; color: #f0f6fc; }
+.page-sample-bar ul { flex: 1 1 420px; margin: 0; padding-left: 18px; }
+.page-sample-more { max-width: 330px; }
+.page-sample-more .page-sample-links { justify-content: flex-start; }
+.page-sample-close { position: absolute; top: 6px; right: 8px; width: 30px; height: 30px; border: 0; background: none; color: inherit; font-size: 20px; line-height: 1; cursor: pointer; }
+@media (max-width: 700px) { .page-sample-more, .page-sample-bar li + li { display: none; } }

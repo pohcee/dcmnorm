@@ -13,8 +13,10 @@
 //
 // A label: { id, label, type, sop, frame, points, columns, rows, source: "reader" | "model", state: "accepted" |
 // "suggested" | "rejected", by?, confidence?, note?, edited? }. Points are [column, row] in pixels of the image, from the
-// outer corner of its first pixel. What a model said and the reader refused is kept as "rejected": it says how good the model is.
-import { isAsked, readAnswer } from "./task.js";
+// outer corner of its first pixel. A label that is painted has `mask` (mask.js) in place of points, and is one for each image: all
+// that is painted there with it. What a model said and the reader refused is kept as "rejected": it says how good the model is.
+import { isMask } from "./mask.js";
+import { isAsked, MASK, readAnswer } from "./task.js";
 
 export const RESULT_VERSION = 1;
 const STATUSES = ["todo", "done", "skipped"];
@@ -103,8 +105,8 @@ export function createWork(task, study, { now = () => new Date().toISOString() }
     if (!found) return false;
     const { label } = found;
     Object.assign(label, change, { at: now() });
-    // Whoever moves a suggestion has looked at it.
-    if (label.source === "model" && change.points) Object.assign(label, { edited: true, state: "accepted" });
+    // Whoever moves a suggestion, or paints on it, has looked at it.
+    if (label.source === "model" && (change.points || change.mask)) Object.assign(label, { edited: true, state: "accepted" });
     return true;
   }
   function dropLabel(id) {
@@ -195,7 +197,11 @@ export function createWork(task, study, { now = () => new Date().toISOString() }
 
   function fill(one) {
     const item = byKey.get(one.key);
-    const known = (label) => label && typeof label.id === "string" && Array.isArray(label.points) && task.labels.some(({ id }) => id === label.label);
+    const known = (label) => {
+      const kind = label && typeof label.id === "string" && task.labels.find(({ id }) => id === label.label);
+      if (!kind || (kind.shape === MASK) !== (label.type === MASK)) return false;
+      return label.type === MASK ? isMask(label.mask) : Array.isArray(label.points);
+    };
     item.status = STATUSES.includes(one.status) ? one.status : "todo";
     item.labels = (one.labels || []).filter(known).map((label) => ({ ...label }));
     item.answers = Object.fromEntries(

@@ -274,6 +274,44 @@ All functions operate synchronously on in-memory `Uint8Array` buffers after `awa
   arrives: call once `needBytes` is there, at most a few times a second or every few tens of
   megabytes. These reads are many and small: for a growing file let `read` use a sync access handle
   (`createSyncAccessHandle`), not a `Blob` (18,004 of them took 43 ms against 7.9 s in Chromium).
+- Segmentations: `readSegmentation(source)` reads the header of a segmentation (SEG, or label map) and
+  returns a `Segmentation`. `describe()` gives its segments with their codes and colours, the images it
+  was made from, and the segment and place of every frame, in the form of
+  [`dcmnorm --seg-info`](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#describe-a-segmentation-with---seg-info).
+  For a frame's pixels, read the bytes of `frameRange(frame)` (`[offset, length]`) and hand them to
+  `decodeFrame(frame, bytes)`: 0 or 1 (binary), 0 to `maxFractionalValue` (fractional) or segment
+  numbers (label map). `frameRange` is `null` for a file that is deflated as a whole, which is read at
+  once: give `decodeFrame` an empty array. `free()` it when done. Errors carry a `code` (the table in
+  `src/segmentation.rs`). `writeSegmentation(spec, sources, data)` writes one and returns the file as a
+  `Uint8Array`: `spec` is a description ([its members](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#write-a-segmentation-with---seg-create),
+  and what `describe()` gives) with a `sopInstanceUid` and `seriesInstanceUid`, `sources` the headers of
+  the images that it is of as DICOM JSON (what `readJson` gives), and `data` the pixels of all frames one
+  after the other, or a function that returns those of frame `i`.
+- Structure sets: `readStructureSet(source)` gives an RT Structure Set as `{ description, points, offsets }`: its
+  regions and the type and image of every contour ([the description](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#structure-sets)),
+  x, y and z of all points as one `Float64Array`, and where each contour begins (`Uint32Array`, counted in
+  points, one more than there are contours). `writeStructureSet(spec, sources, points, offsets)` writes one
+  of the same and returns the file. The errors' codes are `DV_RTSTRUCT_CLASS`, `DV_RTSTRUCT_IO` and
+  `DV_RTSTRUCT_INVALID`.
+- Surface segmentations: `readSurfaceSegmentation(source)` gives `{ description, points, triangles }`: the segments and
+  their surfaces ([the description](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#surface-segmentations)),
+  x, y and z of all points (`Float32Array`) and three points for each triangle (`Uint32Array`).
+  `writeSurfaceSegmentation(spec, sources, points, triangles)` writes one, such as of what `maskToMesh` gives. The
+  errors' codes are `DV_SURFACE_CLASS`, `DV_SURFACE_IO` and `DV_SURFACE_INVALID`.
+- Slide annotations: `readAnnotations(source)` gives Microscopy Bulk Simple Annotations as `{ description,
+  points, offsets }`: their groups ([the description](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#slide-annotations)),
+  the columns and rows of all points as one `Float32Array` (`Float64Array` when the file has 64 bits or
+  millimetres), and where each shape begins. `writeAnnotations(spec, sources, points, offsets)` writes them,
+  `sources` being the header of the slide's base level. The errors' codes are `DV_ANN_CLASS`, `DV_ANN_IO` and
+  `DV_ANN_INVALID`.
+- Masks as shapes, for a worker: a mask is a `Uint8Array` with a byte for each pixel, its size `[columns,
+  rows, slices]`. `maskToContours(mask, columns, rows)` gives the outlines as `{ points, offsets, parents }`
+  (flat typed arrays; holes name the line they are in), `contoursToMask(points, offsets, columns, rows)`
+  fills them again by the even-odd rule, and `joinHoles` makes one line of an outline and its holes.
+  `removeIslands`, `fillHoles`, `smoothMask` and `interpolateSlices` (the empty slices between two drawn ones)
+  give a new mask. `maskToMesh(mask, size, { toPatient, smoothing })` gives the closed surface as
+  `{ positions, triangles, volume, area }`. Points count from the outer corner of the first pixel, whose centre
+  is (0.5, 0.5). Errors have the code `DV_SHAPES_ARGUMENT`.
 - Video, for a page that decodes in pieces: `indexVideo(source)` reads a file once and returns
   its frames, rate, segments, what is lost around the stream and which frames are unreadable.
   `new VideoSegmentDecoder(bytes, segment.index, index, firstFrame, frameCount)` then gives the

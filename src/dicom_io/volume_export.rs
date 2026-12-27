@@ -26,6 +26,8 @@ pub enum VolumeExportError {
         found: usize,
     },
     InvalidDimensions,
+    /// NIfTI-1 stores each dimension in 16 bits, signed.
+    TooLargeForNifti,
 }
 
 impl fmt::Display for VolumeExportError {
@@ -37,6 +39,10 @@ impl fmt::Display for VolumeExportError {
                 "volume export sample count ({found}) does not match its declared dimensions ({expected} expected)"
             ),
             Self::InvalidDimensions => write!(formatter, "volume export dimensions must all be non-zero"),
+            Self::TooLargeForNifti => write!(
+                formatter,
+                "NIfTI-1 holds at most 32767 columns, rows and slices; write NRRD instead"
+            ),
         }
     }
 }
@@ -87,9 +93,55 @@ pub struct VolumeGeometry {
     pub origin: [f64; 3],
 }
 
+/// The samples of an exported volume, in the type they are written in.
+#[derive(Clone, Copy, Debug)]
+pub enum VolumeSamples<'a> {
+    U8(&'a [u8]),
+    U16(&'a [u16]),
+    F32(&'a [f32]),
+}
+
+impl VolumeSamples<'_> {
+    fn len(&self) -> usize {
+        match self {
+            Self::U8(samples) => samples.len(),
+            Self::U16(samples) => samples.len(),
+            Self::F32(samples) => samples.len(),
+        }
+    }
+
+    /// NIfTI-1's `datatype` and `bitpix`.
+    fn nifti_type(&self) -> (i16, i16) {
+        match self {
+            Self::U8(_) => (2, 8),
+            Self::U16(_) => (512, 16),
+            Self::F32(_) => (16, 32),
+        }
+    }
+
+    fn nrrd_type(&self) -> &'static str {
+        match self {
+            Self::U8(_) => "uint8",
+            Self::U16(_) => "uint16",
+            Self::F32(_) => "float",
+        }
+    }
+
+    /// Writes them little-endian.
+    fn write_to(&self, out: &mut impl Write) -> io::Result<()> {
+        match self {
+            Self::U8(samples) => out.write_all(samples),
+            Self::U16(samples) => samples
+                .iter()
+                .try_for_each(|value| out.write_all(&value.to_le_bytes())),
+            Self::F32(samples) => samples
+                .iter()
+                .try_for_each(|value| out.write_all(&value.to_le_bytes())),
+        }
+    }
+}
+
 const NIFTI_HEADER_SIZE: usize = 348;
-const NIFTI_DATATYPE_FLOAT32: i16 = 16;
-const NIFTI_BITPIX_FLOAT32: i16 = 32;
 
 fn put_i16(buf: &mut [u8], offset: usize, value: i16) {
     buf[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
@@ -123,6 +175,26 @@ pub fn write_nifti(
     path: &Path,
     gzip: bool,
 ) -> Result<(), VolumeExportError> {
+    let description = "dcmnorm MPR volume export";
+    write_nifti_samples(
+        VolumeSamples::F32(samples),
+        dims,
+        geometry,
+        description,
+        path,
+        gzip,
+    )
+}
+
+/// [`write_nifti`] with samples of any type and the header's `descrip` (at most 79 bytes).
+pub fn write_nifti_samples(
+    samples: VolumeSamples<'_>,
+    dims: (u32, u32, u32),
+    geometry: &VolumeGeometry,
+    description: &str,
+    path: &Path,
+    gzip: bool,
+) -> Result<(), VolumeExportError> {
     let (cols, rows, slices) = dims;
     if cols == 0 || rows == 0 || slices == 0 {
         return Err(VolumeExportError::InvalidDimensions);
@@ -133,6 +205,11 @@ pub fn write_nifti(
             expected,
             found: samples.len(),
         });
+    }
+
+    // `dim` holds 16-bit signed numbers.
+    if [cols, rows, slices].iter().any(|&n| n > i16::MAX as u32) {
+        return Err(VolumeExportError::TooLargeForNifti);
     }
 
     let mut header = [0u8; NIFTI_HEADER_SIZE];
@@ -149,8 +226,9 @@ pub fn write_nifti(
         put_i16(&mut header, extra_dim_offset, 1);
     }
 
-    put_i16(&mut header, 70, NIFTI_DATATYPE_FLOAT32);
-    put_i16(&mut header, 72, NIFTI_BITPIX_FLOAT32);
+    let (datatype, bitpix) = samples.nifti_type();
+    put_i16(&mut header, 70, datatype);
+    put_i16(&mut header, 72, bitpix);
 
     // pixdim[0] (qfac) = 1, pixdim[1..4] = the actual voxel spacings.
     put_f32(&mut header, 76, 1.0);
@@ -160,7 +238,8 @@ pub fn write_nifti(
 
     put_f32(&mut header, 108, (NIFTI_HEADER_SIZE + 4) as f32); // vox_offset
 
-    put_bytes(&mut header, 148, b"dcmnorm MPR volume export");
+    let description = description.as_bytes();
+    put_bytes(&mut header, 148, &description[..description.len().min(79)]);
 
     // sform only (qform_code = 0); sform_code = 1 (NIFTI_XFORM_SCANNER_ANAT).
     put_i16(&mut header, 254, 1);
@@ -191,21 +270,20 @@ pub fn write_nifti(
 
     put_bytes(&mut header, 344, b"n+1\0"); // magic
 
-    let mut payload = Vec::with_capacity(NIFTI_HEADER_SIZE + 4 + samples.len() * 4);
-    payload.extend_from_slice(&header);
-    payload.extend_from_slice(&[0u8; 4]); // extension flag: no extensions
-    for value in samples {
-        payload.extend_from_slice(&value.to_le_bytes());
-    }
-
+    let write = |out: &mut dyn Write| -> io::Result<()> {
+        out.write_all(&header)?;
+        out.write_all(&[0u8; 4])?; // extension flag: no extensions
+        samples.write_to(&mut &mut *out)
+    };
+    let mut file = io::BufWriter::new(fs::File::create(path)?);
     if gzip {
-        let file = fs::File::create(path)?;
         let mut encoder = GzEncoder::new(file, Compression::default());
-        encoder.write_all(&payload)?;
-        encoder.finish()?;
+        write(&mut encoder)?;
+        file = encoder.finish()?;
     } else {
-        fs::write(path, payload)?;
+        write(&mut file)?;
     }
+    file.flush()?;
     Ok(())
 }
 
@@ -215,6 +293,16 @@ pub fn write_nifti(
 /// are written exactly as given.
 pub fn write_nrrd(
     samples: &[f32],
+    dims: (u32, u32, u32),
+    geometry: &VolumeGeometry,
+    path: &Path,
+) -> Result<(), VolumeExportError> {
+    write_nrrd_samples(VolumeSamples::F32(samples), dims, geometry, path)
+}
+
+/// [`write_nrrd`] with samples of any type.
+pub fn write_nrrd_samples(
+    samples: VolumeSamples<'_>,
     dims: (u32, u32, u32),
     geometry: &VolumeGeometry,
     path: &Path,
@@ -239,7 +327,7 @@ pub fn write_nrrd(
     header.push_str("NRRD0004\n");
     header.push_str("# Complete NRRD file format specification at:\n");
     header.push_str("# http://teem.sourceforge.net/nrrd/format.html\n");
-    header.push_str("type: float\n");
+    header.push_str(&format!("type: {}\n", samples.nrrd_type()));
     header.push_str("dimension: 3\n");
     header.push_str("space: left-posterior-superior\n");
     header.push_str(&format!("sizes: {cols} {rows} {slices}\n"));
@@ -263,11 +351,10 @@ pub fn write_nrrd(
     header.push_str("encoding: raw\n");
     header.push('\n');
 
-    let mut file = fs::File::create(path)?;
+    let mut file = io::BufWriter::new(fs::File::create(path)?);
     file.write_all(header.as_bytes())?;
-    for value in samples {
-        file.write_all(&value.to_le_bytes())?;
-    }
+    samples.write_to(&mut file)?;
+    file.flush()?;
     Ok(())
 }
 
@@ -346,8 +433,8 @@ mod tests {
         assert_eq!(read_i16(42), 2); // cols
         assert_eq!(read_i16(44), 3); // rows
         assert_eq!(read_i16(46), 4); // slices
-        assert_eq!(read_i16(70), NIFTI_DATATYPE_FLOAT32);
-        assert_eq!(read_i16(72), NIFTI_BITPIX_FLOAT32);
+        assert_eq!(read_i16(70), 16); // float32
+        assert_eq!(read_i16(72), 32);
         assert_eq!(read_f32(108), (NIFTI_HEADER_SIZE + 4) as f32);
         assert_eq!(&bytes[344..348], b"n+1\0");
 
@@ -436,5 +523,36 @@ mod tests {
         let path = temp_path("zero-dim.nrrd");
         let error = write_nrrd(&[], (0, 3, 4), &axis_aligned_geometry(), &path).unwrap_err();
         assert!(matches!(error, VolumeExportError::InvalidDimensions));
+    }
+
+    #[test]
+    fn labels_are_written_in_their_own_type() {
+        let path = temp_path("labels.nii");
+        let geometry = axis_aligned_geometry();
+        let write = |samples, dims| {
+            write_nifti_samples(samples, dims, &geometry, "labels", &path, false).map(|()| {
+                let bytes = std::fs::read(&path).unwrap();
+                std::fs::remove_file(&path).ok();
+                bytes
+            })
+        };
+        let bytes = write(VolumeSamples::U8(&[1, 0, 2, 0]), (2, 2, 1)).unwrap();
+        assert_eq!(
+            (bytes[70], bytes[72], &bytes[352..]),
+            (2, 8, &[1u8, 0, 2, 0][..])
+        );
+        assert_eq!(&bytes[148..155], b"labels\0");
+        let bytes = write(VolumeSamples::U16(&[300, 1]), (2, 1, 1)).unwrap();
+        assert_eq!(i16::from_le_bytes([bytes[70], bytes[71]]), 512);
+        assert_eq!(&bytes[352..], [44, 1, 1, 0]);
+        // `dim` can't hold more.
+        let error = write(VolumeSamples::U8(&vec![0; 32768]), (32768, 1, 1)).unwrap_err();
+        assert!(matches!(error, VolumeExportError::TooLargeForNifti));
+
+        write_nrrd_samples(VolumeSamples::U8(&[1, 2]), (2, 1, 1), &geometry, &path).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).ok();
+        assert!(String::from_utf8_lossy(&bytes).contains("type: uint8\n"));
+        assert_eq!(&bytes[bytes.len() - 2..], [1, 2]);
     }
 }

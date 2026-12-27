@@ -2,10 +2,14 @@
 // gives the reader the tool of the label that is chosen, asks the model, and has the result kept by the host.
 //
 // The marks are the extension's own annotations (src/extensions/own-annotations.js). The work is what counts: a mark is drawn for
-// each label that isn't refused, and what the reader draws, moves or deletes comes back from the list of annotations.
-import { framesOf, runModel } from "../model/index.js";
+// each label that isn't refused, and what the reader draws, moves or deletes comes back from the list of annotations. What is painted
+// goes the same way over segments: masks.js.
+import { framesOf, readJson, runModel } from "../model/index.js";
+import { createMasks, segmentLabel } from "./masks.js";
+import { decodePngs, middleOf } from "./mask.js";
 import { createPanel } from "./panel.js";
 import { askFor, readLabels, sample } from "./suggest.js";
+import { MASK } from "./task.js";
 import { createWork, isSlide } from "./work.js";
 import "../viewer/i18n.js";
 
@@ -17,6 +21,8 @@ const LEAVE_MS = 4000; // of the 5 s an extension has to say whether the study c
 const LOOK_MS = 3000; // how often it looks whether more images came
 const PER_ITEM = 12; // pictures of a series, a study or a cine
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+/** The tools that paint a mask, the first unless the reader took another. */
+export const MASK_TOOLS = Object.freeze(["segment-brush", "segment-eraser", "segment-freehand", "segment-polygon", "segment-grow"]);
 const textOf = (error) => (error && error.message ? error.message : String(error));
 
 export function createLabeler({ task, load, save, submit, model }) {
@@ -49,6 +55,8 @@ export function createLabeler({ task, load, save, submit, model }) {
       drawn: new Map(), // id -> its points as they were read last
       current: null,
       tool: null, // the label whose tool the reader has
+      maskTool: MASK_TOOLS[0], // the last one of those that paint
+      masks: null, // the painted labels (masks.js), of a task that has some
       message: null, // { text, isProblem }
       changes: 0, kept: 0, saving: null, saveProblem: "", timer: null,
       submitted: false, submitting: false,
@@ -57,6 +65,17 @@ export function createLabeler({ task, load, save, submit, model }) {
     };
     open = mine;
     mine.work.setImages(api.session.images.list());
+    if (hasMasks) {
+      mine.masks = createMasks({
+        session: api.session, task, work: mine.work, owner: EXTENSION_ID,
+        isOn: () => open === mine,
+        onRead: readMask,
+        onAway: () => say(t("This image is not part of the task."), true),
+        onProblem: (error) => say(t("A mask could not be shown: {problem}", { problem: textOf(error) }), true),
+      });
+      mine.masks.fresh();
+      api.session.on("segmentations-changed", ({ changes }) => open === mine && mine.state === "ready" && readMasks(mine, changes));
+    }
     api.session.on("annotations-changed", () => open === mine && readMarks());
     api.session.on("view-changed", () => open === mine && follow());
     api.session.on("tool-changed", () => open === mine && readTool());
@@ -101,7 +120,7 @@ export function createLabeler({ task, load, save, submit, model }) {
     if (same(sign, open.sign)) return;
     open.sign = sign;
     open.work.setImages(now);
-    draw();
+    draw(true);
     follow();
     show();
   }
@@ -119,12 +138,13 @@ export function createLabeler({ task, load, save, submit, model }) {
   const marks = () => new Map(api.session.annotations.list().filter((a) => a.extension === EXTENSION_ID).map((a) => [a.id, a]));
 
   // A mark for each label that has none; one that is there already (the study was open before) is taken over.
-  function draw() {
+  function draw(isRetry = false) {
     if (open.state !== "ready") return;
+    if (open.masks) open.masks.draw(isRetry);
     const there = marks();
     for (const item of open.work.items) {
       for (const label of item.labels) {
-        if (label.state === "rejected" || open.drawn.has(label.id)) continue;
+        if (label.type === MASK || label.state === "rejected" || open.drawn.has(label.id)) continue;
         const { id, type, sop, frame, points } = label;
         const mark = { points, label: styleOf(label) };
         const isThere = there.has(id) ? api.session.annotations.update(id, mark) : api.session.annotations.add({ id, type, sop, frame, ...mark });
@@ -134,8 +154,12 @@ export function createLabeler({ task, load, save, submit, model }) {
     for (const id of there.keys()) if (!open.drawn.has(id) && !open.work.labelOf(id)) api.session.annotations.remove(id);
   }
 
-  const restyle = (label) => open.drawn.has(label.id) && api.session.annotations.update(label.id, { label: styleOf(label) });
+  function restyle(label) {
+    if (label.type === MASK) open.masks.dash();
+    else if (open.drawn.has(label.id)) api.session.annotations.update(label.id, { label: styleOf(label) });
+  }
   function erase(id) {
+    if (open.work.labelOf(id)?.label.type === MASK) return void open.masks.erase({ id });
     open.drawn.delete(id);
     api.session.annotations.remove(id);
   }
@@ -182,6 +206,31 @@ export function createLabeler({ task, load, save, submit, model }) {
     if (isChanged) changed();
   }
 
+  // ---- masks ----
+
+  async function readMasks(mine, changes) {
+    if ((await mine.masks.changed(changes)) && open === mine) changed();
+  }
+
+  // What the reader painted, or left, on one image. -> the id of a new label
+  function readMask({ kind, label, item, sop, frame, mask }) {
+    const { work } = open;
+    if (label) {
+      if (mask) work.changeLabel(label.id, { mask });
+      else work.dropLabel(label.id);
+      return label.id;
+    }
+    // A model's that was refused, and is back as it was (undone).
+    const back = item.labels.find((one) => one.label === kind.id && one.state === "rejected" && one.sop === sop && one.frame === frame && same(one.mask, mask));
+    if (back) {
+      work.accept(back.id);
+      return back.id;
+    }
+    const id = newId();
+    work.addLabel(item, { id, label: kind.id, type: MASK, sop, frame, mask });
+    return id;
+  }
+
   // ---- the tool ----
 
   const isFull = (kind) =>
@@ -194,10 +243,39 @@ export function createLabeler({ task, load, save, submit, model }) {
     if (isFull(kind)) return say(tn("{label}: no more than {n} here.", "{label}: no more than {n} here.", kind.max, { label: kind.name }), true);
     take(kind);
   }
-  function take({ id, name, color, shape }) {
-    const has = api.session.tools.use(shape, { label: { id, name, color, values: false } });
+  const isMask = ({ shape }) => shape === MASK;
+  const hasMasks = task.labels.some(isMask);
+  function take(kind) {
+    const { id, name, color, shape } = kind;
+    const has = isMask(kind)
+      ? api.session.tools.use(open.maskTool, { label: segmentLabel(kind), keep: false })
+      : api.session.tools.use(shape, { label: { id, name, color, values: false } });
     if (!has) say(t("Labels can't be drawn on what this pane shows."), true);
     readTool();
+  }
+  function useMaskTool(name) {
+    const kind = open && open.tool && kindOf(open.tool);
+    if (!isReady() || !kind || !isMask(kind)) return;
+    open.maskTool = name;
+    take(kind);
+  }
+  // Shows masks of one label: the one of the image that is shown, or the middle one.
+  async function lookAt(ids) {
+    const mine = open;
+    const labels = ids.map((id) => mine.work.labelOf(id)?.label).filter(Boolean);
+    const { sop, frame } = api.session.view.state() || {};
+    const label = labels.find((one) => one.sop === sop && one.frame === (frame || 1)) || labels[Math.floor(labels.length / 2)];
+    const image = label && mine.work.imageOf(label.sop);
+    if (!image) return;
+    if (label.mask.tiles) {
+      const ref = mine.masks.refOf(label.id);
+      if (!ref || !(await api.session.segmentations.goTo(ref)) || open !== mine || !isReady()) return;
+      take(kindOf(label.label));
+      if (mine.masks.refOf(label.id)) api.session.segmentations.setActive(ref); // it is this one that the brush goes on with
+      return;
+    }
+    const shown = await api.session.view.open({ study: mine.study, series: image.series, sop: label.sop, ...(image.frames > 1 ? { frame: label.frame } : {}) });
+    if (shown && open === mine && isReady()) take(kindOf(label.label));
   }
   // Shows a mark. A mark can be moved while there is a drawing tool: it gets its label's.
   async function look(id) {
@@ -212,9 +290,21 @@ export function createLabeler({ task, load, save, submit, model }) {
   }
   function readTool() {
     const now = api.session.tools.current();
+    const paints = !!now && MASK_TOOLS.includes(now.tool);
+    if (paints && now.extension !== EXTENSION_ID && hasMasks && isReady()) {
+      // From the toolbar, or by its key: it paints a label of the task, the one before or the first.
+      open.maskTool = now.tool;
+      const last = kindOf(open.lastMask);
+      return void take(last || task.labels.find(isMask));
+    }
+    if (paints && now.tool !== open.maskTool) {
+      open.maskTool = now.tool;
+      show();
+    }
     const id = now && now.extension === EXTENSION_ID && now.label ? now.label.id : null;
     if (id === open.tool) return;
     open.tool = id;
+    if (id && isMask(kindOf(id))) open.lastMask = id;
     show();
   }
 
@@ -259,8 +349,16 @@ export function createLabeler({ task, load, save, submit, model }) {
     return [...items.slice(at + 1), ...items.slice(0, at + 1)].find((item) => item.status === "todo") || null;
   }
 
-  function finish(status) {
+  // What was painted a moment ago is on its way to the work.
+  async function settled(mine) {
+    if (mine.masks) await mine.masks.settled();
+    return open === mine;
+  }
+
+  async function finish(status) {
     if (!isReady() || !open.current) return;
+    const item = open.current;
+    if (open.masks && (!(await settled(open)) || !isReady() || open.current !== item)) return;
     const { work, current } = open;
     if (!work.setStatus(current, status)) {
       say(leftText(work.missing(current)), true);
@@ -297,15 +395,20 @@ export function createLabeler({ task, load, save, submit, model }) {
     fn(open.work);
     changed();
   }
-  const accept = (id) =>
+  // One, or the masks of one label.
+  const accept = (ids) =>
     edit((work) => {
-      work.accept(id);
-      restyle(work.labelOf(id).label);
+      for (const id of [ids].flat()) {
+        work.accept(id);
+        restyle(work.labelOf(id).label);
+      }
     });
-  const drop = (id) =>
+  const drop = (ids) =>
     edit((work) => {
-      work.dropLabel(id);
-      erase(id);
+      for (const id of [ids].flat()) {
+        erase(id);
+        work.dropLabel(id);
+      }
     });
   const acceptAll = () =>
     open && open.current && edit((work) => {
@@ -329,11 +432,13 @@ export function createLabeler({ task, load, save, submit, model }) {
   // One item's suggestions, in pixels of the image. -> how many of each it took
   function put(item, { sop, frame = 1, labels = [], answers = {} }, by, state) {
     const took = { labels: 0, answers: 0 };
-    for (const { label, points, confidence, note: why } of labels) {
+    for (const { label, points, mask, confidence, note: why } of labels) {
       const kind = kindOf(label);
+      // One mask of a label on an image: the reader's stands. A slide has one for each part that was looked at.
+      if (mask && !mask.tiles && item.labels.some((one) => one.label === label && one.state !== "rejected" && one.sop === sop && one.frame === frame)) continue;
       const id = newId();
       open.work.addLabel(item, {
-        id, label, type: kind.shape, sop, frame, points, source: "model", state,
+        id, label, type: kind.shape, sop, frame, ...(mask ? { mask } : { points }), source: "model", state,
         ...(by ? { by } : {}), ...(confidence === undefined ? {} : { confidence }), ...(why ? { note: why } : {}),
       });
       took.labels += 1;
@@ -350,12 +455,14 @@ export function createLabeler({ task, load, save, submit, model }) {
   // What was suggested before and not looked at goes: there is a new answer.
   // Of a part of a slide only the labels whose middle is in it.
   function clearOpen(item, part = null) {
-    const isIn = ({ sop, points }) =>
-      sop === part.sop && [0, 1].every((i) => {
+    const isIn = ({ sop, points: given, mask }) => {
+      const points = mask ? [middleOf(mask, part)] : given;
+      return sop === part.sop && [0, 1].every((i) => {
         const all = points.map((p) => p[i]);
         const middle = (Math.min(...all) + Math.max(...all)) / 2;
         return middle >= part.region[i] && middle <= part.region[i] + part.region[i + 2];
       });
+    };
     const found = open.work.openOf(item);
     const labels = part ? found.labels.filter(isIn) : found.labels;
     const questions = part ? [] : found.questions;
@@ -411,6 +518,9 @@ export function createLabeler({ task, load, save, submit, model }) {
     const sum = { labels: 0, answers: 0, refused: 0 };
     const started = new Set();
     show();
+    // Masks on a slide are of the level that the reader would paint at.
+    const level = part && hasMasks ? await mine.masks.levelOf(part) : null;
+    if (open !== mine) return null;
     const { failed, skipped, cancelled } = await runModel({
       ...options,
       ...askFor(asked, { instructions }),
@@ -420,7 +530,7 @@ export function createLabeler({ task, load, save, submit, model }) {
       partial: !isWhole,
       send,
       signal: AbortSignal.any([stop.signal, mine.end.signal, api.signal]),
-      read: (said, request) => ({ said, request }),
+      read: async (said, request) => ({ said: hasMasks ? await decodePngs(readJson(said)) : said, request }),
       onProgress(progress) {
         if (open !== mine) return;
         mine.asking = { stop, progress };
@@ -428,7 +538,7 @@ export function createLabeler({ task, load, save, submit, model }) {
       },
       onResult({ images: sent, value }) {
         if (open !== mine) return;
-        for (const read of readLabels(value.said, sent, asked)) {
+        for (const read of readLabels(value.said, level ? sent.map((one) => ({ ...one, level })) : sent, asked)) {
           const { series } = sent.find(({ image }) => image.sop === read.sop).image;
           const item = work.itemOf({ series, sop: read.sop, frame: read.frame });
           if (!item || item.status !== "todo") continue; // the reader was faster
@@ -542,6 +652,7 @@ export function createLabeler({ task, load, save, submit, model }) {
   // What is submitted may go elsewhere than what load() gives.
   const isKept = () => open.changes === 0 || (save ? open.kept === open.changes : open.submitted);
   async function leave() {
+    if (open && open.masks) await Promise.race([settled(open), new Promise((resolve) => setTimeout(resolve, 500))]);
     if (!open || open.state !== "ready" || isKept()) return true;
     if (!save) return submit ? t("The labels of this study have not been submitted.") : true;
     const late = new Promise((resolve) => setTimeout(resolve, LEAVE_MS, false));
@@ -551,7 +662,7 @@ export function createLabeler({ task, load, save, submit, model }) {
   async function send() {
     if (!submit || !isReady()) return;
     const mine = open;
-    if (mine.work.progress().todo > 0) return;
+    if (!(await settled(mine)) || !isReady() || mine.work.progress().todo > 0) return;
     mine.submitting = true;
     mine.message = null;
     giveToolBack();
@@ -590,12 +701,12 @@ export function createLabeler({ task, load, save, submit, model }) {
   }
 
   const actions = {
-    choose, accept, drop, acceptAll, answer, confirm, note, back, suggest, stop, goTo,
+    choose, useMaskTool, accept, drop, acceptAll, answer, confirm, note, back, suggest, stop, goTo,
     next: () => finish("done"),
     skip: () => finish("skipped"),
     submit: send,
     again: () => (open.state === "failed" ? restore(open) : keep(open)),
-    look,
+    look, lookAt,
     canSubmit: !!submit,
     model,
     isSaved: !!save,

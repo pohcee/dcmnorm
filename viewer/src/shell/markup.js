@@ -202,6 +202,18 @@ export const MARKUP = `
                 <span class="glyphicon glyphicon-chevron-down"></span>
               </button>
             </div>
+            <!-- Segment: the last-used drawing tool; the chevron opens the tools (#segment-tool-panel, src/viewer/segmentation-tools.js). -->
+            <div class="btn-group" id="btn-tool-segment-group" style="display:none;">
+              <button class="btn btn-default btn-sm" id="btn-tool-segment"
+                title="Draw segments (B) — brush, eraser and outlines that are filled">
+                <span class="measure-tool-icon"><svg class="measure-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 2.5 7 9M7 9l-1.8-.6C3.4 8.6 3.6 11 1.8 12.4c2 1.3 5.6 1 6.4-1.2z"/></svg></span>
+                <span class="btn-label">Segment</span>
+              </button>
+              <button class="btn btn-default btn-sm tool-panel-toggle" id="btn-tool-segment-toggle"
+                title="Tools for drawing segments">
+                <span class="glyphicon glyphicon-chevron-down"></span>
+              </button>
+            </div>
           </div>
           <div id="multiframe-controls" class="multiframe-controls" style="display:none;">
             <button class="btn btn-default btn-sm" id="btn-multiframe-play" title="Play">
@@ -375,6 +387,9 @@ export const MARKUP = `
         <button type="button" class="btn btn-default btn-sm" role="tab" id="sidebar-tab-findings" data-sidebar-tab="findings"
           aria-selected="false" aria-controls="sidebar-pane-findings" tabindex="-1"
           title="Key images and measurements of this study">Findings <span class="sidebar-tab-count">(0)</span></button>
+        <button type="button" class="btn btn-default btn-sm" role="tab" id="sidebar-tab-segments" data-sidebar-tab="segments"
+          aria-selected="false" aria-controls="sidebar-pane-segments" tabindex="-1"
+          title="The segmentations of this study" hidden>Segments</button>
         <button type="button" class="btn btn-default btn-sm" role="tab" id="sidebar-tab-report" data-sidebar-tab="report"
           aria-selected="false" aria-controls="sidebar-pane-report" tabindex="-1"
           title="A basic report, saved to the study" hidden>Report</button>
@@ -393,6 +408,10 @@ export const MARKUP = `
         <div id="key-images-strip" class="findings-section" hidden></div>
         <!-- Every measurement of the study, by series (src/viewer/findings-panel.js). -->
         <div id="findings-measurements" class="findings-section"></div>
+      </div>
+      <!-- Segmentations and their segments (src/viewer/segmentation-panel.js): there once the study has one. -->
+      <div class="sidebar-pane segments-panel" id="sidebar-pane-segments" role="tabpanel" aria-labelledby="sidebar-tab-segments" hidden>
+        <div id="segments-list"></div>
       </div>
       <!-- Report (src/viewer/report-tab.js): shown when the session can save an SR and the host has no reporting of its own. -->
       <div class="sidebar-pane report-tab" id="sidebar-pane-report" role="tabpanel" aria-labelledby="sidebar-tab-report" hidden>
@@ -474,6 +493,7 @@ export const MARKUP = `
             </label>
           </div>
         </div>
+        <div class="viewer-tool-panel" id="segment-tool-panel"></div>
         <div class="viewer-tool-panel" id="measure-tool-panel">
           <label id="measure-tools-label">Measure &amp; annotate</label>
           <div class="measure-tool-grid" role="group" aria-labelledby="measure-tools-label">
@@ -553,6 +573,14 @@ export const MARKUP = `
                 <button type="button" class="btn btn-default btn-xs" data-vr-camera="right" title="From the patient's right"><span translate="no">R</span></button>
                 <button type="button" class="btn btn-default btn-xs" data-vr-camera="superior" title="From above the head (superior)"><span translate="no">S</span></button>
                 <button type="button" class="btn btn-default btn-xs" data-vr-camera="inferior" title="From the feet (inferior)"><span translate="no">I</span></button>
+              </div>
+              <label for="vr-segments-select" data-vr-segments hidden>Segments</label>
+              <div data-vr-segments hidden>
+                <select class="form-control input-sm" id="vr-segments-select">
+                  <option value="over">Over the tissue</option>
+                  <option value="only">Without the tissue</option>
+                  <option value="off">Not shown</option>
+                </select>
               </div>
               <label>Clip</label>
               <div class="vr-clip-row">

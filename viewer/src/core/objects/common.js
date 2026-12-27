@@ -11,6 +11,11 @@ export const SOP_CLASS = Object.freeze({
   GSPS: "1.2.840.10008.5.1.4.1.1.11.1",
   ENCAPSULATED_PDF: "1.2.840.10008.5.1.4.1.1.104.1",
   REG: "1.2.840.10008.5.1.4.1.1.66.1",
+  SEG: "1.2.840.10008.5.1.4.1.1.66.4",
+  SURFACE: "1.2.840.10008.5.1.4.1.1.66.5",
+  LABELMAP: "1.2.840.10008.5.1.4.1.1.66.7",
+  RTSTRUCT: "1.2.840.10008.5.1.4.1.1.481.3",
+  ANN: "1.2.840.10008.5.1.4.1.1.91.1",
 });
 
 // One series per object kind of the viewer's own objects.
@@ -22,6 +27,10 @@ export const SERIES = Object.freeze({
   pdf: Object.freeze({ number: 9906, description: "Report PDF", modality: "DOC" }),
   reg: Object.freeze({ number: 9908, description: "Registration", modality: "REG" }),
   slideSr: Object.freeze({ number: 9909, description: "Slide Measurements", modality: "SR" }),
+  seg: Object.freeze({ number: 9910, description: "Segmentations", modality: "SEG" }),
+  rtstruct: Object.freeze({ number: 9911, description: "Structure Sets", modality: "RTSTRUCT" }),
+  surface: Object.freeze({ number: 9912, description: "Surface Segmentations", modality: "SEG" }),
+  ann: Object.freeze({ number: 9913, description: "Slide Annotations", modality: "ANN" }),
 });
 
 // The private block: creator at (0099,0020), so records at (0099,2010) and the supersede marker at (0099,2011).
@@ -172,6 +181,9 @@ export function studyFacts(instanceMetadata) {
   return { studyUid, values };
 }
 
+// Type 1C in the series modules of segmentations, surfaces and slide annotations (there when a procedure step is known, never empty), type 3 in that of contours.
+const WITHOUT_STEP = new Set(["SEG", "RTSTRUCT", "ANN"]);
+
 /**
  * The attributes every object shares: SOP Common, Patient, General Study, General Series, General Equipment and the file
  * meta (version, Media Storage SOP class/instance: writeJson does not derive them from the dataset).
@@ -194,7 +206,8 @@ export function baseDataset({ facts, sopClass, sopInstanceUid, seriesInstanceUid
     "00080070": el("LO", lo(eq.manufacturer)),
     "0008103E": el("LO", series.description),
     "00081090": el("LO", lo(eq.model)),
-    "00081111": empty("SQ"), // ReferencedPerformedProcedureStepSequence (type 2 in the SR/KO/PR/DOC series modules)
+    // ReferencedPerformedProcedureStepSequence: type 2 in the series modules of reports and key objects.
+    ...(WITHOUT_STEP.has(series.modality) ? {} : { "00081111": empty("SQ") }),
     "0020000D": el("UI", facts.studyUid),
     "0020000E": el("UI", seriesInstanceUid),
     "00200011": el("IS", series.number),
@@ -241,11 +254,12 @@ export function privateRecords(ds, json) {
 
 /**
  * (0099,2011): whose object this is and which earlier objects of that user it replaces. JSON {v: 1, user, set: "kos" |
- * "gsps:<image series>" | "slide:<slide series>" | ..., supersedes: [SOP Instance UIDs], savedAt, empty?: true (a tombstone: nothing is left)}.
+ * "gsps:<image series>" | "slide:<slide series>" | ..., supersedes: [SOP Instance UIDs], savedAt, empty?: true (a tombstone: nothing is left),
+ * sum?: which version of a segmentation it is (segmentation-part.js)}.
  */
-export function privateMarker(ds, { user, set, supersedes, savedAt, empty: isEmpty }) {
+export function privateMarker(ds, { user, set, supersedes, savedAt, empty: isEmpty, sum }) {
   ds[PRIVATE.creatorTag] = el("LO", PRIVATE.creator);
-  ds[PRIVATE.markerTag] = el("UT", JSON.stringify({ v: 1, user: String(user || ""), set, supersedes: supersedes || [], savedAt, ...(isEmpty ? { empty: true } : {}) }));
+  ds[PRIVATE.markerTag] = el("UT", JSON.stringify({ v: 1, user: String(user || ""), set, supersedes: supersedes || [], savedAt, ...(isEmpty ? { empty: true } : {}), ...(sum ? { sum } : {}) }));
   return ds;
 }
 
@@ -471,10 +485,11 @@ export function replacedOwn(metadata, user) {
   return scan.memo.get(key);
 }
 
-/** The SeriesInstanceUID of an instance whose marker set is of `kind` ("gsps" is "measurements"), or null. */
-export function seriesUidFor(metadata, kind) {
+/** The SeriesInstanceUID of an instance whose marker set is of `kind` ("gsps" is "measurements"), or null. `sopClasses`: only of one of these, where a kind has several. */
+export function seriesUidFor(metadata, kind, ...sopClasses) {
   const want = kindOfSet(kind);
-  for (const { series, marker } of scanOf(metadata).marked) if (kindOfSet(marker.set) === want) return series || null;
+  const isOne = ({ SOPClassUID: of } = {}) => !sopClasses.length || sopClasses.includes(Array.isArray(of) ? of[0] : of);
+  for (const { series, marker, instance } of scanOf(metadata).marked) if (kindOfSet(marker.set) === want && isOne(instance)) return series || null;
   return null;
 }
 
