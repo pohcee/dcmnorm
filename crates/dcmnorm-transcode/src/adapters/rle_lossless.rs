@@ -168,6 +168,11 @@ impl PixelDataWriter for RleLosslessAdapter {
         _options: EncodeOptions,
         dst: &mut Vec<u8>,
     ) -> EncodeResult<Vec<AttributeOp>> {
+        // Only encapsulated pixel data has a number of fragments.
+        ensure!(
+            src.number_of_fragments().is_none(),
+            encode_error::NotNativeSnafu
+        );
         let missing = |name| encode_error::MissingAttributeSnafu { name };
         let columns = usize::from(src.cols().context(missing("Columns"))?);
         let rows = usize::from(src.rows().context(missing("Rows"))?);
@@ -190,16 +195,26 @@ impl PixelDataWriter for RleLosslessAdapter {
             samples,
             photometric
         );
+        let (samples_per_pixel, bytes_per_sample) =
+            (usize::from(samples), usize::from(bits_allocated / 8));
+        // Two 16-bit numbers fill 32 bits already, all that a usize has in WebAssembly.
+        let range = rows
+            .checked_mul(columns)
+            .and_then(|pixels| pixels.checked_mul(samples_per_pixel * bytes_per_sample))
+            .and_then(|size| {
+                let start = size.checked_mul(usize::try_from(frame).ok()?)?;
+                Some(start..start.checked_add(size)?)
+            })
+            .whatever_context("The frame is too large")?;
         let layout = FrameLayout {
             pixels: rows * columns,
-            samples_per_pixel: usize::from(samples),
-            bytes_per_sample: usize::from(bits_allocated / 8),
+            samples_per_pixel,
+            bytes_per_sample,
         };
         let native = src.fragment(0).context(missing("Pixel Data"))?;
-        let start = layout.frame_size() * frame as usize;
         let native = native
-            .get(start..start + layout.frame_size())
-            .whatever_context("Frame index out of bounds")?;
+            .get(range)
+            .whatever_context("Pixel Data ends before the frame does")?;
         encode_rle_frame(native, columns, layout, dst)?;
         Ok(Vec::new())
     }
@@ -1059,6 +1074,17 @@ mod test {
                 }
             }
         }
+    }
+
+    #[test]
+    fn compressed_pixel_data_is_not_taken_for_samples() {
+        let image = RleImage::mono(1, 1, 8, vec![1; 66]);
+        let encoded =
+            RleLosslessAdapter.encode_frame(&image, 0, EncodeOptions::default(), &mut Vec::new());
+        assert!(matches!(
+            encoded,
+            Err(dcmnorm_encoding::adapters::EncodeError::NotNative)
+        ));
     }
 
     #[test]
