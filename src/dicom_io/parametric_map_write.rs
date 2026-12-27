@@ -72,7 +72,8 @@ fn window_of([low, high]: [f64; 2]) -> [f64; 2] {
     const MOST: f64 = 1.7e308;
     let (low, high) = (low.clamp(-MOST, MOST), high.clamp(-MOST, MOST));
     let largest = low.abs().max(high.abs());
-    if !(high - low).is_finite() {
+    // Also a width that is a number still, and none any more once it is written.
+    if high - low > MOST {
         return [low / 4.0, high / 4.0];
     }
     if high - low > 1e-9 * largest {

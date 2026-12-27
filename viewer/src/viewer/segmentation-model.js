@@ -4,7 +4,9 @@
  *
  * grid    {kind: "planes" | "image" | "slide", frameOfReference, planes: [{rows, columns, geometry?, sources: [{sop, frame}]}], stepMm}
  *         geometry: {position, row, column, spacing: [mm between rows, mm between columns]}, of the first pixel's centre as in
- *         DICOM. "image": a plane is one frame of an image, pixel for pixel. "slide": one level of a slide.
+ *         DICOM. "image": a plane is one frame of an image, pixel for pixel. "slide": one level of a slide. Planes can share a place: the
+ *         moments of a 4D scan, each of its own image. isStepGuessed: a file that says neither how thick its slices are nor how far apart.
+ *         imagePlaces: where the images are that a file's planes are of, as [x, y, z], once that is known.
  * segment {slot, number, uid, name, color: [r, g, b], opacity, visible, locked, category, type, anatomicRegion, laterality,
  *         source: {kind, name?, version?}, edited, labelId}. slot: its value in the tiles, from 1, never given twice.
  * layer   {slots: Set, fraction, planes: Map(plane -> Map(tile index -> tile))}. The segments of a layer don't overlap: a pixel has
@@ -77,8 +79,9 @@
   const apply = ([a, b, c, d, e, f], [x, y]) => [a * x + c * y + e, b * x + d * y + f];
 
   // The step between planes that are next to each other: the smallest there is, as a file leaves out planes that hold nothing, or
-  // what the file says itself (`stated`) when that is smaller still.
-  function stepOf(planes, stated) {
+  // what the file says itself (`stated`, else how thick a slice is) when that is smaller still.
+  function stepOf(planes, spacing, thickness = 0) {
+    const stated = spacing > 0 ? spacing : thickness;
     const first = planes.find((p) => p.geometry);
     if (!first) return null;
     const normal = cross(first.geometry.row, first.geometry.column);
@@ -89,19 +92,52 @@
     return stated > 0 && stated < smallest ? stated : smallest;
   }
 
+  const shared = new WeakMap(); // grid -> {planes: how many it had, groups}
+
+  /** The planes that have their place with others, as the moments of a 4D scan do: Map(plane -> a number for the place). */
+  function sharedPlanes(grid) {
+    const held = shared.get(grid);
+    if (held && held.planes === grid.planes.length) return held.groups;
+    const groups = new Map();
+    const first = grid.planes.find((p) => p.geometry);
+    const normal = first && cross(first.geometry.row, first.geometry.column);
+    const all = grid.planes.map((p, plane) => (p.geometry ? { plane, g: p.geometry, at: dot(p.geometry.position, normal) } : null)).filter(Boolean).sort((a, b) => a.at - b.at || a.plane - b.plane);
+    const isSame = (a, b) => dot(a.row, b.row) > PARALLEL && dot(a.column, b.column) > PARALLEL && a.position.every((v, k) => Math.abs(v - b.position[k]) <= PLANE_TOLERANCE_MM);
+    all.forEach((p, i) => {
+      for (let k = i + 1; k < all.length && all[k].at - p.at <= 2 * PLANE_TOLERANCE_MM; k++) {
+        if (groups.has(all[k].plane) || !isSame(p.g, all[k].g)) continue;
+        if (!groups.has(p.plane)) groups.set(p.plane, i);
+        groups.set(all[k].plane, groups.get(p.plane));
+      }
+    });
+    shared.set(grid, { planes: grid.planes.length, groups });
+    return groups;
+  }
+
+  /** Whether planes are each at a place of their own: those of several moments are no one volume. */
+  function isOneStack(grid, planes) {
+    const groups = [...planes].map((plane) => sharedPlanes(grid).get(plane)).filter((g) => g !== undefined);
+    return new Set(groups).size === groups.length;
+  }
+
   /**
    * How thick each plane counts, in mm: half of the way to the next one on both sides, so that slices unevenly far apart have the volume that they stand for.
-   * Of a file, which may leave out planes that have nothing, a way of two steps or more is taken for such a gap and not for a thick slice.
+   * Of a file, which may leave out planes that have nothing, a way of two steps or more is taken for such a gap and not for a thick slice, unless it is
+   * known where its images are.
    */
-  function thicknessOf({ planes, stepMm, isOfImages = false }) {
+  function thicknessOf({ planes, stepMm, isOfImages = false, imagePlaces = [] }) {
     const first = planes.find((p) => p.geometry);
     if (!first || !(stepMm > 0)) return planes.map(() => stepMm);
     const normal = cross(first.geometry.row, first.geometry.column);
     const at = planes.map((p) => (p.geometry ? dot(p.geometry.position, normal) : null));
-    const places = at.filter((v) => v !== null).sort((a, b) => a - b).filter((v, i, all) => !i || v - all[i - 1] > PLANE_TOLERANCE_MM);
+    const inOrder = (list) => [...list].sort((a, b) => a - b).filter((v, i, all) => !i || v - all[i - 1] > PLANE_TOLERANCE_MM);
+    const own = at.filter((v) => v !== null);
+    const known = isOfImages ? [] : inOrder(imagePlaces.map((p) => dot(p, normal)));
+    const isKnown = known.length > 1 && inOrder(own).every((v) => known.some((k) => Math.abs(k - v) <= 2 * PLANE_TOLERANCE_MM));
+    const places = isKnown ? known : inOrder(own);
     const way = (i) => {
       const mm = i > 0 && i < places.length ? places[i] - places[i - 1] : null;
-      return mm !== null && (isOfImages || mm < 1.9 * stepMm) ? mm : null;
+      return mm !== null && (isOfImages || isKnown || mm < 1.9 * stepMm) ? mm : null;
     };
     const mm = places.map((_, i) => {
       const [before, after] = [way(i), way(i + 1)];
@@ -112,7 +148,7 @@
       let [low, high] = [0, places.length - 1];
       while (low < high) {
         const half = (low + high + 1) >> 1;
-        if (places[half] <= v) low = half;
+        if (places[half] <= v + 2 * PLANE_TOLERANCE_MM) low = half;
         else high = half - 1;
       }
       return mm[low];
@@ -416,8 +452,8 @@
     }
 
     /**
-     * What there is of a segment: {pixels, planes, volumeMl, areaMm2, middle}. A volume only over planes with a step between them, an area only on
-     * one plane whose pixels have a size; else null. middle: the plane that has the most of it.
+     * What there is of a segment: {pixels, planes, volumeMl, areaMm2, middle}. A volume only over planes with a step between them, each at a place of
+     * its own (several moments are no one volume), an area only on one plane whose pixels have a size; else null. middle: the plane that has the most of it.
      */
     measure(slot) {
       const byPlane = this.pixelsByPlane(slot);
@@ -440,7 +476,7 @@
           if (thickness) mm3 += n * spacing[0] * spacing[1] * thickness[plane];
         }
       }
-      const isVolume = isStack && isSized;
+      const isVolume = isStack && isSized && isOneStack(this.grid, byPlane.keys());
       return {
         pixels, planes: byPlane.size, middle,
         volumeMl: isVolume ? mm3 / 1000 : null,
@@ -450,7 +486,7 @@
 
     _thickness() {
       const held = this._thick;
-      if (!held || held.grid !== this.grid || held.mm.length !== this.grid.planes.length) this._thick = { grid: this.grid, mm: thicknessOf(this.grid) };
+      if (!held || held.grid !== this.grid || held.places !== this.grid.imagePlaces || held.mm.length !== this.grid.planes.length) this._thick = { grid: this.grid, places: this.grid.imagePlaces, mm: thicknessOf(this.grid) };
       return this._thick.mm;
     }
 
@@ -508,12 +544,17 @@
       this.version = nextRev();
     }
 
-    /** A frame of a label map: `slots` maps its values to slots, any other value is nothing. */
-    addLabels(plane, crop, slots) {
+    /** A frame of a label map: `slots` maps its values to slots, any other value is nothing, and is put into `unknown` unless it is the background (slots.background). */
+    addLabels(plane, crop, slots, unknown = null) {
       if (!crop || !crop.w || !crop.h) return;
       const layer = this.layers.find((l) => !l.fraction);
       if (!layer) return;
-      this._write(layer, plane, crop, (value) => slots.get(value) || 0);
+      const background = slots.background ?? 0;
+      this._write(layer, plane, crop, (value) => {
+        const slot = slots.get(value) || 0;
+        if (!slot && value && unknown && value !== background) unknown.add(value);
+        return slot;
+      });
       this.version = nextRev();
     }
 
@@ -987,7 +1028,10 @@
       all.push({ from: -1, at, plane: { ...first, sources, geometry: { ...first.geometry, position: [0, 1, 2].map((k) => position[k] + at * normal[k]) } } });
     }
     all.sort((a, b) => a.at - b.at);
-    return { grid: { ...file, planes: all.map((p) => p.plane) }, planeOf: all.map((p) => p.from) };
+    // With a plane for each image its step is theirs, whatever the file has for how thick a slice is.
+    const { imagePlaces, isStepGuessed, ...rest } = file; // eslint-disable-line no-unused-vars
+    const stepMm = stepOf(all.map((p) => p.plane), images.stepMm || 0) || file.stepMm;
+    return { grid: { ...rest, stepMm, planes: all.map((p) => p.plane) }, planeOf: all.map((p) => p.from) };
   }
 
   // ---- from a file ----
@@ -1023,9 +1067,11 @@
       if (d.layout === "image" && refs[p.source]) plane.sources = [{ sop: refs[p.source].sopInstanceUid, frame: p.sourceFrame }];
       return plane;
     });
+    const isStated = d.spacingBetweenSlices > 0 || d.sliceThickness > 0;
     const grid = {
       kind: d.layout, planes, frameOfReference: d.frameOfReferenceUid || null, matrix: matrix || null,
-      stepMm: d.layout === "planes" ? stepOf(planes, d.spacingBetweenSlices || 0) || d.sliceThickness || null : null,
+      stepMm: d.layout === "planes" ? stepOf(planes, d.spacingBetweenSlices || 0, d.sliceThickness || 0) : null,
+      ...(d.layout === "planes" && !isStated ? { isStepGuessed: true } : {}),
     };
     const series = refs.find((r) => r.seriesInstanceUid);
     const model = new Segmentation({
@@ -1035,6 +1081,7 @@
       on: series ? { study: d.studyInstanceUid, series: series.seriesInstanceUid } : null,
     });
     const slots = new Map(); // segment number -> slot
+    slots.background = d.background ?? 0;
     for (const s of d.segments) {
       if (d.type === "labelmap" && s.number === d.background) continue;
       const rgb = hexToRgb(s.color);
@@ -1061,24 +1108,31 @@
   /**
    * The plane of `grid` that belongs to a frame of an image, and how points go from the image to it: {plane, matrix} or null.
    * image: {sop, frame, rows, columns, geometry (as above, or null), frameOfReference}.
-   * By the source the file names; else, in one Frame of Reference, the nearest parallel plane within half a step.
+   * By the source the file names; else, in one Frame of Reference, the nearest parallel plane within half a step. Not a plane that names another image
+   * of the same series which lies as near to it (`isOfAnother(plane, away)`): the segment was drawn on that one. Of planes that share a place, as the
+   * moments of a 4D scan do, none is an image's that they don't name. seriesStep(): how far apart the images are, for a file that doesn't say its own step.
    */
-  function planeFor(grid, image) {
-    const named = grid.planes.findIndex((p) => p.sources.some((s) => s.sop === image.sop && s.frame === image.frame));
-    if (named >= 0) {
-      const plane = grid.planes[named];
-      const g = plane.geometry && image.geometry ? toGrid(image.geometry, plane.geometry) : null;
-      if (g && g.away <= Math.max(PLANE_TOLERANCE_MM, (grid.stepMm || 0) / 2)) return { plane: named, matrix: g.matrix };
-      if (plane.rows === image.rows && plane.columns === image.columns && !(plane.geometry && image.geometry)) return { plane: named, matrix: [1, 0, 0, 1, 0, 0] };
-    }
-    if (grid.kind !== "planes" || !image.geometry || !grid.frameOfReference || grid.frameOfReference !== image.frameOfReference) return null;
+  function planeFor(grid, image, { isOfAnother = () => false, seriesStep = () => 0 } = {}) {
+    const guessed = grid.isStepGuessed ? seriesStep() : 0;
+    const half = (guessed > 0 ? Math.min(guessed, grid.stepMm || guessed) : grid.stepMm || 0) / 2;
     let best = null;
-    grid.planes.forEach((plane, i) => {
-      const g = toGrid(image.geometry, plane.geometry);
-      if (g && g.away <= (grid.stepMm || 0) / 2 + PLANE_TOLERANCE_MM && (!best || g.away < best.away)) best = { plane: i, matrix: g.matrix, away: g.away };
-    });
-    return best && { plane: best.plane, matrix: best.matrix };
+    let isShared = false;
+    const take = (i, most, isOut) => {
+      const g = toGrid(image.geometry, grid.planes[i].geometry);
+      if (!g || g.away > most || (best && g.away > best.away + PLANE_TOLERANCE_MM) || (isOut && isOut(grid.planes[i], g.away))) return;
+      isShared = !!best && Math.abs(g.away - best.away) <= PLANE_TOLERANCE_MM && sharedPlanes(grid).has(i) && sharedPlanes(grid).get(i) === sharedPlanes(grid).get(best.plane);
+      if (!best || g.away < best.away) best = { plane: i, matrix: g.matrix, away: g.away };
+    };
+    for (const [i, plane] of grid.planes.entries()) {
+      if (!plane.sources.some((s) => s.sop === image.sop && s.frame === image.frame)) continue;
+      if (plane.geometry && image.geometry) take(i, Math.max(PLANE_TOLERANCE_MM, half));
+      else if (!best && plane.rows === image.rows && plane.columns === image.columns) return { plane: i, matrix: [1, 0, 0, 1, 0, 0] };
+    }
+    if (best) return { plane: best.plane, matrix: best.matrix };
+    if (grid.kind !== "planes" || !image.geometry || !grid.frameOfReference || grid.frameOfReference !== image.frameOfReference) return null;
+    grid.planes.forEach((_, i) => take(i, half + PLANE_TOLERANCE_MM, isOfAnother));
+    return best && !isShared ? { plane: best.plane, matrix: best.matrix } : null;
   }
 
-  return { TILE, HALF, COLORS, Segmentation, Edit, extendGrid, fromDescription, planeFor, toGrid, invert, apply, patientPoint, imagePoint, stepOf, thicknessOf, hexToRgb, rgbToHex };
+  return { TILE, HALF, COLORS, Segmentation, Edit, extendGrid, fromDescription, planeFor, sharedPlanes, isOneStack, toGrid, invert, apply, patientPoint, imagePoint, stepOf, thicknessOf, hexToRgb, rgbToHex };
 });

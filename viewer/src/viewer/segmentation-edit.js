@@ -1325,8 +1325,9 @@
       for (const segment of model.segments) {
         this.setStatus(t("Working on {name}...", { name: segment.name }));
         const meshes = [];
+        const used = [...model.pixelsByPlane(segment.slot).keys()];
+        if (!M.isOneStack(model.grid, used)) throw segError("DV_SEG_GRID", t("Surfaces need slices of one volume"));
         for (const stack of stacks) {
-          const used = [...model.pixelsByPlane(segment.slot).keys()];
           const [first, last] = [stack.entries.findIndex((e) => used.includes(e.plane)), stack.entries.findLastIndex((e) => used.includes(e.plane))];
           if (first < 0) continue;
           const part = { ...stack, entries: stack.entries.slice(Math.max(0, first - 1), last + 2) };
@@ -1366,6 +1367,7 @@
       const copy = this.newRecord(record.studyUid, { grid: own.grid, on, ...given });
       const wanted = mine || ["fractional", "rtstruct"].includes(record.kind) ? record.kind : this._encodingOn(own.grid);
       copy.model.encoding = copy.kind = wanted === "fractional" && record.kind !== "fractional" ? "binary" : wanted; // its pixels are yes or no
+      if (from.fractionalType) copy.model.fractionalType = from.fractionalType;
       copy.model.copyFrom(from, own.planeOf, own.by);
       if (copy.model.encoding === "labelmap" && copy.model.hasOverlap) copy.model.encoding = copy.kind = "binary";
       return copy;

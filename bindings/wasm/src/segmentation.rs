@@ -102,7 +102,7 @@ export interface SegmentationSpec extends NewObjectSpec {
   rows?: number | null; columns?: number | null;
   /** In a label map: 2 for segment numbers over 255. Default 1. */
   bytesPerPixel?: 1 | 2 | null;
-  /** In a fractional one. Default OCCUPANCY and 255. */
+  /** In a fractional one. Default PROBABILITY and 255. */
   fractionalType?: string | null; maxFractionalValue?: number | null;
   /** Numbered 1, 2, 3 except in a label map, where 0 is the background. */
   segments: SegmentationSegmentSpec[];

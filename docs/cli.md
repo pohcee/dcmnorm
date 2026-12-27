@@ -691,7 +691,7 @@ dcmnorm --seg-create organs.nrrd ct-series/ organs.dcm --seg-description organs.
   `contentDescription`, `contentCreator`, `contentDate`, `contentTime`, `manufacturer`,
   `manufacturerModelName`, `deviceSerialNumber`, `softwareVersions`.
 - `sopInstanceUid` and `seriesInstanceUid`, else new ones.
-- `maxFractionalValue` (255) and `fractionalType` (`OCCUPANCY` or `PROBABILITY`) of a fractional one.
+- `maxFractionalValue` (255) and `fractionalType` (`PROBABILITY`, the default, or `OCCUPANCY`) of a fractional one.
 - `attributes`: more attributes of the data set as standard DICOM JSON, such as private ones. They can't
   change what the object is made of.
 

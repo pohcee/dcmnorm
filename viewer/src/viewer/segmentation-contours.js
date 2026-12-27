@@ -2,10 +2,11 @@
  * An RT Structure Set as a segmentation (segmentation-model.js): its regions are the segments, its contours lie on the planes of the images that
  * they were drawn on. Pure.
  *
- *   fromStructureSet({description, points, offsets}, {id, title, grid, on}) -> {model, contours, off}
+ *   fromStructureSet({description, points, offsets}, {id, title, grid, on}) -> {model, contours, off, elsewhere}
  *       (dcmnorm-wasm's readStructureSet; grid: of the images, "planes")
  *       contours  Map(plane -> [{slot, type, points}]): points [x, y, ...] of the plane, counted from its corner, not rounded: what is drawn on an image
  *       off       how many contours are on none of the images, or aren't in their plane
+ *       elsewhere how many regions are in another Frame of Reference than the images: their positions mean nothing here, so they are left out
  *   seamsOf(line) -> Set of the points from which a closed line runs to its own hole or back: that way isn't drawn
  *   fillsOf(contours) -> [{plane, slot, points, offsets}]   the closed lines of a segment on a plane together, whose inside becomes the model's pixels:
  *       those are what MPR, 3D, sizes and a copy to edit go by
@@ -66,7 +67,13 @@
       origin: { sop: d.sopInstanceUid, series: d.seriesInstanceUid, creator: d.contentCreator || "", date: d.contentDate || "", time: d.contentTime || "", manufacturer: d.manufacturer || "" },
     });
     const slots = new Map();
+    let elsewhere = 0;
     for (const roi of d.rois) {
+      const frame = roi.frameOfReferenceUid || d.frameOfReferenceUid;
+      if (frame && grid.frameOfReference && frame !== grid.frameOfReference) {
+        elsewhere += 1;
+        continue;
+      }
       const segment = model.addSegment(segmentOf(roi, d));
       if (model.segments.some((o) => o !== segment && o.uid === segment.uid)) segment.uid = `${segment.uid}#${roi.number}`;
       slots.set(roi.number, segment.slot);
@@ -103,7 +110,7 @@
     }
     const contours = new Map();
     for (const { plane, lines } of found.values()) contours.set(plane, [...(contours.get(plane) || []), ...lines]);
-    return { model, contours, off };
+    return { model, contours, off, elsewhere };
   }
 
   function fillsOf(contours) {

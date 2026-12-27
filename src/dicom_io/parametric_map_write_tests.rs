@@ -390,6 +390,7 @@ fn a_window_can_be_said_of_any_values() {
         (1e300, 1e300),
         (-1e300, -1e300),
         (f64::MIN, f64::MAX),
+        (-1e308, 7.976931348623155e307),
         (f64::MAX, f64::MAX),
         (1e300, 1e300 * (1.0 + f64::EPSILON)),
         (0.0, 1e-30),
