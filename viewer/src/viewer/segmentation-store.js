@@ -311,7 +311,7 @@
         const files = [record.sop, ...((record.slide && record.slide.levels) || []).map((l) => l.sop)];
         if (record.isOwn || !files.some((sop) => sops.has(sop)) || record.state === "unshown") continue;
         if (record.slide) this._leaveSlide(record);
-        Object.assign(record, { model: null, state: "listed", problem: "", loading: null, contours: null, structures: null });
+        Object.assign(record, { model: null, state: "listed", problem: "", loading: null, contours: null, structures: null, unknown: null });
         any = true;
       }
       if (any) this._tell();
@@ -439,11 +439,11 @@
       if (!at) return false;
       const lies = at.grid.planes.map((p) => p.sources.map((s) => `${s.sop}/${s.frame}`).join()).join();
       if (record.model && record.liesOn === lies) return true;
-      const looks = new Map(record.model ? record.model.segments.map(({ slot, color, opacity, visible }) => [slot, { color, opacity, visible }]) : []);
+      const looks = new Map(record.model ? record.model.segments.map(({ number, color, opacity, visible }) => [number, { color, opacity, visible }]) : []);
       record.liesOn = lies;
       const title = this._nameOf({ ...record, title: record.seriesTitle }, d, d.structureSetName || d.contentDescription);
       const { model, contours, off, elsewhere } = DVSegmentationContours.fromStructureSet(structures, { id: record.id, title, grid: at.grid, on: at.on }); // eslint-disable-line no-undef
-      for (const segment of model.segments) Object.assign(segment, looks.get(segment.slot));
+      for (const segment of model.segments) Object.assign(segment, looks.get(segment.number));
       const problem = [
         elsewhere ? tn("{n} region is in another frame of reference than the images and isn't shown", "{n} regions are in another frame of reference than the images and aren't shown", elsewhere) : "",
         off ? tn("{n} contour is on none of the images", "{n} contours are on none of the images", off) : "",
@@ -490,6 +490,7 @@
     _take(record, d) {
       const name = this._nameOf(record, d, d.contentDescription);
       const { model, frames, values } = M.fromDescription(d, { id: record.id, title: name });
+      record.unknown = null; // of what was read before
       if (model.grid.kind === "slide") return this._takeSlide(record, d, { model, frames, values, name });
       const byPlane = new Map();
       for (const frame of frames) {

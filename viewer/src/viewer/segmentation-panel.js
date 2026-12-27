@@ -219,6 +219,7 @@
   const OF = ["data-seg-key", "data-seg-record", "data-seg-segment", "data-map-key", "data-map-record", "type"];
   const isSame = (a, b) => a.nodeName === b.nodeName && (a.nodeType !== 1 || OF.every((name) => a.getAttribute(name) === b.getAttribute(name)));
   function take(old, fresh) {
+    const { value, checked } = fresh; // before its children go to `old`
     if (old.nodeType !== 1) {
       if (old.nodeValue !== fresh.nodeValue) old.nodeValue = fresh.nodeValue;
       return;
@@ -227,8 +228,8 @@
     for (const { name, value } of fresh.attributes) if (old.getAttribute(name) !== value) old.setAttribute(name, value);
     takeChildren(old, fresh);
     // What a field shows is no attribute once somebody has changed it.
-    if (old.nodeName === "INPUT" && old.checked !== fresh.checked) old.checked = fresh.checked;
-    if ((old.nodeName === "INPUT" || old.nodeName === "SELECT") && old.value !== fresh.value) old.value = fresh.value;
+    if (old.nodeName === "INPUT" && old.checked !== checked) old.checked = checked;
+    if ((old.nodeName === "INPUT" || old.nodeName === "SELECT") && old.value !== value) old.value = value;
   }
   function takeChildren(old, fresh) {
     const nodes = [...fresh.childNodes]; // those that are put into `old` leave `fresh`

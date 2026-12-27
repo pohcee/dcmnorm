@@ -137,7 +137,17 @@
     const own = () => (store() ? store().all().filter(isWork) : []);
     const deleted = () => (store() ? [...store().deleted].filter(isWork) : []);
     const changed = () => [...own(), ...deleted()].filter((r) => store().needsSave(r));
-    const kindOf = (r) => of.kindOf(r, store().deleted.has(r) || !store().hasPixels(r));
+    // What a record is replaced by, and of which kind that is. Contours need an image: with nothing left of them, and no image left either, it is a SEG that says so.
+    function planOf(record, { metadata, user, headerOf = (sop) => DV.findInstanceMetadataInStudy(metadata, null, sop) }) {
+      const isEmpty = store().deleted.has(record) || !store().hasPixels(record);
+      const base = store().baseOf(record);
+      const supersedes = host.withHidden([...(base ? [base] : []), ...(user ? host.sentSet(user, `${prefix}${record.id}`).map((item) => item.sop) : [])]);
+      const kind = of.kindOf(record, isEmpty);
+      const O = host.objectsApi();
+      const isAlone = kind === "rtstruct" && metadata && O && O.isWithoutImages({ empty: isEmpty, model: record.model, headerOf, supersedes });
+      return { isEmpty, supersedes, kind: isAlone ? "seg" : kind };
+    }
+    const kindOf = (r) => planOf(r, { metadata: host.currentMetadata(), user: me() }).kind;
     const reasonOf = (r) => (r.studyUid !== studyUid ? "other_study" : host.can(kindOf(r)) ? "" : of.noSink);
     const byId = (id) => [...own(), ...deleted()].find((r) => r.id === id) || null;
     const signature = () => changed().map((r) => `${r.id}:${r.model.version}`).join();
@@ -322,15 +332,14 @@
             continue;
           }
           const isGone = store().deleted.has(record);
-          const isEmpty = isGone || !store().hasPixels(record);
           const { sum } = versionOf(record, { gone: isGone });
           const token = `${isGone ? "-" : ""}${sum}`;
-          const base = store().baseOf(record);
-          const sent = host.sentSet(c.user, `${prefix}${record.id}`).map((item) => item.sop);
           try {
-            const supersedes = host.withHidden([...(base ? [base] : []), ...sent]);
-            // Contours need an image; with nothing left of them, and no image left either, it is a SEG that says so.
-            const kind = of === SEGMENTATIONS && O.isWithoutImages({ empty: isEmpty, model: record.model, headerOf, supersedes }) ? "seg" : of.kindOf(record, isEmpty);
+            const { isEmpty, supersedes, kind } = planOf(record, { metadata: c.metadata, user: c.user, headerOf });
+            if (c.can && !c.can(kind)) {
+              skipped.push({ id: record.id, reason: of.noSink });
+              continue;
+            }
             const built = O[of.builderOf(kind)]({
               facts: c.facts, metadata: c.metadata, model: record.model, title: record.title, headerOf, by: c.by, user: c.user, now: c.now, empty: isEmpty, sum: token,
               supersedes, number: objects.length, copyOf: record.copyOf || null,

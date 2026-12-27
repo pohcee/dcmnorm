@@ -114,6 +114,11 @@
     return groups;
   }
 
+  /** Whether one of several planes at a place names no image: which moment it is of isn't known. */
+  function hasUnknownMoment(grid) {
+    return grid.kind === "planes" && [...sharedPlanes(grid).keys()].some((plane) => !grid.planes[plane].sources.length);
+  }
+
   /** Whether planes are each at a place of their own: those of several moments are no one volume. */
   function isOneStack(grid, planes) {
     const groups = [...planes].map((plane) => sharedPlanes(grid).get(plane)).filter((g) => g !== undefined);
@@ -1128,11 +1133,9 @@
     const guessed = grid.isStepGuessed ? seriesStep() : 0;
     const half = (guessed > 0 ? Math.min(guessed, grid.stepMm || guessed) : grid.stepMm || 0) / 2;
     let best = null;
-    let isShared = false;
     const take = (i, most, isOut) => {
       const g = toGrid(image.geometry, grid.planes[i].geometry);
       if (!g || g.away > most || (best && g.away > best.away + PLANE_TOLERANCE_MM) || (isOut && isOut(grid.planes[i], g.away))) return;
-      isShared = !!best && Math.abs(g.away - best.away) <= PLANE_TOLERANCE_MM && sharedPlanes(grid).has(i) && sharedPlanes(grid).get(i) === sharedPlanes(grid).get(best.plane);
       if (!best || g.away < best.away) best = { plane: i, matrix: g.matrix, away: g.away };
     };
     for (const [i, plane] of grid.planes.entries()) {
@@ -1143,8 +1146,8 @@
     if (best) return { plane: best.plane, matrix: best.matrix };
     if (grid.kind !== "planes" || !image.geometry || !grid.frameOfReference || grid.frameOfReference !== image.frameOfReference) return null;
     grid.planes.forEach((_, i) => take(i, half + PLANE_TOLERANCE_MM, isOfAnother));
-    return best && !isShared ? { plane: best.plane, matrix: best.matrix } : null;
+    return best && !sharedPlanes(grid).has(best.plane) ? { plane: best.plane, matrix: best.matrix } : null;
   }
 
-  return { TILE, HALF, COLORS, Segmentation, Edit, extendGrid, gridOf, fromDescription, planeFor, sharedPlanes, isOneStack, isVolume, toGrid, invert, apply, patientPoint, imagePoint, stepOf, thicknessOf, hexToRgb, rgbToHex };
+  return { TILE, HALF, COLORS, Segmentation, Edit, extendGrid, gridOf, fromDescription, planeFor, sharedPlanes, hasUnknownMoment, isOneStack, isVolume, toGrid, invert, apply, patientPoint, imagePoint, stepOf, thicknessOf, hexToRgb, rgbToHex };
 });

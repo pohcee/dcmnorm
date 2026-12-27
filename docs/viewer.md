@@ -3003,7 +3003,7 @@ stack) and `segmentation-values.js`.
 - **Copy to next image** and **previous**: the segment as it is on this image, and the image after it is shown.
 - **Fill between slices** draws the empty slices between those that have the segment, by the shapes on both sides. **Keep the largest piece**, **Fill holes**
   (those closed on all sides) and **Smooth** work on the whole segment, or "Only on this image". What they add never takes a pixel from another segment.
-- **Saved as**, in the Segments tab: yes or no for each pixel (a binary segmentation), a label map (one segment for a pixel; not while two overlap),
+- **Saved as**, in the Segments tab: yes or no for each pixel (a binary segmentation), a label map (one segment for a pixel; not while two overlap, nor with frames of a 4D scan that don't say which image they are of),
   [contours](#contours-rt-structure-sets), or probabilities (fractional). Probabilities give the brush a **Soft edge**: less and less from half its radius on. Back to yes or no, a pixel is in from one half.
 - **Undo** (Ctrl+Z) and Redo go through the last 100 changes, or 128 MB of them, whoever made them: the reader's, those in the tab, and a call from code each count as one.
 - **What a file has can't be changed.** "Edit a copy" in the tab takes the place of it, and the original is hidden, not lost. One that you saved yourself has "Edit":

@@ -124,6 +124,8 @@ pub struct PlacedFrames {
     /// Where the frames' value begins.
     pub(super) value_offset: u64,
     spans: Option<Vec<(u64, u64)>>,
+    /// How many frames lie where others name their images, and don't say which image they are of.
+    pub(super) of_no_moment: usize,
     /// Of a file that is deflated as a whole, inflated: the offsets are in here.
     inflated: Option<Vec<u8>>,
 }
@@ -278,6 +280,7 @@ pub(super) fn open<R: Read + Seek + ?Sized>(
         floats: index.floats,
         value_offset: index.value_offset,
         spans: index.spans,
+        of_no_moment: 0,
         inflated,
     };
     Ok((object, frames))
@@ -585,7 +588,8 @@ impl PlacedFrames {
 
     /// Gives each source image a plane of its own where one plane holds several: the moments of a 4D
     /// scan, which lie in one place. That is so when two frames of one segment name different images, or
-    /// two frames different images of one series; images of two series can well share their segments.
+    /// only one of them names any, or two frames different images of one series; images of two series can
+    /// well share their segments.
     /// Frames that name no image stay together, on a plane that is of none.
     pub(super) fn split_moments(&mut self) {
         if self.layout != Some(FrameLayout::Planes) {
@@ -601,7 +605,7 @@ impl PlacedFrames {
         };
         // The images of each plane, in the order of the frames.
         let mut images: Vec<Vec<Option<(u32, u32)>>> = vec![Vec::new(); self.planes.len()];
-        let mut of_segment: HashMap<(u32, Option<u16>), (u32, u32)> = HashMap::new();
+        let mut of_segment = HashMap::new(); // (plane, segment) -> the image of its first frame, if it names one
         let mut known: HashSet<(u32, Option<(u32, u32)>)> = HashSet::new();
         let mut one_of: HashMap<(u32, Option<&str>), (u32, u32)> = HashMap::new();
         let mut several = vec![false; self.planes.len()];
@@ -611,10 +615,14 @@ impl PlacedFrames {
             if known.insert((plane, image)) {
                 images[plane as usize].push(image);
             }
-            let Some(image) = image else { continue };
+            // One that names no image isn't of that which the segment's other frame names.
             let other = *of_segment.entry((plane, frame.segment)).or_insert(image);
+            if other != image {
+                several[plane as usize] = true;
+            }
+            let Some(image) = image else { continue };
             let same_series = *one_of.entry((plane, series(image))).or_insert(image);
-            if other != image || is_moment(same_series, image) {
+            if is_moment(same_series, image) {
                 several[plane as usize] = true;
             }
         }
@@ -648,9 +656,10 @@ impl PlacedFrames {
                 .or(Some(kept[plane as usize]));
         }
         self.planes = planes;
+        self.of_no_moment = unnamed;
         if unnamed > 0 {
             self.warnings.push(format!(
-                "{unnamed} frames lie where there are several images, and don't say which of them they are of"
+                "{unnamed} frames lie where others name their images, and don't say which image they are of"
             ));
         }
     }

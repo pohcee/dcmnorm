@@ -1547,6 +1547,7 @@ globalThis.DVI18n.add("es-419", {
   "Working on {name}...": "Procesando {name}...",
   "{name} was changed in the meantime: try again": "{name} cambió mientras tanto: inténtelo de nuevo",
   "Nothing to change in {name}": "No hay nada que cambiar en {name}",
+  "Some of it doesn't say which of several images at one place it is of: a label map can't hold that": "Una parte no dice de cuál de varias imágenes de un mismo lugar es: un mapa de etiquetas no puede contener eso",
   "These images are not slices of one volume": "Estas imágenes no son cortes de un mismo volumen",
   "{name} has no empty slices between drawn ones": "{name} no tiene cortes vacíos entre los dibujados",
   "In a label map a pixel can be of one segment only, and here some are of two": "En un mapa de etiquetas cada píxel puede ser de un solo segmento, y aquí algunos son de dos",

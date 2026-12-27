@@ -1547,6 +1547,7 @@ globalThis.DVI18n.add("pt-BR", {
   "Working on {name}...": "Processando {name}...",
   "{name} was changed in the meantime: try again": "{name} mudou nesse meio-tempo: tente de novo",
   "Nothing to change in {name}": "Nada a mudar em {name}",
+  "Some of it doesn't say which of several images at one place it is of: a label map can't hold that": "Uma parte não diz de qual de várias imagens no mesmo lugar é: um mapa de rótulos não pode conter isso",
   "These images are not slices of one volume": "Estas imagens não são cortes de um mesmo volume",
   "{name} has no empty slices between drawn ones": "{name} não tem cortes vazios entre os desenhados",
   "In a label map a pixel can be of one segment only, and here some are of two": "Em um mapa de rótulos cada pixel pode ser de um só segmento, e aqui alguns são de dois",

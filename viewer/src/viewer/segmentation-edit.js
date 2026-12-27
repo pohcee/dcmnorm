@@ -810,6 +810,12 @@
       }
     }
 
+    // Whether its planes are of images of a series.
+    _isOfSeries({ model }, series) {
+      const sops = new Set(((series && series.instances) || []).map((i) => i.sopInstanceUID));
+      return model.grid.planes.some((p) => p.sources.some((s) => sops.has(s.sop)));
+    }
+
     // What a stroke on `at` changes: {record, segment}, either of them null when it is still to be made.
     _target(at, { erase = false, label = null, extension = null } = {}) {
       const { store } = this;
@@ -820,8 +826,8 @@
       const has = (s) => !label || (!!s.label && s.label.id === label.id);
       const found = this.activeFound;
       let target = { record: null, segment: null };
-      // Which of the images at one place a plane through them all is of isn't the reader's choice.
-      if (view && found && M.sharedPlanes(found.record.model.grid).size) throw segError("DV_SEG_GRID", t("These images are not slices of one volume"));
+      // Which of the images at one place a plane through them all is of isn't the reader's choice. One of another series is no matter here.
+      if (view && found && M.sharedPlanes(found.record.model.grid).size && this._isOfSeries(found.record, at.series)) throw segError("DV_SEG_GRID", t("These images are not slices of one volume"));
       if (found && isHere(found.record)) {
         if (!label && !isMine(found.record)) throw segError("DV_SEG_LOCKED", t("{title} can't be changed. Edit a copy of it in the Segments tab.", { title: found.record.title }));
         if (isMine(found.record) && has(found.segment)) target = found;
@@ -1178,6 +1184,7 @@
       if (encoding === "rtstruct" && !hasPlace(record.model.grid)) return t("Contours need images with a place in the patient");
       // A contour lies in the patient: over images at one place nothing would tell whose it is.
       if (encoding === "rtstruct" && !M.isVolume(record.model.grid)) return t("These images are not slices of one volume");
+      if (encoding === "labelmap" && M.hasUnknownMoment(record.model.grid)) return t("Some of it doesn't say which of several images at one place it is of: a label map can't hold that");
       return encoding === "labelmap" && record.model.hasOverlap ? t("In a label map a pixel can be of one segment only, and here some are of two") : "";
     }
 
@@ -1379,7 +1386,7 @@
       copy.model.encoding = copy.kind = wanted === "fractional" && record.kind !== "fractional" ? "binary" : wanted; // its pixels are yes or no
       if (from.fractionalType) copy.model.fractionalType = from.fractionalType;
       copy.model.copyFrom(from, own.planeOf, own.by);
-      if (copy.model.encoding === "labelmap" && copy.model.hasOverlap) copy.model.encoding = copy.kind = "binary";
+      if (copy.model.encoding === "labelmap" && this.whyNotAs(copy, "labelmap")) copy.model.encoding = copy.kind = "binary";
       return copy;
     }
   }

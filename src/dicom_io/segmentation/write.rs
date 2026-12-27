@@ -820,6 +820,13 @@ pub fn convert_segmentation<R: Read + Seek + ?Sized>(
         entry(&mut frames, "row", i64::from(frame.row));
     };
     if to_labels {
+        // Of each place and moment a label map has one frame; these would be another moment there.
+        if segmentation.placed.of_no_moment > 0 {
+            return refuse(format!(
+                "{} frames lie where others name their images, and don't say which image they are of: a label map can't hold those",
+                segmentation.placed.of_no_moment
+            ));
+        }
         let wide = segmentation.segments.iter().any(|s| s.number > 255);
         let half = segmentation.max_fractional_value.unwrap_or(1).div_ceil(2);
         let mut at_place: Vec<(_, Vec<usize>)> = Vec::new();

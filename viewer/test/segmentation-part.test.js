@@ -195,10 +195,15 @@ test("a draft isn't there before the bytes of the version that it names, also wh
   v.paint(record);
   // The first version's bytes take their time.
   let arrive;
+  let isAsked;
+  const asked = new Promise((resolve) => (isAsked = resolve));
   const { saveDraftData } = sink;
-  sink.saveDraftData = (uid, key, bytes) => (arrive || !bytes ? saveDraftData(uid, key, bytes) : new Promise((resolve) => (arrive = () => resolve(saveDraftData(uid, key, bytes)))));
+  sink.saveDraftData = (uid, key, bytes) => (arrive || !bytes ? saveDraftData(uid, key, bytes) : new Promise((resolve) => {
+    arrive = () => resolve(saveDraftData(uid, key, bytes));
+    isAsked(key);
+  }));
   const drafted = part.draft();
-  await tick(5);
+  assert.equal(await asked, drafted.list[0].key);
   v.paint(record, 12);
   part.draft();
   let isDone = false;
@@ -248,6 +253,42 @@ test("a deletion that isn't saved yet is in the draft", async () => {
   await v.SS.save();
   const marker = markerOf(lastSent(sink)[0]);
   assert.deepEqual([marker.empty, marker.supersedes], [true, stored]);
+  v.end();
+});
+
+test("contours that are deleted after their images have left are asked for, and sent, as the kind that says so", async () => {
+  const wasTaken = async (kinds) => {
+    const sink = segSink({ takes: false });
+    for (const kind of kinds) sink.capabilities.add(kind);
+    const v = await open({ sink });
+    const record = v.make();
+    v.paint(record);
+    v.segs.setSaved(record, "2.25.901", { version: record.model.version });
+    record.model.encoding = record.kind = "rtstruct";
+    v.editor.remove({ segmentation: record.id });
+    const { findInstanceMetadataInStudy } = globalThis.DV;
+    globalThis.DV.findInstanceMetadataInStudy = (m, series, sop) => ([SOP().ct1, SOP().ct2].includes(sop) ? null : findInstanceMetadataInStudy(m, series, sop));
+    try {
+      const { stored, skipped } = await v.SS.save();
+      return { sent: stored.length ? lastSent(sink).map((o) => o.kind) : [], skipped: skipped.map((s) => s.reason) };
+    } finally {
+      globalThis.DV.findInstanceMetadataInStudy = findInstanceMetadataInStudy;
+      v.end();
+    }
+  };
+  assert.deepEqual(await wasTaken(["seg"]), { sent: ["seg"], skipped: [] });
+  assert.deepEqual(await wasTaken(["rtstruct"]), { sent: [], skipped: ["no_seg_sink"] });
+});
+
+test("of two kinds a sink is sent only the one that it takes", async () => {
+  const sink = segSink();
+  const v = await open({ sink });
+  v.paint(v.make());
+  const other = v.make("Contours");
+  v.paint(other);
+  other.model.encoding = other.kind = "rtstruct";
+  const { stored, skipped } = await v.SS.save();
+  assert.deepEqual([stored.length, lastSent(sink).map((o) => o.kind), skipped.map((s) => [s.id, s.reason])], [1, ["seg"], [[other.id, "no_seg_sink"]]]);
   v.end();
 });
 

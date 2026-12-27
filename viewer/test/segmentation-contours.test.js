@@ -139,3 +139,24 @@ test("the seam from an outline to the hole in it isn't an edge", () => {
   assert.deepEqual([...C.seamsOf({ points })].sort(), [0, 5]);
   assert.equal(C.seamsOf({ points: [0, 0, 4, 0, 4, 4] }).size, 0);
 });
+
+test("placed anew on other images, a region has the looks that it had, also when another one comes before it", () => {
+  Object.assign(globalThis, { DVSegmentationModel: M, DVSegmentationContours: C });
+  const { SegmentationStore } = require("../src/viewer/segmentation-store.js");
+  const store = new SegmentationStore({ source: null, studyStore: { getEntry: () => null } });
+  let grid = { ...ballGrid(), frameOfReference: "2.25.1" };
+  Object.assign(store, { _gridOfStructures: () => ({ grid, on: null }), _fill: async () => {} });
+  const structures = {
+    description: { sopInstanceUid: "2.25.9", seriesInstanceUid: "2.25.8", rois: [{ number: 7, label: "There", frameOfReferenceUid: "2.25.2" }, { number: 4, label: "Everywhere" }], contours: { roi: [], type: [] } },
+    points: new Float64Array(0), offsets: new Uint32Array(1),
+  };
+  const record = { id: "a", model: null, seriesTitle: "" };
+  assert.equal(store._takeStructures(record, structures), true);
+  const looks = () => Object.fromEntries(record.model.segments.map((s) => [s.name, [s.visible, s.opacity]]));
+  Object.assign(record.model.segments[0], { visible: false, opacity: 0.5 });
+  assert.deepEqual(looks(), { Everywhere: [false, 0.5] });
+  grid = { ...ballGrid(), frameOfReference: "2.25.2", planes: ballGrid().planes.slice(1) };
+  store._takeStructures(record, structures);
+  assert.deepEqual(looks(), { There: [true, 1], Everywhere: [false, 0.5] });
+  store.close();
+});

@@ -505,3 +505,19 @@ test("code gives the reader a tool with a label: its own segment, and another to
   await stroke(page, [[30.2, 30.3]]);
   await expect.poll(() => page.evaluate(() => DV.viewerExtensions.segmentations.list()[1].segments[0].frames)).toBe(0);
 });
+
+test("a list drawn again shows the choice that it is given, also one that wasn't there before", async ({ page }, testInfo) => {
+  await open(page, testInfo, "ct", []);
+  const got = await page.evaluate(() => {
+    const box = document.createElement("div");
+    const html = (chosen, names) => `<select data-seg-key="a">${names.map((n) => `<option value="${n}"${n === chosen ? " selected" : ""}>${n}</option>`).join("")}</select>`;
+    const out = [];
+    for (const [chosen, names] of [["a", ["a", "b"]], ["c", ["a", "b", "c"]], ["b", ["a", "b", "c", "d"]], ["a", ["a", "b"]]]) {
+      DV.segmentationPanel.redraw(box, html(chosen, names));
+      const select = box.firstChild;
+      out.push([select.value, select === (window.__first ||= select)]);
+    }
+    return out;
+  });
+  expect(got).toEqual([["a", true], ["c", true], ["b", true], ["a", true]]);
+});

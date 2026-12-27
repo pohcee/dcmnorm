@@ -583,6 +583,7 @@ void main() { fragColor = texelFetch(uPicture, ivec2(gl_FragCoord.xy), 0); }
       if (held.grid === grid && held.planes === grid.planes.length && held.knownAt === known.length && held.without === without) return;
       for (const s of held.stacks) gl.deleteTexture(s.table);
       held.stacks = stacksOf(grid, known, without).map((stack) => this.tabled(stack));
+      held.box = null; // it is by the stacks that were
       if (held.grid !== grid || held.planes !== grid.planes.length) {
         // Another number of planes: the index is made again.
         held.wide = Math.max(...grid.planes.map((p) => Math.ceil(p.columns / TILE) * Math.ceil(p.rows / TILE)));
@@ -1004,5 +1005,5 @@ void main() { fragColor = texelFetch(uPicture, ivec2(gl_FragCoord.xy), 0); }
   /** What the segments take on the GPU of `renderer`'s context, in bytes. */
   DV.segmentTextureBytes = (renderer) => (renderer && renderer.gl && contexts.has(renderer.gl) ? contexts.get(renderer.gl).bytes : 0);
 
-  if (typeof module !== "undefined" && module.exports) module.exports = { stacksOf, tableOf, boxOf };
+  if (typeof module !== "undefined" && module.exports) module.exports = { stacksOf, tableOf, boxOf, SegmentTextures };
 })((globalThis.DV = globalThis.DV || {}));

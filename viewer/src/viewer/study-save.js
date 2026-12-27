@@ -81,7 +81,7 @@
  *     {stored: [sop], failed: [{sopInstanceUid, error}]})}, draft() -> unknown,
  *     restore(draft, {gone: its notes, clean: only as it was sent, so newer work in the study wins}),
  *     skipped?() -> [{id, reason}]}
- *     ctx = {facts, metadata, user, by, now, saveId}; user is the identity key (the marker's user, and the GSPS records' `by`),
+ *     ctx = {facts, metadata, user, by, now, saveId, can?}; user is the identity key (the marker's user, and the GSPS records' `by`),
  *     by the display name (the report record's `by`, shown as "Saved ... by <name>").
  *     optional, for what is on its way: sent(item) (an object of an earlier session that is on its way is the last one
  *     stored, and what the draft has as unsaved and is as it is in that object is saved), onSent() (what is on its way
@@ -3079,7 +3079,8 @@
     if (stopped(c)) return emptyResult({ cancelled: true });
 
     const now = new Date();
-    const build = { facts: factsOf(metadata), metadata, user: who.key, by: who.name, now, saveId: newSaveId(now) };
+    // can: whether the sink takes a kind of object; a part leaves out what it doesn't. A download takes all, and says none.
+    const build = { facts: factsOf(metadata), metadata, user: who.key, by: who.name, now, saveId: newSaveId(now), can };
     toBuild = buildable();
     const skipped = [
       ...selected.filter((p) => !toBuild.includes(p) && dirtyOf(p).unsavable).flatMap(skippedOf),

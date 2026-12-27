@@ -153,11 +153,13 @@ export const inMoment = (moment, k, x, y, slices = [14, 15, 16]) => slices.inclu
 
 /**
  * One segment on both moments of a 4D scan (ballImages, and again with `first` behind them), at another place in each. type "labelmap": also with pixels of a value, 5, that
- * the file describes no segment for. coarse: how many of the images' pixels one of its own is wide and high. -> bytes
+ * the file describes no segment for. coarse: how many of the images' pixels one of its own is wide and high.
+ * hasStep: whether the file says how far apart its slices are. hasLost: the last moment's frames name no image, only their place. -> bytes
  */
-export function ballMoments(wasm, { type = "binary", moments = [0, 1], thickness = 2, slices = [14, 15, 16], coarse = 1 } = {}) {
+export function ballMoments(wasm, { type = "binary", moments = [0, 1], thickness = 2, slices = [14, 15, 16], coarse = 1, hasStep = true, hasLost = false } = {}) {
   const [rows, columns] = [BALL.rows / coarse, BALL.columns / coarse];
   const middle = (coarse - 1) / 2;
+  const isLost = (moment) => hasLost && moment === moments[moments.length - 1];
   const at = moments.flatMap((moment) => slices.map((k) => ({ moment, k })));
   const data = new Uint8Array(at.length * rows * columns);
   at.forEach(({ moment, k }, i) => {
@@ -169,9 +171,12 @@ export function ballMoments(wasm, { type = "binary", moments = [0, 1], thickness
   }));
   const bytes = wasm.writeSegmentation({
     type, layout: "planes", rows, columns, studyInstanceUid: BALL.study, seriesInstanceUid: `${BALL_ROOT}.23`, sopInstanceUid: `${BALL_ROOT}.23.1`, seriesNumber: 5, seriesDescription: "Beating",
-    segments: [{ number: 1, label: "Heart", color: "#ff0000" }, ...(type === "labelmap" ? [{ number: 5, label: "Vessel" }] : [])], planes: at.map(({ k }, i) => ({ source: i, ...(coarse > 1 ? { position: ballPoint(k, middle, middle), orientation: [...BALL.row, ...BALL.column] } : {}) })),
+    segments: [{ number: 1, label: "Heart", color: "#ff0000" }, ...(type === "labelmap" ? [{ number: 5, label: "Vessel" }] : [])], planes: at.map(({ moment, k }, i) => ({ ...(isLost(moment) ? {} : { source: i }), ...(coarse > 1 || isLost(moment) ? { position: ballPoint(k, middle, middle), orientation: [...BALL.row, ...BALL.column] } : {}) })),
     frameOfReferenceUid: `${BALL_ROOT}.3`, pixelSpacing: BALL.spacing.map((v) => v * coarse), sliceThickness: thickness, frames: { plane: at.map((_, i) => i), ...(type === "labelmap" ? {} : { segment: at.map(() => 1) }) },
   }, sources, data);
+  // The writer always says it: Spacing Between Slices (0018,0088) becomes Magnetic Field Strength (0018,0087).
+  const step = [0x18, 0, 0x88, 0, 0x44, 0x53];
+  for (let i = 0; !hasStep && i + step.length <= bytes.length; i++) if (step.every((v, k) => bytes[i + k] === v)) bytes[i + 2] = 0x87;
   // Segment Number 5 becomes 9: the writer takes no value without a segment.
   const number = [0x62, 0, 4, 0, 0x55, 0x53, 2, 0, 5, 0];
   const found = type === "labelmap" ? bytes.findIndex((_, i) => number.every((v, k) => bytes[i + k] === v)) : -1;
