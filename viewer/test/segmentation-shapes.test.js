@@ -53,6 +53,9 @@ test("where shapes lie: pixels of any level, mm on the glass, and one tile's", (
   assert.deepEqual(at(of("l0"), [80, 60]), [80, 60]);
   assert.deepEqual(at(of("l1"), [80, 60]), [320, 240]);
   // The middle of the first pixel is at (12, 40); columns go down, rows to the left.
+  assert.equal(S.matrixOn(of("l2"), slide), null, "an image that is no level here");
+  assert.equal(S.matrixOn(of("l2"), slide, null, { columns: 999, rows: 750 }), null);
+  assert.deepEqual(M.apply(M.invert(S.matrixOn(of("l2"), slide, null, { columns: 1000, rows: 750 })), [80, 60]), [320, 240]);
   assert.ok(near(at(model({ space: "mm" }), [12, 40]), [0.5, 0.5]));
   assert.ok(near(at(model({ space: "mm" }), [12 - 100 * 0.0005, 40 - 200 * 0.0005]), [200.5, 100.5]));
   const one = of("l0");

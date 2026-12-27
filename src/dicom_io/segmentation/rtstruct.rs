@@ -356,10 +356,25 @@ impl ImagePlanes {
         })
     }
 
-    /// The nearest plane that the points lie on, and how far it is.
-    fn plane_of(&self, points: &[f64]) -> Option<(usize, f64)> {
+    /// Whether another image lies where `at` does: a moment of a 4D scan.
+    fn is_shared(&self, at: usize) -> bool {
+        let own = &self.planes[at];
+        self.planes.iter().enumerate().any(|(other, plane)| {
+            let from = [0, 1, 2].map(|i| plane.position[i] - own.position[i]);
+            other != at
+                && dot(from, own.normal).abs() < 1e-3
+                && dot(plane.normal, own.normal).abs() > 1.0 - 1e-4
+        })
+    }
+
+    /// The nearest plane that the points lie on, and how far it is; of those of `image` alone when it is
+    /// given: a source and its frame.
+    fn plane_of(&self, points: &[f64], image: Option<(usize, u32)>) -> Option<(usize, f64)> {
         let mut best: Option<(usize, f64)> = None;
-        for (at, plane) in self.planes.iter().enumerate() {
+        let wanted = |plane: &ImagePlane| {
+            image.is_none_or(|(source, frame)| plane.source == source && plane.frame == frame)
+        };
+        for (at, plane) in self.planes.iter().enumerate().filter(|(_, p)| wanted(p)) {
             let height = |point: &[f64]| {
                 let from = [0, 1, 2].map(|i| point[i] - plane.position[i]);
                 dot(from, plane.normal)
@@ -537,7 +552,7 @@ fn contours_of(
                 }
             },
             None => planes.as_ref().and_then(|planes| {
-                let plane = &planes.planes[planes.plane_of(own)?.0];
+                let plane = &planes.planes[planes.plane_of(own, None)?.0];
                 Some((of_source[plane.source]?, plane.frame))
             }),
         };
@@ -1074,6 +1089,19 @@ pub fn segmentation_from_structure_set(
         .filter_map(|(at, roi)| Some((roi["number"].as_i64()?, at)))
         .collect();
 
+    let at_uid: HashMap<String, usize> = sources
+        .iter()
+        .enumerate()
+        .filter_map(|(at, source)| Some((text_of(source, tags::SOP_INSTANCE_UID)?, at)))
+        .collect();
+    let image_of = |at: usize| {
+        let of = &description["contours"];
+        let named = usize::try_from(of["source"][at].as_i64()?).ok()?;
+        let uid = description["references"][named]["sopInstanceUid"].as_str()?;
+        let frame = of["sourceFrame"][at].as_u64().unwrap_or(0) as u32;
+        Some((*at_uid.get(uid)?, frame))
+    };
+
     // For each region and image the contours on the plane nearest to it, by their distance.
     let mut on_plane: HashMap<(usize, usize), (f64, Vec<usize>)> = HashMap::new();
     let (mut others, mut outside, mut elsewhere) = (0, 0, HashSet::new());
@@ -1093,10 +1121,18 @@ pub fn segmentation_from_structure_set(
             elsewhere.insert(roi);
             continue;
         }
-        let Some((plane, far)) = planes.plane_of(structure_set.contour(at)) else {
+        let points = structure_set.contour(at);
+        // The image that it names, when it lies there; else the nearest, unless several lie there.
+        let named = image_of(at).and_then(|image| planes.plane_of(points, Some(image)));
+        let Some((plane, far)) = named.or_else(|| planes.plane_of(points, None)) else {
             outside += 1;
             continue;
         };
+        if named.is_none() && planes.is_shared(plane) {
+            return Err(invalid(format!(
+                "contour {at} doesn't name the image that it is of, and several of the images lie there: give those of one moment"
+            )));
+        }
         let entry = on_plane
             .entry((roi, plane))
             .or_insert_with(|| (far, Vec::new()));

@@ -260,7 +260,11 @@ impl Places {
             pixel_for_pixel: Vec::new(),
             spacing: spec.numbers("pixelSpacing")?.or(first.spacing),
             thickness: spec.number("sliceThickness")?.or(first.thickness),
-            between: spec.number("spacingBetweenSlices")?.or(first.between),
+            // Where the images lie counts more than what the first says of it.
+            between: spec
+                .number("spacingBetweenSlices")?
+                .or_else(|| step_of(sources).filter(|_| layout == FrameLayout::Planes))
+                .or(first.between),
             frame_of_reference: spec
                 .uid("frameOfReferenceUid")?
                 .map(str::to_owned)
@@ -289,6 +293,7 @@ impl Places {
             spec.whole("columns", 65535)?
                 .or_else(|| number_of(sources.first()?, tags::COLUMNS)),
         ];
+        let mut placed_by: Option<&Item> = None;
         for plane in spec.parts("planes")? {
             let source = index_of(&plane, "source", count, "references")?;
             // The images of a slide are its level.
@@ -312,6 +317,12 @@ impl Places {
                 FrameLayout::Planes => {
                     let position = plane.numbers("position")?;
                     let orientation = plane.numbers("orientation")?;
+                    if let (None, Some(header), Some(geometry)) = (position, header, &geometry) {
+                        let first = *placed_by.get_or_insert(header);
+                        places
+                            .check_plane_of(header, geometry, first)
+                            .map_err(|why| format!("{}: the image {why}", plane.name("source")))?;
+                    }
                     FramePlane::Patient {
                         position: position
                             .or_else(|| geometry.as_ref()?.position)
@@ -342,11 +353,44 @@ impl Places {
             return Err("planes is missing or empty".to_owned());
         }
         match layout {
-            FrameLayout::Planes => places.check_planes(sources)?,
+            FrameLayout::Planes => places.check_planes()?,
             FrameLayout::Image => places.check_images(spec, &of_reference)?,
             FrameLayout::Slide => places.check_slide(spec, sources)?,
         }
         Ok(places)
+    }
+
+    /// Whether an image that a plane takes its position from has the size and the spacing of the first
+    /// such image, and is in the Frame of Reference of all planes.
+    fn check_plane_of(
+        &self,
+        header: &Item,
+        geometry: &SourceGeometry,
+        first: &Item,
+    ) -> SpecResult<()> {
+        let differs = |tag| {
+            let [own, wanted] = [header, first].map(|header| number_of::<u32>(header, tag));
+            own.is_some() && wanted.is_some() && own != wanted
+        };
+        if differs(tags::ROWS) || differs(tags::COLUMNS) {
+            return Err("has another size than the first".to_owned());
+        }
+        let wanted = SourceGeometry::of(first, 0).spacing;
+        if let (Some(own), Some(wanted)) = (geometry.spacing, wanted) {
+            if own
+                .iter()
+                .zip(wanted)
+                .any(|(a, b)| (a - b).abs() > 1e-4 * b)
+            {
+                return Err("has another Pixel Spacing than the first".to_owned());
+            }
+        }
+        let frame = text_of(header, tags::FRAME_OF_REFERENCE_UID);
+        if frame.is_some() && self.frame_of_reference.is_some() && frame != self.frame_of_reference
+        {
+            return Err("is in another Frame of Reference than the frames".to_owned());
+        }
+        Ok(())
     }
 
     /// Whether a plane lies where a source's frame does, to a hundredth of a pixel.
@@ -373,7 +417,7 @@ impl Places {
             && near(&spacing, &step, 1e-5 * step[0].min(step[1]))
     }
 
-    fn check_planes(&mut self, sources: &[Item]) -> SpecResult<()> {
+    fn check_planes(&self) -> SpecResult<()> {
         if self.frame_of_reference.is_none() {
             return Err("frameOfReferenceUid is missing: planes in the patient need it".to_owned());
         }
@@ -390,7 +434,6 @@ impl Places {
                 ));
             }
         }
-        self.between = self.between.or_else(|| step_of(sources));
         Ok(())
     }
 

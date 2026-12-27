@@ -314,3 +314,125 @@ fn scaled_numbers_that_leave_32_bits_are_kept() {
     let wanted = ValueSamples::Double(vec![3.0 * f64::from(1e35f32), -4.0 * f64::from(1e35f32)]);
     assert_eq!(file(4, 1e35, &shorts), wanted);
 }
+
+/// A NIfTI file of one number of the type `kind`, scaled.
+fn one_scaled(kind: i16, scale: [f32; 2], data: &[u8]) -> ValueSamples {
+    let mut bytes = vec![0; 352];
+    bytes[..4].copy_from_slice(&348i32.to_le_bytes());
+    for (at, value) in [(40, 3i16), (42, 1), (44, 1), (46, 1), (70, kind)] {
+        bytes[at..at + 2].copy_from_slice(&value.to_le_bytes());
+    }
+    for (at, value) in [(108, 352f32), (112, scale[0]), (116, scale[1])] {
+        bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    bytes[344..348].copy_from_slice(b"n+1\0");
+    bytes.extend_from_slice(data);
+    let name = format!("one-{kind}-{}-{}.nii", scale[0], scale[1]);
+    let volume = as_file(&name, |path| std::fs::write(path, &bytes).unwrap());
+    volume.unwrap().samples
+}
+
+#[test]
+fn small_numbers_do_not_become_zero_in_32_bits() {
+    let tiny = f64::from(1e-30f32);
+    let of_float = one_scaled(16, [1e-30, 0.0], &1e-30f32.to_le_bytes());
+    assert_eq!(of_float, ValueSamples::Double(vec![tiny * tiny]));
+    let slope = f32::from_bits(1);
+    let of_byte = one_scaled(2, [slope, 0.0], &[3]);
+    assert_eq!(of_byte, ValueSamples::Double(vec![3.0 * f64::from(slope)]));
+    let of_zero = one_scaled(2, [1.0, slope], &[0]);
+    assert_eq!(of_zero, ValueSamples::Double(vec![f64::from(slope)]));
+    // Usual ones stay small.
+    let usual = one_scaled(4, [0.5, -1.0], &7i16.to_le_bytes());
+    assert_eq!(usual, ValueSamples::Float(vec![2.5]));
+    let usual = one_scaled(16, [1.0, 0.0], &0.1f32.to_le_bytes());
+    assert_eq!(usual, ValueSamples::Float(vec![0.1]));
+}
+
+/// The images' positions count, not what the first says of the step between them.
+#[test]
+fn the_step_between_slices_is_that_of_the_positions() {
+    let flat = "1\\0\\0\\0\\1\\0";
+    let (mut volume, mut sources) = crossing(&[("0\\0\\0", flat), ("0\\0\\4", flat)]);
+    volume.to_patient.as_mut().unwrap()[2][2] = 4.0;
+    for source in &mut sources {
+        put_str(source, tags::SPACING_BETWEEN_SLICES, VR::DS, "2");
+    }
+    let step = |changes| {
+        let written = build(&volume, &sources, changes).unwrap();
+        read(&written).to_json()["spacingBetweenSlices"].clone()
+    };
+    assert_eq!(step(json!({})), json!(4.0));
+    assert_eq!(step(json!({ "spacingBetweenSlices": 4 })), json!(4.0));
+}
+
+#[test]
+fn a_map_is_not_put_on_images_by_their_file_order() {
+    let flat = "1\\0\\0\\0\\1\\0";
+    let (volume, sources) = crossing(&[("0\\0\\0", flat), ("0\\0\\1", flat)]);
+    let problem = |change: &dyn Fn(&mut Item)| {
+        let mut sources = sources.clone();
+        change(&mut sources[1]);
+        build(&volume, &sources, json!({})).unwrap_err()
+    };
+    let found = problem(&|image| {
+        image.remove_element(tags::IMAGE_POSITION_PATIENT);
+    });
+    assert!(found.contains("doesn't say where it lies"), "{found}");
+    let found = problem(&|image| {
+        image.remove_element(tags::FRAME_OF_REFERENCE_UID);
+    });
+    assert!(found.contains("names no Frame of Reference"), "{found}");
+    let found = problem(&|image| {
+        put_str(image, tags::FRAME_OF_REFERENCE_UID, VR::UI, "1.2.99");
+    });
+    assert!(found.contains("another Frame of Reference"), "{found}");
+}
+
+/// A slice in a file of two dimensions has its place and its directions.
+#[test]
+fn an_nrrd_file_of_two_dimensions_keeps_its_place() {
+    let file = |origin: &str| {
+        let mut bytes = format!(
+            "NRRD0004\ntype: float\ndimension: 2\nsizes: 3 2\nspace: LPS\nspace directions: (0.75,0,0) (0,0.5,0)\nspace origin: {origin}\nendian: little\nencoding: raw\n\n"
+        )
+        .into_bytes();
+        bytes.extend(
+            [1f32, 2.0, 3.0, 4.0, 5.0, 6.0]
+                .map(f32::to_le_bytes)
+                .concat(),
+        );
+        as_file("two.nrrd", |path| std::fs::write(path, &bytes).unwrap()).unwrap()
+    };
+    let written = build(&file("(10,20,2)"), &headers(3), json!({})).unwrap();
+    let json = read(&written).to_json();
+    assert_eq!(json["planes"].as_array().unwrap().len(), 1);
+    assert_eq!(json["planes"][0]["position"], json!([10.0, 20.0, 2.0]));
+    let error = build(&file("(10,20,3)"), &headers(3), json!({})).unwrap_err();
+    assert!(error.contains("where there is no image"), "{error}");
+}
+
+#[test]
+fn a_step_that_is_beyond_all_numbers_does_no_harm() {
+    let volume = ValueVolume {
+        dims: [1, 1, 1],
+        to_patient: Some([
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+        ]),
+        samples: ValueSamples::Float(vec![1.0]),
+    };
+    let mut sources = headers(1);
+    put_us(&mut sources[0], tags::ROWS, 1);
+    put_us(&mut sources[0], tags::COLUMNS, 1);
+    put_str(
+        &mut sources[0],
+        tags::IMAGE_POSITION_PATIENT,
+        VR::DS,
+        "0\\0\\0",
+    );
+    put_str(&mut sources[0], tags::PIXEL_SPACING, VR::DS, "1e300\\1e300");
+    let error = build(&volume, &sources, json!({})).unwrap_err();
+    assert!(error.contains("aren't the images' pixels"), "{error}");
+}

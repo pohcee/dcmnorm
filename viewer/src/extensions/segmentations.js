@@ -131,7 +131,7 @@ export function createSegmentations({ DV, live }) {
   function draw(step, record, segment, planes, mode) {
     const edit = step.draw(record);
     // What the page keeps itself is as it was kept: nothing that code adds takes a pixel from another segment.
-    const overlap = record.model.isKeptElsewhere ? "allow" : editor().overlap;
+    const overlap = record.model.isKeptElsewhere ? "allow" : editor().overlapOf(record);
     if (mode === "replace") for (const plane of record.model.layerOf(segment.slot).planes.keys()) edit.clear(segment.slot, plane);
     for (const { plane, crop } of planes) if (crop) edit.paint(segment.slot, plane, crop, { erase: mode === "subtract", overlap });
   }

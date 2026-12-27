@@ -13,7 +13,7 @@ use super::segmentation::{
     build_segmentation, build_segmentation_from_mask, convert_segmentation, read_mask_volume,
     read_segmentation, MaskSamples, MaskVolume, Segmentation, SegmentationError, SegmentationKind,
 };
-use super::spatial_registration::{items_of, put_str, text_of};
+use super::spatial_registration::{items_of, put_sequence, put_str, text_of};
 use super::{
     read_dicom_bytes, read_structure_set, segmentation_from_structure_set, source_header_from_json,
     structure_set_from_segmentation, write_dicom_bytes, ObjectBuildEnv,
@@ -352,7 +352,7 @@ fn attributes_are_added_and_checked() {
         "00020010": { "vr": "UI", "Value": ["1.2.840.10008.1.2.1"] },
         "00080016": { "vr": "UI", "Value": ["1.2.840.10008.5.1.4.1.1.66.4"] },
         "00080201": { "vr": "SH", "Value": ["-0600"] },
-        "00100010": { "vr": "PN", "Value": [{ "Alphabetic": "C^D", "Ideographic": "山" }] },
+        "00100010": { "vr": "PN", "Value": [{ "Alphabetic": "A^B", "Ideographic": "山" }] },
         "00990020": { "vr": "LO", "Value": ["SOME CREATOR"] },
         "00992011": { "vr": "UT", "Value": ["{\"v\":1}"] },
     });
@@ -360,7 +360,7 @@ fn attributes_are_added_and_checked() {
     let object = read_dicom_bytes(&written).unwrap();
     assert_eq!(
         text_of(&object, tags::PATIENT_NAME).as_deref(),
-        Some("C^D=山")
+        Some("A^B=山")
     );
     assert_eq!(
         text_of(&object, dcmnorm_core::Tag(0x0099, 0x2011)).as_deref(),
@@ -370,6 +370,8 @@ fn attributes_are_added_and_checked() {
         ("00080018", "UI", json!("1.2.99")),
         ("00280010", "US", json!(7)),
         ("52009230", "SQ", json!({})),
+        ("00081115", "SQ", json!({})),
+        ("00081200", "SQ", json!({})),
     ] {
         spec["attributes"] = json!({ tag: { "vr": vr, "Value": [value] } });
         let problem = problem_of(&spec, &ct(false), &pixels);
@@ -1006,4 +1008,377 @@ fn an_nrrd_mask_without_a_place_is_pixel_for_pixel() {
         .unwrap_err()
         .to_string()
         .contains("another file"));
+}
+
+/// [`ct`] a second time: the next moment of the same series, in the same places.
+fn moments() -> Vec<InMemDicomObject> {
+    let mut later = ct(true);
+    for (at, image) in later.iter_mut().enumerate() {
+        put_str(
+            image,
+            tags::SOP_INSTANCE_UID,
+            VR::UI,
+            &format!("1.2.4.{}", at + 1),
+        );
+    }
+    ct(true).into_iter().chain(later).collect()
+}
+
+fn converted(bytes: &[u8], kind: SegmentationKind) -> Result<Vec<u8>, String> {
+    let changes = json!({ "sopInstanceUid": "1.9.5", "seriesInstanceUid": "1.9.6" });
+    let header = read_dicom_bytes(bytes).unwrap();
+    let mut source = Cursor::new(bytes);
+    let made = convert_segmentation(&read(bytes), &mut source, kind, &changes, &header, &env());
+    Ok(write_dicom_bytes(&mut made.map_err(|e| e.to_string())?).unwrap())
+}
+
+/// A segment on slice 1 in both moments, and one on slice 3 in the second alone.
+#[test]
+fn each_moment_of_a_4d_scan_keeps_its_own_segments() {
+    let mut spec = small();
+    spec["planes"] = json!([{ "source": 1 }, { "source": 6 }, { "source": 8 }]);
+    spec["frames"] = json!({ "segment": [1, 1, 2, 2], "plane": [0, 1, 1, 2] });
+    let pixels = [square(4), square(9), square(20), square(12)];
+    let written = write(&spec, &moments(), &pixels).unwrap();
+    let json = read(&written).to_json();
+    assert_eq!(json["warnings"], json!([]));
+    assert_eq!(json["planes"].as_array().unwrap().len(), 3);
+    assert_eq!(json["planes"][0], json["planes"][1]);
+    assert_eq!(json["frames"]["plane"], json!([0, 1, 1, 2]));
+    assert_eq!(json["frames"]["source"], json!([1, 6, 6, 8]));
+
+    // The numbers of a moment, not of both.
+    let problem = converted(&written, SegmentationKind::LabelMap).unwrap_err();
+    assert!(problem.contains("share a pixel"), "{problem}");
+    let pixels = [square(4), square(9), vec![0; ROWS * COLUMNS], square(12)];
+    let written = write(&spec, &moments(), &pixels).unwrap();
+    let labels = converted(&written, SegmentationKind::LabelMap).unwrap();
+    let json = read(&labels).to_json();
+    assert_eq!(json["frames"]["source"], json!([1, 6, 8]));
+    assert_eq!(json["frames"]["plane"], json!([0, 1, 2]));
+    let doubled = |mask: Vec<u8>| mask.into_iter().map(|v| v * 2).collect::<Vec<_>>();
+    assert_eq!(frames(&labels), [square(4), square(9), doubled(square(12))]);
+    let back = converted(&labels, SegmentationKind::Binary).unwrap();
+    assert_eq!(frames(&back), [square(4), square(9), square(12)]);
+    assert_eq!(read(&back).to_json()["frames"]["source"], json!([1, 6, 8]));
+
+    let volume = read(&written).read_volume(&mut Cursor::new(&written), &[1]);
+    let problem = volume.unwrap_err().to_string();
+    assert!(problem.contains("moments"), "{problem}");
+}
+
+/// Nothing tells the frames of one place apart: that is said, and a label map isn't made of them.
+#[test]
+fn frames_that_name_no_image_are_not_mixed() {
+    let mut spec = small();
+    let place = json!({ "position": [0, 0, 5], "orientation": [1, 0, 0, 0, 1, 0] });
+    spec["planes"] = json!([place]);
+    spec["references"] = json!([]);
+    spec["frames"] = json!({ "segment": [1, 1], "plane": [0, 0] });
+    let written = write(&spec, &ct(true), &[square(4), square(9)]).unwrap();
+    let json = read(&written).to_json();
+    assert_eq!(json["frames"]["plane"], json!([0, 0]));
+    let warning = json["warnings"][0].as_str().unwrap();
+    assert!(warning.contains("another frame of the same"), "{warning}");
+    let problem = converted(&written, SegmentationKind::LabelMap).unwrap_err();
+    assert!(problem.contains("which image each is of"), "{problem}");
+}
+
+/// Two segments of one place that were drawn on images of two series are on both.
+#[test]
+fn images_of_two_series_share_a_plane() {
+    let mut sources = moments();
+    for image in &mut sources[5..] {
+        put_str(image, tags::SERIES_INSTANCE_UID, VR::UI, "1.2.8");
+    }
+    let mut spec = small();
+    spec["planes"] = json!([{ "source": 1 }, { "source": 6 }]);
+    let written = write(&spec, &sources, &[square(4), square(9)]).unwrap();
+    let json = read(&written).to_json();
+    assert_eq!(json["planes"].as_array().unwrap().len(), 1);
+    assert_eq!(json["frames"]["source"], json!([1, 6]));
+}
+
+/// Without Spacing Between Slices the slices are as far apart as they are thick, where that fits.
+#[test]
+fn slices_that_are_missing_are_empty() {
+    let volume = |thickness: f64, heights: &[f64]| {
+        let mut spec = small();
+        let plane = |z: &f64| json!({ "position": [0, 0, z], "orientation": [1, 0, 0, 0, 1, 0] });
+        spec["planes"] = heights.iter().map(plane).collect();
+        spec["frames"] = json!({ "segment": vec![1; heights.len()], "plane": (0..heights.len()).collect::<Vec<_>>() });
+        for (key, value) in [
+            ("studyInstanceUid", json!("1.2.1")),
+            ("frameOfReferenceUid", json!("1.2.9")),
+            ("rows", json!(ROWS)),
+            ("columns", json!(COLUMNS)),
+            ("pixelSpacing", json!([1, 1])),
+            ("sliceThickness", json!(thickness)),
+        ] {
+            spec[key] = value;
+        }
+        let written = write(&spec, &[], &vec![square(4); heights.len()]).unwrap();
+        let read = read(&written).read_volume(&mut Cursor::new(&written), &[]);
+        let volume = read.unwrap();
+        (volume.dims.2, volume.geometry.step_mm)
+    };
+    assert_eq!(volume(1.0, &[10.0, 20.0]), (11, 1.0));
+    assert_eq!(volume(2.5, &[10.0, 12.5, 25.0]), (7, 2.5));
+    // Slices with room between them.
+    assert_eq!(volume(3.0, &[10.0, 15.0, 20.0]), (3, 5.0));
+    assert_eq!(volume(5.0, &[10.0, 12.5, 15.0]), (3, 2.5));
+}
+
+#[test]
+fn images_that_do_not_belong_together_are_refused() {
+    let problem = |tag, vr, value: &str| {
+        let mut sources = ct(true);
+        put_str(&mut sources[1], tag, vr, value);
+        problem_of(&small(), &sources, &[square(4), square(9)])
+    };
+    let found = problem(tags::PATIENT_ID, VR::LO, "P2");
+    assert!(found.contains("image 2 is of another patient"), "{found}");
+    let found = problem(tags::STUDY_INSTANCE_UID, VR::UI, "1.2.77");
+    assert!(found.contains("image 2 is of another study"), "{found}");
+    let found = problem(tags::FRAME_OF_REFERENCE_UID, VR::UI, "1.2.77");
+    assert!(
+        found.contains("planes[1].source: the image is in another Frame"),
+        "{found}"
+    );
+    let found = problem(tags::PIXEL_SPACING, VR::DS, "0.4\\0.35");
+    assert!(found.contains("another Pixel Spacing"), "{found}");
+    let found = problem(tags::ROWS, VR::US, "7");
+    assert!(found.contains("another size"), "{found}");
+    // Also when the caller states one of both.
+    let mut spec = small();
+    spec["pixelSpacing"] = json!([0.8, 0.7]);
+    let mut sources = ct(true);
+    put_str(&mut sources[1], tags::PIXEL_SPACING, VR::DS, "0.4\\0.35");
+    let found = problem_of(&spec, &sources, &[square(4), square(9)]);
+    assert!(found.contains("another Pixel Spacing"), "{found}");
+}
+
+#[test]
+fn attributes_keep_the_patient() {
+    let pixels = [square(4), square(9)];
+    let with = |attributes: Json, patient: Json| {
+        let mut spec = small();
+        spec["attributes"] = attributes;
+        spec["patient"] = patient;
+        write(&spec, &ct(true), &pixels).map_err(|e| e.to_string())
+    };
+    let id = |id: &str| json!({ "00100020": { "vr": "LO", "Value": [id] } });
+    let name =
+        |name: &str| json!({ "00100010": { "vr": "PN", "Value": [{ "Alphabetic": name }] } });
+    for wrong in [id("P2"), name("C^D")] {
+        let problem = with(wrong, json!({})).unwrap_err();
+        assert!(problem.contains("than the source images"), "{problem}");
+    }
+    for right in [id("P1"), name("A^B"), name("A^B^^^")] {
+        with(right, json!({})).unwrap();
+    }
+    let corrected = with(id("P2"), json!({ "patientId": "P2" })).unwrap();
+    assert_eq!(read(&corrected).to_json()["patientId"], "P2");
+}
+
+/// Values of a label map that no segment describes become segments of their own.
+#[test]
+fn undescribed_values_are_kept_in_a_conversion() {
+    let mut spec = small();
+    spec["type"] = json!("labelmap");
+    spec["planes"] = json!([{ "source": 1 }]);
+    spec["frames"] = json!({ "plane": [0] });
+    let mut labels: Vec<u8> = square(4);
+    labels[0] = 2;
+    let written = write(&spec, &ct(true), &[labels.clone()]).unwrap();
+    // The pixels are at the end; 9 is no segment.
+    let mut bytes = written.clone();
+    let from = bytes.len() - (ROWS * COLUMNS).next_multiple_of(2);
+    assert_eq!(bytes[from], 2);
+    bytes[from] = 9;
+    let binary = converted(&bytes, SegmentationKind::Binary).unwrap();
+    let json = read(&binary).to_json();
+    assert_eq!(json["segments"][2]["label"], "Value 9");
+    assert_eq!(json["frames"]["segment"], json!([1, 3]));
+    assert_eq!(
+        frames(&binary)[1]
+            .iter()
+            .map(|&v| u32::from(v))
+            .sum::<u32>(),
+        1
+    );
+}
+
+/// That pixels are those of the image is said when the original says it.
+#[test]
+fn a_conversion_claims_no_more_than_the_original() {
+    let preserved = |bytes: &[u8]| {
+        let object = read_dicom_bytes(bytes).unwrap();
+        let frame = &items_of(&object, tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE)[0];
+        let derivation = &items_of(frame, tags::DERIVATION_IMAGE_SEQUENCE)[0];
+        let source = &items_of(derivation, tags::SOURCE_IMAGE_SEQUENCE)[0];
+        text_of(source, tags::SPATIAL_LOCATIONS_PRESERVED)
+    };
+    let pixels = [square(4), square(9)];
+    let mut spec = small();
+    let written = write(&spec, &ct(true), &pixels).unwrap();
+    let kind = SegmentationKind::Fractional;
+    assert_eq!(
+        preserved(&converted(&written, kind).unwrap()).as_deref(),
+        Some("YES")
+    );
+    spec["spatialLocationsPreserved"] = json!(false);
+    let written = write(&spec, &ct(true), &pixels).unwrap();
+    assert_eq!(preserved(&converted(&written, kind).unwrap()), None);
+    // Its images are named for the whole, by none of its frames.
+    let mut object = read_dicom_bytes(&written).unwrap();
+    let mut groups = items_of(&object, tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE).to_vec();
+    for frame in &mut groups {
+        frame.remove_element(tags::DERIVATION_IMAGE_SEQUENCE);
+    }
+    put_sequence(
+        &mut object,
+        tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE,
+        groups,
+    );
+    let bare = write_dicom_bytes(&mut object).unwrap();
+    let header = read_dicom_bytes(&bare).unwrap();
+    let mut source = Cursor::new(&bare);
+    let changes = json!({ "sopInstanceUid": "1.9.5", "seriesInstanceUid": "1.9.6",
+        "frames": { "segment": [1, 2], "plane": [0, 1], "source": [0, 0] } });
+    let made = convert_segmentation(&read(&bare), &mut source, kind, &changes, &header, &env());
+    assert_eq!(
+        preserved(&write_dicom_bytes(&mut made.unwrap()).unwrap()),
+        None
+    );
+}
+
+/// Images that don't all say where they lie, or in which order they are.
+#[test]
+fn a_mask_is_not_put_on_images_by_their_file_order() {
+    use SegmentationKind::Binary;
+    let mask = mask_of(&nifti_mask([0, 1, 2], [false; 3], f32::from)).unwrap();
+    let nowhere = MaskVolume {
+        to_patient: None,
+        ..mask.clone()
+    };
+    let without = |tag, which: &[usize]| {
+        let mut sources = ct(true);
+        sources.reverse();
+        for (at, image) in sources.iter_mut().enumerate() {
+            put_str(image, tags::INSTANCE_NUMBER, VR::IS, &(5 - at).to_string());
+            if which.contains(&at) {
+                image.remove_element(tag);
+            }
+        }
+        sources
+    };
+    let problem = |mask: &MaskVolume, sources: &[InMemDicomObject]| {
+        from_mask(mask, sources, Binary, json!({})).unwrap_err()
+    };
+    for (tag, which, wanted) in [
+        (
+            tags::FRAME_OF_REFERENCE_UID,
+            0,
+            "image 1 (1.2.3.5) has a position",
+        ),
+        (
+            tags::IMAGE_POSITION_PATIENT,
+            2,
+            "image 3 (1.2.3.3), frame 0",
+        ),
+        (tags::PIXEL_SPACING, 1, "image 2 (1.2.3.4), frame 0"),
+    ] {
+        let sources = without(tag, &[which]);
+        for mask in [&mask, &nowhere] {
+            let found = problem(mask, &sources);
+            assert!(found.contains(wanted), "{found}");
+        }
+    }
+    let mut sources = without(tags::IMAGE_POSITION_PATIENT, &[0, 1, 2, 3, 4]);
+    let found = problem(&mask, &sources);
+    assert!(found.contains("one image at a time"), "{found}");
+    // By their Instance Number, whatever the order of the files.
+    let written = from_mask(&nowhere, &sources, Binary, json!({})).unwrap();
+    let json = read(&written).to_json();
+    let named = |at: usize| {
+        let source = json["frames"]["source"][at].as_u64().unwrap() as usize;
+        json["references"][source]["sopInstanceUid"].clone()
+    };
+    assert_eq!([named(0), named(1)], ["1.2.3.2", "1.2.3.3"]);
+    put_str(&mut sources[1], tags::INSTANCE_NUMBER, VR::IS, "5");
+    assert!(problem(&nowhere, &sources).contains("the same Instance Number"));
+    sources[1].remove_element(tags::INSTANCE_NUMBER);
+    assert!(problem(&nowhere, &sources).contains("image 2 (1.2.3.4) has neither"));
+}
+
+#[test]
+fn an_nrrd_file_can_have_something_before_its_data() {
+    use std::io::Write;
+    let file = |fields: &str, data: &[u8]| {
+        let head = format!("NRRD0004\ntype: uchar\ndimension: 3\nsizes: 2 2 1\n{fields}\n\n");
+        [head.as_bytes(), data].concat()
+    };
+    let gzip = |bytes: &[u8]| {
+        let mut out = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        out.write_all(bytes).unwrap();
+        out.finish().unwrap()
+    };
+    let packed = gzip(&[9, 9, 9, 1, 2, 3, 4]);
+    for bytes in [
+        file("encoding: raw\nbyte skip: 3", &[9, 9, 9, 1, 2, 3, 4]),
+        file("encoding: raw\nline skip: 2", b"one\ntwo\n\x01\x02\x03\x04"),
+        file(
+            "encoding: raw\nlineskip: 1\nbyteskip: 1",
+            b"one\n\x09\x01\x02\x03\x04",
+        ),
+        file("encoding: gzip\nbyte skip: 3", &packed),
+        file(
+            "encoding: gzip\nline skip: 1\nbyte skip: 3",
+            &[b"one\n", &packed[..]].concat(),
+        ),
+    ] {
+        let samples = mask_of(&bytes).unwrap().samples;
+        assert_eq!(samples, MaskSamples::Labels(vec![1, 2, 3, 4]));
+    }
+    let problem = |fields: &str| mask_of(&file(fields, &[1; 7])).unwrap_err().to_string();
+    assert!(problem("encoding: raw\nbyte skip: -1").contains("byte skip"));
+    assert!(problem("encoding: raw\nbyte skip: 90").contains("ends before"));
+}
+
+/// A region of a 4D scan is on the image that it names.
+#[test]
+fn a_contour_is_on_the_image_that_it_names() {
+    let set = |source: Json| {
+        let spec = json!({ "sopInstanceUid": "1.9.1", "seriesInstanceUid": "1.9.2",
+            "rois": [{ "number": 1, "label": "Tumour" }], "contours": { "roi": [1], "source": source } });
+        // Slice 1, from the image's corner on.
+        let points = [-10.5, 20.25, 102.5, 0.0, 20.25, 102.5, 0.0, 30.0, 102.5];
+        let made = super::build_structure_set(&spec, &moments(), &env(), &points, &[0, 3]);
+        read_structure_set(&made.unwrap()).unwrap()
+    };
+    let changes = json!({ "sopInstanceUid": "1.9.3", "seriesInstanceUid": "1.9.4" });
+    let named = |source: Json, sources: &[InMemDicomObject]| {
+        let made = segmentation_from_structure_set(&set(source), sources, &changes, &env())?;
+        let bytes = write_dicom_bytes(&mut { made.0 }).unwrap();
+        Ok::<_, SegmentationError>(images_of(&bytes)[0].0.clone())
+    };
+    assert_eq!(named(json!([6]), &moments()).unwrap(), "1.2.4.2");
+    assert_eq!(named(json!([1]), &moments()).unwrap(), "1.2.3.2");
+    let problem = named(json!([-1]), &moments()).unwrap_err().to_string();
+    assert!(problem.contains("those of one moment"), "{problem}");
+    assert_eq!(named(json!([-1]), &ct(true)).unwrap(), "1.2.3.2");
+}
+
+#[test]
+fn the_step_between_slices_is_that_of_the_images_positions() {
+    let mut sources = ct(true);
+    for source in &mut sources {
+        put_str(source, tags::SPACING_BETWEEN_SLICES, VR::DS, "1");
+    }
+    let mask = mask_of(&nifti_mask([0, 1, 2], [false; 3], f32::from)).unwrap();
+    let written = from_mask(&mask, &sources, SegmentationKind::Binary, json!({})).unwrap();
+    assert_eq!(read(&written).to_json()["spacingBetweenSlices"], 2.5);
+    let written = write(&small(), &sources, &[square(4), square(9)]).unwrap();
+    assert_eq!(read(&written).to_json()["spacingBetweenSlices"], 2.5);
 }

@@ -36,6 +36,13 @@ test("planes of another direction, another size or at the same place are stacks 
   assert.deepEqual(stacksOf({ planes, stepMm: 2 }).map((s) => s.entries.filter((e) => e.plane >= 0).map((e) => e.plane)), [[0, 1], [2], [3], [4]]);
 });
 
+test("the planes of images that the volume leaves out aren't there", () => {
+  const planes = [plane(0), plane(2), plane(0), plane(2)];
+  const known = [[0, 0, 0], [0, 0, 2]];
+  assert.deepEqual(stacksOf({ planes, stepMm: 2 }, known, new Set([2, 3])).map(at), [[[-2, -1], [0, 0], [2, 1], [4, -1]]]);
+  assert.deepEqual(stacksOf({ planes, stepMm: 2 }, known, new Set([0, 1, 2, 3])), []);
+});
+
 test("the table finds the plane below a position with one step at most", () => {
   const [stack] = stacksOf({ planes: [0, 2, 3, 9, 9.5].map((z) => plane(z)), stepMm: 0.5 }, [[0, 0, 0], [0, 0, 2], [0, 0, 3], [0, 0, 9], [0, 0, 9.5]]);
   const { data, width, bins, binMm } = tableOf(stack);

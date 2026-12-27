@@ -126,6 +126,37 @@ export function ballPart(wasm, { names = null } = {}) {
   }, [source], data);
 }
 
+/** Of ballMoments: whether a pixel of slice k is of the segment in a moment, 0 or 1, that is on `slices`. */
+export const inMoment = (moment, k, x, y, slices = [14, 15, 16]) => slices.includes(k) && y >= 20 && y < 40 && x >= (moment ? 50 : 10) && x < (moment ? 65 : 30);
+
+/**
+ * One segment on both moments of a 4D scan (ballImages, and again with `first` behind them), at another place in each. type "labelmap": also with pixels of a value, 5, that
+ * the file describes no segment for. coarse: how many of the images' pixels one of its own is wide and high. -> bytes
+ */
+export function ballMoments(wasm, { type = "binary", moments = [0, 1], thickness = 2, slices = [14, 15, 16], coarse = 1 } = {}) {
+  const [rows, columns] = [BALL.rows / coarse, BALL.columns / coarse];
+  const middle = (coarse - 1) / 2;
+  const at = moments.flatMap((moment) => slices.map((k) => ({ moment, k })));
+  const data = new Uint8Array(at.length * rows * columns);
+  at.forEach(({ moment, k }, i) => {
+    for (let y = 0; y < rows; y++) for (let x = 0; x < columns; x++) data[(i * rows + y) * columns + x] = inMoment(moment, k, x * coarse, y * coarse, slices) ? 1 : type === "labelmap" && y === 0 && x < 3 ? 5 : 0;
+  });
+  const sources = at.map(({ moment, k }) => ({
+    SOPClassUID: "1.2.840.10008.5.1.4.1.1.2", SOPInstanceUID: `${BALL.series}.${k + 1 + moment * BALL.z.length}`, StudyInstanceUID: BALL.study, SeriesInstanceUID: BALL.series, Rows: BALL.rows, Columns: BALL.columns,
+    PatientID: "SYN-BALL", PatientName: "SYNTHETIC^BALL", FrameOfReferenceUID: `${BALL_ROOT}.3`, PixelSpacing: BALL.spacing, ImagePositionPatient: ballPoint(k, 0, 0), ImageOrientationPatient: [...BALL.row, ...BALL.column],
+  }));
+  const bytes = wasm.writeSegmentation({
+    type, layout: "planes", rows, columns, studyInstanceUid: BALL.study, seriesInstanceUid: `${BALL_ROOT}.23`, sopInstanceUid: `${BALL_ROOT}.23.1`, seriesNumber: 5, seriesDescription: "Beating",
+    segments: [{ number: 1, label: "Heart", color: "#ff0000" }, ...(type === "labelmap" ? [{ number: 5, label: "Vessel" }] : [])], planes: at.map(({ k }, i) => ({ source: i, ...(coarse > 1 ? { position: ballPoint(k, middle, middle), orientation: [...BALL.row, ...BALL.column] } : {}) })),
+    frameOfReferenceUid: `${BALL_ROOT}.3`, pixelSpacing: BALL.spacing.map((v) => v * coarse), sliceThickness: thickness, frames: { plane: at.map((_, i) => i), ...(type === "labelmap" ? {} : { segment: at.map(() => 1) }) },
+  }, sources, data);
+  // Segment Number 5 becomes 9: the writer takes no value without a segment.
+  const number = [0x62, 0, 4, 0, 0x55, 0x53, 2, 0, 5, 0];
+  const found = type === "labelmap" ? bytes.findIndex((_, i) => number.every((v, k) => bytes[i + k] === v)) : -1;
+  if (found >= 0) bytes[found + 8] = 9;
+  return bytes;
+}
+
 /**
  * The ball as an RT Structure Set on the images of ballImages: "Ball", the circle that it is on each slice, and "Core", a ring (a hole of its own on each slice) as
  * two lines; and on slice 15 an open line and a point. The lines are where the ball is, not where pixels are. -> {bytes, circle(k): {middle, radius}, lines}

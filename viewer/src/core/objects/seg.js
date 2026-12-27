@@ -8,7 +8,8 @@
 // number     how many segmentations of the same save come before it, for the instance number
 // sum        which version of the reader's segmentation it is (segmentation-part.js)
 // copyOf     {sop, sopClass} of the segmentation that it was copied from
-// empty      a tombstone: nothing is left of it. The file has one frame without a pixel, as one without frames is no SEG.
+// empty      a tombstone: nothing is left of it. The file has one frame without a pixel, as one without frames is no SEG. Where the image that it was
+//            of isn't in the study any more, the frame is of none: it lies where the segmentation did, or, without a place, at 0, 0, 0.
 //
 // The marker's set is "seg:<model.id>": the next save of the same segmentation names the ones it replaces. Segments are numbered from 1
 // without gaps, so a number can be another after a save; the tracking UID stays.
@@ -123,11 +124,22 @@ export function markOf(dataset, { facts, model, user, by, supersedes = [], empty
   }
 }
 
+// Whether a tombstone can name none of the images: they have left the study. What it takes the place of is known, so it needs none.
+export const isWithoutImages = ({ empty, model, headerOf, supersedes = [] }) => !!empty && supersedes.length > 0 && !model.grid.planes.some(({ sources: [source] }) => source && headerOf(source.sop));
+
+const NOWHERE = { position: [0, 0, 0], row: [1, 0, 0], column: [0, 1, 0], spacing: [1, 1] };
+function gridOfNone({ planes, frameOfReference }) {
+  const own = planes.find((p) => p.geometry);
+  const [rows, columns] = own ? [own.rows, own.columns] : [16, 16];
+  return { kind: "planes", planes: [{ rows, columns, sources: [], geometry: own ? own.geometry : NOWHERE }], frameOfReference: own && isUid(frameOfReference) ? frameOfReference : randomUid(), stepMm: null };
+}
+
 export function buildSegmentation({ facts, metadata, model, title, headerOf, by, user, supersedes = [], now, seriesInstanceUid: series, number = 0, empty = false, sum = "", copyOf = null }) {
   if (!facts || !facts.studyUid) throw new Error("source has no StudyInstanceUID");
   const when = now instanceof Date && !Number.isNaN(now.getTime()) ? now : new Date();
   // A tombstone of surfaces is of an image that they name.
-  const grid = model.isSurfaces ? { ...model.grid, kind: "image" } : model.grid;
+  const isAlone = isWithoutImages({ empty, model, headerOf, supersedes });
+  const grid = isAlone ? gridOfNone(model.grid) : model.isSurfaces ? { ...model.grid, kind: "image" } : model.grid;
   const isSlide = grid.kind === "slide";
   if (isSlide && !grid.planes[0].spacing) refuse("seg_slide");
   const type = empty ? "binary" : model.encoding;
@@ -138,10 +150,11 @@ export function buildSegmentation({ facts, metadata, model, title, headerOf, by,
   const found = []; // [segment's number, slot, plane of the model]
   if (!empty) for (const [slot, n] of numbers) for (const plane of planesWith(model, slot)) found.push([n, slot, plane]);
   const used = [...new Set(found.map(([, , plane]) => plane))].sort((a, b) => a - b);
-  if (!used.length) used.push(0);
+  // Of a tombstone any image that is still there.
+  if (!used.length) used.push(empty ? Math.max(0, grid.planes.findIndex(({ sources: [source] }) => source && headerOf(source.sop))) : 0);
   const planes = used.map((plane) => grid.planes[plane]);
   const { sources, indexOf } = imagesOf(planes, headerOf, facts);
-  if (!sources.length) refuse("not_in_study");
+  if (!sources.length && !isAlone) refuse("not_in_study");
   if (isSlide) {
     const header = headerOf(sources[0].SOPInstanceUID);
     for (const name of OF_SLIDE) if (header[name] != null) sources[0][name] = header[name];
@@ -170,7 +183,7 @@ export function buildSegmentation({ facts, metadata, model, title, headerOf, by,
     frames: { plane: frames.map((f) => at.get(f.plane)), ...(isLabels ? {} : { segment: frames.map((f) => f.segment || 1) }), ...(isSlide ? { column: frames.map((f) => f.x), row: frames.map((f) => f.y) } : {}) },
     ...(isSlide ? slideOf(grid, planes[0]) : {}),
     ...(isLabels && segments.length > 255 ? { bytesPerPixel: 2 } : {}),
-    ...(type === "fractional" ? { fractionalType: "PROBABILITY", maxFractionalValue: 255 } : {}),
+    ...(type === "fractional" ? { fractionalType: model.fractionalType === "OCCUPANCY" ? "OCCUPANCY" : "PROBABILITY", maxFractionalValue: 255 } : {}),
     ...(isPlaned ? { frameOfReferenceUid: grid.frameOfReference, pixelSpacing: planes[0].geometry.spacing } : {}),
     ...(isPlaned && grid.stepMm > 0 ? { spacingBetweenSlices: grid.stepMm, sliceThickness: Number(sources[0].SliceThickness) || grid.stepMm } : {}),
     ...(grid.isOfImages && !isSlide ? { spatialLocationsPreserved: true } : {}),

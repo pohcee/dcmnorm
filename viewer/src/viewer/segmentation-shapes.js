@@ -7,7 +7,7 @@
  *   change(slot, {add: [points], remove: [id]}) -> {ids, redo, undo}   done already; ids of those that were added
  *   count(slot), points(slot, id), eachIn(slot, box, fn(id, box)), hit(point, near, {slots}) -> {slot, id} | null, valuesOf(slot, id)
  *   fromAnnotations({description, points, offsets}, {id, title}) -> Shapes    dcmnorm-wasm's readAnnotations
- *   matrixOn(model, slide, frame) -> [a, b, c, d, e, f] | null    points of the slide's base level to those of the shapes
+ *   matrixOn(model, slide, frame, size) -> [a, b, c, d, e, f] | null    points of the slide's base level to those of the shapes. size: of the image that they were drawn on, by its header
  *   outlineOf(type, points) -> {points, isClosed}   what is drawn of one: of an ellipse, points along it
  *   uncrossed(points)      a polygon without the loops that it makes with itself: the standard has no crossed ones
  *   moved(type, points, handle, to)      a shape with one of its points elsewhere, and still of its type
@@ -475,7 +475,7 @@
   }
 
   /** `frame`: {x, y} of the tile that the points are counted from, where they are of one tile. */
-  function matrixOn(model, slide, frame = null) {
+  function matrixOn(model, slide, frame = null, size = null) {
     const { base } = slide;
     if (model.space === "mm") {
       const g = slide.geometry;
@@ -486,7 +486,9 @@
     }
     if (model.frame !== null && !frame) return null;
     const { sop } = model.grid.planes[0].sources[0] || {};
-    const level = slide.levels.find((l) => l.sop === sop) || base;
+    // Of an image of the slide that is no level here, only its size tells which one it is as large as.
+    const level = slide.levels.find((l) => l.sop === sop) || (size && slide.levels.find((l) => l.columns === size.columns && l.rows === size.rows));
+    if (!level) return null;
     return [level.columns / base.columns, 0, 0, level.rows / base.rows, frame ? -frame.x : 0, frame ? -frame.y : 0];
   }
 

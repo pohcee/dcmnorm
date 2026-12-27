@@ -168,7 +168,7 @@ fn slices_take_everything_from_their_images() {
         .map(|z| (0..6).map(|i| f64::from(z * 10 + i) + 0.1).collect())
         .collect();
     values[1][2] = f64::NAN;
-    values[1][3] = f64::INFINITY;
+    values[1][3] = f64::NAN;
     let bytes = write(&slices(3), &sources, &values).unwrap();
     let map = read(&bytes);
     assert_eq!(map.layout, Some(FrameLayout::Planes));
@@ -451,4 +451,30 @@ fn a_value_that_32_bits_cannot_hold_is_not_read_as_infinity() {
     let part = &bytes[offset as usize..][..length as usize];
     assert!(same(&map.decode_frame_f64(0, 0, part).unwrap(), &values));
     assert_eq!(map.decode_frame(0, 0, part).unwrap()[1], f32::NEG_INFINITY);
+}
+
+/// NaN stands for no value; infinity is one that the map can't say.
+#[test]
+fn infinity_is_refused() {
+    for stored in ["float", "double"] {
+        let mut spec = slices(1);
+        spec["stored"] = json!(stored);
+        for value in [f64::INFINITY, f64::NEG_INFINITY] {
+            let mut values = vec![1.0; 6];
+            values[4] = value;
+            let error = refused(&spec, &headers(1), &[values]);
+            assert!(error.contains("decodeFrameF64"), "{error}");
+            assert!(error.contains("NaN"), "{error}");
+        }
+    }
+}
+
+#[test]
+fn attributes_cannot_name_other_images() {
+    for tag in ["00081115", "00081200"] {
+        let mut spec = slices(1);
+        spec["attributes"] = json!({ tag: { "vr": "SQ", "Value": [{}] } });
+        let error = refused(&spec, &headers(1), &[vec![1.0; 6]]);
+        assert!(error.contains("it is made here"), "{error}");
+    }
 }

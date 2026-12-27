@@ -2858,6 +2858,10 @@ frames of an ultrasound loop, [whole slides](#segmentations-on-slides). `dcmnorm
 - **On which image.** By the source image (and frame) that the object names; else, in the same frame of reference, on the parallel slice
   that is nearest, within half the distance of two slices. An image of another series in that frame of reference has it too, at its place in
   the patient. Where the frame's own position and the image that it names contradict each other, it is drawn at its position; images named once for all frames, as 3D Slicer does, place none. Without one of these it isn't drawn at all.
+- **A 4D scan** has several images at one place, its moments or phases. A segment is on the images that the file names, and not on the others at that place. Where the file names none,
+  it isn't drawn on any of them, and the tab says so. A segment on several moments has no one volume, so none is given. In MPR and 3D, whose volume is made of the first image at
+  each place, it is that image's segments that are shown.
+- **Images between the slices** that a file has something on have nothing, also when the file doesn't say how far apart its slices are.
 - **Of which patient.** Over another study's images only when both have the same Patient ID and it names those images. One that lies in the study but says another Patient ID is
   drawn, as after a correction of the ID, and the tab says both IDs. `importObject` refuses it.
 - **How.** A fill and an outline, or one of them. The outline runs along the edges of the mask's own pixels and keeps its width at every
@@ -2951,6 +2955,8 @@ An RT Structure Set of the study is in the Segments tab too, each region of inte
 - **Saving as contours**: any segmentation on images with a place in the patient (not a single X-ray) can be "Contours (RT Structure Set)". The lines run along the edges
   of the pixels, so filling them again gives the same pixels. Probabilities are cut at one half. Contours are only on slices that were drawn on; nothing
   is made up between them.
+- **Regions of another frame of reference** than the images aren't drawn, as their positions mean nothing there; the tab says how many. Over a series with several images at one place, as a
+  4D scan has, no contours are drawn, and segments on one can't be saved as contours.
 - A structure set that comes before its images says that they aren't here, and is placed when they come.
 
 ### Surfaces
@@ -3000,6 +3006,8 @@ stack) and `segmentation-values.js`.
   your next save replaces it.
 - **Save** writes them, and an unsaved one is kept as a draft: [Saving](#saving).
 - Of a series whose images have different sizes a segmentation is of the one image, or of the stack, that was drawn on.
+- On a series with several images at one place (a 4D scan) what is drawn is on the one image that is shown: Ball, "Through the slices too" and "Fill between slices" are off, and
+  nothing is drawn on its MPR planes.
 
 #### Drawing on MPR planes
 
@@ -3050,6 +3058,7 @@ await session.segmentations.add(id, { label, source: { kind: "automatic", name: 
 - **On a slide** a mask is of the segmentation's level (`level` in `list()`), and `on.sop` that level's image. A plane with `tile: { row, column }`, its first pixel in the level's matrix from 0, is a
   part of it: `size`, or `sourceSize` when the model had it smaller or larger, is then the tile's. Without `tile` the mask is of the whole level; over 67 million pixels only
   polygons can be. `mask()` gives tiles of 256 × 256, those that have something.
+- What it takes from the other segments of its segmentation goes by that one's `overlap`, whichever the reader is drawing on.
 - Frames are named, never counted; `frame` starts at 0. A mask is of one segment: a label map takes an `add` for each of its values.
 
 ### What segmentations can't do

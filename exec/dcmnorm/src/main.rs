@@ -9365,19 +9365,21 @@ mod tests {
                     accepts(&[&mode[..], std::slice::from_ref(&flag), value.as_slice()].concat())
                 };
                 let takes_value = option.get_action().takes_values();
+                // The default is as good as nothing; any other value isn't.
+                let default = option.get_default_values().first();
+                let default = default.map(|value| value.to_string_lossy().into_owned());
                 let results: Vec<bool> = if takes_value {
-                    // Those of a list one by one: its default is as good as nothing.
                     let possible = option.get_possible_values();
                     let words = possible.iter().map(|value| value.get_name());
-                    let values = words.chain(["7", "0.5", "x"]);
+                    let others = words.chain(["7", "0.5", "x"]);
+                    let values = others.filter(|value| Some(*value) != default.as_deref());
                     values.filter_map(|value| with(Some(value))).collect()
                 } else {
                     with(None).into_iter().collect()
                 };
                 assert!(!results.is_empty(), "{flag} takes no value of this test");
-                let defaults = usize::from(!option.get_default_values().is_empty());
-                let accepted = results.iter().filter(|accepted| **accepted).count();
-                assert!(accepted <= defaults, "{} ignores {flag}", mode[0]);
+                let ignored = results.contains(&true);
+                assert!(!ignored, "{} ignores {flag}", mode[0]);
             }
         }
     }

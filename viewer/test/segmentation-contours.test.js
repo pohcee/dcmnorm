@@ -77,6 +77,17 @@ test("contours that are on no image are counted, and of those between two images
   assert.deepEqual([...contours].map(([plane, lines]) => [plane, lines.map((l) => l.points[2] - l.points[0])]), [[1, [4]], [2, [6]]]);
 });
 
+test("a region in another frame of reference than the images is left out, and counted", () => {
+  const grid = { kind: "planes", frameOfReference: FOR, stepMm: null, planes: [{ rows: 20, columns: 20, sources: [], geometry: { position: [0, 0, 0], row: [1, 0, 0], column: [0, 1, 0], spacing: [1, 1] } }] };
+  const description = {
+    sopInstanceUid: "2.25.9", frameOfReferenceUid: "2.25.77", contours: { roi: [1, 2, 3, 4], type: Array(4).fill("CLOSED_PLANAR") },
+    rois: [{ number: 1, label: "Here", frameOfReferenceUid: FOR }, { number: 2, label: "There", frameOfReferenceUid: "2.25.76" }, { number: 3, label: "By the file's" }, { number: 4, label: "Here too", frameOfReferenceUid: FOR }],
+  };
+  const points = Float64Array.from([1, 2, 3, 4].flatMap(() => [2, 2, 0, 5, 2, 0, 5, 5, 0]));
+  const { model, contours, off, elsewhere } = C.fromStructureSet({ description, points, offsets: Uint32Array.from([0, 3, 6, 9, 12]) }, { id: "a", title: "", grid });
+  assert.deepEqual([model.segments.map((s) => s.name), contours.get(0).length, off, elsewhere], [["Here", "Here too"], 2, 0, 2]);
+});
+
 test("a mask becomes contours and the same mask again: holes, corners that touch, the image's edge, on a tilted slice with uneven pixels", () => {
   let seed = 7;
   const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;

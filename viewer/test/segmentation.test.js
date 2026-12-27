@@ -185,3 +185,81 @@ test("a segment's size in words", () => {
   assert.equal(segmentSize({ volumeMl: null, areaMm2: 25 }), "25.0 mm²");
   assert.equal(segmentSize({ volumeMl: null, areaMm2: null }), "");
 });
+
+// Two moments of a scan: slices at 0, 5 and 10 mm, twice.
+const moments = (more = {}) => ({
+  kind: "planes", frameOfReference: "1.9", stepMm: 5,
+  planes: [0, 1].flatMap((t) => [0, 5, 10].map((z) => ({ rows: 10, columns: 20, geometry: g(z), sources: [{ sop: `${t}.${z}`, frame: 0 }] }))), ...more,
+});
+const slice = (sop, z) => ({ sop, frame: 0, rows: 10, columns: 20, frameOfReference: "1.9", geometry: g(z) });
+
+test("the moments of a 4D scan: each image has its own plane, and an image that none names has none", () => {
+  const grid = moments();
+  for (const [i, t, z] of [[1, 0, 5], [4, 1, 5], [5, 1, 10]]) assert.equal(M.planeFor(grid, slice(`${t}.${z}`, z)).plane, i);
+  assert.equal(M.planeFor(grid, slice("2.5", 5)), null, "a third moment");
+  assert.equal(M.sharedPlanes(grid).size, 6);
+  assert.equal(M.sharedPlanes({ ...grid, planes: grid.planes.slice(0, 3) }).size, 0);
+  // Only the second moment has anything there: it is no other moment's all the same.
+  const one = moments({ planes: grid.planes.slice(4, 5) });
+  const isOfAnother = (plane) => plane.sources[0].sop === "1.5";
+  assert.equal(M.planeFor(one, slice("0.5", 5), { isOfAnother }), null);
+  assert.equal(M.planeFor(one, slice("9.1", 5)).plane, 0, "of another series it is");
+});
+
+test("the size of a segment: over several moments it has no volume, on one it does", () => {
+  const m = new M.Segmentation({ id: "s", grid: moments() });
+  m.addSegment({ uid: "a" });
+  m.addFrame(1, 0, box(0, 0, 10, 10));
+  m.addFrame(1, 1, box(0, 0, 10, 10));
+  assert.ok(Math.abs(m.measure(1).volumeMl - (200 * 0.8 * 0.7 * 5) / 1000) < 1e-9);
+  m.addFrame(1, 3, box(0, 0, 10, 10));
+  assert.equal(m.measure(1).volumeMl, null);
+  assert.equal(m.measure(1).pixels, 300);
+});
+
+test("slices that a file leaves out: a segment isn't drawn on them, whatever the file says of its step", () => {
+  const describe = (more) => M.fromDescription({
+    type: "binary", layout: "planes", rows: 10, columns: 20, pixelSpacing: [0.8, 0.7], frameOfReferenceUid: "1.9", segments: [{ number: 1 }], numberOfFrames: 2,
+    references: [{ sopInstanceUid: "a", seriesInstanceUid: "1" }, { sopInstanceUid: "b", seriesInstanceUid: "1" }],
+    planes: [0, 20].map((z) => ({ position: [-10, -20, z], orientation: [1, 0, 0, 0, 1, 0] })), frames: { segment: [1, 1], plane: [0, 1], source: [-1, -1], sourceFrame: [0, 0] }, ...more,
+  }, { id: "s", title: "" }).model;
+  const at = (m, z, of) => (M.planeFor(m.grid, slice("x", z), of) || {}).plane;
+  assert.equal(describe({}).grid.stepMm, 20);
+  assert.equal(at(describe({}), 8), 0, "nothing is known that says otherwise");
+  assert.equal(at(describe({}), 8, { seriesStep: () => 2.5 }), undefined, "the images are 2.5 mm apart");
+  assert.equal(at(describe({}), 1, { seriesStep: () => 2.5 }), 0);
+  const thin = describe({ sliceThickness: 2.5 });
+  assert.equal(thin.grid.stepMm, 2.5);
+  assert.deepEqual([at(thin, 0), at(thin, 8), at(thin, 20)], [0, undefined, 1]);
+  assert.equal(describe({ sliceThickness: 2.5, spacingBetweenSlices: 5 }).grid.stepMm, 5);
+  // Named, it is only on what is named; the images' own distance is how thick a slice counts.
+  const named = describe({ sliceThickness: 2.5, frames: { segment: [1, 1], plane: [0, 1], source: [0, 1], sourceFrame: [0, 0] } });
+  const isOfAnother = (plane, away) => away >= 0;
+  assert.equal(at(named, 1, { isOfAnother }), undefined);
+  named.addFrame(1, 0, box(0, 0, 10, 10));
+  const volume = () => named.measure(1).volumeMl;
+  assert.ok(Math.abs(volume() - (100 * 0.8 * 0.7 * 2.5) / 1000) < 1e-9);
+  named.grid.imagePlaces = [0, 10, 20].map((z) => [-10, -20, z]);
+  assert.ok(Math.abs(volume() - (100 * 0.8 * 0.7 * 10) / 1000) < 1e-9);
+});
+
+test("an image has the nearest of the planes that name it, and none that lies elsewhere", () => {
+  const grid = { kind: "planes", frameOfReference: "1.9", stepMm: 5, planes: [10, 0, 5].map((z) => ({ rows: 10, columns: 20, geometry: g(z), sources: [{ sop: "all", frame: 0 }] })) };
+  assert.equal(M.planeFor(grid, slice("all", 5)).plane, 2);
+  assert.equal(M.planeFor(grid, slice("all", 50)), null);
+});
+
+test("a copy with a plane for each image has the images' step, and says no other", () => {
+  const file = { kind: "planes", frameOfReference: "1.9", stepMm: 1, isStepGuessed: true, imagePlaces: [], planes: [{ rows: 5, columns: 5, geometry: g(0), sources: [] }] };
+  const { grid: own } = M.extendGrid(file, { ...grid(10, 20, 3, 10), isOfImages: true });
+  assert.deepEqual([own.stepMm, own.planes.length, own.isStepGuessed, own.imagePlaces], [10, 3, undefined, undefined]);
+});
+
+test("a label map's values without a segment are told, the background isn't", () => {
+  const m = model(10, 20);
+  const unknown = new Set();
+  const values = new Map([[4, 1]]);
+  values.background = 9;
+  m.addLabels(0, { x: 0, y: 0, w: 4, h: 1, data: Uint8Array.from([4, 9, 7, 0]) }, values, unknown);
+  assert.deepEqual([[...unknown], countOf(m, 1, 0)], [[7], 1]); // 0 is no pixel at all
+});

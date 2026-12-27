@@ -174,7 +174,7 @@
     const isWhole = store.isWhole(record);
     const { model } = record;
     const title = record.title || t("Segmentation");
-    const about = [model && model.origin && model.origin.creator.split("=")[0].split("^").filter(Boolean).join(" "), DV.segmentationDate(record), record.kind === "fractional" ? t("probabilities") : record.kind === "rtstruct" ? t("contours") : record.kind === "ann" ? t("shapes") : record.kind === "surface" ? t("surfaces") : "", savedText(record), isOneOfTwo(record) ? t("one of two versions") : ""].filter(Boolean).join(" · ");
+    const about = [model && model.origin && model.origin.creator.split("=")[0].split("^").filter(Boolean).join(" "), DV.segmentationDate(record), record.kind === "fractional" ? (model && model.fractionalType === "OCCUPANCY" ? t("parts of pixels") : t("probabilities")) : record.kind === "rtstruct" ? t("contours") : record.kind === "ann" ? t("shapes") : record.kind === "surface" ? t("surfaces") : "", savedText(record), isOneOfTwo(record) ? t("one of two versions") : ""].filter(Boolean).join(" · ");
     let state = "";
     if (record.state === "reading" || record.state === "listed") state = t("Reading...");
     else if (record.problem) state = record.problem;
@@ -185,18 +185,53 @@
       if (left) state = tn("Reading: {n} tile left", "Reading: {n} tiles left", left);
       else if (isShort) state = t("Not all of it can be shown at once: zoom in");
     } else if (!isWhole) state = tn("Reading: {n} image left", "Reading: {n} images left", record.loading.left.size);
+    const notes = record.state === "ready" ? store.notesOf(record) : [];
     const isPlain = DV.plainSegmentations.has(record.sop);
     const canBePlain = !record.isOwn && !record.isStructures && !record.isAnnotations && !record.isSurfaces && record.state !== "unshown";
     return `<section class="seg-group${record.visible ? "" : " seg-off"}" data-seg-record="${esc(record.id)}">
       <div class="seg-head">${model ? eye(record.visible, record.id, title) : ""}<span class="seg-title" dir="auto" title="${esc(title)}">${esc(title)}</span></div>
       ${about ? `<div class="seg-note" dir="auto">${esc(about)}</div>` : ""}
       ${state ? `<div class="seg-note" role="status">${esc(state)}</div>` : ""}
+      ${notes.length ? `<details class="seg-note"><summary>${esc(t("Notes on the file"))}</summary>${notes.map((n) => `<div dir="auto">${esc(n)}</div>`).join("")}</details>` : ""}
       ${patientNote(record) ? `<div class="seg-note seg-warning" dir="auto" role="alert">${esc(patientNote(record))}</div>` : ""}
       ${slideNote(record) ? `<div class="seg-note">${esc(slideNote(record))}</div>` : ""}
       ${model ? `<ul class="seg-list">${model.segments.map((s) => segmentHtml(record, s, isWhole)).join("")}</ul>` : ""}
       ${groupActions(record)}
       ${canBePlain ? `<button type="button" class="seg-plain" data-seg-act="plain" data-seg-key="${esc(record.id)}/plain">${esc(isPlain ? t("Not as plain frames") : t("Show as plain frames"))}</button>` : ""}
     </section>`;
+  }
+
+  // What an element is of: two that are of the same thing are one, drawn again.
+  const OF = ["data-seg-key", "data-seg-record", "data-seg-segment", "type"];
+  const isSame = (a, b) => a.nodeName === b.nodeName && (a.nodeType !== 1 || OF.every((name) => a.getAttribute(name) === b.getAttribute(name)));
+  function take(old, fresh) {
+    if (old.nodeType !== 1) {
+      if (old.nodeValue !== fresh.nodeValue) old.nodeValue = fresh.nodeValue;
+      return;
+    }
+    for (const { name } of [...old.attributes]) if (!fresh.hasAttribute(name) && !(name === "open" && old.nodeName === "DETAILS")) old.removeAttribute(name);
+    for (const { name, value } of fresh.attributes) if (old.getAttribute(name) !== value) old.setAttribute(name, value);
+    takeChildren(old, fresh);
+    // What a field shows is no attribute once somebody has changed it.
+    if (old.nodeName === "INPUT" && old.checked !== fresh.checked) old.checked = fresh.checked;
+    if ((old.nodeName === "INPUT" || old.nodeName === "SELECT") && old.value !== fresh.value) old.value = fresh.value;
+  }
+  function takeChildren(old, fresh) {
+    const nodes = [...fresh.childNodes]; // those that are put into `old` leave `fresh`
+    nodes.forEach((node, i) => {
+      const there = old.childNodes[i];
+      if (!there) old.append(node);
+      else if (isSame(there, node)) take(there, node);
+      else there.replaceWith(node);
+    });
+    while (old.childNodes.length > nodes.length) old.lastChild.remove();
+  }
+
+  /** Draws `html` in `box`, and keeps the elements that are the same: a press on a button, or a place in a text, outlives it. */
+  function redraw(box, html) {
+    const fresh = document.createElement("template");
+    fresh.innerHTML = html;
+    takeChildren(box, fresh.content);
   }
 
   function render() {
@@ -219,7 +254,7 @@
     const at = before && before.hasAttribute("data-seg-name") ? [before.selectionStart, before.selectionEnd, before.selectionDirection] : null;
     const isAll = at && at[0] === 0 && at[1] === before.value.length;
     const names = `<datalist id="seg-names">${DV.segmentCodes.names().map((name) => `<option value="${esc(name)}"></option>`).join("")}</datalist>`;
-    box.innerHTML = list.length ? styleHtml(ctx.store.style) + heldHtml() + list.map(recordHtml).join("") + names : `<div class="fm-hint">${esc(t("No segmentations in this study."))}</div>`;
+    redraw(box, list.length ? styleHtml(ctx.store.style) + heldHtml() + list.map(recordHtml).join("") + names : `<div class="fm-hint">${esc(t("No segmentations in this study."))}</div>`);
     if (focused) {
       const again = [...box.querySelectorAll("[data-seg-key]")].find((el) => el.getAttribute("data-seg-key") === focused);
       if (again) again.focus();

@@ -6,6 +6,7 @@
 // page.goto() and reload() of the viewer's own page wait until its start screen is there, or what it says instead: the
 // browser's load event doesn't wait for the viewer's scripts, which are loaded before their elements are on the page.
 // With a waitUntil of the test's own they don't wait.
+// A dialog is where it stays from its first frame on (dialogsStandStill).
 // DV_UITEST_CPU_THROTTLE (below) slows the pages' CPU down.
 // WebKit (DV_UITEST_WEBKIT) says two things of its own that are allowed there (WEBKIT_SAYS): a refused inline style
 // for every <select> a script makes under a policy without 'unsafe-inline' (its own inner style: nothing of the
@@ -51,12 +52,21 @@ async function throttle(page) {
   await cdp.send("Emulation.setCPUThrottlingRate", { rate });
 }
 
+// In the page: Bootstrap slides a dialog into its place. On a slow machine two frames can look alike before it has begun to, a click is taken for
+// safe, and the button moves away between the mouse button's going down and up: then nothing is clicked.
+function dialogsStandStill() {
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(".modal.fade .modal-dialog { transition: none !important; transform: none !important; }");
+  document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+}
+
 const test = base.extend({
   page: async ({ page }, use) => {
     waitForOwnPage(page);
     await throttle(page);
     page.context().on("page", (other) => throttle(other).catch(() => {}));
     const F = await import(path.join(__dirname, "../fixtures.mjs"));
+    await page.context().addInitScript(dialogsStandStill);
     await page.addInitScript(`window.__dvTest = Object.freeze({ slideTileColour: ${F.slideTileColour.toString()} });`);
     await use(page);
   },

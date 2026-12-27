@@ -554,6 +554,21 @@ impl NewObject {
                 "the source images are of another study than {study_instance_uid}"
             ));
         }
+        // An object is of one patient, and of one study: what was made of another's images isn't filed here.
+        for (at, source) in sources.iter().enumerate().skip(1) {
+            for (tag, what) in [
+                (tags::PATIENT_ID, "patient"),
+                (tags::STUDY_INSTANCE_UID, "study"),
+            ] {
+                let (own, first) = (text_of(source, tag), of_first(tag));
+                if own.is_some() && first.is_some() && own != first {
+                    return Err(format!(
+                        "source image {} is of another {what} than the first",
+                        at + 1
+                    ));
+                }
+            }
+        }
         let date = spec.text("contentDate")?.unwrap_or(&env.date).to_owned();
         let time = spec.text("contentTime")?.unwrap_or(&env.time).to_owned();
         if !is_date(&date) {
@@ -666,6 +681,13 @@ impl NewObject {
         let Some(attributes) = self.attributes.take() else {
             return Ok(self.object);
         };
+        // The patient, when the images or the description say who that is. Of the name, how it is written
+        // in letters counts: it may have another script beside.
+        const PATIENT: [Tag; 2] = [tags::PATIENT_ID, tags::PATIENT_NAME];
+        let letters = |text: &str| {
+            let name = text.split('=').next().unwrap_or("");
+            name.trim().trim_end_matches('^').to_owned()
+        };
         const IDENTITY: [Tag; 5] = [
             tags::SOP_CLASS_UID,
             tags::SOP_INSTANCE_UID,
@@ -673,9 +695,14 @@ impl NewObject {
             tags::SERIES_INSTANCE_UID,
             tags::MODALITY,
         ];
+        // The Common Instance Reference, of the images that were checked.
+        const REFERENCES: [Tag; 2] = [
+            tags::REFERENCED_SERIES_SEQUENCE,
+            tags::STUDIES_CONTAINING_OTHER_REFERENCED_INSTANCES_SEQUENCE,
+        ];
         for element in attributes.iter() {
             let tag = element.tag();
-            if own.contains(&tag) {
+            if own.contains(&tag) || REFERENCES.contains(&tag) {
                 return Err(format!("attributes can't hold {tag}: it is made here"));
             }
             if tag == tags::SPECIFIC_CHARACTER_SET {
@@ -692,6 +719,21 @@ impl NewObject {
                     ));
                 }
                 continue;
+            }
+            if PATIENT.contains(&tag) {
+                let given = element.to_str().unwrap_or_default().to_string();
+                let same = match text_of(&self.object, tag) {
+                    None => true,
+                    Some(wanted) if tag == tags::PATIENT_NAME => {
+                        letters(&given) == letters(&wanted)
+                    }
+                    Some(wanted) => given.trim_matches(['\0', ' ']) == wanted,
+                };
+                if !same {
+                    return Err(format!(
+                        "attributes have another {tag} than the source images: a correction goes into the description's patient"
+                    ));
+                }
             }
             self.object.put(element.clone());
         }

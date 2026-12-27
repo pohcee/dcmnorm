@@ -391,6 +391,7 @@ fn describe(
         always_in_a_frame: false,
     };
     segmentation.placed.place(object, &groups, placing, problem);
+    segmentation.placed.split_moments();
     if segmentation.layout.is_some() {
         segmentation.note_repeated_frames();
     }
@@ -474,7 +475,7 @@ impl Segmentation {
         Ok(())
     }
 
-    /// Two frames of one segment in one place: moments of a 4D scan, or a mistake.
+    /// Two frames of one segment in one place, of which nothing says what tells them apart.
     fn note_repeated_frames(&mut self) {
         let mut seen = HashSet::new();
         let repeated = self
