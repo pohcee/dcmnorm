@@ -241,3 +241,42 @@ test("a map in the series list opens on its images; without them it is shown as 
   expect(await page.evaluate(() => DV.viewportGrid.activeController.selectedSeries.representative.kind)).toBe("image");
   expect(await page.evaluate(() => DV.parametricMaps.list().length)).toBe(0);
 });
+
+test("in tiles each cell has the values of its own image under the pointer, and all of them one scale", async ({ page }, testInfo) => {
+  await open(page, testInfo, ["two"]);
+  await page.evaluate(() => DV.viewportGrid.activeController.setTileGrid("2x2"));
+  await expect.poll(() => page.evaluate(() => DV.viewportGrid.activeController.tileMode.isDrawn)).toBe(true);
+  await expect.poll(() => page.evaluate(() => DV.viewportGrid.activeController.segmentationLayer.maps.parts.filter((p) => p.maps.every((m) => m.tiles.length)).length)).toBe(4);
+  await settle(page);
+  const cells = await page.evaluate(() => {
+    const c = DV.viewportGrid.activeController;
+    const { maps } = c.segmentationLayer;
+    const sops = DV.getSeriesImageInstances(c.selectedSeries).map((i) => i.sopInstanceUID);
+    const r = maps._area().getBoundingClientRect();
+    return maps.parts.map(({ image, toScreen: [a, b, c1, d, e, f] }) => ({ z: sops.indexOf(image.sop), x: r.left + a * 10.5 + c1 * 12.5 + e, y: r.top + b * 10.5 + d * 12.5 + f }));
+  });
+  expect(cells.map((cell) => cell.z)).toEqual([0, 1, 2, 3]);
+  for (const { z, x, y } of cells) {
+    await page.mouse.move(x + 1, y);
+    await page.mouse.move(x, y);
+    await settle(page);
+    await expect(pane(page).locator(".viewport-probe-value")).toHaveText(new RegExp(`Ktrans ${(ramp(10, 12, z) / 1000).toFixed(3)} 1/min$`));
+  }
+  await expect(pane(page).locator(".viewer-map-bar")).toHaveCount(1); // one scale for all of them
+});
+
+test("a map in the study with another patient's ID is drawn, and the tab says both IDs", async ({ page }, testInfo) => {
+  await open(page, testInfo, ["two"]);
+  await drawn(page);
+  await page.locator("#sidebar-tab-segments").click();
+  await expect(page.locator("#maps-list [data-map-record]")).toHaveCount(1);
+  await expect(page.locator("#maps-list .seg-warning")).toHaveCount(0);
+  await page.evaluate(() => {
+    const [record] = DV.parametricMaps.all();
+    record.patientId = "<b>OTHER</b>";
+    DV.parametricMaps.setVisible(record.id, true, "reader");
+    DV.parametricMapPanel.show(record.id);
+    DV.parametricMaps.changed([]);
+  });
+  await expect(page.locator("#maps-list .seg-warning")).toHaveText(["It says patient ID <b>OTHER</b>, the study SYN-SEG: check whose it is"]);
+});

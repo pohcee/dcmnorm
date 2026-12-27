@@ -154,6 +154,45 @@ test("how it is shown is changed by code, and what can't be done is refused with
   expect(await unsaved(page)).toBe(0);
 });
 
+test("each frame of a cine has its own values, and never another frame's", async ({ page }, testInfo) => {
+  await open(page, testInfo, "us", []);
+  const count = await page.evaluate(() => DV.getFrameCountForInstance(DV.viewportGrid.activeController.getSelectedImageInstance()));
+  // Every pixel of a frame has the frame's own number.
+  const { id } = await page.evaluate(async (base) => {
+    const { studyEntry: entry, selectedSeries: series } = DV.viewportGrid.activeController;
+    const [image] = DV.getSeriesImageInstances(series);
+    const m = DV.findInstanceMetadataInStudy(entry.metadata, null, image.sopInstanceUID);
+    const planes = Array.from({ length: DV.getFrameCountForInstance(image) }, (_, frame) => ({ on: { sop: image.sopInstanceUID, frame }, data: new Float32Array(m.Rows * m.Columns).fill(frame + 1) }));
+    return { id: await DV.viewerExtensions.parametricMaps.create({ ...base, on: { series: series.seriesInstanceUID }, size: [m.Rows, m.Columns], planes }) };
+  }, ATTENTION);
+  await ready(page);
+  await page.evaluate(([id, count]) => {
+    DV.parametricMaps.setStyle(id, { colormap: "grayscale", low: 0, high: count + 1, opacity: 1 });
+    const c = DV.viewportGrid.activeController;
+    window.__seen = [];
+    const layer = c.segmentationLayer;
+    const render = layer.render.bind(layer);
+    layer.render = (options) => {
+      render(options);
+      const { canvas } = layer;
+      if (!canvas || canvas.style.display === "none") return;
+      const [sx, sy] = c.measureOverlay.context().projection.toScreen([10.5, 10.5]);
+      const k = canvas.width / canvas.clientWidth;
+      const [grey, , , alpha] = canvas.getContext("2d").getImageData(Math.floor(sx * k), Math.floor(sy * k), 1, 1).data;
+      window.__seen.push({ drawn: c._drawnKey, frame: c.selectedFrameIndex, value: alpha ? Math.round((grey / 255) * (count + 1)) - 1 : null });
+    };
+  }, [id, count]);
+  await page.evaluate(() => DV.viewportGrid.activeController.startMultiframePlayback());
+  await page.waitForTimeout(3000);
+  await page.evaluate(() => DV.viewportGrid.activeController.stopMultiframePlayback());
+  const seen = await page.evaluate(() => window.__seen);
+  for (const { drawn, frame, value } of seen) {
+    expect(drawn.endsWith(`${frame}`), `${drawn} ${frame}`).toBe(true);
+    expect(value, `frame ${frame}`).toBe(frame);
+  }
+  expect(new Set(seen.map((s) => s.frame)).size).toBe(count);
+});
+
 test("an unsaved map is there again after the page was loaded again", async ({ page }, testInfo) => {
   await open(page, testInfo, "ct", []);
   const { id, images } = await make(page);

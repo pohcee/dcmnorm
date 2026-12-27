@@ -1061,14 +1061,14 @@ finish(session);
 `saveDraft` / `loadDraft`: work not yet saved, per user and study. The host treats a draft as opaque, so its format has a
 version, and a newer viewer can read an older one. An older viewer leaves a newer draft alone.
 
-**Bytes beside the draft** (1.4). The pixels of drawn segments don't fit in a draft. A sink with `saveDraftData(studyUid, key, bytes)` and
+**Bytes beside the draft** (1.4). The pixels of drawn segments and the values of unsaved parametric maps don't fit in a draft. A sink with `saveDraftData(studyUid, key, bytes)` and
 `loadDraftData(studyUid, key)` keeps them, and the draft names them by `key`, which holds digits, letters, dots and one slash and has
 at most 100 characters.
 - The bytes are stored before the draft that names them is written. A key is never given other bytes, so a write that is repeated changes nothing.
 - `bytes: null` removes them: the viewer asks for it once the draft that it has written names them no more. A window that was closed at the
   wrong moment leaves some that nothing names; a host may drop what no draft of the study has named for a week.
 - `loadDraftData` gives the bytes, or `null` where there are none. They are as opaque as the draft, and patient data as it is.
-- Without the two methods segments are in no draft, and leaving the study asks first. The viewer's own sinks have them (IndexedDB).
+- Without the two methods segments and maps are in no draft, and leaving the study asks first. The viewer's own sinks have them (IndexedDB).
 - They are written half a second after a stroke, and can't be as the page goes: `session.unsaved()` is `true` until they are stored.
 
 Several viewers may have one draft open. Every unsaved change in it names the version it was made from, and a deletion
