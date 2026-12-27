@@ -80,8 +80,8 @@ pub fn read_mask_volume(path: impl AsRef<Path>) -> Result<MaskVolume, Segmentati
 /// written as 1, 2, 3 in a binary segmentation. Without them each number of the mask is "Segment N".
 ///
 /// With positions in the patient, the mask has to say where it lies too, on the images' own pixels in
-/// any order and direction. Without (an X-ray, a cine) the mask has the images' columns, rows and
-/// frames. Frames that hold nothing aren't written.
+/// any order and direction. Images without any (X-rays, a cine) are taken in the order of their Instance
+/// Numbers, and the mask has their columns, rows and frames. Frames that hold nothing aren't written.
 pub fn build_segmentation_from_mask(
     mask: &MaskVolume,
     sources: &[Item],

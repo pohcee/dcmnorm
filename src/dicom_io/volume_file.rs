@@ -346,13 +346,44 @@ fn read_nrrd<S>(
         big,
         scale: None,
     };
+    let skip = |names: [&str; 2], what: &str| match names.iter().find_map(|name| field(name)) {
+        None => Ok(0),
+        Some(text) => text
+            .parse::<u64>()
+            .map_err(|_| refuse(format!("the NRRD file's {what} {text:?} isn't read"))),
+    };
+    // Lines before the data as they are in the file, then bytes of the data once unpacked.
+    let lines = skip(["line skip", "lineskip"], "line skip")?;
+    let bytes = skip(["byte skip", "byteskip"], "byte skip")?;
+    for _ in 0..lines {
+        loop {
+            source.read_exact(&mut byte).map_err(io_error)?;
+            if byte == *b"\n" {
+                break;
+            }
+        }
+    }
+    let past = |source: &mut dyn Read| {
+        let skipped = std::io::copy(&mut source.take(bytes), &mut std::io::sink());
+        match skipped.map_err(io_error)? {
+            found if found == bytes => Ok(()),
+            _ => Err(refuse("the NRRD file ends before its data")),
+        }
+    };
     let samples = match field("encoding")
         .unwrap_or("")
         .to_ascii_lowercase()
         .as_str()
     {
-        "raw" => take(source, numbers),
-        "gzip" | "gz" => take(&mut MultiGzDecoder::new(source), numbers),
+        "raw" => {
+            past(source)?;
+            take(source, numbers)
+        }
+        "gzip" | "gz" => {
+            let mut unpacked = MultiGzDecoder::new(source);
+            past(&mut unpacked)?;
+            take(&mut unpacked, numbers)
+        }
         other => Err(refuse(format!(
             "the NRRD file's encoding {other:?} isn't read"
         ))),
@@ -541,8 +572,9 @@ impl PlacedImages {
 
 /// Finds the images `sources` in a volume, of which `what` says what it is and what it has: a mask has
 /// segments. With positions in the patient, the volume has to say where it lies too, on the images' own
-/// pixels in any order and direction. Without (an X-ray, a cine) it has the images' columns, rows and
-/// frames. Voxels that hold something, by `holds`, have to be in an image.
+/// pixels in any order and direction. Images without any (X-rays, a cine) are taken in the order of their
+/// Instance Numbers, and the volume has their columns, rows and frames. When only some of the images say
+/// where they lie, or it isn't clear in which order they are, that is refused. Voxels that hold something, by `holds`, have to be in an image.
 pub(super) fn place_images(
     grid: &Grid,
     sources: &[Item],
@@ -566,7 +598,8 @@ pub(super) fn place_images(
     if sources.iter().any(|source| size_of(source) != Some(size)) {
         return Err("the images aren't all of one size".to_owned());
     }
-    for (at, frames) in frame_counts(sources)?.into_iter().enumerate() {
+    let counts = frame_counts(sources)?;
+    for (at, &frames) in counts.iter().enumerate() {
         frames_of_all.extend((0..frames).map(|frame| (at as u32, frame)));
     }
     let geometry = |&(at, frame): &(u32, u32)| {
@@ -579,9 +612,35 @@ pub(super) fn place_images(
             column.map(|v| v * down),
         ))
     };
-    let in_patient = text_of(first, tags::FRAME_OF_REFERENCE_UID).is_some()
-        && frames_of_all.iter().all(|frame| geometry(frame).is_some());
+    let name = |at: usize| match text_of(&sources[at], tags::SOP_INSTANCE_UID) {
+        Some(uid) => format!("image {} ({uid})", at + 1),
+        None => format!("image {}", at + 1),
+    };
+    let has_position = |&(at, frame): &(u32, u32)| {
+        let geometry = SourceGeometry::of(&sources[at as usize], frame as usize);
+        geometry.position.is_some()
+    };
+    let in_patient = frames_of_all.iter().any(has_position);
     if in_patient {
+        if let Some((at, frame)) = frames_of_all.iter().find(|of| geometry(of).is_none()) {
+            return Err(format!(
+                "{}, frame {frame}, doesn't say where it lies in the patient, but others do: position, orientation and pixel spacing are needed",
+                name(*at as usize)
+            ));
+        }
+        let frame_of = |source: &Item| text_of(source, tags::FRAME_OF_REFERENCE_UID);
+        if let Some(at) = sources.iter().position(|source| frame_of(source).is_none()) {
+            return Err(format!(
+                "{} has a position in the patient, but names no Frame of Reference",
+                name(at)
+            ));
+        }
+        if let Some(at) = sources.iter().position(|s| frame_of(s) != frame_of(first)) {
+            return Err(format!(
+                "{} is in another Frame of Reference than the first image",
+                name(at)
+            ));
+        }
         let to_patient = grid.to_patient.as_ref().ok_or_else(|| {
             format!("the {what} doesn't say where it lies in the patient, but the images do")
         })?;
@@ -623,6 +682,36 @@ pub(super) fn place_images(
             ));
         }
     } else {
+        if sources.len() > 1 {
+            if grid.to_patient.is_some() {
+                return Err(format!(
+                    "the {what} says where it lies in the patient, but {} doesn't: give one image at a time, or a {what} without a position in the order of the images",
+                    name(0)
+                ));
+            }
+            let mut order = Vec::new();
+            for (at, source) in sources.iter().enumerate() {
+                let number = number_of::<i64>(source, tags::INSTANCE_NUMBER).ok_or_else(|| {
+                    format!(
+                        "{} has neither a position nor an Instance Number: which slice of the {what} it is can't be told",
+                        name(at)
+                    )
+                })?;
+                order.push((number, at as u32));
+            }
+            order.sort_unstable();
+            if let Some(pair) = order.windows(2).find(|pair| pair[0].0 == pair[1].0) {
+                return Err(format!(
+                    "{} and {} have no position and the same Instance Number: which slice of the {what} each is can't be told",
+                    name(pair[0].1 as usize),
+                    name(pair[1].1 as usize)
+                ));
+            }
+            frames_of_all = order
+                .iter()
+                .flat_map(|&(_, at)| (0..counts[at as usize]).map(move |frame| (at, frame)))
+                .collect();
+        }
         if grid.dims != [columns, rows, frames_of_all.len()] {
             return Err(format!(
                 "the {what} is {} x {} x {}, but the images have {columns} columns, {rows} rows and {} frames",

@@ -738,14 +738,19 @@ pub fn convert_segmentation<R: Read + Seek + ?Sized>(
         spec["maxFractionalValue"] = json!(1);
         spec["fractionalType"] = json!("OCCUPANCY");
     }
+    // Said of every image, or it isn't said.
+    let mut preserved = [
+        tags::SHARED_FUNCTIONAL_GROUPS_SEQUENCE,
+        tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE,
+    ]
+    .into_iter()
+    .flat_map(|tag| items_of(header, tag))
+    .flat_map(|frame| items_of(frame, tags::DERIVATION_IMAGE_SEQUENCE))
+    .flat_map(|item| items_of(item, tags::SOURCE_IMAGE_SEQUENCE))
+    .map(|item| text_of(item, tags::SPATIAL_LOCATIONS_PRESERVED).as_deref() == Some("YES"))
+    .peekable();
     spec["spatialLocationsPreserved"] =
-        json!(items_of(header, tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE)
-            .iter()
-            .flat_map(|frame| items_of(frame, tags::DERIVATION_IMAGE_SEQUENCE))
-            .flat_map(|item| items_of(item, tags::SOURCE_IMAGE_SEQUENCE))
-            .all(
-                |item| text_of(item, tags::SPATIAL_LOCATIONS_PRESERVED).as_deref() == Some("YES")
-            ));
+        json!(preserved.peek().is_some() && preserved.all(|yes| yes));
     if let Some(changes) = changes.as_object() {
         for (key, value) in changes {
             spec[key.as_str()] = value.clone();
@@ -821,7 +826,17 @@ pub fn convert_segmentation<R: Read + Seek + ?Sized>(
                 at_place.push((place(frame), Vec::new()));
                 add(-1, frame);
             }
-            at_place[to].1.push(at);
+            let there = &mut at_place[to].1;
+            if there
+                .iter()
+                .any(|&other| segmentation.frames[other].segment == frame.segment)
+            {
+                return refuse(format!(
+                    "several frames of segment {} lie in one place, and nothing says which image each is of: a label map would mix them",
+                    frame.segment.unwrap_or(0)
+                ));
+            }
+            there.push(at);
         }
         spec["frames"] = frames;
         spec["bytesPerPixel"] = json!(if wide { 2 } else { 1 });
@@ -866,23 +881,38 @@ pub fn convert_segmentation<R: Read + Seek + ?Sized>(
             frame.into_iter().map(u16::from).collect()
         })
     };
-    let numbers: Vec<u16> = segmentation
+    let mut numbers: Vec<u16> = segmentation
         .segments
         .iter()
         .map(|segment| segment.number)
         .filter(|&number| number != background)
         .collect();
-    let mut wanted = Vec::new();
+    let mut on_frame: Vec<Vec<u16>> = Vec::new();
     for at in 0..segmentation.frames.len() {
         let mut present = vec![false; 1 << 16];
         for value in read(source, at)? {
             present[usize::from(value)] = true;
         }
-        for (new, &number) in numbers.iter().enumerate() {
-            if present[usize::from(number)] {
-                wanted.push((new, at));
-            }
-        }
+        let values = (0..=65535).filter(|&value| present[usize::from(value)]);
+        on_frame.push(values.filter(|&value| value != background).collect());
+    }
+    // What no segment describes isn't lost: it becomes a segment that says so.
+    let known: HashSet<u16> = numbers.iter().copied().collect();
+    let unknown: BTreeSet<u16> = on_frame
+        .iter()
+        .flatten()
+        .copied()
+        .filter(|value| *value != 0 && !known.contains(value))
+        .collect();
+    numbers.extend(&unknown);
+    let new_of: HashMap<u16, usize> = numbers.iter().enumerate().map(|(i, &n)| (n, i)).collect();
+    let mut wanted: Vec<(usize, usize)> = Vec::new();
+    for (at, values) in on_frame.iter().enumerate() {
+        wanted.extend(
+            values
+                .iter()
+                .filter_map(|value| Some((*new_of.get(value)?, at))),
+        );
     }
     wanted.sort_unstable();
     for &(new, at) in &wanted {
@@ -897,6 +927,16 @@ pub fn convert_segmentation<R: Read + Seek + ?Sized>(
             segments.push(segment);
         }
     }
+    segments.extend(
+        unknown
+            .iter()
+            .zip(segments.len() + 1..)
+            .map(|(value, number)| {
+                json!({ "number": number, "label": format!("Value {value}"),
+            "description": "The label map has this value but describes no segment for it" })
+            })
+            .collect::<Vec<_>>(),
+    );
     spec["segments"] = Json::Array(segments);
     of_references(&mut spec)?;
     build_segmentation(&spec, &sources, env, |i| {
