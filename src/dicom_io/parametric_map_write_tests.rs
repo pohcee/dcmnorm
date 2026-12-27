@@ -14,7 +14,7 @@ use super::placed_frames::FrameLayout;
 use super::spatial_registration::{items_of, text_of};
 use super::{read_dicom_bytes, source_header_from_json, write_dicom_bytes, ObjectBuildEnv};
 
-fn env() -> ObjectBuildEnv<'static> {
+pub(super) fn env() -> ObjectBuildEnv<'static> {
     ObjectBuildEnv {
         date: "20261227".to_owned(),
         time: "083000".to_owned(),
@@ -22,11 +22,11 @@ fn env() -> ObjectBuildEnv<'static> {
     }
 }
 
-fn read(bytes: &[u8]) -> ParametricMap {
+pub(super) fn read(bytes: &[u8]) -> ParametricMap {
     read_parametric_map(&mut Cursor::new(bytes)).unwrap()
 }
 
-fn write(
+pub(super) fn write(
     spec: &Json,
     sources: &[InMemDicomObject],
     values: &[Vec<f64>],
@@ -84,7 +84,7 @@ fn again(bytes: &[u8]) -> (Json, Vec<Vec<f64>>) {
     (spec, values)
 }
 
-fn headers(count: usize) -> Vec<InMemDicomObject> {
+pub(super) fn headers(count: usize) -> Vec<InMemDicomObject> {
     (0..count)
         .map(|z| {
             source_header_from_json(&json!({
@@ -99,7 +99,7 @@ fn headers(count: usize) -> Vec<InMemDicomObject> {
         .collect()
 }
 
-fn slices(count: usize) -> Json {
+pub(super) fn slices(count: usize) -> Json {
     json!({
         "sopInstanceUid": "1.2.3.4", "seriesInstanceUid": "1.2.3", "layout": "planes",
         "planes": (0..count).map(|z| json!({ "source": z })).collect::<Vec<_>>(),

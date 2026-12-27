@@ -44,6 +44,10 @@ mod normalized_tests;
 mod parametric_map;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod parametric_map_tests;
+#[cfg(not(target_arch = "wasm32"))]
+mod parametric_map_volume;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod parametric_map_volume_tests;
 mod parametric_map_write;
 #[cfg(test)]
 mod parametric_map_write_tests;
@@ -98,6 +102,8 @@ mod video_tests;
 mod volume;
 #[cfg(not(target_arch = "wasm32"))]
 mod volume_export;
+#[cfg(not(target_arch = "wasm32"))]
+mod volume_file;
 mod volume_frames;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod volume_frames_tests;
@@ -195,6 +201,10 @@ pub use mpeg::{
 pub use parametric_map::{
     is_parametric_map_sop_class, read_parametric_map, MapInfo, ParametricMap, ParametricMapError,
     StoredPixels, PARAMETRIC_MAP_SOP_CLASS_UID,
+};
+#[cfg(not(target_arch = "wasm32"))]
+pub use parametric_map_volume::{
+    build_parametric_map_from_volume, read_value_volume, MapVolume, ValueSamples, ValueVolume,
 };
 pub use parametric_map_write::build_parametric_map;
 pub use placed_frames::{FrameLayout, FramePlane, NamedImage, PlacedFrame, PlacedFrames};
