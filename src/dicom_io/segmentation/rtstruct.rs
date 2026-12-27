@@ -15,13 +15,14 @@ use dcmnorm_object::DefaultDicomObject;
 use serde_json::{json, Value as Json};
 
 use super::shapes::{contours_to_mask, join_holes, mask_to_contours};
-use super::write::{color_of, laterality_of, property_type, Algorithm, SourceGeometry};
+use super::write::{color_of, laterality_of, property_type, Algorithm};
 use super::*;
 use crate::dicom_io::derived_object::{
     check_class, check_offsets, hex_color, identity_json, reference_item, references_of,
     ImageReference, NewObject, ObjectBuildEnv, ObjectKind, PointObjectError, References, Spec,
     SpecResult,
 };
+use crate::dicom_io::placed_frames_write::SourceGeometry;
 use crate::dicom_io::spatial_registration::{
     copy_patient_and_study, ds_value, put_sequence, put_str, put_type2,
 };
@@ -932,7 +933,7 @@ pub fn structure_set_from_segmentation<R: Read + Seek + ?Sized>(
     env: &ObjectBuildEnv,
 ) -> Result<DefaultDicomObject, SegmentationError> {
     let invalid = |message: String| SegmentationError::Invalid(message);
-    if segmentation.layout != Some(SegmentationLayout::Planes) {
+    if segmentation.layout != Some(FrameLayout::Planes) {
         let why = segmentation.problem.as_deref();
         return Err(invalid(format!(
             "a structure set takes a segmentation of planes in the patient: {}",
@@ -954,7 +955,7 @@ pub fn structure_set_from_segmentation<R: Read + Seek + ?Sized>(
     let (mut of_roi, mut of_source, mut of_frame) = (Vec::new(), Vec::new(), Vec::new());
     for (at, frame) in segmentation.frames.iter().enumerate() {
         let plane = frame.plane.map(|plane| segmentation.planes[plane as usize]);
-        let Some(SegmentationPlane::Patient {
+        let Some(FramePlane::Patient {
             position,
             orientation,
         }) = plane

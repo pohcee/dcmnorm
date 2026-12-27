@@ -6,6 +6,7 @@ mod dicomdir;
 mod frames;
 mod movie;
 mod objects;
+mod parametric_map;
 mod registration;
 mod segmentation;
 mod shapes;

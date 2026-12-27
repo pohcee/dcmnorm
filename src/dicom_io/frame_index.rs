@@ -46,6 +46,10 @@ pub struct IndexFramesOptions {
     /// in a complete index. Only a sample of the fragments is checked; a misfit that is noticed
     /// (another header or size, junk) is ignored.
     pub resume: Option<Vec<u32>>,
+    /// Find the frames of Float (7FE0,0008) or Double Float (7FE0,0009) Pixel Data in an object that has
+    /// no Pixel Data: `bits_allocated` is 32 or 64 then, and [`FrameIndex::floats`] is set. No
+    /// [`super::FrameDecoder`] takes such frames.
+    pub float_pixels: bool,
 }
 
 impl Default for IndexFramesOptions {
@@ -55,6 +59,7 @@ impl Default for IndexFramesOptions {
             use_offset_tables: true,
             available: None,
             resume: None,
+            float_pixels: false,
         }
     }
 }
@@ -138,9 +143,14 @@ pub struct FrameIndex {
     /// With `need_bytes`, once fragments were walked: what they are, for
     /// [`IndexFramesOptions::resume`] of the next index of the same, unchanged file. Opaque.
     pub resume: Option<Vec<u32>>,
+    /// The frames hold floating point numbers ([`IndexFramesOptions::float_pixels`]).
+    pub floats: bool,
     /// The source bytes `[0, pixel_data_offset)`; empty without Pixel Data.
     pub header: Vec<u8>,
 }
+
+/// The elements that hold pixels as floating point numbers.
+const FLOAT_PIXELS: [Tag; 2] = [tags::FLOAT_PIXEL_DATA, tags::DOUBLE_FLOAT_PIXEL_DATA];
 
 const ITEM: Tag = Tag(0xFFFE, 0xE000);
 const SEQUENCE_DELIMITER: Tag = Tag(0xFFFE, 0xE0DD);
@@ -302,6 +312,7 @@ fn no_pixel_data() -> FrameIndex {
         values: None,
         need_bytes: None,
         resume: None,
+        floats: false,
         header: Vec::new(),
     }
 }
@@ -399,11 +410,11 @@ pub fn index_frames<R: Read + Seek + ?Sized>(
                 progress: &progress,
             },
             None,
-            // Defers nothing: it sees each value's length before the value is read.
+            // Defers floating point pixels alone: it sees each value's length before the value is read.
             &|header| {
                 let length = header.len.get().map_or(0, u64::from);
                 progress.value_end.set(progress.pos.get() + length);
-                false
+                options.float_pixels && FLOAT_PIXELS.contains(&header.tag)
             },
             false,
             true,
@@ -424,7 +435,16 @@ pub fn index_frames<R: Read + Seek + ?Sized>(
         return Err(ReadError::UnsupportedTransferSyntax { uid });
     };
 
-    let Some(location) = deferred.value(tags::PIXEL_DATA) else {
+    let floats = if options.float_pixels {
+        &FLOAT_PIXELS[..]
+    } else {
+        &[]
+    };
+    let found = [tags::PIXEL_DATA]
+        .iter()
+        .chain(floats)
+        .find_map(|&tag| Some((tag, deferred.value(tag)?)));
+    let Some((pixel_tag, location)) = found else {
         return Ok(no_pixel_data());
     };
 
@@ -454,10 +474,10 @@ pub fn index_frames<R: Read + Seek + ?Sized>(
 
     // The header, plus the Pixel Data tag to confirm the offset, in one read.
     let mut header = read_at(source, there, 0, pixel_data_offset as usize + 4)?;
-    let expected_tag: [u8; 4] = if big_endian {
-        [0x7F, 0xE0, 0x00, 0x10]
+    let expected_tag = if big_endian {
+        [0x7F, 0xE0, 0x00, pixel_tag.1 as u8]
     } else {
-        [0xE0, 0x7F, 0x10, 0x00]
+        [0xE0, 0x7F, pixel_tag.1 as u8, 0x00]
     };
     if header.len() != pixel_data_offset as usize + 4
         || header[pixel_data_offset as usize..] != expected_tag
@@ -468,7 +488,17 @@ pub fn index_frames<R: Read + Seek + ?Sized>(
     }
     header.truncate(pixel_data_offset as usize);
 
-    let mut pixel = pixel_facts(&object, uid, encapsulated);
+    let floats = pixel_tag != tags::PIXEL_DATA;
+    let mut pixel = pixel_facts(&object, uid, encapsulated && !floats);
+    if floats {
+        // The element says it better than Bits Allocated could.
+        pixel.bits_allocated = if pixel_tag == tags::FLOAT_PIXEL_DATA {
+            32
+        } else {
+            64
+        };
+    }
+    let encapsulated = pixel.encapsulated;
     pixel.byte_swapped = !encapsulated
         && big_endian
         && pixel.bits_allocated == 8
@@ -499,6 +529,7 @@ pub fn index_frames<R: Read + Seek + ?Sized>(
         values,
         need_bytes: None,
         resume: None,
+        floats,
         header,
     };
 

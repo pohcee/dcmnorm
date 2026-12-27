@@ -179,6 +179,16 @@ Segmentations (see [Describe a segmentation](#describe-a-segmentation-with---seg
 - `--seg-type <binary|fractional|labelmap|rtstruct|surface>`
 - `--seg-description <JSON_FILE>`
 
+Parametric maps (see [Describe a parametric map](#describe-a-parametric-map-with---pm-info),
+[Export a parametric map as a volume](#export-a-parametric-map-as-a-volume-with---pm-export) and
+[Write a parametric map](#write-a-parametric-map-with---pm-create)):
+
+- `--pm-info`
+- `--pm-export`
+- `--pm-map <N>`
+- `--pm-create`
+- `--pm-description <JSON_FILE>`
+
 Vendor slide files (see [Vendor slide files](#vendor-slide-files-svs-tiff-ome-tiff-scn-bif-ndpi)):
 
 - `dcmnorm wsi convert SLIDE -o DIR [--attrs FILE|JSON] [--raw-encoding native|jpeg2000|htj2k] [--no-extras]`
@@ -833,6 +843,134 @@ where the last one ends). The image is the base level of the slide. The least de
   point. Its direction is corrected, and so is where a rectangle begins and which axis of an ellipse comes first.
 - An ellipse is the two ends of its long axis and then those of its short one; a rectangle is its four corners.
 - Numbers are written with 32 bits when all of a group's fit, else with 64, unless `coordinates` says which.
+
+### Describe a parametric map with `--pm-info`
+
+`dcmnorm --pm-info INPUT [OUTPUT]` describes a DICOM Parametric Map (`1.2.840.10008.5.1.4.1.1.30`) as JSON,
+to `OUTPUT` or stdout. The pixels of such an object are measured or computed values: a diffusion
+coefficient, Ktrans, T1, a fat fraction, a probability. Only the header is read, except of a file in
+Deflated Explicit VR Little Endian. Any other object is refused.
+
+```bash
+dcmnorm --pm-info adc.dcm                    # its maps with their units, its images and frames
+dcmnorm --pm-info adc.dcm adc.json
+```
+
+Cut short, for a map of an MR series:
+
+```json
+{
+  "stored": "float",
+  "rows": 256, "columns": 256, "numberOfFrames": 30,
+  "maps": [{
+    "name": "Apparent Diffusion Coefficient", "label": "ADC", "explanation": "ADC, b 0 to 1000",
+    "quantity": { "codeValue": "113041", "codingSchemeDesignator": "DCM", "codeMeaning": "Apparent Diffusion Coefficient" },
+    "unit": { "codeValue": "um2/s", "codingSchemeDesignator": "UCUM", "codeMeaning": "um2/s" },
+    "distinction": [], "isTable": false, "range": [0, 3000], "frames": [0, 1, 2]
+  }],
+  "palette": null, "paletteName": null,
+  "layout": "planes",
+  "planes": [{ "position": [-120, -120, 40], "orientation": [1, 0, 0, 0, 1, 0] }],
+  "frames": { "plane": [0], "column": null, "row": null, "source": [0], "sourceFrame": [0] },
+  "problem": null,
+  "warnings": []
+}
+```
+
+- `maps[]`: one object can hold several, of several quantities, of several moments or b-values in one place,
+  or of one quantity in two units.
+  - `name` is that of the `quantity`, else the mapping's `explanation` or its `label`.
+  - `unit` is null when the file has no real world values for the map. Its values are then the stored
+    ones, and mean nothing by themselves. A file that says its numbers have no unit has UCUM's `1`.
+  - `distinction`: what tells it from the other maps in the same place, such as a time or a b-value, as
+    `{ name, value }`.
+  - `isTable`: its values come from a table, not from a slope and an intercept.
+  - `range`: the values that the file wants its colours, or else its window, to span.
+  - `frames`: the object's frames that are of it.
+- `stored`: `integer`, `float` (32 bits) or `double` (64 bits).
+- `palette`: the file's own colours from the lowest value of the range to the highest, `paletteName` the
+  standard palette that it names.
+- `layout`, `planes`, `references`, `frames`, `problem` and `warnings` are those of
+  [a segmentation](#describe-a-segmentation-with---seg-info), without the segments. Everything counts from 0.
+
+The bindings give the same description: `readParametricMap` (Node, Java, WebAssembly) and
+`read_parametric_map` (Python). They give the values of a map's frames in its unit from
+`readParametricMapFrames` / `read_parametric_map_frames`, or `decodeFrame` in WebAssembly. NaN is no value:
+padding, NaN and infinity in the file, and numbers that no mapping is for.
+
+### Export a parametric map as a volume with `--pm-export`
+
+`dcmnorm --pm-export INPUT OUTPUT` writes one map as a volume of 32-bit values in its unit: NIfTI (`.nii`,
+`.nii.gz`) or NRRD (`.nrrd`). It lies where the images lie in the patient.
+
+```bash
+dcmnorm --pm-export adc.dcm adc.nii.gz
+dcmnorm --pm-export perfusion.dcm ktrans.nrrd --pm-map 0      # which of several, as --pm-info lists them
+```
+
+- An object with several maps needs `--pm-map`; without it, the error lists them.
+- A voxel without a value is NaN, and so are slices that the file leaves out between the first and the last.
+- A NIfTI file has the map's name and unit as its description, "T1 Map (ms)".
+- Only slices that are parallel, evenly spaced and straight above each other make a volume. Anything else is
+  refused with the reason: maps of X-rays and slides too.
+
+### Write a parametric map with `--pm-create`
+
+`dcmnorm --pm-create VALUES IMAGES... OUTPUT` makes a DICOM parametric map of a volume of values from another
+program and the DICOM images that it was made on:
+
+```bash
+dcmnorm --pm-create fat.nii.gz dixon-series/ fat.dcm --pm-description fat.json
+```
+
+- `VALUES` is a NIfTI-1 or NRRD file with one volume. NaN and infinity are no value; 0 is one. A map that has 0
+  where nothing was measured should have NaN there, or the viewer shows a value of 0.
+- `IMAGES` are the files or the folder of one DICOM series, and the volume has to lie on them pixel for pixel,
+  as a mask does for [`--seg-create`](#write-a-segmentation-with---seg-create). It is never resampled. Where
+  there is no image it may hold 0 or NaN, nothing else.
+- Slices without any value aren't written.
+
+`--pm-description` names a JSON file with what the object says of itself, in the words of `--pm-info`:
+
+```json
+{
+  "maps": [{
+    "name": "Fat fraction", "range": [0, 50],
+    "unit": { "codeValue": "%", "codingSchemeDesignator": "UCUM", "codeMeaning": "percent" }
+  }],
+  "seriesDescription": "Fat fraction", "contentCreator": "Doe^Jane"
+}
+```
+
+- `maps` has the one map, with its `name`, its `quantity` as a code, or both, and its `unit`, a code of
+  [UCUM](https://ucum.org/). Without a unit the file says that the values have none, and a warning tells you.
+- `maps[].range`: what the colours span when the map is shown. Default: from its lowest to its highest value.
+- `maps[].label` (up to 16 characters) and `explanation` (up to 64) default to the name.
+- `stored`: `double` keeps 64 bits of each value; else it has 32.
+- `contentQualification`: `RESEARCH` (default), `PRODUCT` or `SERVICE`.
+- `seriesDescription`, `seriesNumber` (9920), `contentLabel`, the other members and `attributes` as for
+  `--seg-description`.
+
+The bindings write parametric maps from values: `writeParametricMap` (Node, Java, WebAssembly) and
+`write_parametric_map` (Python) take a description, the images and the frames' values in the map's unit. The
+description has the members above and those that say where the frames lie, as for
+[a segmentation](#write-a-segmentation-with---seg-create), so that one that was read can be written again:
+
+```json
+{
+  "layout": "planes",
+  "maps": [
+    { "name": "Ktrans", "unit": { "codeValue": "/min", "codingSchemeDesignator": "UCUM", "codeMeaning": "/min" }, "frames": [0, 1] },
+    { "name": "ve", "frames": [2, 3] }
+  ],
+  "planes": [{ "source": 11 }, { "source": 12 }],
+  "frames": { "plane": [0, 1, 0, 1] }
+}
+```
+
+- Each frame is of one map, and with several maps each says its `frames`. Maps of one quantity are told apart by
+  their `label`, or by `distinction`, `[{ "name": "Time", "value": "30 s" }]`.
+- The values are stored as they are, with a slope of 1. Whole numbers of a file that was read become 32-bit ones.
 
 ### Vendor slide files (SVS, TIFF, OME-TIFF, SCN, BIF, NDPI)
 

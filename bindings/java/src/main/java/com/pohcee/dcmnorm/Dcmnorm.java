@@ -900,7 +900,8 @@ public final class Dcmnorm {
     }
 
     // -----------------------------------------------------------------------------------------
-    // Segmentations: readSegmentation / readSegmentationFrames / writeSegmentation
+    // Segmentations and parametric maps: readSegmentation / readSegmentationFrames / writeSegmentation,
+    // readParametricMap / readParametricMapFrames / writeParametricMap
     // -----------------------------------------------------------------------------------------
 
     /**
@@ -953,6 +954,62 @@ public final class Dcmnorm {
         String outputPath) throws DcmnormException {
         return nativeWriteSegmentation(Objects.requireNonNull(specJson, "specJson"),
             sourcePaths.toArray(new String[0]), Objects.requireNonNull(data, "data"), outputPath);
+    }
+
+    /**
+     * Describes a DICOM parametric map (1.2.840.10008.5.1.4.1.1.30) from its header, as JSON: its maps
+     * (name, quantity, unit), the images it was made from, and the place of every frame. The same JSON
+     * as {@code dcmnorm --pm-info} (docs/cli.md, "Describe a parametric map"). Throws for any other
+     * object.
+     */
+    public static String readParametricMap(String filePath) throws DcmnormException {
+        return nativeReadParametricMap(Objects.requireNonNull(filePath, "filePath"));
+    }
+
+    /** {@link #readParametricMap(String)} for a {@link Path}. */
+    public static String readParametricMap(Path file) throws DcmnormException {
+        return readParametricMap(Objects.requireNonNull(file, "file").toString());
+    }
+
+    /**
+     * The values of {@code frames} (from 0) in map {@code map} (its number in {@code maps}, from 0), one
+     * frame after the other as asked for, each row by row, in the map's unit. NaN where there is no
+     * value. Only the frames' bytes are read.
+     */
+    public static float[] readParametricMapFrames(String filePath, int map, int... frames)
+        throws DcmnormException {
+        return nativeReadParametricMapFrames(Objects.requireNonNull(filePath, "filePath"), map,
+            Objects.requireNonNull(frames, "frames"));
+    }
+
+    /** {@link #readParametricMapFrames(String, int, int...)} for a {@link Path}. */
+    public static float[] readParametricMapFrames(Path file, int map, int... frames) throws DcmnormException {
+        return readParametricMapFrames(Objects.requireNonNull(file, "file").toString(), map, frames);
+    }
+
+    /**
+     * Writes a DICOM parametric map to {@code outputPath}, or returns its bytes when {@code outputPath}
+     * is {@code null}. {@code specJson} says what it is in the words of {@link
+     * #readParametricMap(String)} (docs/cli.md, "Write a parametric map"); the patient, the study and
+     * the geometry come from the images {@code sourcePaths}, of which only the headers are read. {@code
+     * values} is the real values, in the units that the description says, one frame after the other and
+     * each row by row; NaN is no value. UIDs that the description doesn't have are made up.
+     */
+    public static WrittenObject writeParametricMap(String specJson, List<String> sourcePaths, double[] values,
+        String outputPath) throws DcmnormException {
+        return nativeWriteParametricMap(Objects.requireNonNull(specJson, "specJson"),
+            sourcePaths.toArray(new String[0]), Objects.requireNonNull(values, "values"), outputPath);
+    }
+
+    /** {@link #writeParametricMap(String, List, double[], String)} of what {@link
+     * #readParametricMapFrames(String, int, int...)} gives. */
+    public static WrittenObject writeParametricMap(String specJson, List<String> sourcePaths, float[] values,
+        String outputPath) throws DcmnormException {
+        double[] wide = new double[values.length];
+        for (int i = 0; i < wide.length; i++) {
+            wide[i] = values[i];
+        }
+        return writeParametricMap(specJson, sourcePaths, wide, outputPath);
     }
 
     /**
@@ -1222,6 +1279,14 @@ public final class Dcmnorm {
 
     private static native WrittenObject nativeWriteSegmentation(String specJson, String[] sourcePaths, byte[] data,
         String outputPath) throws DcmnormException;
+
+    private static native String nativeReadParametricMap(String filePath) throws DcmnormException;
+
+    private static native float[] nativeReadParametricMapFrames(String filePath, int map, int[] frames)
+        throws DcmnormException;
+
+    private static native WrittenObject nativeWriteParametricMap(String specJson, String[] sourcePaths,
+        double[] values, String outputPath) throws DcmnormException;
 
     private static native SurfaceObject nativeReadSurfaceSegmentation(String filePath) throws DcmnormException;
 

@@ -528,6 +528,18 @@ in [the CLI docs](../../docs/cli.md#register-two-volumes).
     as `readSegmentationFrames` gives them. The JSON of `readSegmentation` is such a description.
   - `data` in the result is the file's bytes when there is no `outputPath`.
   - Rejects a description or pixels that make no segmentation, with what is wrong.
+- `readParametricMap(filePath): Promise<string>`
+  - What it does: describes a parametric map (`1.2.840.10008.5.1.4.1.1.30`) from its header, as a JSON string:
+    its maps with their quantity and unit, the images it was made from, and the place of every frame. The form
+    is that of [`dcmnorm --pm-info`](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#describe-a-parametric-map-with---pm-info).
+  - Rejects any other SOP Class.
+- `readParametricMapFrames(filePath, map: number, frames: number[]): Promise<Float32Array>`
+  - What it does: the values of these frames in map `map` (both from 0), in the map's unit, one frame after
+    the other and each row by row. NaN where there is no value. Only the bytes of these frames are read.
+- `writeParametricMap(specJson: string, sourcePaths: string[], values: Float32Array | Float64Array, outputPath?): Promise<{ sopInstanceUid, seriesInstanceUid, data? }>`
+  - What it does: writes a parametric map of a description ([its members](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#write-a-parametric-map-with---pm-create)),
+    the images that it is of (only their headers are read) and the values in the map's unit, one frame after
+    the other. The JSON of `readParametricMap` is such a description.
 - `readStructureSet(filePath): Promise<{ json, points, offsets }>`
   - What it does: reads an RT Structure Set. `json` is [its description](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#structure-sets):
     the regions, and the type and the image of every contour. `points` is a `Float64Array` with x, y and z of
