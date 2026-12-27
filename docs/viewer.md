@@ -3047,6 +3047,27 @@ await session.segmentations.add(id, { label, source: { kind: "automatic", name: 
   polygons can be. `mask()` gives tiles of 256 × 256, those that have something.
 - Frames are named, never counted; `frame` starts at 0. A mask is of one segment: a label map takes an `add` for each of its values.
 
+### What segmentations can't do
+
+What a kind can't do is with it above. In short:
+
+- **Objects.** Shown and saved are SEG (binary, fractional), Label Map Segmentation, Surface Segmentation, RT Structure Set and slide annotations (ANN). Height maps, parametric maps and
+  the dose of a radiotherapy plan aren't drawn over images. What a file from elsewhere has is changed only in a copy. Saved masks are written without compression.
+- **One kind into another.** Pixels become contours, surfaces, a label map or probabilities. Contours become pixels in "Edit a copy", without their open lines and points. Surfaces and slide
+  annotations don't become pixels, and pixels don't become annotations.
+- **MPR and 3D.** Planes that a server makes, and browsers without WebGL2, show none. A stroke on a plane is one layer of the images' pixels, so on an oblique one it can look
+  broken between slices: Ball fills them. A slab shows the segment that is nearest its middle, where several are behind each other. "Over the tissue" in 3D shows a segment
+  also where tissue in front of it would hide it. Nothing is drawn in 3D.
+- **Slides.** Up to 16,384 tiles are read for a view, outlines go above 60,000 edges, an outline is of up to 134 million pixels and a cleanup of 67 million. What goes by values, or from image to image, isn't
+  there. A slide without a pixel size can't have its segments saved; those of a slide that is no DICOM file belong to that file at that place. What is painted is on all focal planes, and
+  a file's focal planes are matched by their order. A picture of a slide has no segments.
+- **Slide annotations.** A segment has either pixels or shapes, and shapes of one kind. Polygons have no holes and no corners can be added; in a copy of a 3D file the heights are gone. From code they can be
+  counted, not made or read. Lengths and areas of single shapes that a report needs are [measurements](#whole-slide-images).
+- **Contours** run along the edges of pixels, not smoothed, and are only on the slices that were drawn on.
+- **Labeling.** A task's masks are given to the page as JSON, not as DICOM. Suggestions put in with `apply` aren't PNG, and on a slide are in tiles; masks of two levels of a slide are never one finding; nothing is
+  painted on MPR planes. See [Masks in a task](#masks-in-a-task).
+- **Drafts.** The last half second of a stroke may be missing from the draft when the browser is closed by force.
+
 ## Registering a prior
 
 With Link on, a CT, MR or PET series of another study (or frame of reference) of the same patient is registered to the

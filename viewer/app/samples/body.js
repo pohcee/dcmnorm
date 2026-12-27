@@ -83,7 +83,7 @@ function image(wasm, kind, k) {
   return file(wasm, `CT/${String(k + 1).padStart(3, "0")}.dcm`, [
     el(0x00080008, "CS", ["ORIGINAL", "PRIMARY", "AXIAL"]), el(0x00080016, "UI", "1.2.840.10008.5.1.4.1.1.2"), el(0x00080018, "UI", uid.sop(k)),
     el(0x00080020, "DA", DATE), el(0x00080030, "TM", "100000"), el(0x00080060, "CS", "CT"), el(0x00081030, "LO", NAMES[kind]), el(0x0008103e, "LO", "Made-up slices"),
-    el(0x00100010, "PN", "DEMO^NOBODY"), el(0x00100020, "LO", "DEMO-1"), el(0x00180050, "DS", String(STEP)),
+    el(0x00100010, "PN", "DEMO^NOBODY"), el(0x00100020, "LO", "DEMO-1"), el(0x00180050, "DS", String(STEP)), el(0x00180060, "DS", null), el(0x00185100, "CS", "HFS"),
     el(0x0020000d, "UI", uid.study), el(0x0020000e, "UI", uid.series), el(0x00200011, "IS", "1"), el(0x00200013, "IS", String(k + 1)),
     el(0x00200032, "DS", [corner, corner, heightOf(k)].map(String)), el(0x00200037, "DS", ["1", "0", "0", "0", "1", "0"]), el(0x00200052, "UI", uid.frame),
     el(0x00280002, "US", 1), el(0x00280004, "CS", "MONOCHROME2"), el(0x00280010, "US", SIZE), el(0x00280011, "US", SIZE), el(0x00280030, "DS", [String(PIXEL), String(PIXEL)]),

@@ -181,6 +181,9 @@ export function studyFacts(instanceMetadata) {
   return { studyUid, values };
 }
 
+// Type 1C in the series modules of segmentations, surfaces and slide annotations (there when a procedure step is known, never empty), type 3 in that of contours.
+const WITHOUT_STEP = new Set(["SEG", "RTSTRUCT", "ANN"]);
+
 /**
  * The attributes every object shares: SOP Common, Patient, General Study, General Series, General Equipment and the file
  * meta (version, Media Storage SOP class/instance: writeJson does not derive them from the dataset).
@@ -203,7 +206,8 @@ export function baseDataset({ facts, sopClass, sopInstanceUid, seriesInstanceUid
     "00080070": el("LO", lo(eq.manufacturer)),
     "0008103E": el("LO", series.description),
     "00081090": el("LO", lo(eq.model)),
-    "00081111": empty("SQ"), // ReferencedPerformedProcedureStepSequence (type 2 in the SR/KO/PR/DOC series modules)
+    // ReferencedPerformedProcedureStepSequence: type 2 in the series modules of reports and key objects.
+    ...(WITHOUT_STEP.has(series.modality) ? {} : { "00081111": empty("SQ") }),
     "0020000D": el("UI", facts.studyUid),
     "0020000E": el("UI", seriesInstanceUid),
     "00200011": el("IS", series.number),

@@ -95,6 +95,8 @@ function joined(frames) {
   return out;
 }
 
+const coded = (value, scheme, meaning) => [el(0x00080100, "SH", value), el(0x00080102, "SH", scheme), el(0x00080104, "LO", meaning)];
+
 // The place on the glass of the middle of a level's first pixel, which is `times` a pixel of the largest.
 const origin = (times) => [0, 1].map((i) => CORNER[i] + 0.5 * times * MM * (ALONG[i] + ALONG[3 + i]));
 
@@ -105,14 +107,18 @@ function level(wasm, number, pixels, times) {
   const spacing = String(MM * times);
   return file(wasm, `SLIDE/${number}.dcm`, [
     el(0x00080008, "CS", number === 1 ? ["ORIGINAL", "PRIMARY", "VOLUME", "NONE"] : ["DERIVED", "PRIMARY", "VOLUME", "RESAMPLED"]),
-    el(0x00080016, "UI", "1.2.840.10008.5.1.4.1.1.77.1.6"), el(0x00080018, "UI", `${IMAGES}.${number}`), el(0x00080020, "DA", DATE), el(0x00080030, "TM", "100000"), el(0x00080060, "CS", "SM"),
+    el(0x00080016, "UI", "1.2.840.10008.5.1.4.1.1.77.1.6"), el(0x00080018, "UI", `${IMAGES}.${number}`), el(0x00080020, "DA", DATE), el(0x00080023, "DA", DATE), el(0x00080030, "TM", "100000"), el(0x00080033, "TM", "100000"), el(0x00080060, "CS", "SM"),
     el(0x00081030, "LO", "Made-up tissue"), el(0x0008103e, "LO", "Made-up slide"), el(0x00100010, "PN", "DEMO^NOBODY"), el(0x00100020, "LO", "DEMO-1"),
     el(0x0020000d, "UI", STUDY), el(0x0020000e, "UI", IMAGES), el(0x00200011, "IS", "1"), el(0x00200013, "IS", String(number)), el(0x00200052, "UI", FRAME), el(0x00209311, "CS", "TILED_FULL"),
     el(0x00280002, "US", 3), el(0x00280004, "CS", "RGB"), el(0x00280006, "US", 0), el(0x00280008, "IS", String(frames.length)), el(0x00280010, "US", TILE), el(0x00280011, "US", TILE),
-    el(0x00280100, "US", 8), el(0x00280101, "US", 8), el(0x00280102, "US", 7), el(0x00280103, "US", 0), el(0x00280301, "CS", "NO"),
-    el(0x00400512, "LO", "DEMO-SLIDE"), el(0x00400560, "SQ", [[el(0x00400551, "LO", "DEMO-SPECIMEN"), el(0x00400554, "UI", `${STUDY}.900`)]]),
+    el(0x00280100, "US", 8), el(0x00280101, "US", 8), el(0x00280102, "US", 7), el(0x00280103, "US", 0), el(0x00280301, "CS", "NO"), el(0x00282110, "CS", "00"),
+    el(0x0008002a, "DT", `${DATE}100000`), el(0x00089206, "CS", "VOLUME"), el(0x00480001, "FL", COLUMNS * MM), el(0x00480002, "FL", ROWS * MM), el(0x00480003, "FL", 1), el(0x00480010, "CS", "NO"), el(0x00480011, "CS", "AUTO"), el(0x00480012, "CS", "NO"),
+    el(0x00400512, "LO", "DEMO-SLIDE"), el(0x00400513, "SQ", []), el(0x00400518, "SQ", []), el(0x00400555, "SQ", []),
+    el(0x00400560, "SQ", [[el(0x00400551, "LO", "DEMO-SPECIMEN"), el(0x00400554, "UI", `${STUDY}.900`), el(0x00400562, "SQ", []), el(0x00400610, "SQ", [])]]),
     el(0x00480006, "UL", columns), el(0x00480007, "UL", rows), el(0x00480008, "SQ", [[el(0x0040072a, "DS", String(x)), el(0x0040073a, "DS", String(y))]]), el(0x00480102, "DS", ALONG.map(String)),
-    el(0x00480105, "SQ", [[el(0x00480106, "SH", "1"), el(0x00480112, "DS", "20")]]), el(0x00480302, "UL", 1), el(0x00480303, "UL", 1),
+    el(0x00480105, "SQ", [[
+      el(0x00220016, "SQ", [coded("111744", "DCM", "Brightfield illumination")]), el(0x00480106, "SH", "1"), el(0x00480108, "SQ", [coded("414298005", "SCT", "Full Spectrum")]), el(0x00480112, "DS", "20"),
+    ]]), el(0x00480302, "UL", 1), el(0x00480303, "UL", 1),
     el(0x52009229, "SQ", [[el(0x00289110, "SQ", [[el(0x00280030, "DS", [spacing, spacing])]])]]), el(0x7fe00010, "OB", joined(frames)),
   ]);
 }
@@ -121,7 +127,8 @@ const code = (codeValue, codeMeaning, codingSchemeDesignator = "SCT") => ({ code
 const source = (number, times) => ({
   SOPClassUID: "1.2.840.10008.5.1.4.1.1.77.1.6", SOPInstanceUID: `${IMAGES}.${number}`, StudyInstanceUID: STUDY, SeriesInstanceUID: IMAGES, FrameOfReferenceUID: FRAME, StudyDate: DATE, StudyDescription: "Made-up tissue",
   PatientID: "DEMO-1", PatientName: "DEMO^NOBODY", TotalPixelMatrixColumns: COLUMNS / times, TotalPixelMatrixRows: ROWS / times,
-  ContainerIdentifier: "DEMO-SLIDE", SpecimenDescriptionSequence: [{ SpecimenIdentifier: "DEMO-SPECIMEN", SpecimenUID: `${STUDY}.900` }],
+  ContainerIdentifier: "DEMO-SLIDE", IssuerOfTheContainerIdentifierSequence: [], ContainerTypeCodeSequence: [],
+  SpecimenDescriptionSequence: [{ SpecimenIdentifier: "DEMO-SPECIMEN", SpecimenUID: `${STUDY}.900`, IssuerOfTheSpecimenIdentifierSequence: [], SpecimenPreparationSequence: [] }],
 });
 const stamp = { studyInstanceUid: STUDY, contentCreator: "DEMO^NOBODY", contentDate: DATE, contentTime: "110000" };
 
