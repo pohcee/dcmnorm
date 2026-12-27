@@ -208,14 +208,14 @@ test.describe("a host's own task", () => {
   test.skip(!!process.env.DV_UITEST_SITE, "src/labeling is not a part of the built viewer");
   const STUDY = "1.2.826.0.1.3680043.10.1512.1";
   const TASK = { id: "t", title: "Look", labels: [{ id: "a", name: "Alpha" }], questions: [{ id: "q", text: "Good?", options: ["yes", "no"] }] };
-  async function start(page, task, given) {
-    await hostPage(page);
+  async function start(page, task, given, { files, patient, studyUid = STUDY } = {}) {
+    await hostPage(page, { files });
     await page.evaluate(`window.__calls = []; window.__given = (${given})()`);
-    await page.evaluate(async ([taskOf, studyUid]) => {
+    await page.evaluate(async ([taskOf, study]) => {
       const { labeling } = await import(window.__host.module.replace("index.js", "labeling/index.js"));
       window.__work = labeling({ task: taskOf, ...window.__given });
-      await window.__host.open(window.__work.options({ studyUid }));
-    }, [task, STUDY]);
+      await window.__host.open(window.__work.options(study));
+    }, [task, { studyUid, ...(patient ? { patient } : {}) }]);
     await expect(page.getByRole("button", { name: "Done, next" })).toBeVisible({ timeout: 30000 });
   }
 
@@ -329,5 +329,43 @@ test.describe("a host's own task", () => {
     await page.evaluate(() => window.__let());
     await expect(page.getByLabel("yes")).toBeChecked();
     expect(await page.evaluate(() => window.__calls)).toEqual(["load", "save", "saved", "load"]);
+  });
+
+  test("a whole slide: labels made elsewhere are put on it in pixels of its base level, shown, moved and kept", async ({ page }) => {
+    const F = await import("../fixtures.mjs");
+    const slide = F.syntheticSlide(await F.loadWasm(), { columns: 2048, rows: 1536, tile: 256, levels: [1, 4] });
+    const files = { S: slide.map((f) => ({ path: f.name, base64: Buffer.from(f.bytes).toString("base64") })) };
+    const task = { ...TASK, labels: [{ id: "a", name: "Alpha", shape: "polygon" }, { id: "b", name: "Beta" }] };
+    await start(page, task, () => ({ save: async (result) => void window.__calls.push(result) }), { files, patient: "S", studyUid: F.SLIDE_STUDY });
+    const { sop } = slide[0];
+    const marks = () => page.evaluate(() => window.__work.result().items[0].labels.map(({ type, points, columns, rows, state }) => ({ type, points, columns, rows, state })));
+    const triangle = [[800, 400], [1600, 400], [1600, 1200]];
+    const sum = await page.evaluate(([of, points, level]) => window.__work.apply([
+      { sop: of, labels: [
+        { label: "a", points, confidence: 0.7 }, // places that a smaller level doesn't have
+        { label: "b", box: [200, 200, 600, 500] },
+        { label: "b", box: [200, 200, 2600, 500] }, // beside the slide
+      ] },
+      { sop: level, labels: [{ label: "b", box: [1, 1, 9, 9] }] }, // a slide is meant by its base level
+    ], { by: "batch" }), [sop, triangle, slide[1].sop]);
+    expect(sum).toEqual({ labels: 2, answers: 0, refused: 2 });
+    const size = { columns: 2048, rows: 1536 };
+    expect(await marks()).toEqual([
+      { type: "polygon", points: triangle, ...size, state: "suggested" },
+      { type: "rect", points: [[200, 200], [600, 500]], ...size, state: "suggested" },
+    ]);
+    // Drawn where they belong: the reader takes the box by its edge, and it is moved in the same pixels.
+    await page.getByRole("button", { name: "Beta 1", exact: false }).first().click();
+    const at = (p) => page.evaluate((q) => DV.viewportGrid.activeController.slideViewport.baseToScreen(q), p);
+    await expect.poll(() => page.evaluate(() => window.__work.result() && DV.viewportGrid.activeController.slideViewport.active)).toBe(true);
+    await page.waitForTimeout(300);
+    await draw(page, await at([400, 200]), await at([500, 300]));
+    await expect.poll(async () => (await marks())[1].state).toBe("accepted");
+    const [, { points: moved }] = await marks();
+    for (const [i, [x, y]] of [[300, 300], [700, 600]].entries()) {
+      expect(Math.abs(moved[i][0] - x)).toBeLessThan(8);
+      expect(Math.abs(moved[i][1] - y)).toBeLessThan(8);
+    }
+    await expect.poll(() => page.evaluate(() => window.__calls.at(-1)?.items[0].labels.length)).toBe(2);
   });
 });

@@ -1738,6 +1738,8 @@ the first one, the image's size, whether the reader or a model made it (`source`
 work.apply([{ sop, labels: [{ label: "nodule", box: [120, 80, 160, 118], confidence: 0.8 }] }], { by: "nightly run 12" });
 ```
 
+Of a whole slide image `sop` is the instance of its largest level, and the places are in pixels of that level. An image takes 200 labels at most.
+
 **With a model.** `model` has `send` and what is sent, as in [Asking a model](#asking-a-model), and: `name` and `version`, kept with each label;
 `instructions` beside the task's; `perItem`, how many pictures of a series, a study or an image with several frames (12, evenly spaced);
 `apply: "accept"`, so that the reader needn't accept each; `auto: true`, so that it is asked when the study opens. The model is told the
