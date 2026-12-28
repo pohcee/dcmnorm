@@ -1477,6 +1477,18 @@ body {
   padding: 0;
 }
 
+/* A whole slide image: the levels of its pyramid (slideBadge in series-panel.js). */
+.thumb-slide-icon {
+  background: rgba(40, 60, 90, 0.9);
+  border-color: rgba(150, 185, 225, 0.5);
+  width: 18px;
+  height: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+}
+
 /* One part of a split DICOM series (splitIntoVirtualSeries in study-store.js). */
 .thumb-virtual-icon {
   background: rgba(70, 90, 110, 0.85);

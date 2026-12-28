@@ -985,6 +985,8 @@ globalThis.DVI18n.add("pt-BR", {
   "(No description)": "(Sem descrição)",
   "Expand/collapse this study": "Expandir/recolher este estudo",
   "Failed to load study: {message}": "Falha ao carregar o estudo: {message}",
+  "Whole slide image · levels: {levels}": "Imagem de lâmina inteira · níveis: {levels}",
+  "Whole slide image · levels: {levels} · channels: {channels}": "Imagem de lâmina inteira · níveis: {levels} · canais: {channels}",
   "Multiframe series": "Série multiquadro",
   "Contains PDFs": "Contém PDFs",
   "Key Object Selection": "Seleção de objetos-chave",

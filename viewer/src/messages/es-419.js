@@ -985,6 +985,8 @@ globalThis.DVI18n.add("es-419", {
   "(No description)": "(Sin descripción)",
   "Expand/collapse this study": "Expandir/contraer este estudio",
   "Failed to load study: {message}": "No se pudo cargar el estudio: {message}",
+  "Whole slide image · levels: {levels}": "Imagen de laminilla completa · niveles: {levels}",
+  "Whole slide image · levels: {levels} · channels: {channels}": "Imagen de laminilla completa · niveles: {levels} · canales: {channels}",
   "Multiframe series": "Serie multicuadro",
   "Contains PDFs": "Contiene PDF",
   "Key Object Selection": "Selección de objetos clave",

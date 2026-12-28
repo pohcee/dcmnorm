@@ -208,6 +208,7 @@ session.features             // FEATURES of the package: see Versions
   | `segmentations` | segmentations over the images: `ctx.session.segmentations` and `session.segmentations`, with what draws and changes them, the events `segmentations-changed` and `active-segment-changed` (§8), `config.segmentation`, the tool IDs `segment...`, `allow.segment`, the panel ID `"segments"` ([docs/viewer.md](viewer.md#segmentations)); a viewer without it names the IDs and keys on the console as unknown |
   | `parametric-maps` | parametric maps over the images: `ctx.session.parametricMaps` and `session.parametricMaps`, and the event `parametric-maps-changed` (§8) ([docs/viewer.md](viewer.md#parametric-maps)) |
   | `page-view` | `session.view`: `state`, `open` and `capture` for the page around the viewer, as an extension's `ctx.session.view` (§9.3) |
+  | `slide-levels` | `level` in `view.state()`: which level of a slide is drawn, with its instance (§9.3) |
   | `mpr-volumes` | the preparer's `plan(..., { volumes })` and `planOpen`'s `volumes` (§5.1, §6): the volume of a series that will be opened in MPR or 3D is prepared also where it is its frames in order, and the viewer opens MPR on it. A viewer without it builds such a volume from the frames; a preparer without it ignores the option |
 - 1.0: never published. Everything not listed under a later minor was already in it.
 
@@ -936,6 +937,8 @@ before("close" | "change-study", async () => boolean | string);   // false or a 
   than 50 ms together, three times running.
 - `view.capture(place)` is a picture of that place, or null when the pane doesn't show it any more, or when one of its images
   changes, or may have changed, while it is made (3.2).
+- Of a slide `view.state()` has `sop`, the instance of its largest level, which places and measurements are of, and `level`,
+  the one that is drawn at this zoom: `{ sop, index, count, columns, rows }`. A header to show beside the picture is `level.sop`'s.
 - `view.state(pane)` is of the pane that `view.capture(pane)` would take a picture of, and null where that gives none because the pane isn't
   there or shows something else.
 - `view.state().view` is plain JSON with a `version` of its own. A host may read version 1: `SavedView` in the types, and the table in

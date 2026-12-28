@@ -374,7 +374,8 @@ export async function review(el: HTMLElement, results: LabelingResult[]) {
 export const report = (session: ExtensionSession, send: (request: object) => Promise<string>) =>
   runModel<{ text: string }>({ session, send, kind: "report", images: [framesOf(session.images.list())], read: (answer) => ({ text: String(answer) }) });
 export const part = async (session: ExtensionSession) => {
-  const { sop = "", region } = session.view.state() ?? {};
+  const { sop = "", region, level } = session.view.state() ?? {};
+  if (level && level.index < level.count) console.log(level.sop, level.columns * level.rows);
   const picture = region && (await session.images.render({ sop: sop ?? "", region }, { maxSize: 256 }));
   return picture ? picture.micronsPerPixel?.toFixed(2) : null;
 };

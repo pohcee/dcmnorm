@@ -235,3 +235,34 @@ test("a page without the series list's rule is told which module script it lacks
   context.DVSeriesParts = require("../src/core/viewer-core/series-parts.js");
   assert.equal(build().length, 1);
 });
+
+test("a slide's tags are its base level's, not its thumbnail's", () => {
+  const e = S.buildSeriesList(metadata([inst("9.5", "THUMBNAIL", 625, 500), inst("9.6", "VOLUME", 40000, 32000)]))[0];
+  assert.equal(e.representative.sopInstanceUID, "9.5");
+  assert.match(e.imageType, /VOLUME/);
+});
+test("how many channels a slide has: its optical paths in one file or in a file each, the label's not counted", () => {
+  const paths = (...ids) => ({ OpticalPathSequence: ids.map((id) => ({ OpticalPathIdentifier: id })) });
+  const channels = (...list) => S.buildSeriesList(metadata(list))[0].slideChannels;
+  assert.equal(channels(inst("9.1", "VOLUME", 4000, 3000)), 1);
+  assert.equal(channels({ ...inst("9.1", "VOLUME", 4000, 3000), ...paths("1") }, { ...inst("9.2", "VOLUME", 1000, 750), ...paths("1") }, { ...inst("9.3", "LABEL", 500, 500), ...paths("9") }), 1);
+  assert.equal(channels({ ...inst("9.1", "VOLUME", 4000, 3000), ...paths("1", "2", "3") }), 3);
+  assert.equal(channels({ ...inst("9.1", "VOLUME", 4000, 3000), ...paths("1") }, { ...inst("9.2", "VOLUME", 4000, 3000), ...paths("2") }), 2);
+  assert.equal(channels({ ...inst("9.1", "VOLUME", 4000, 3000), NumberOfOpticalPaths: 4 }), 4);
+});
+test("a part of a split series has its own image's laterality, view and orientation, never another's", () => {
+  const mg = (n, more) => ({ SOPInstanceUID: `8.${n}`, SOPClassUID: "1.2.840.10008.5.1.4.1.1.1.2", InstanceNumber: n, Rows: 8, Columns: 8, ...more });
+  const instances = [
+    mg(1, { ImageLaterality: "R", ViewPosition: "CC", ImageType: "ORIGINAL\\PRIMARY", ImageOrientationPatient: "1\\0\\0\\0\\1\\0" }),
+    mg(2, { ImageLaterality: "L", ViewPosition: "CC" }),
+    mg(3, { NumberOfFrames: 12 }),
+  ];
+  const split = (list, row = list[0]) => S.buildSeriesList({ StudyInstanceUID: "8", series: [{ ...row, SeriesInstanceUID: "8.0", instances: list }] });
+  const clip = split(instances).find((s) => s.instances[0].sopInstanceUID === "8.3");
+  assert.deepEqual([clip.laterality, clip.viewPosition, clip.imageType, clip.imageOrientation], [null, null, null, null]);
+  const left = split(instances).find((s) => s.instances[0].sopInstanceUID === "8.2");
+  assert.deepEqual([left.laterality, left.viewPosition], ["L", "CC"]);
+  // What only the series says is every part's.
+  const clips = split([mg(1, { NumberOfFrames: 5 }), mg(2, { NumberOfFrames: 5 })], { Laterality: "L", BodyPartExamined: "BREAST" });
+  assert.deepEqual(clips.map((s) => [s.laterality, s.bodyPart]), [["L", "BREAST"], ["L", "BREAST"]]);
+});
