@@ -1274,6 +1274,8 @@ function hpEffectivePanes(protocol, paneCount, priorsLast) {
 //   - A prior selector with no match: the prior's first unused ranked series. No prior, or nothing left in it: next
 //     unused current diagnostic series, then empty.
 //   - Nothing at all hung although the study has series (only a KOS, say): the first pane opens its first ranked series.
+//     While the study isn't complete (`complete`) that pane is { waiting: true } instead: what it shows doesn't depend on
+//     whether a report or the images came first. Once complete, the assignment has `fallback: true` and `standsIn: true`.
 //
 // Options:
 //   priorsLast: true moves prior and pending assignments to the end of the array, after empty ones (a reading station
@@ -1345,7 +1347,13 @@ function planHanging({ protocol, current, prior, others = null, paneCount, prior
   }
   const openSlots = [...currentSlots, ...extraSlots, ...extras];
   if (openSlots.length && !openSlots.some((slot) => slot.assignment) && !slots.some((slot) => slot.waiting) && cur.ranked.length) {
-    openSlots[0].assignment = hpTake(cur, cur.ranked[0]);
+    // Only a report, say: while more of the study may come, the pane waits for an image. A document that is hung because
+    // none came in time (or there is none) stands in for it: it gives way to one that still comes.
+    if (!currentComplete && currentSlots.length) openSlots[0].waiting = true;
+    else {
+      openSlots[0].assignment = hpTake(cur, cur.ranked[0]);
+      if (marking) Object.assign(openSlots[0].assignment, { fallback: true, standsIn: true });
+    }
   }
 
   // The other studies' panes: their own selectors first, as for the current panes (a missing prior RCC must not take the

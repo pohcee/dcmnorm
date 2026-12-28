@@ -336,6 +336,7 @@ internally; the host does no conversion.
 - `headers(sops)` is asked for one instance of each series first, then the rest: what a series is (its modality, side, view,
   description) is in any of its headers, and the hanging protocol waits for the series it names. A host SHOULD answer in
   the order asked. Until every instance is listed and each series has a header, a pane whose series isn't there yet waits.
+  So does the first pane while the study has nothing but documents (a report before its slide).
 - An element given as `{vr}` alone, or with a `BulkDataURI`, was **left out, not empty** (binary values over about 1 KB: palette
   and other LUTs, overlays, ICC profiles). The viewer reads it from the file when it needs it. It MUST NOT fetch the URI.
 - **When header and file disagree**, the header wins for patient, visit, study, request, series, equipment and clinical
@@ -803,9 +804,9 @@ step, the same in every window:
 - A pane that waits is black with its line, and says nothing, for as long as the session lasts, not only while the study
   opens: one still waiting when the others come, one kept for a prior ("Looking for prior...", "The prior study has not
   arrived yet") or for a series that its protocol names, and one whose prior or series has come and whose image hasn't
-  ("This image has not arrived yet"). It stays so until it shows its image or until something has truly failed (an image
-  that failed, a prior that the host refuses or that could not be looked up or opened), which is said at once. Only once it
-  has waited 10 s does it say what it waits for, in one message that stays until that changes. A pane that showed its series
+  ("This image has not arrived yet", "Images of this slide are still arriving"). It stays so until it shows its image or
+  until something has truly failed (an image that failed, a prior that the host refuses or that could not be looked up or
+  opened), which is said at once. Only once it has waited 10 s does it say what it waits for, in one message that stays until that changes. A pane that showed its series
   isn't covered again for it (a frame scrolled to that hasn't come says so), and neither, once the open is over, is one
   that the reader filled.
 - Nothing in a pane says how far the study or the series has come, before the first images or after them: no "Study
