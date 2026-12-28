@@ -597,6 +597,8 @@ class HangingController {
   async _apply(controller, assignment, generation) {
     if (generation !== this.generation || !controller || controller.destroyed) return;
     if (this._touchIn && controller.$root && controller.$root[0]) this._touchIn(controller.$root[0].ownerDocument);
+    // This window may be a new one: what the reader does there counts for the fallbacks that are on the screen already.
+    if (this._fallbacks && this._fallbacks.size) this._listenForReader();
     const taken = this._taken.get(controller);
     const isStale = () => generation !== this.generation || taken !== this._taken.get(controller);
     // Once per hanging: from then on the reader's choice of a group counts.
@@ -665,7 +667,12 @@ class HangingController {
         return;
       }
     }
-    if (kept && !controller.userAssigned) this._fallbackShown(controller, kept);
+    if (kept && !controller.userAssigned) {
+      this._fallbackShown(controller, kept);
+      // What the pane is for came while the fallback loaded: nothing else may tell of it any more.
+      const latest = this.assignmentOf(controller);
+      if (latest && latest !== assignment && this._takesNew(controller, latest)) return this._apply(controller, latest, generation);
+    }
     else if (kept) this._forgetFallback(controller);
     if (assignment.view === "3d") {
       // A 3D pane: the volume loads (a downsampled first frame when cold, mpr-controller.js), then the protocol's
@@ -846,7 +853,7 @@ class HangingController {
   }
 
   // One listener per window of the viewer while any fallback may give way: whatever the reader does, wherever, ends that
-  // for all of them. A window that opens later is listened to from the next fallback on.
+  // for all of them. A window that opens later is listened to once its panes are filled (_apply).
   _listenForReader() {
     const docs = new Set();
     if (typeof document !== "undefined" && document) docs.add(document);

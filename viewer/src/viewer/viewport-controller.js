@@ -7081,10 +7081,11 @@ class ViewportController {
     if (!this._slideIsComing(series)) return () => {};
     const selection = this._seriesSelectionCount;
     this._blankPicture();
-    const timer = this.win.setTimeout(() => this._saySlideIsComing(), SLIDE_WAIT_SAID_MS);
+    const isOver = () => this.destroyed || this.selectedSeries !== series || this._seriesSelectionCount !== selection;
+    const timer = this.win.setTimeout(() => isOver() || this._saySlideIsComing(), SLIDE_WAIT_SAID_MS);
     return () => {
       this.win.clearTimeout(timer);
-      if (this.destroyed || this.selectedSeries !== series || this._seriesSelectionCount !== selection) return;
+      if (isOver()) return;
       this._hideNotHere();
       this._nothingShown(false);
     };

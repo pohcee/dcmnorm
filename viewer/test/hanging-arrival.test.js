@@ -190,6 +190,8 @@ function viewer({ protocols = [TOMO_MLO], seriesKnown: knownBy = null, loadMs = 
     removeEventListener: (...args) => main.removeEventListener(...args),
     dispatchEvent(event) {
       const { studyInstanceUID, seriesRemap } = event.detail || {};
+      // The grid's part (ViewportGrid.reindexStudySeries): a pane keeps its series, whose place may be another one now.
+      for (const c of grid.controllers) if (c.studyEntry && c.studyEntry.studyInstanceUID === studyInstanceUID && seriesRemap) c.seriesIndex = seriesRemap[c.seriesIndex] ?? -1;
       controller.remapStudySeries(studyInstanceUID, seriesRemap);
       controller.metadataChanged(studyInstanceUID);
     },
@@ -587,6 +589,53 @@ for (let seed = 1; seed <= 12; seed += 1) {
     }
   });
 }
+
+// The report alone, hung after the wait; the image is given by `v.give(CUR, image)`.
+async function reportHung(options) {
+  const v = viewer({ protocols: [], seriesKnown: () => false, ...options });
+  const { list } = v.studies.get(CUR);
+  await v.give(CUR, list.filter((s) => s.n === 20));
+  await v.open();
+  await tick(330);
+  assert.deepEqual(v.shown[0], [`${CUR}|${CUR}.20`]);
+  return { v, image: list.filter((s) => s.n === 1) };
+}
+
+test("an image that comes while the report is still loading takes its pane once the report has loaded", async () => {
+  await withWaits(50, async () => {
+    const { v, image } = await reportHung({ loadMs: 200 });
+    try {
+      await v.give(CUR, image);
+      assert.equal(v.shown[0].length, 1, "the report still loads");
+      await tick(600);
+      assert.deepEqual(v.shown[0], [`${CUR}|${CUR}.20`, `${CUR}|${CUR}.1`]);
+    } finally {
+      v.restore();
+    }
+  });
+});
+
+test("a report gives way to an image however late, but not once the reader did something, also in a window that opened since", async () => {
+  await withWaits(50, async () => {
+    for (const isTouched of [false, true]) {
+      const { v, image } = await reportHung();
+      try {
+        await tick(150);
+        const later = new EventTarget();
+        const pane = { ...v.grid.controllers[0], $root: [{ ownerDocument: later }], studyEntry: null };
+        v.grid.controllers.push(pane);
+        await v.controller.surfaceInput.apply(pane, { empty: true });
+        v.grid.controllers.pop();
+        if (isTouched) v.input(later, "pointerdown");
+        await v.give(CUR, image);
+        await v.settle();
+        assert.deepEqual(v.shown[0].slice(1), isTouched ? [] : [`${CUR}|${CUR}.1`]);
+      } finally {
+        v.restore();
+      }
+    }
+  });
+});
 
 test("a study with nothing but a report shows it once that is known", async () => {
   const v = viewer({ protocols: [] });

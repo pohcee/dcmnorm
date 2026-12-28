@@ -48,6 +48,7 @@ async function slideStudy(page) {
 const pane = (page) => page.evaluate(() => window.__s.pane0());
 
 test("the pane of a slide that is still coming in says so, and shows the slide once it is here", async ({ page }) => {
+  test.setTimeout(60000);
   await slideStudy(page);
   await page.evaluate(async () => {
     const s = window.__s;
@@ -57,6 +58,8 @@ test("the pane of a slide that is still coming in says so, and shows the slide o
     await s.open();
   });
   await expect.poll(() => pane(page)).toMatchObject({ isDrawn: false, note: "Images of this slide are still arriving", placeholder: "" });
+  // On the screen, once a pane that waits says anything (quiet-open: 10 s).
+  await expect(page.locator("#viewer .viewer-not-here")).toBeVisible({ timeout: 15000 });
   await page.evaluate(() => window.__s.study.listed());
   await expect.poll(() => pane(page), { timeout: 15000 }).toMatchObject({ isDrawn: true, note: "", placeholder: "" });
 });
