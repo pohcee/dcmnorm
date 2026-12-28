@@ -709,11 +709,12 @@ const api = {
     open: async (reference, { onMissing } = {}) => {
       if (onMissing !== undefined && typeof onMissing !== "function") throw new TypeError("view.open: onMissing is not a function");
       const given = structuredClone(reference);
+      const failed = (error) => console.error("[viewer] onMissing of session.view.open failed:", error);
       const told = (parts) => {
         try {
-          if (onMissing) onMissing(structuredClone(parts));
+          if (onMissing) Promise.resolve(onMissing(structuredClone(parts))).catch(failed);
         } catch (error) {
-          console.error("[viewer] onMissing of session.view.open failed:", error);
+          failed(error);
         }
       };
       return (await pageView(false, (mine) => mine.askView.open(given, mine.left.signal, told).catch(failedAs(false)))) === true;
@@ -978,6 +979,7 @@ const api = {
     safely(() => endEvents(mine));
     safely(() => mine.dismiss && mine.dismiss());
     safely(() => mine.registry.close());
+    mine.left.abort(); // what still waits for an answer has it now
     session = null;
   },
 };

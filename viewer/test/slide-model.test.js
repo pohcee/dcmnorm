@@ -239,3 +239,24 @@ test("optical paths in instances of their own are counted after the base's, and 
   assert.equal(M.chooseLevel(slide, 0.5, 1, 0, 3), 0);
   assert.equal(M.chooseLevel(slide, 0.5, null, 0, 4), 0);
 });
+
+test("a channel's own pyramid: sizes that the first one lacks, its focal planes, and its coarsest level", () => {
+  const slide = M.buildSlide({
+    levels: [channelLevel("a0", 4096, 2048), channelLevel("a1", 1024, 512)],
+    opticalPaths: [{ identifier: "0" }],
+    channels: [
+      { levels: [channelLevel("b0", 4096, 2048, { focalPlanes: 2 }), channelLevel("b1", 256, 128, { focalPlanes: 2 })], opticalPaths: [{ identifier: "1" }] },
+      { levels: [channelLevel("c0", 4096, 2048)], opticalPaths: [{ identifier: "2" }] },
+    ],
+  }, { warn: () => {} });
+  assert.deepEqual(slide.levels.map((l) => [l.index, l.columns, l.opticalPaths]), [[0, 4096, 1], [1, 1024, 1], [2, 256, 0]]);
+  assert.equal(slide.base.sop, "a0");
+  // Fitted, each path is at the coarsest level that it has itself.
+  assert.deepEqual([0, 1, 2].map((path) => M.chooseLevel(slide, 1 / 16, null, 0, path)), [1, 2, 0]);
+  assert.deepEqual([0, 1, 2].map((path) => M.coarsestOf(slide, 0, path)), [1, 2, 0]);
+  assert.deepEqual([0, 1, 2].map((path) => M.focalPlanesOf(slide, path)), [1, 2, 1]);
+  const whole = { x: 0, y: 0, w: 4096, h: 2048 };
+  assert.deepEqual(M.visibleTiles(slide, 2, whole, 0, 1).map((t) => t.sop), ["b1"]);
+  assert.deepEqual(M.visibleTiles(slide, 2, whole, 0, 0), []);
+  assert.equal(M.frameFor(slide.levels[2], 0, 0, 0, 0), null);
+});

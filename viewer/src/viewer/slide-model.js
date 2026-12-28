@@ -20,7 +20,7 @@
  *   placeholderLevels                  coarser levels to draw first while a level's tiles load
  *   fitCamera, zoomAbout, panBy, screenToBase, baseToScreen, viewRect
  *                                      camera = { centerX, centerY, scale (CSS px per base px), rotation, flipH, flipV }
- *   magnification, formatMagnification, scaleBar, levelRatioLabel, opticalPathsOf
+ *   magnification, formatMagnification, scaleBar, levelRatioLabel, opticalPathsOf, focalPlanesOf, coarsestOf
  *
  * Base pixels are the one measuring space: a level's pixels never leave this module without levelToBase.
  */
@@ -73,7 +73,8 @@
   }
 
   // The channels' levels at the slide's levels of the same size: level.channels = [{ from, count, level }], `from` the index
-  // of the channel's first optical path in the slide. A level that a channel lacks isn't drawn for it (chooseLevel).
+  // of the channel's first optical path in the slide. A level that a channel lacks isn't drawn for it (chooseLevel), and a
+  // size that only channels have is a level without a path of its own (opticalPaths 0).
   function addChannels(slide, channels, warn) {
     const byChannel = [];
     for (const layout of channels) {
@@ -86,9 +87,16 @@
       for (let i = 0; i < count; i++) slide.opticalPaths.push(channel.opticalPaths[i] || { identifier: String(from + i + 1) });
       byChannel.push({ from, count, levels: channel.levels });
     }
-    for (const level of byChannel.length ? slide.levels : []) {
+    if (!byChannel.length) return;
+    const isSize = (a) => (b) => a.columns === b.columns && a.rows === b.rows;
+    for (const level of byChannel.flatMap(({ levels }) => levels)) {
+      if (!slide.levels.some(isSize(level))) slide.levels.push({ ...level, opticalPaths: 0 });
+    }
+    slide.levels.sort((a, b) => b.columns - a.columns || b.rows - a.rows);
+    slide.levels.forEach((level, i) => (level.index = i));
+    for (const level of slide.levels) {
       level.channels = byChannel.flatMap(({ from, count, levels }) => {
-        const own = levels.find((one) => one.columns === level.columns && one.rows === level.rows);
+        const own = levels.find(isSize(level));
         return own ? [{ from, count, level: own }] : [];
       });
     }
@@ -96,7 +104,7 @@
 
   function levelOfPath(level, opticalPath) {
     const path = opticalPath || 0;
-    if (path < (level.opticalPaths || 1)) return { level, path };
+    if (path < (level.opticalPaths ?? 1)) return { level, path };
     const channel = (level.channels || []).find(({ from, count }) => path >= from && path < from + count);
     return channel && path - channel.from < channel.level.opticalPaths ? { level: channel.level, path: path - channel.from } : null;
   }
@@ -105,6 +113,18 @@
   function hasPath(level, focalPlane, opticalPath) {
     const own = levelOfPath(level, opticalPath);
     return !!own && (focalPlane || 0) < (own.level.focalPlanes || 1);
+  }
+
+  // How many focal planes an optical path has.
+  function focalPlanesOf(slide, opticalPath) {
+    const own = slide.base && levelOfPath(slide.base, opticalPath);
+    return (own && own.level.focalPlanes) || 1;
+  }
+
+  // The index of the coarsest level that has that focal plane and optical path.
+  function coarsestOf(slide, focalPlane, opticalPath) {
+    for (let i = slide.levels.length - 1; i > 0; i--) if (hasPath(slide.levels[i], focalPlane, opticalPath)) return i;
+    return 0;
   }
 
   function buildSlide(layout, { warn = console.warn } = {}) {
@@ -508,6 +528,6 @@
     LEVEL_ASPECT_TOLERANCE, PLACEHOLDER_PRELOAD_MAX_TILES,
     buildSlide, levelToBase, baseToLevel, tilesAcross, tilesDown, levelOfPath, hasPath, frameFor, chooseLevel, visibleTiles, missingCells, placeholderLevels, viewCellCount, boundedView,
     fitCamera, zoomAbout, panBy, screenToBase, baseToScreen, viewRect,
-    magnification, formatMagnification, scaleBar, levelRatioLabel, opticalPathsOf,
+    magnification, formatMagnification, scaleBar, levelRatioLabel, opticalPathsOf, focalPlanesOf, coarsestOf,
   });
 });

@@ -22,7 +22,7 @@ export function cutToSlide([x, y, width, height], { columns, rows }) {
 function levelFor(M, slide, view, scale, focalPlane, opticalPath) {
   const from = M.chooseLevel(slide, scale, null, focalPlane, opticalPath);
   const usable = slide.levels.filter((level) => level.index >= from && M.hasPath(level, focalPlane, opticalPath));
-  return usable.find((level) => M.viewCellCount(level, view) <= MOST_TILES) || null;
+  return usable.find((level) => M.viewCellCount(M.levelOfPath(level, opticalPath).level, view) <= MOST_TILES) || null;
 }
 
 /** The tile's pixels as RGBA. `window` is of a slide in grey, and one for all of its tiles. */

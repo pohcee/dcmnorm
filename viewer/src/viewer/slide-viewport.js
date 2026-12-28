@@ -177,11 +177,13 @@
     const M = model();
     const chosen = M.chooseLevel(slide, camera.scale * dpr, pinned, focalPlane, opticalPath);
     const view = M.viewRect(camera, size.width, size.height);
-    if (M.viewCellCount(slide.levels[chosen], view) <= MAX_VIEW_TILES) return chosen;
+    // By the tiles of the path that is shown: a channel's own may be of another size.
+    const fits = (level) => M.viewCellCount(M.levelOfPath(level, opticalPath).level, view) <= MAX_VIEW_TILES;
+    if (!M.hasPath(slide.levels[chosen], focalPlane, opticalPath) || fits(slide.levels[chosen])) return chosen;
     for (let i = chosen + 1; i < slide.levels.length; i++) {
       const level = slide.levels[i];
       if (!M.hasPath(level, focalPlane, opticalPath)) continue;
-      if (M.viewCellCount(level, view) <= MAX_VIEW_TILES) return i;
+      if (fits(level)) return i;
     }
     return chosen;
   }
@@ -192,7 +194,7 @@
   function neededTilesOf(slide, camera, size, chosen, focalPlane, opticalPath) {
     const M = model();
     const view = M.viewRect(camera, size.width, size.height);
-    const coarsest = slide.levels.length - 1;
+    const coarsest = M.coarsestOf(slide, focalPlane, opticalPath);
     const needed = [];
     const seen = new Set();
     const add = (levelIndex, tiles) => {
@@ -333,6 +335,8 @@
     }
     get focalPlane() { return this._focalPlane; }
     get opticalPath() { return this._opticalPath; }
+    /** How many focal planes the optical path shown has. */
+    get focalPlanes() { return this._slide ? model().focalPlanesOf(this._slide, this._opticalPath) : 1; }
     get monochrome() { return !!(this._slide && this._slide.base && model().levelOfPath(this._slide.base, this._opticalPath).level.monochrome); }
     /** The camera scale of 1:1 (one base-level pixel per device pixel), what zoomTo("1:1") sets. */
     get nativeScale() { return 1 / this._dpr(); }
@@ -586,7 +590,7 @@
     setFocalPlane(i) {
       if (!this._active) return;
       const n = Number(i) || 0;
-      this._focalPlane = Math.max(0, Math.min((this._slide.focalPlanes || 1) - 1, n));
+      this._focalPlane = Math.max(0, Math.min(this.focalPlanes - 1, n));
       this._viewChanged();
     }
 
@@ -602,6 +606,7 @@
       if (path === this._opticalPath) return;
       this._windows.set(this._opticalPath, { own: this._window, first: this._firstWindow, key: this._firstKey });
       this._opticalPath = path;
+      this._focalPlane = Math.min(this._focalPlane, this.focalPlanes - 1);
       const { own = null, first = null, key = null } = this._windows.get(path) || {};
       this._window = own;
       this._firstWindow = first;
@@ -710,8 +715,8 @@
       const num = (v, fallback) => (Number.isFinite(Number(v)) && v !== null && v !== "" ? Number(v) : fallback);
       const level = view.level;
       this._pinned = level == null || level === "auto" || !this._slide.levels[Number(level)] ? null : Number(level);
-      this._focalPlane = Math.max(0, Math.min((this._slide.focalPlanes || 1) - 1, num(view.focalPlane, this._focalPlane)));
       this._showPath(Math.max(0, Math.min((this._slide.pathCount || 1) - 1, num(view.opticalPath, this._opticalPath))));
+      this._focalPlane = Math.max(0, Math.min(this.focalPlanes - 1, num(view.focalPlane, this._focalPlane)));
       const scale = num(view.scale, c.scale);
       this._setCamera({
         centerX: num(view.centerX, c.centerX),
@@ -1188,7 +1193,7 @@
       const scale = Math.min(width / slide.base.columns, height / slide.base.rows);
       const view = { centerX: slide.base.columns / 2, centerY: slide.base.rows / 2, scale, rotation: 0, flipH: false, flipV: false, canvasWidth: width, canvasHeight: height };
       const quads = [{ fill: WHITE, matrix: T.quadMatrix({ x: 0, y: 0, w: slide.base.columns, h: slide.base.rows }, view), uv: [1, 1] }];
-      const coarsest = slide.levels.length - 1;
+      const coarsest = M.coarsestOf(slide, this._focalPlane, this._opticalPath);
       const level = slide.levels[coarsest];
       // A coarsest level with more tiles than the placeholder preload covers is not preloaded either: the inset would only
       // list every one of its tiles to find the few cached ones.

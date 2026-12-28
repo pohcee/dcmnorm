@@ -674,7 +674,17 @@ test("optical paths in files of their own are one slide: the picker shows each w
   await expect(pick).toHaveText(/Second path/);
   await expect.poll(async () => (await asked()).some((sop) => files.second.includes(sop))).toBe(true);
   expect(await window()).toBe(null);
-  await expect.poll(async () => (await centre()).length).toBeGreaterThan(2);
+  // The pixels are the second file's: 3 grey levels from the first one's, here with 10 of 255 for each.
+  const grey = (path) => page.evaluate(({ path }) => {
+    const v = DV.viewportGrid.activeController.slideViewport;
+    const l = v.slide.levels[v.levelIndex];
+    const [x, y] = v.screenToBase(v._canvasCentreForTest());
+    const [c, r] = [Math.floor(x / l.scaleX / l.tileWidth), Math.floor(y / l.scaleY / l.tileHeight)];
+    return (40 + v.levelIndex * 53 + c * 29 + r * 47 + path * 3) % 256;
+  }, { path });
+  const value = await grey(1);
+  await page.evaluate((v) => DV.viewportGrid.activeController.updateWindowLevel(v, 26), value);
+  await expect.poll(async () => Math.abs((await centre())[0] - 133)).toBeLessThan(8); // the first one's is 30 darker
   await page.evaluate(() => DV.viewportGrid.activeController.updateWindowLevel(30, 10));
   await choose(/^Optical path 1/);
   expect(await window()).toEqual(one);

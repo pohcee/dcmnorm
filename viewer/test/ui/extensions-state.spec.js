@@ -901,6 +901,18 @@ test.describe("a study that changes", () => {
     expect(answer).toMatchObject({ shown: true, missing: [], picture: true, nothing: false, refused: "TypeError", after: [null, false, null] });
   });
 
+  test("a session that was closed has no view of the one that is open now", async ({ page }) => {
+    await openStorage(page);
+    const answer = await page.evaluate(async () => {
+      const old = window.__s.session;
+      const { series } = old.view.state();
+      await old.close();
+      await window.__s.open({});
+      return { now: window.__s.session.view.state().series === series, old: [old.view.state(), await old.view.open({ series }), await old.view.capture()] };
+    });
+    expect(answer).toEqual({ now: true, old: [null, false, null] });
+  });
+
   test("that a study is open, the first one and the next, by the one subscription that stays", async ({ page }) => {
     await storagePage(page);
     await page.evaluate(asExtension);

@@ -324,7 +324,8 @@ pub struct WsiSlideLayout {
     pub skipped: Vec<WsiSkippedInstance>,
     /// Empty when there is no level.
     pub optical_paths: Vec<WsiOpticalPathInfo>,
-    /// The optical paths that `levels` don't have, in input order. Empty for most slides.
+    /// The optical paths that `levels` don't have, in the order of their InstanceNumber. Empty for
+    /// most slides.
     pub channels: Vec<WsiChannelLayout>,
 }
 
@@ -383,7 +384,8 @@ pub fn describe_wsi_layout(objects: &[&DefaultDicomObject]) -> Result<WsiSlideLa
     // The base level's optical paths first. A slide can keep each channel in files of its own: the
     // candidates of other paths then make pyramids of their own (`channels`), if they are of the
     // base's size and none of their identifiers is an earlier one's. Such files come in any order
-    // (often by UID), so the channels are in that of their InstanceNumber.
+    // (often by UID), so the channels are in that of their InstanceNumber (0 without
+    // one, as a viewer sorts a series' instances).
     let first_path = |(level, _): &LevelCandidate| {
         optical_path_infos(objects[level.input_index])
             .into_iter()
@@ -397,7 +399,7 @@ pub fn describe_wsi_layout(objects: &[&DefaultDicomObject]) -> Result<WsiSlideLa
         candidates.sort_by_cached_key(|(level, _)| {
             text(objects[level.input_index], tags::INSTANCE_NUMBER)
                 .and_then(|value| value.trim().parse::<i64>().ok())
-                .unwrap_or(i64::MAX)
+                .unwrap_or(0)
         });
     }
     let group = path_group(objects, candidates);

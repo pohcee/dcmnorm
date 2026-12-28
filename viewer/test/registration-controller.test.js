@@ -666,6 +666,22 @@ test("the menu of the current study's pane is about the one other pane; with two
   assert.equal(r.registration.shownPair(r.current), "");
 });
 
+test("of two panes of the current study the one whose menu it is stays the fixed one, and Adjust makes the moved pane active", async () => {
+  for (const [name, shift] of [["first", -100], ["second", 0]]) {
+    const r = rig();
+    const second = { ...pane(CURRENT, 1), basis: { ...r.current.basis, origin: [0, 0, 100] } };
+    r.grid.controllers.push(second);
+    r.prior.basis = { ...r.prior.basis, origin: [0, 0, 100] };
+    const active = [];
+    r.grid.setActiveIndex = (i) => active.push(i);
+    r.registration.perform("capture", name === "first" ? r.current : second);
+    assert.equal(r.edge().matrix[11], shift, name);
+    r.registration.perform("adjust", name === "first" ? r.current : second);
+    assert.deepEqual(active, [1], name);
+    assert.equal(r.registration.adjusting.reference, name === "first" ? r.current : second);
+  }
+});
+
 // ---- whose studies these are ----
 
 test("studies that aren't provably of one patient: nothing runs by itself, and the line keeps saying so", async () => {

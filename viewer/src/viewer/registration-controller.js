@@ -693,13 +693,17 @@ class PaneRegistration {
     return pairs.find(({ fixed, moving }) => this._sides(fixed, moving) !== "other") || pairs[0];
   }
 
-  // The pair a pane takes part in: { moving (this pane), fixed (the reading pane of the pair), pairKey } or null.
-  _pairFor(controller, panes = this._panes()) {
+  // The pair a pane takes part in: { moving (this pane), fixed (the reading pane of the pair), pairKey } or null. `asked`: the
+  // pane whose menu it is for; one of the reading frame is the fixed one, unless another is more parallel to the moving one.
+  _pairFor(controller, panes = this._panes(), asked = null) {
     const p = this._pane(controller, panes);
     const reading = this._readingPane(panes);
     if (!p || !reading || !this._volumetric(p) || p.key === reading.key) return null;
     if (!DV.frRegistrable(reading.descriptor, p.descriptor)) return null;
-    const fixed = this._bestPaneOfFrame(panes, reading.key, p) || reading;
+    const best = this._bestPaneOfFrame(panes, reading.key, p) || reading;
+    const own = asked && panes.find((one) => one.controller === asked && one.key === reading.key && this._volumetric(one));
+    const along = (one) => Math.abs(DV.mprDot(one.basis.normal, p.basis.normal));
+    const fixed = own && along(own) >= along(best) - 1e-6 ? own : best;
     return { moving: p, fixed, pairKey: DV.frPairKey(p.key, reading.key) };
   }
 
@@ -716,7 +720,7 @@ class PaneRegistration {
 
   // The pair a pane's menu is about, with what its two panes show: the menu's entries are for these positions.
   shownPair(controller) {
-    const pair = this._pairFor(this._menuPane(controller));
+    const pair = this._pairFor(this._menuPane(controller), undefined, controller);
     if (!pair) return "";
     return JSON.stringify([pair.pairKey, ...[pair.moving, pair.fixed].map((p) => p.controller.shownContent())]);
   }
@@ -1022,7 +1026,7 @@ class PaneRegistration {
     const panes = this._panes();
     if (!this._volumetric(this._pane(asked, panes))) return null;
     const controller = this._menuPane(asked, panes);
-    const pair = this._pairFor(controller, panes);
+    const pair = this._pairFor(controller, panes, asked);
     const found = pair ? this.registry.getEdge(pair.moving.key, this._readingPane(panes).key) : null;
     const edge = found ? found.edge : null;
     const isPreview = !!(this.preview && pair && this.preview.movingKey === pair.moving.key);
@@ -1070,7 +1074,7 @@ class PaneRegistration {
   perform(id, asked) {
     const panes = this._panes();
     const controller = this._menuPane(asked, panes);
-    const pair = this._pairFor(controller, panes);
+    const pair = this._pairFor(controller, panes, asked);
     if (id === "scanner") {
       this._endInteraction();
       return this.setScannerCoordinates(!this.registry.useScannerCoordinates);
@@ -1080,10 +1084,10 @@ class PaneRegistration {
     if (id === "cancel-adjust") return this.cancelAdjust();
     if (!pair) return null;
     const reading = this._readingPane(panes);
-    if (id === "adjust") return this.adjusting && this.adjusting.controller === controller ? this.commitAdjust() : this.startAdjust(controller);
+    if (id === "adjust") return this.adjusting && this.adjusting.controller === controller ? this.commitAdjust() : this.startAdjust(controller, asked);
     if (id === "match-plane") {
       this._endInteraction({ keepPreview: true });
-      return this.matchPlane(controller);
+      return this.matchPlane(controller, asked);
     }
     if (id === "save") return this.saveToStudy(controller);
     if ((id === "auto" || id === "rigid") && !this._sourceCan("register")) {
@@ -1098,7 +1102,7 @@ class PaneRegistration {
     this._dropAuto(pair.pairKey);
     if (id === "capture") {
       const fresh = this._panes();
-      const p = this._pairFor(controller, fresh);
+      const p = this._pairFor(controller, fresh, asked);
       if (!p) return null;
       if (this._capture(p.moving, p.fixed, { force: true, persist: true })) this._markEdited(p.moving.key, this._readingPane(fresh).key);
       this.setStatus(t("Registration captured: these positions are taken as the same anatomy."));
@@ -1108,7 +1112,7 @@ class PaneRegistration {
       this.status.delete(pair.pairKey);
       return this._autoRegister(pair.fixed, pair.moving, { force: true });
     }
-    if (id === "rigid") return this.runRigid(controller);
+    if (id === "rigid") return this.runRigid(controller, asked);
     if (id === "reset") return this.reset(pair, reading);
     return null;
   }
@@ -1122,17 +1126,20 @@ class PaneRegistration {
 
   // Adjust mode: from the current transform (a capture when there is none). Ends a preview or a pending rigid
   // run first.
-  startAdjust(controller) {
+  startAdjust(controller, asked = null) {
     this._endInteraction();
     const panes = this._panes();
-    const pair = this._pairFor(controller, panes);
+    const pair = this._pairFor(controller, panes, asked);
     if (!pair) return null;
     const readingKey = this._readingPane(panes).key;
     this._dropAuto(pair.pairKey);
     // Unconfirmed until Enter: Esc leaves the pair not aligned.
     if (!this.registry.getEdge(pair.moving.key, readingKey)) this._capture(pair.moving, pair.fixed, { force: true, unconfirmed: true });
     const before = this.registry.getEdge(pair.moving.key, readingKey);
-    this.adjusting = { controller, movingKey: pair.moving.key, fixedKey: readingKey, before: before ? { ...before.edge } : null };
+    this.adjusting = { controller, reference: pair.fixed.controller, movingKey: pair.moving.key, fixedKey: readingKey, before: before ? { ...before.edge } : null };
+    // The keys that scroll go to the active pane, and it is this one that is to move.
+    const at = (this.grid.controllers || []).indexOf(controller);
+    if (at >= 0 && typeof this.grid.setActiveIndex === "function") this.grid.setActiveIndex(at);
     this.setStatus(t("Adjust registration: scroll this pane (only this one moves) until it shows the same anatomy as the current study; arrow keys move it sideways, Shift+Up/Down up and down. Enter keeps, Esc cancels."));
     this._renderAll();
     return null;
@@ -1155,7 +1162,8 @@ class PaneRegistration {
     if (kind !== "scroll" && kind !== "mpr-scroll") return kind === "crosshair-click";
     const panes = this._panes();
     const p = this._pane(controller, panes);
-    const ref = this._bestPaneOfFrame(panes, this.adjusting.fixedKey, p);
+    const { reference, fixedKey } = this.adjusting;
+    const ref = panes.find((one) => one.controller === reference && one.key === fixedKey && this._volumetric(one)) || this._bestPaneOfFrame(panes, fixedKey, p);
     if (!p || !p.basis || p.key !== this.adjusting.movingKey || !ref || !ref.basis) return true;
     this._adjustMatrix((matrix) => {
       const centre = p.basis.mode === "mpr" ? p.basis.origin : DV.plgPatientPointFromPixel(p.basis, p.basis.width / 2, p.basis.height / 2);
@@ -1230,10 +1238,10 @@ class PaneRegistration {
   // Rigid 6-DOF, a preview until accepted. Seeded by the current transform only when that is one a reader
   // or the server stands behind: never an unconfirmed capture (from 6-15 cm off, or from the wrong side of a
   // partial overlap, the optimiser lands in a wrong minimum; the server then has its own starts).
-  runRigid(controller) {
+  runRigid(controller, menuOf = null) {
     this._endInteraction();
     const panes = this._panes();
-    const pair = this._pairFor(controller, panes);
+    const pair = this._pairFor(controller, panes, menuOf);
     if (!pair) return Promise.resolve(null);
     const sides = this._sides(pair.fixed, pair.moving);
     if (sides === "other") {
@@ -1341,9 +1349,9 @@ class PaneRegistration {
   }
 
   // MPR this pane through the reference pane's plane, mapped into this pane's frame.
-  async matchPlane(controller) {
+  async matchPlane(controller, asked = null) {
     const panes = this._panes();
-    const pair = this._pairFor(controller, panes);
+    const pair = this._pairFor(controller, panes, asked);
     if (!pair) return false;
     const relation = DV.plgPanesComparable(pair.fixed.descriptor, pair.moving.descriptor, this.registry);
     if (relation.mode !== "position" || !pair.fixed.basis) return false;

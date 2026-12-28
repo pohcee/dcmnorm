@@ -771,7 +771,7 @@
       tray: tray ? { slides: tray.slides.map((x) => ({ seriesIndex: x.seriesIndex, text: x.text, current: x.current })), shown: !!controller.slideTrayShown } : null,
       levels: slide.levels.map((l) => ({ scaleX: l.scaleX })),
       pinnedLevel: v.pinnedLevel,
-      focalPlanes: slide.focalPlanes || 1,
+      focalPlanes: slideModel().focalPlanesOf(slide, v.opticalPath),
       focalPlane: v.focalPlane,
       opticalPaths,
       opticalPath: v.opticalPath,

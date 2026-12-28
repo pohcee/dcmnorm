@@ -434,7 +434,13 @@ export async function mount(element, options = {}) {
       listeners.add(fn);
       return () => listeners.delete(fn);
     };
-    session.view = viewerExtensions.view;
+    // Of this session only: another one may be open when a host still has this one.
+    const { view } = viewerExtensions;
+    session.view = Object.freeze({
+      state: (pane) => (closing ? null : view.state(pane)),
+      open: async (reference, options) => (closing ? false : view.open(reference, options)),
+      capture: async (pane) => (closing ? null : view.capture(pane)),
+    });
     session.segmentations = viewerExtensions.segmentations;
     session.parametricMaps = viewerExtensions.parametricMaps;
     session.configure = (partial) => {
