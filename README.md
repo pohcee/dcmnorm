@@ -12,25 +12,25 @@ Ships as a CLI, a Rust library, and Node.js/Python/Java/WebAssembly bindings.
 [![npm wasm](https://img.shields.io/npm/v/dcmnorm-wasm?label=wasm)](https://www.npmjs.com/package/dcmnorm-wasm)
 [![crates.io](https://img.shields.io/crates/v/dcmnorm?label=crates.io)](https://crates.io/crates/dcmnorm)
 [![Maven Central](https://img.shields.io/maven-central/v/com.pohcee/dcmnorm?label=maven%20central)](https://central.sonatype.com/artifact/com.pohcee/dcmnorm)
-[![Live demo](https://img.shields.io/badge/live%20demo-in--browser%20WASM-brightgreen)](https://pohcee.com/dcmnorm/)
-[![Viewer](https://img.shields.io/badge/viewer-open%20a%20study-blue)](https://pohcee.com/dcmnorm/viewer/)
-[![Labeling](https://img.shields.io/badge/labeling-try%20the%20demo-blue)](https://pohcee.com/dcmnorm/labeling/)
+[![Live demo](https://img.shields.io/badge/live%20demo-in--browser%20WASM-brightgreen)](https://pohcee.github.io/dcmnorm/)
+[![Viewer](https://img.shields.io/badge/viewer-open%20a%20study-blue)](https://pohcee.github.io/dcmnorm/viewer/)
+[![Labeling](https://img.shields.io/badge/labeling-try%20the%20demo-blue)](https://pohcee.github.io/dcmnorm/labeling/)
 
 <p align="center">
-  <a href="https://pohcee.com/dcmnorm/viewer/"><img src="docs/images/viewer-demo.gif" alt="The dcmnorm Viewer in a browser: a CT rotating in 3D, PET fused over the CT and scrolled to a lung hot spot, and the same patient's tumor slide zoomed in to the cells" width="760"></a><br>
+  <a href="https://pohcee.github.io/dcmnorm/viewer/"><img src="docs/images/viewer-demo.gif" alt="The dcmnorm Viewer in a browser: a CT rotating in 3D, PET fused over the CT and scrolled to a lung hot spot, and the same patient's tumor slide zoomed in to the cells" width="760"></a><br>
   <sub>The <a href="docs/viewer.md">dcmnorm Viewer</a>, recorded in real time and trimmed. Not for diagnostic use. Images: CPTAC-LSCC (<a href="https://doi.org/10.7937/k9/tcia.2018.6emub5l2">radiology</a>, <a href="https://doi.org/10.5281/zenodo.12666807">pathology</a>), NCI Imaging Data Commons, <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>.</sub>
 </p>
 
-**🔗 Live demo:** try `dcmnorm-wasm` directly in your [browser](https://pohcee.com/dcmnorm/) — parse, render, edit/anonymize, and transcode DICOM files 100% client-side with pure-Rust codecs and zero uploads.
+**🔗 Live demo:** try `dcmnorm-wasm` directly in your [browser](https://pohcee.github.io/dcmnorm/) — parse, render, edit/anonymize, and transcode DICOM files 100% client-side with pure-Rust codecs and zero uploads.
 
 **🩻 dcmnorm Viewer:** to look deeper at a whole study, open a folder, patient disc or `.zip` in the
-[dcmnorm Viewer](https://pohcee.com/dcmnorm/viewer/): every series and the patient's prior studies side by side, MPR
+[dcmnorm Viewer](https://pohcee.github.io/dcmnorm/viewer/): every series and the patient's prior studies side by side, MPR
 and 3D, fusion, measurements, key images and reports, saved back as DICOM. Segmentations, radiotherapy structure sets,
 surfaces and slide annotations are drawn over the images, in every plane and in 3D, and you can paint, correct and save
 your own. No study at hand? The page has made-up samples: a
-[CT with organs](https://pohcee.com/dcmnorm/viewer/?sample=organs), a
-[radiotherapy plan](https://pohcee.com/dcmnorm/viewer/?sample=plan) and a
-[tissue slide](https://pohcee.com/dcmnorm/viewer/?sample=slide). It runs on the same WebAssembly build,
+[CT with organs](https://pohcee.github.io/dcmnorm/viewer/?sample=organs), a
+[radiotherapy plan](https://pohcee.github.io/dcmnorm/viewer/?sample=plan) and a
+[tissue slide](https://pohcee.github.io/dcmnorm/viewer/?sample=slide). It runs on the same WebAssembly build,
 locally in your browser, with nothing uploaded. Whole slide images open in a deep-zoom viewport, as DICOM or straight
 from the scanners' own files (Aperio SVS, Hamamatsu NDPI, tiled TIFF, OME-TIFF, Philips TIFF, Leica SCN, Ventana BIF), reading only the
 tiles in view; a study's slides are a tray of thumbnails named by specimen and stain, the next one loaded ahead;
@@ -38,7 +38,7 @@ two slides side by side can move in step, matched in micrometres, and lengths, a
 are saved as a DICOM SR (TID 1500). Not for diagnostic use. See [docs/viewer.md](docs/viewer.md).
 
 **🏷️ Labeling:** the same viewer, embedded in your own page as a labeler's tool. Try the
-[labeling demo](https://pohcee.com/dcmnorm/labeling/), which has made-up images, areas to paint and a stand-in for a model that suggests them. You describe
+[labeling demo](https://pohcee.github.io/dcmnorm/labeling/), which has made-up images, areas to paint and a stand-in for a model that suggests them. You describe
 the task (instructions, steps, labels, questions), and people mark shapes or paint masks; the viewer shows only what the task needs and hands your page the
 result as JSON. A model of yours can suggest labels: it gets small copies of many images, or a part of a slide, with your instructions, and a
 person accepts, changes or rejects each suggestion. What several people labeled can be compared side by side. The same interface can ask a model about a study, for a finding or the
@@ -196,9 +196,9 @@ common workflow to its dcm4che idiom.
 - [`bindings/python`](bindings/python/): Python bindings (`import dcmnorm`, in the `dcmnorm` PyPI package) that call the library in-process via PyO3 — see that package's own README for its API
 - [`bindings/java`](bindings/java/): Java bindings (`com.pohcee:dcmnorm` + `com.pohcee:dcmnorm-natives` on Maven Central; `dcmnorm-java` / `dcmnorm-java-natives` up to 0.13.x, now relocated) that call the library in-process via the [jni](https://docs.rs/jni) crate — see that package's own README for its API
 - [`bindings/wasm`](bindings/wasm/): WebAssembly bindings (`npm i dcmnorm-wasm`) compiled with `wasm-bindgen --target web` using pure-Rust transfer syntax codecs (Uncompressed, Deflated, JPEG, JPEG-LS, RLE, JPEG 2000/HTJ2K via `j2k`, JPEG-XL, MPEG-2, H.264 and HEVC video, and MP4 movies) and pure-Rust ICC profiles (`moxcms`)
-  - [`bindings/wasm/demo`](bindings/wasm/demo/): zero-build static interactive demo site deployed automatically to [GitHub Pages](https://pohcee.com/dcmnorm/) on release tags
-- [`viewer`](viewer/): the dcmnorm Viewer, a browser DICOM viewer for whole studies built on `dcmnorm-wasm`, deployed with the demo site to [pohcee.com/dcmnorm/viewer](https://pohcee.com/dcmnorm/viewer/) on release tags, and the npm package `dcmnorm-viewer` to embed it ([docs](docs/viewer.md))
-  - [`viewer/examples/labeling`](viewer/examples/labeling/): a page that has images labeled in the viewer, deployed to [pohcee.com/dcmnorm/labeling](https://pohcee.com/dcmnorm/labeling/)
+  - [`bindings/wasm/demo`](bindings/wasm/demo/): zero-build static interactive demo site deployed automatically to [GitHub Pages](https://pohcee.github.io/dcmnorm/) on release tags
+- [`viewer`](viewer/): the dcmnorm Viewer, a browser DICOM viewer for whole studies built on `dcmnorm-wasm`, deployed with the demo site to [pohcee.github.io/dcmnorm/viewer](https://pohcee.github.io/dcmnorm/viewer/) on release tags, and the npm package `dcmnorm-viewer` to embed it ([docs](docs/viewer.md))
+  - [`viewer/examples/labeling`](viewer/examples/labeling/): a page that has images labeled in the viewer, deployed to [pohcee.github.io/dcmnorm/labeling](https://pohcee.github.io/dcmnorm/labeling/)
 
 ## Documentation
 
