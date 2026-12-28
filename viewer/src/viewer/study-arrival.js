@@ -94,7 +94,7 @@ class StudyArrival {
     seriesPanel.loadTextOf = (uid) => DV.loadText(this.stateOf(uid), this.status);
     seriesPanel.tryAgain = (uid, series) => source.tryAgain(uid, series.seriesInstanceUID);
     this.status = new DV.LoadStatus({ say: (words) => $("#load-announced").text(words), onConnection: () => this.refresh() });
-    seriesPanel.patientLinesOf = (study) => grid.patientLinesOf(study);
+    seriesPanel.patientDetailsOf = (study) => grid.patientDetailsOf(study);
     const previous = grid.onPanesChanged;
     grid.onPanesChanged = () => {
       if (previous) previous();
@@ -384,6 +384,7 @@ class StudyArrival {
 
   close() {
     this.closed = true;
+    this.seriesPanel.patientBox.close();
     if (DV.studyViews.rereading === this._rereading) DV.studyViews.rereading = () => null;
     if (DV.studyViews.headerVersion === this._headerVersion) DV.studyViews.headerVersion = () => "";
     this._positions.clear();

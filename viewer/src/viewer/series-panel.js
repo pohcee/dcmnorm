@@ -55,11 +55,15 @@ class SeriesPanel {
     // (studyEntry) => why no pane may show that study, or "". Such a study has no pictures here either: the list gives
     // the reason in their place (recheck).
     this.refusalOf = () => "";
+    // ... (a StudyEntry, or {studyInstanceUID, summary}) -> ViewportGrid's patientDetailsOf.
+    this.patientDetailsOf = null;
+    this.patientBox = new DV.StudyPatientBox();
   }
 
   render(currentStudyUid, relatedStudies) {
     this.currentStudyUid = currentStudyUid;
     this.studies = relatedStudies;
+    this.patientBox.close();
     this.$container.empty();
     this.panels.clear();
 
@@ -105,11 +109,8 @@ class SeriesPanel {
       const study = state ? this.loadTextOf(studyUid) : null;
       record.$panel.find(".study-panel-arrival").text(study ? study.text : "")
         .attr("title", study ? study.title : "").attr("data-failed", study && study.failed ? "true" : null).prop("hidden", !study);
-      // Whose it is, where it isn't plainly the open study's patient.
       const loaded = this.studyStore.getEntry(studyUid);
-      const patient = this.patientLinesOf ? this.patientLinesOf(loaded && loaded.metadata ? loaded : { studyInstanceUID: studyUid, summary: record.summary }) : [];
-      const $patient = record.$panel.find(".study-panel-patient").prop("hidden", !patient.length);
-      DV.ViewportGrid.paintPatient($patient[0], patient);
+      this._showPatient(record, loaded && loaded.metadata ? loaded : { studyInstanceUID: studyUid, summary: record.summary });
       const entry = record.built ? loaded : null;
       if (!state || !entry) return;
       record.$body.find(".thumb-item").each((index, el) => {
@@ -117,6 +118,18 @@ class SeriesPanel {
         this._showLoad(el, info ? this.seriesTextOf(studyUid, info) : null);
       });
     });
+  }
+
+  // Where a study isn't plainly the open study's patient: a warning that opens what differs (study-patient-box.js), and a
+  // line in no warning colour where it only lacks a detail. The panes say it all (ViewportGrid.patientLinesOf).
+  _showPatient(record, study) {
+    const said = this.patientDetailsOf ? this.patientDetailsOf(study) : null;
+    const details = said && said.details;
+    const isWarned = !!details && (!!details.differs || details.isNews);
+    const lines = details && !isWarned ? DV.detailLines(details) : [];
+    const $line = record.$panel.find(".study-panel-patient").prop("hidden", !lines.length);
+    DV.ViewportGrid.paintPatient($line[0], lines);
+    this.patientBox.show(record.$panel.find(".study-panel-warning")[0], isWarned ? details : null);
   }
 
   // On a thumbnail: a line while its series arrives; what is missing once nothing does; why something failed, with "Try
@@ -257,6 +270,10 @@ class SeriesPanel {
             <span class="study-panel-arrival" hidden></span>
             <span class="study-panel-patient" hidden></span>
           </a>
+          <button type="button" class="study-panel-warning" aria-expanded="false" aria-controls="${DV.StudyPatientBox.ID}" hidden>
+            <span class="glyphicon glyphicon-warning-sign" aria-hidden="true"></span>
+            <span class="study-panel-warning-text"></span>
+          </button>
         </div>
         <div id="${bodyId}" class="panel-collapse collapse ${isCurrent ? "in" : ""}" role="tabpanel">
           <div class="panel-body">
@@ -269,6 +286,8 @@ class SeriesPanel {
         </a>
       </div>
     `);
+
+    this.patientBox.wire($panel.find(".study-panel-warning")[0]);
 
     const $body = $panel.find(".panel-collapse");
     const $triggers = $panel.find(".study-panel-header-link, .study-panel-toggle-row");

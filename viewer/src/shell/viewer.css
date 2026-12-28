@@ -2754,6 +2754,19 @@
 .dv-viewer:not(#_) .study-panel-desc { color: var(--text-light); font-weight: 600; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; word-break: break-word; }
 .dv-viewer:not(#_) .study-panel-meta-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; color: var(--text-muted); font-size: 12px; }
 .dv-viewer:not(#_) .study-panel-date { white-space: nowrap; }
+.dv-viewer:not(#_) .study-panel-warning { display: flex; align-items: center; gap: 5px; width: fit-content; max-width: 100%; margin: 0; padding: 1px 8px 6px; border: 0; background: none; color: #ffb547; font-size: 12px; font-weight: 600; text-align: left; cursor: pointer; }
+.dv-viewer:not(#_) .study-panel-warning[hidden] { display: none; }
+.dv-viewer:not(#_) .study-panel-warning:hover .study-panel-warning-text, .dv-viewer:not(#_) .study-panel-warning[aria-expanded="true"] .study-panel-warning-text { text-decoration: underline; }
+.dv-viewer:not(#_) .study-panel-warning:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -2px; }
+.dv-viewer:not(#_) .study-patient-box { position: fixed; z-index: 2050; width: max-content; max-width: min(420px, calc(100% - 8px)); max-height: calc(100% - 8px); overflow-y: auto; padding: 8px 12px; background: var(--card-bg, #21262d); border: 1px solid var(--border-color, #30363d); border-radius: 4px; box-shadow: 0 6px 16px rgba(0, 0, 0, 0.5); color: var(--text-light, #e6edf3); font-size: 13px; }
+.dv-viewer:not(#_) .study-patient-box th, .dv-viewer:not(#_) .study-patient-box td { padding: 3px 12px 3px 0; text-align: left; vertical-align: top; }
+.dv-viewer:not(#_) .study-patient-box :is(th, td):last-child { padding-right: 0; }
+.dv-viewer:not(#_) .study-patient-box th { color: var(--text-muted); font-weight: 400; }
+.dv-viewer:not(#_) .study-patient-box th::first-letter { text-transform: uppercase; }
+.dv-viewer:not(#_) .study-patient-box td { overflow-wrap: anywhere; white-space: pre-wrap; }
+.dv-viewer:not(#_) .study-patient-box tbody th { min-width: 75px; }
+.dv-viewer:not(#_) .study-patient-box tbody td { min-width: 110px; }
+.dv-viewer:not(#_) .study-patient-box .is-missing { color: var(--text-muted); font-style: italic; }
 .dv-viewer:not(#_) .study-panel-arrival, .dv-viewer:not(#_) .study-panel-patient { color: #ffb547; font-size: 12px; font-weight: 600; }
 .dv-viewer:not(#_) .study-panel-patient { display: block; overflow-wrap: anywhere; white-space: pre-wrap; }
 .dv-viewer:not(#_) .study-panel-patient[hidden] { display: none; }
@@ -3486,6 +3499,7 @@
 .dv-viewer:not(#_).dv-phone .sidebar-tabs { margin: 8px; }
 .dv-viewer:not(#_).dv-phone .sidebar-tabs .btn { min-height: 40px; font-size: 15px; }
 .dv-viewer:not(#_).dv-phone .viewer-card-series .card-body { overscroll-behavior: contain; }
+.dv-viewer:not(#_).dv-phone .study-panel-warning { min-height: 44px; padding-top: 0; padding-bottom: 0; }
 .dv-viewer:not(#_).dv-phone .thumb-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .dv-viewer:not(#_).dv-phone .thumb-item { min-height: 0; padding: 6px; }
 .dv-viewer:not(#_).dv-phone .series-thumb-media { height: 104px; }
@@ -3616,6 +3630,7 @@
 .dv-viewer:not(#_).dv-touch.dv-touch-narrow.dv-series-open .thumb-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .dv-viewer:not(#_).dv-touch .study-panel-toggle-row { display: flex; align-items: center; justify-content: center; min-height: 40px; }
 .dv-viewer:not(#_).dv-touch .study-panel-header-link { min-height: 44px; }
+.dv-viewer:not(#_).dv-touch .study-panel-warning { min-height: 44px; padding-top: 0; padding-bottom: 0; }
 .dv-viewer:not(#_).dv-touch .viewport-hud-top-right .btn-reset-view, .dv-viewer:not(#_).dv-touch .viewport-hud-top-right .hud-key, .dv-viewer:not(#_).dv-touch .viewport-hud-top-right .hud-alert { width: 40px; height: 40px; font-size: 16px; }
 .dv-viewer:not(#_).dv-touch .vp-ctx-item { min-height: 44px; padding-top: 8px; padding-bottom: 8px; font-size: 15px; }
 .dv-viewer:not(#_).dv-touch .vp-ctx-menu { width: max-content; max-width: calc(100cqw - 16px); max-height: calc(100cqh - 16px); overflow-y: auto; overscroll-behavior: contain; }
