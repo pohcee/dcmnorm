@@ -660,14 +660,16 @@ mod tests {
                         }
                         0xFF58 => {
                             let mut acc = 0usize;
+                            let mut pending = false;
                             for &b in &body[1..] {
                                 acc = (acc << 7) | usize::from(b & 0x7F);
-                                if (b & 0x80) == 0 {
+                                pending = (b & 0x80) != 0;
+                                if !pending {
                                     plt_lengths.push(acc);
                                     acc = 0;
                                 }
                             }
-                            assert_eq!(acc, 0, "unterminated PLT varint");
+                            assert!(!pending, "unterminated PLT varint");
                         }
                         _ => {}
                     }
@@ -687,6 +689,38 @@ mod tests {
                 let payload_end = sod_end + plt_lengths.iter().sum::<usize>();
                 assert_eq!(payload_end, sot_start + psot, "PLT sum != tile-part end");
                 assert_eq!(&encoded[payload_end..], &[0xFF, 0xD9], "expected EOC");
+
+                // Confirm every cumulative resolution boundary in PLT is exact and minimal.
+                let partial_satisfies = |prefix_len: usize, reduction: u8| -> bool {
+                    let settings = DecodeSettings::default().with_partial_codestream(true);
+                    let Ok(view) = J2kView::parse_with_settings(&encoded[..prefix_len], settings)
+                    else {
+                        return false;
+                    };
+                    let Ok(mut decoder) = J2kDecoder::from_view(view) else {
+                        return false;
+                    };
+                    decoder
+                        .codestream_completeness()
+                        .ok()
+                        .and_then(|c| c.min_exact_reduction())
+                        .is_some_and(|min_red| min_red <= reduction)
+                };
+                let mut offset = sod_end;
+                for r in 0..=usize::from(nl) {
+                    let start = r * components;
+                    offset += plt_lengths[start..start + components].iter().sum::<usize>();
+                    let reduction = nl - r as u8;
+                    assert!(
+                        partial_satisfies(offset, reduction),
+                        "prefix {offset} should satisfy reduction {reduction} for {width}x{height}x{components} {progression:?}"
+                    );
+                    assert!(
+                        !partial_satisfies(offset - 1, reduction),
+                        "prefix {} should not satisfy reduction {reduction} for {width}x{height}x{components} {progression:?}",
+                        offset - 1
+                    );
+                }
 
                 let decoded = decode(&encoded).unwrap();
                 for (c, component) in decoded.components.iter().enumerate() {
