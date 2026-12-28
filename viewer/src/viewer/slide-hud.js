@@ -147,7 +147,7 @@
       const hasObjective = objective != null && Number.isFinite(Number(objective));
       this.objectiveEl.hidden = !hasObjective;
       if (hasObjective) this.objectiveEl.textContent = t("scanned {power}×", { power: Number(objective) });
-      const lossy = slide.levels.some(({ sop }) => this.isLossy(sop));
+      const lossy = slide.levels.some((level) => this.isLossy((M.levelOfPath(level, this.sv.opticalPath) || { level }).level.sop));
       this.lossyEl.hidden = !lossy;
       this.magRow.hidden = !magText && !hasObjective && !lossy;
       // the slide of the study's slides

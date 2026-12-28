@@ -580,6 +580,7 @@ impl Slide {
             extras,
             skipped,
             optical_paths,
+            channels: Vec::new(),
         }
     }
 }

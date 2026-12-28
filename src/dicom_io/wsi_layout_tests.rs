@@ -7,7 +7,9 @@ use dcmnorm_dictionary::tags;
 use dcmnorm_object::{DefaultDicomObject, InMemDicomObject};
 
 use super::io::read_dicom_file;
-use super::wsi::{describe_wsi_layout, WsiExtraKind, WsiTileLayout};
+use super::wsi::{
+    describe_wsi_layout, WsiExtraKind, WsiLevelLayout, WsiOpticalPathInfo, WsiTileLayout,
+};
 
 fn synth(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -1056,4 +1058,106 @@ fn a_non_finite_pixel_spacing_is_left_out_and_a_finite_one_kept() {
         good.levels[0].level.pixel_spacing_mm,
         Some([0.00025, 0.0005])
     );
+}
+
+/// A slide with a file per channel: the channels after the first are pyramids of their own, each
+/// with its levels. A repeated channel, and one that isn't as large as the slide, are skipped.
+#[test]
+fn optical_paths_in_instances_of_their_own_are_channels() {
+    let of = |name: &str, id: &str, sop: &str| {
+        let mut object = open(name);
+        let mut item = InMemDicomObject::new_empty();
+        for (tag, vr, value) in [
+            (tags::OPTICAL_PATH_IDENTIFIER, VR::SH, id.to_owned()),
+            (
+                tags::OPTICAL_PATH_DESCRIPTION,
+                VR::ST,
+                format!("Stain {id}"),
+            ),
+        ] {
+            item.put(DataElement::new(tag, vr, PrimitiveValue::from(value)));
+        }
+        object.put(DataElement::new(
+            tags::OPTICAL_PATH_SEQUENCE,
+            VR::SQ,
+            dcmnorm_core::value::DataSetSequence::from(vec![item]),
+        ));
+        object.put(DataElement::new(
+            tags::SOP_INSTANCE_UID,
+            VR::UI,
+            PrimitiveValue::from(sop),
+        ));
+        object
+    };
+    let (l0, l1, l2) = (
+        "pyramid_l0_jpeg.dcm",
+        "pyramid_l1_jpeg.dcm",
+        "pyramid_l2_native.dcm",
+    );
+    let objects = [
+        of(l1, "1", "1.2.3.1"),
+        of(l0, "0", "1.2.3.2"),
+        of(l0, "1", "1.2.3.3"),
+        of(l1, "0", "1.2.3.4"),
+        of(l0, "2", "1.2.3.5"),
+        of(l2, "2", "1.2.3.6"),
+        of(l0, "1", "1.2.3.7"), // the same channel at the same size once more
+        of(l1, "3", "1.2.3.8"), // has no image as large as the slide
+    ];
+    let layout = describe_wsi_layout(&objects.iter().collect::<Vec<_>>()).unwrap();
+    let inputs = |levels: &[WsiLevelLayout]| -> Vec<(usize, usize)> {
+        levels
+            .iter()
+            .map(|entry| (entry.level.index, entry.level.input_index))
+            .collect()
+    };
+    let names = |paths: &[WsiOpticalPathInfo]| -> Vec<String> {
+        paths.iter().map(|path| path.identifier.clone()).collect()
+    };
+    assert_eq!(inputs(&layout.levels), [(0, 1), (1, 3)]);
+    assert_eq!(names(&layout.optical_paths), ["0"]);
+    let channels: Vec<_> = layout
+        .channels
+        .iter()
+        .map(|channel| (names(&channel.optical_paths), inputs(&channel.levels)))
+        .collect();
+    assert_eq!(
+        channels,
+        [
+            (vec!["1".to_owned()], vec![(0, 2), (1, 0)]),
+            (vec!["2".to_owned()], vec![(0, 4), (1, 5)]),
+        ]
+    );
+    let skipped: Vec<_> = layout.skipped.iter().map(|s| s.input_index).collect();
+    assert_eq!(skipped, [7]);
+    assert!(layout.skipped[0].reason.contains("base level's (0)"));
+
+    let json = super::wsi::wsi_layout_json(&layout);
+    assert_eq!(
+        json["channels"][1]["opticalPaths"][0]["description"],
+        "Stain 2"
+    );
+    assert_eq!(json["channels"][1]["levels"][1]["tiles"]["kind"], "full");
+
+    // Given in another order than their InstanceNumbers'.
+    let numbered: Vec<_> = [("10", "20"), ("2", "3"), ("0", "1")]
+        .into_iter()
+        .map(|(id, number)| {
+            let mut object = of(l0, id, &format!("1.2.4.{number}"));
+            object.put(DataElement::new(
+                tags::INSTANCE_NUMBER,
+                VR::IS,
+                PrimitiveValue::from(number),
+            ));
+            object
+        })
+        .collect();
+    let layout = describe_wsi_layout(&numbered.iter().collect::<Vec<_>>()).unwrap();
+    assert_eq!(names(&layout.optical_paths), ["0"]);
+    let channels: Vec<_> = layout
+        .channels
+        .iter()
+        .map(|c| names(&c.optical_paths))
+        .collect();
+    assert_eq!(channels, [["2"], ["10"]]);
 }

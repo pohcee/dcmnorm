@@ -6,6 +6,7 @@ import type {
   HostStation,
   Identity,
   KeyImageSummary,
+  PaneViews,
   ParametricMapSummary,
   ParametricMaps,
   SegmentationChange,
@@ -180,6 +181,8 @@ export interface ViewerSession {
     /** Brings them to the front: the other screens' windows first, this page's last. */
     focusAll(): void;
   };
+  /** What the panes show, as an extension has it. Feature "page-view". */
+  readonly view: PaneViews;
   /** The segmentations of the study and of the priors that are open, as an extension has them. Feature "segmentations". */
   readonly segmentations: Segmentations;
   /** The parametric maps, likewise. Feature "parametric-maps". */

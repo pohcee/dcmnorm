@@ -202,3 +202,40 @@ test("a bounded view of a camera centred off the slide keeps the visible part of
   assert.ok(M.viewCellCount(s.levels[0], bounded) <= 1024);
   assert.ok(M.visibleTiles(s, 0, bounded, 0, 0).length > 0);
 });
+
+// ---- a file per channel ----
+
+const channelLevel = (sop, columns, rows, more = {}) => ({
+  level: { sopInstanceUid: sop, totalColumns: columns, totalRows: rows, tileColumns: 256, tileRows: 256, focalPlanes: 1, opticalPaths: 1, samplesPerPixel: 1, ...more },
+  tiles: { kind: "full", tilesAcross: Math.ceil(columns / 256), tilesDown: Math.ceil(rows / 256) },
+});
+
+test("optical paths in instances of their own are counted after the base's, and their tiles name their own instance", () => {
+  const slide = M.buildSlide({
+    levels: [channelLevel("a0", 1024, 512), channelLevel("a1", 512, 256), channelLevel("a2", 256, 128)],
+    opticalPaths: [{ identifier: "0", description: "DAPI" }],
+    channels: [
+      { levels: [channelLevel("b0", 1024, 512, { opticalPaths: 2 }), channelLevel("b1", 512, 256, { opticalPaths: 2 }), channelLevel("b2", 256, 128, { opticalPaths: 2 })], opticalPaths: [{ identifier: "1", description: "CD20" }, { identifier: "2" }] },
+      { levels: [channelLevel("c0", 1024, 512, { tileColumns: 512, tileRows: 512 }), channelLevel("c2", 256, 128)], opticalPaths: [{ identifier: "3" }] },
+      { levels: [channelLevel("d0", 2000, 512)], opticalPaths: [{ identifier: "4" }] }, // over another matrix
+    ],
+  }, { warn: () => {} });
+  assert.equal(slide.pathCount, 4);
+  assert.deepEqual(M.opticalPathsOf(slide).map((p) => p.description || p.identifier), ["DAPI", "CD20", "2", "3"]);
+  const whole = { x: 0, y: 0, w: 1024, h: 512 };
+  const tiles = (level, path) => M.visibleTiles(slide, level, whole, 0, path).map((t) => `${t.sop}:${t.frame}`);
+  assert.deepEqual(tiles(1, 0), ["a1:0", "a1:1"]);
+  assert.deepEqual(tiles(1, 1), ["b1:0", "b1:1"]);
+  assert.deepEqual(tiles(1, 2), ["b1:2", "b1:3"]); // the second path of one file
+  assert.deepEqual(tiles(1, 3), []); // the channel has no such level
+  assert.equal(M.frameFor(slide.levels[0], 1, 0, 0, 2), 9);
+  // The channel's own tile size, in the slide's base pixels.
+  const full = { ...slide.levels[0].channels[1].level, tiles: { kind: "full", tilesAcross: 2, tilesDown: 1 } };
+  slide.levels[0].channels[1].level = full;
+  assert.deepEqual(M.visibleTiles(slide, 0, whole, 0, 3).map((t) => [t.sop, t.frame, t.baseRect.w]), [["c0", 0, 512], ["c0", 1, 512]]);
+  // A level that the channel lacks isn't chosen, pinned or not.
+  assert.equal(M.chooseLevel(slide, 0.5, null, 0, 0), 1);
+  assert.equal(M.chooseLevel(slide, 0.5, null, 0, 3), 0);
+  assert.equal(M.chooseLevel(slide, 0.5, 1, 0, 3), 0);
+  assert.equal(M.chooseLevel(slide, 0.5, null, 0, 4), 0);
+});

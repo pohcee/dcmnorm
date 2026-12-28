@@ -211,7 +211,8 @@ of instances at decreasing resolution in one series. These stitch the tiles back
 - `describe_wsi_layout(file_paths: list[str]) -> dict` - the slide's tile layout from any of its
   files (levels, LABEL, OVERVIEW; headers only), as a dict with the camelCase keys of the wasm
   and Node `describeWsiLayout` and the CLI's `--wsi-layout` ([docs/cli.md](../../docs/cli.md)):
-  `{"levels": [{"level", "tiles"}], "extras", "skipped", "opticalPaths"}`.
+  `{"levels": [{"level", "tiles"}], "extras", "skipped", "opticalPaths"}`, and `"channels"` for a
+  slide with a file per channel.
 - `describe_slide_file(path: str) -> dict` - the same layout for a vendor slide file (Aperio
   SVS, tiled pyramidal TIFF, OME-TIFF, Philips TIFF, Leica SCN, Ventana BIF, Hamamatsu NDPI), plus `"vendor"`
   (`format`, `scanner`, `mppX`/`mppY`, `objectivePower`, `properties`).

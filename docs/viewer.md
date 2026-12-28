@@ -1469,7 +1469,7 @@ and open `examples/extension/`.
 | `overlay.add({ corner, text(pane) })` | Text in a corner of every pane (`"tl"`, `"tr"`, `"bl"`, `"br"`), past the viewer's own there; `\n` starts another line. |
 | `view.state(pane?)` | What a pane shows, the active one or the one that is named as for `view.capture`, `null` when there is no such pane or it shows something else now: `{ pane, study, series, sop, frame, window, layout, view, region? }`. `region` is the part of a slide that is in the pane, `[x, y, width, height]` in pixels of its largest level. `view` is how it shows it, to keep ([below](#extensions-keep-a-view)). |
 | `view.open(reference, { onMissing? })` | Shows it again in the active pane: any of `study`, `series`, `sop`, `frame`, `window`, a `view` that was kept, or a `measurement` by its id. Resolves with whether it is shown. |
-| `view.capture(pane?)` | What a pane shows, as a PNG `Blob`, without the text in its corners: the active one, the one with that number, or a place as `view.state()` or `text` gave it. `null` without an image, when the pane doesn't show that image any more, and when the image or the patient's details were replaced, corrected or withdrawn before the picture was made, or may have been (the host told of a change and didn't say within 5 s what it is). |
+| `view.capture(pane?)` | What a pane shows, as a PNG `Blob`, without the text in its corners: the active one, the one with that number, or a place as `view.state()` or `text` gave it. `null` without an image, when the pane doesn't show that image any more, and when the image or the patient's details were replaced, corrected or withdrawn before the picture was made, or may have been (the host told of a change and didn't say within 5 s what it is). The page around the viewer has `state`, `open` and `capture` too, as `session.view` (feature `page-view`). |
 | `annotations.list()`, `keyImages.list()` | The measurements, with their [values](#measurements-as-values), and the key images of the opened study. |
 | `segmentations` | `list()`, `setVisible({ segmentation, segment? }, visible)`, `goTo({ segmentation, segment? })`: the [segmentations](#segmentations) of the study and of the priors that are open; and `create`, `add`, `update`, `remove`, `mask`, `setActive`, `importObject` ([Segments from code](#segments-from-code)). The page around the viewer has the same as `session.segmentations`. |
 | `parametricMaps` | `list()`, `setVisible`, `setStyle`, `valueAt`, `goTo`, `create`, `remove`: the [parametric maps](#parametric-maps) of the study and of the priors that are open, and [maps from code](#maps-from-code). The page has the same as `session.parametricMaps`. |
@@ -1500,6 +1500,7 @@ the viewer doesn't know what in it is of the study, so renew it when your storag
 <a id="extensions-keep-a-view"></a>**A view that is kept.** `view.state().view` is JSON that the viewer can show again, in this session or a later one:
 
 ```js
+// ctx.session of an extension, or the session that mount() resolves with
 const { view } = session.view.state();           // keep it with the host's own data
 const shown = await session.view.open({ view }, { onMissing: (parts) => console.log("Not as it was:", parts) });
 ```
@@ -2586,7 +2587,9 @@ as fast as a small one.
   the ObjectiveLensPower when the slide has one. Both need PixelSpacing;
 - "Lossy" when a level was compressed with loss;
 - the level line, and, when the slide has more than one, pickers for the focal plane and the optical path (one optical
-  path is shown at a time);
+  path is shown at a time, each with its own window). A slide that keeps each optical path in files of its own, as
+  fluorescence slides with a file per channel do, has them all in the picker. Its measurements and key images name the
+  first channel's image, whichever is shown;
 - a scale bar in µm or mm, 1, 2 or 5 × 10ⁿ, the longest that fits in 120 CSS pixels;
 - an overview inset: the coarsest level drawn small with the view as an outline. A click in it moves the view there. It
   is drawn from tiles the viewport already has and never requests any;
@@ -3183,7 +3186,8 @@ This runs by itself only when both studies are provably of the same patient: Pat
 equal, and neither only stands for "unknown" (UNKNOWN, NONE, N/A, ANONYMOUS, zeros or one repeated character; a birth date of
 1900 or before). A source that says whose studies they are (`samePatient`) is believed instead. Otherwise nothing runs by
 itself and the line says **patient not confirmed**. The reader can still start the rigid registration, or align by hand; the
-line keeps saying it. Studies with two different Patient IDs are never registered. When the patient or the side is corrected
+line keeps saying it. De-identified studies often have no birth date: a protocol doesn't hang such a prior, and its pane says
+why. In a viewer of one window the reader opens it in the list of studies and chooses a series, and it can be registered. Studies with two different Patient IDs are never registered. When the patient or the side is corrected
 while a run is on, or after it, so that it wouldn't have been started, the run ends and the automatic registration goes. Where
 the source says whose studies they are, a Patient ID, issuer or birth date corrected in either study after the run was asked
 for takes it back too; it isn't run again by itself, and the line says **patient not confirmed** until the reader starts it. One
@@ -3210,6 +3214,9 @@ registers them again. Images that come since change nothing.
   anyway** and the accepted registration say that nothing says the side, also when the result is poor for another reason.
 - **Not aligned**: it didn't, or it isn't sure. The panes are then linked at the positions they showed, which may be
   other anatomy. Click the line to align by scrolling.
+- The **Registration** menu of a pane is about that pane and the current study's. On the current study's own pane it is about
+  the other pane, when only one other frame of reference is on screen that can be registered; with more, use the menu of the
+  one that is meant.
 - **Rigid registration (6-DOF)** in the line's menu runs it again from the present transform and shows a preview: Enter
   accepts it, Esc rejects it. Enter doesn't accept a poor one.
 
@@ -3417,7 +3424,6 @@ Such a range is not a window that anybody set: a saved measurement or view of th
   key image's picture changes), the earlier picture's object URL is not revoked: an image on the page may still show
   it. Each is one small JPEG, held until the page closes.
 - **Slides.**
-  - Slide measurements aren't saved.
   - Status messages (a tile that can't be shown, a slide that can't be opened) go to the main window's status line,
     also for a pane on a secondary screen, as every viewport's messages do.
   - A remote source shows slides only if it serves frames by index (the `wsi` capability, `studies.wsiLayout` and

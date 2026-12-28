@@ -703,9 +703,20 @@ class PaneRegistration {
     return { moving: p, fixed, pairKey: DV.frPairKey(p.key, reading.key) };
   }
 
+  // The pane that a pane's menu is about: itself, and for one in the reading frame, which moves to nothing, the other one
+  // that can be registered to it, when the panes show one such frame only.
+  _menuPane(controller, panes = this._panes()) {
+    const p = this._pane(controller, panes);
+    const reading = this._readingPane(panes);
+    if (!p || !reading || !this._volumetric(p) || p.key !== reading.key) return controller;
+    const others = new Set(panes.filter((other) => this._pairFor(other.controller, panes)).map((other) => other.key));
+    if (others.size !== 1) return controller;
+    return this._bestPaneOfFrame(panes, [...others][0], p).controller;
+  }
+
   // The pair a pane's menu is about, with what its two panes show: the menu's entries are for these positions.
   shownPair(controller) {
-    const pair = this._pairFor(controller);
+    const pair = this._pairFor(this._menuPane(controller));
     if (!pair) return "";
     return JSON.stringify([pair.pairKey, ...[pair.moving, pair.fixed].map((p) => p.controller.shownContent())]);
   }
@@ -1006,11 +1017,11 @@ class PaneRegistration {
     return !!this._studyStore && this._studyStore.canStore !== false;
   }
 
-  menuState(controller) {
+  menuState(asked) {
     if (!this.link.enabled) return null;
     const panes = this._panes();
-    const p = this._pane(controller, panes);
-    if (!this._volumetric(p)) return null;
+    if (!this._volumetric(this._pane(asked, panes))) return null;
+    const controller = this._menuPane(asked, panes);
     const pair = this._pairFor(controller, panes);
     const found = pair ? this.registry.getEdge(pair.moving.key, this._readingPane(panes).key) : null;
     const edge = found ? found.edge : null;
@@ -1018,7 +1029,7 @@ class PaneRegistration {
     const busy = !!(pair && this.status.get(pair.pairKey) && this.status.get(pair.pairKey).state === "pending");
     const adjustingHere = !!(this.adjusting && this.adjusting.controller === controller);
     const unconfirmed = frIsUnconfirmed(edge);
-    const adjustItem = { id: "adjust", label: adjustingHere ? t("Keep adjustment (Enter)") : unconfirmed ? t("Align by scrolling (scroll this pane to the same anatomy)…") : t("Adjust registration…"), disabled: !pair };
+    const adjustItem = { id: "adjust", label: adjustingHere ? t("Keep adjustment (Enter)") : unconfirmed ? (controller === asked ? t("Align by scrolling (scroll this pane to the same anatomy)…") : t("Align by scrolling (scroll the other pane to the same anatomy)…")) : t("Adjust registration…"), disabled: !pair };
     const items = [];
     if (unconfirmed) items.push(adjustItem);
     items.push({ id: "capture", label: t("Re-sync here (these positions match)"), disabled: !pair });
@@ -1056,8 +1067,9 @@ class PaneRegistration {
     if (!keepPreview) this._dropRigid();
   }
 
-  perform(id, controller) {
+  perform(id, asked) {
     const panes = this._panes();
+    const controller = this._menuPane(asked, panes);
     const pair = this._pairFor(controller, panes);
     if (id === "scanner") {
       this._endInteraction();

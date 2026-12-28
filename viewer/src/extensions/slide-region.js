@@ -20,9 +20,8 @@ export function cutToSlide([x, y, width, height], { columns, rows }) {
 
 // The coarsest level that is as fine as the picture; a coarser one when that takes too many tiles.
 function levelFor(M, slide, view, scale, focalPlane, opticalPath) {
-  const has = (level) => focalPlane < level.focalPlanes && opticalPath < level.opticalPaths;
   const from = M.chooseLevel(slide, scale, null, focalPlane, opticalPath);
-  const usable = slide.levels.filter((level) => level.index >= from && has(level));
+  const usable = slide.levels.filter((level) => level.index >= from && M.hasPath(level, focalPlane, opticalPath));
   return usable.find((level) => M.viewCellCount(level, view) <= MOST_TILES) || null;
 }
 
@@ -90,18 +89,19 @@ export async function drawSlideRegion({ DV, series, sop }, { region, focalPlane 
     context.imageSmoothingQuality = "high";
     const [across, down] = [canvas.width / w, canvas.height / h];
 
-    const tileOf = (of, frame) => ask("studies.wsiTile", { sopInstanceUID: of.sop, frameIndex: frame });
+    const tileOf = ({ sop: of, frame }) => ask("studies.wsiTile", { sopInstanceUID: of, frameIndex: frame });
     // Of a slide in grey that of the middle of its smallest level: any part of it gets the same one.
     async function ownWindow() {
-      const smallest = slide.levels.filter((one) => focalPlane < one.focalPlanes && opticalPath < one.opticalPaths).at(-1);
+      const smallest = slide.levels.filter((one) => M.hasPath(one, focalPlane, opticalPath)).at(-1);
       const { columns, rows } = slide.base;
       const [middle] = M.visibleTiles(slide, smallest.index, { x: columns / 2, y: rows / 2, w: 1, h: 1 }, focalPlane, opticalPath);
-      return middle ? windowOf((await tileOf(smallest, middle.frame)).texture) : windowOf({});
+      return middle ? windowOf((await tileOf(middle)).texture) : windowOf({});
     }
-    const window = given || (slide.base.monochrome ? await ownWindow() : null);
+    const window = given || (M.levelOfPath(slide.base, opticalPath).level.monochrome ? await ownWindow() : null);
 
-    async function draw({ frame, baseRect, uv }) {
-      const { texture: meta, dataBytes } = await tileOf(level, frame);
+    async function draw(tile) {
+      const { baseRect, uv } = tile;
+      const { texture: meta, dataBytes } = await tileOf(tile);
       const raw = dataBytes instanceof Uint8Array ? dataBytes : new Uint8Array(dataBytes);
       const bytes = meta.compression === "gzip" ? await DV.gpuGunzipBytes(raw) : raw;
       if (signal.aborted) return null;
