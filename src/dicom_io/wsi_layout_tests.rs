@@ -1160,4 +1160,22 @@ fn optical_paths_in_instances_of_their_own_are_channels() {
         .map(|c| names(&c.optical_paths))
         .collect();
     assert_eq!(channels, [["2"], ["10"]]);
+
+    // Without a number, or an empty one: as 0, so before the numbered ones, in input order.
+    let mut unnumbered = [of(l0, "7", "1.2.5.1"), of(l0, "8", "1.2.5.2")];
+    unnumbered[0].remove_element(tags::INSTANCE_NUMBER);
+    unnumbered[1].put(DataElement::new(
+        tags::INSTANCE_NUMBER,
+        VR::IS,
+        PrimitiveValue::from(""),
+    ));
+    let mixed: Vec<_> = numbered.iter().chain(&unnumbered).collect();
+    let layout = describe_wsi_layout(&mixed).unwrap();
+    assert_eq!(names(&layout.optical_paths), ["7"]);
+    let channels: Vec<_> = layout
+        .channels
+        .iter()
+        .map(|c| names(&c.optical_paths))
+        .collect();
+    assert_eq!(channels, [["8"], ["0"], ["2"], ["10"]]);
 }
