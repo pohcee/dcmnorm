@@ -1434,6 +1434,7 @@ globalThis.DVI18n.add("fr-CA", {
   "Structured Report load failed": "Échec du chargement du rapport structuré",
   "Key Object Selection load failed": "Échec du chargement de la sélection d'objets clés",
   "No slide image in this series": "Aucune image de lame dans cette série",
+  "Images of this slide are still arriving": "Des images de cette lame sont encore en cours d'arrivée",
   "This source can't show whole slide images": "Cette source ne peut pas afficher d'images de lame entière",
   "Tile mode needs WebGL2, which is not available here": "Le mode mosaïque nécessite WebGL2, qui n'est pas disponible ici",
   "Copied": "Copié",

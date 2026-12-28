@@ -596,6 +596,8 @@ const GPU_UPGRADE_SETTLE_MS = 400;
 // How often one render loads its frame's texture when another load keeps taking the renderer's frame slot
 // (_renderCurrentSeriesImageViaGpu).
 const GPU_FRAME_LOAD_ATTEMPTS = 3;
+// How long a slide's pane is only blank while it waits for the rest of the slide, before it says so (_waitForSlide).
+const SLIDE_WAIT_SAID_MS = 400;
 
 // Whether the renderer's frame slot (its frameMeta) holds the picture a load got `loaded` for: the same meta, or that of
 // another load of the same picture (frameId: image, frame, version and pixels, gpu-volume-renderer.js gpuFrameId).
@@ -1226,6 +1228,12 @@ class ViewportController {
       this.tileMode.arrivalChanged(changed);
       // Images may have gone: the position, the selected image and the toolbar are of those that are there.
       this._renderTileMode();
+      return;
+    }
+    // A slide of which only the label was here: its levels came, or nothing more is to come.
+    const without = this._slideWithoutLevels;
+    if (without && series.slide && this.seriesIndex >= 0 && (series.slide.levels.length || (without.isComing && !this._slideIsComing(series)))) {
+      this._selectSeriesIndex(this.seriesIndex);
       return;
     }
     const selected = this.getSelectedImageInstance();
@@ -6945,6 +6953,7 @@ class ViewportController {
     }
 
     this._clearLoadFailure();
+    this._slideWithoutLevels = null;
     this._seriesSelectionCount = (this._seriesSelectionCount || 0) + 1;
     this.seriesIndex = index;
     if (this._fusion && this.selectedSeries !== seriesList[index]) this._fusion.onBaseSeriesChanged();
@@ -6982,6 +6991,7 @@ class ViewportController {
     const kosCount = DV.getSeriesKosInstances(this.selectedSeries).length;
     const prCount = DV.getSeriesPrInstances(this.selectedSeries).length;
     let renderPromise = Promise.resolve();
+    if (this.selectedSeries.slide && !this.selectedSeries.slide.levels.length) this._slideWithoutLevels = { isComing: false };
     if (this.selectedSeries.slide && this.selectedSeries.slide.levels.length) {
       renderPromise = this._openSlide().catch((error) => {
         if (this._loadAbandoned(error) || (error && error.code === "CANCELLED")) return;
@@ -7034,8 +7044,14 @@ class ViewportController {
       // (A LABEL/OVERVIEW series with other, non-image instances shows the metadata-only message below instead.)
       // Only a LABEL and/or OVERVIEW: nothing to open, and the label is never shown. clearViewport above already
       // stopped playback and hid the PDF, SR and image panes; only the message is set here.
-      this.$root.find(".viewer-image").hide();
-      this.$root.find(".viewer-placeholder").text(t("No slide image in this series")).show();
+      if (this._slideIsComing(this.selectedSeries)) {
+        this._slideWithoutLevels.isComing = true;
+        this._blankPicture();
+        this._saySlideIsComing();
+      } else {
+        this.$root.find(".viewer-image").hide();
+        this.$root.find(".viewer-placeholder").text(t("No slide image in this series")).show();
+      }
     } else {
       renderPromise = this._renderContainer("other");
     }
@@ -7043,6 +7059,35 @@ class ViewportController {
     this.onSelectionChanged();
     this.paintToolbar();
     return renderPromise;
+  }
+
+  // Whether more of the slide is still to come: files of it, or (while the study's list isn't complete) instances that
+  // nothing is known of yet. Never for a source that doesn't say what has arrived.
+  _slideIsComing(series) {
+    if (!this.source || typeof this.source.studyState !== "function" || !this.studyEntry) return false;
+    const study = this.source.studyState(this.studyEntry.studyInstanceUID);
+    if (!study) return false;
+    const of = study.series.get(series.seriesInstanceUID);
+    return study.listing !== "complete" || (!!of && of.arriving > of.renewing);
+  }
+
+  _saySlideIsComing() {
+    this._sayNotHere(t("Images of this slide are still arriving"), "arriving");
+  }
+
+  // The slide opens once all of it is here: until then its pane is blank and says so. Not at once: one that is read by
+  // ranges opens from its headers. -> what ends that, whether the slide opened or not.
+  _waitForSlide(series) {
+    if (!this._slideIsComing(series)) return () => {};
+    const selection = this._seriesSelectionCount;
+    this._blankPicture();
+    const timer = this.win.setTimeout(() => this._saySlideIsComing(), SLIDE_WAIT_SAID_MS);
+    return () => {
+      this.win.clearTimeout(timer);
+      if (this.destroyed || this.selectedSeries !== series || this._seriesSelectionCount !== selection) return;
+      this._hideNotHere();
+      this._nothingShown(false);
+    };
   }
 
   // Opens the selected slide series in this pane's whole slide viewport (src/viewer/slide-viewport.js). A source without
@@ -7068,7 +7113,13 @@ class ViewportController {
         layer: this._paneTileLayer(),
       });
     }
-    const opened = await this.slideViewport.open(series);
+    const endWait = this._waitForSlide(series);
+    let opened = false;
+    try {
+      opened = await this.slideViewport.open(series);
+    } finally {
+      endWait();
+    }
     if (!opened || this.selectedSeries !== series || this.destroyed) return;
     this.$root.find(".viewer-placeholder").hide();
     // The W/L presets are the slide's (Default, Auto and its base level's own windows), not the previous series'; its

@@ -1434,6 +1434,7 @@ globalThis.DVI18n.add("es-419", {
   "Structured Report load failed": "Error al cargar el informe estructurado",
   "Key Object Selection load failed": "Error al cargar la selección de objetos clave",
   "No slide image in this series": "No hay imagen de lámina en esta serie",
+  "Images of this slide are still arriving": "Todavía están llegando imágenes de esta lámina",
   "This source can't show whole slide images": "Esta fuente no puede mostrar imágenes de lámina completa",
   "Tile mode needs WebGL2, which is not available here": "El modo mosaico requiere WebGL2, que no está disponible aquí",
   "Copied": "Copiado",

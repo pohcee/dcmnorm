@@ -564,6 +564,47 @@ test("a prior can't be chosen by the open study's first series (a report): its p
   }
 });
 
+// ---- A protocol that names no series ("Single series"): the first pane is for an image, not for what happens to come first ----
+
+for (let seed = 1; seed <= 12; seed += 1) {
+  test(`a report and an image, one at a time: the image is the first and only one shown (order ${seed})`, async () => {
+    const v = viewer({ protocols: [] });
+    try {
+      // Of no kind that a built-in protocol is for.
+      const list = v.studies.get(CUR).list.filter((s) => s.n === 1 || s.n === 20).map((s) => (s.n === 1 ? { ...s, modality: "SM", laterality: undefined, view: undefined } : s));
+      v.studies.get(CUR).list = list;
+      const [first, second] = shuffled(list, seed);
+      await v.give(CUR, [first]);
+      await v.open();
+      await v.settle();
+      await v.give(CUR, [second], true);
+      await v.settle();
+      assert.equal(v.controller.protocol.id, "builtin:default");
+      assert.deepEqual(v.shown[0].filter(Boolean), [`${CUR}|${CUR}.1`]);
+      assert.equal(v.grid.controllers[0].isReserved, false);
+    } finally {
+      v.restore();
+    }
+  });
+}
+
+test("a study with nothing but a report shows it once that is known", async () => {
+  const v = viewer({ protocols: [] });
+  try {
+    v.studies.get(CUR).list = v.studies.get(CUR).list.filter((s) => s.n === 20);
+    await v.give(CUR, v.studies.get(CUR).list);
+    await v.open();
+    await v.settle();
+    assert.deepEqual(v.shown[0], []);
+    assert.equal(v.grid.controllers[0].isReserved, true);
+    await v.complete_(CUR);
+    await v.settle();
+    assert.deepEqual(v.shown[0], [`${CUR}|${CUR}.20`]);
+  } finally {
+    v.restore();
+  }
+});
+
 // ---- A protocol for a pair of studies, and the patient's other studies known only after the open one is hung ----
 
 const PAIR = {

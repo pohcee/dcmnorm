@@ -41,6 +41,9 @@
  *    the viewer since its load began, no other series or view).
  *    While the open study's series aren't all known, no prior counts as none: its panes wait, and the prior is chosen
  *    again as the series come.
+ *  - The same for a study of which only documents are known so far (a report before its slide): the first pane waits for an
+ *    image. A document hung there after WAIT_MS gives way to the first image however late it comes, until the reader does
+ *    anything.
  *
  * Global (classic script, after hanging-protocol.js, surface-manager.js and viewport-grid.js).
  */
@@ -336,7 +339,11 @@ class HangingController {
 
   // Whether all of the study's series are known, or it is no use waiting for them any longer.
   _isComplete(studyUid) {
-    if (!studyUid || !this._waitedOut || this._waitedOut.has(studyUid) || typeof this.seriesKnown !== "function") return true;
+    return !studyUid || !this._waitedOut || this._waitedOut.has(studyUid) || this._isAllKnown(studyUid);
+  }
+
+  _isAllKnown(studyUid) {
+    if (typeof this.seriesKnown !== "function") return true;
     try {
       return this.seriesKnown(studyUid) !== false;
     } catch (error) {
@@ -638,7 +645,7 @@ class HangingController {
       controller.applyDisplayRule(display);
     }
     // A fallback is watched from before its load: what the reader does meanwhile counts.
-    const kept = assignment.fallback && !controller.userAssigned ? this._watchFallback(controller) : null;
+    const kept = assignment.fallback && !controller.userAssigned ? this._watchFallback(controller, assignment) : null;
     if (!showing) {
       try {
         await this.grid.activateSeriesInPane(this.grid.controllers.indexOf(controller), assignment.studyUid, assignment.seriesIndex, undefined, {
@@ -817,11 +824,13 @@ class HangingController {
   // The protocol hangs a fallback in the pane (its series wasn't there). For a short while after it shows (FALLBACK_MS), and
   // only until the reader does anything at all in any window of the viewer (a click, the wheel, a key, a tool of a
   // toolbar), a series that matches may take its place. Watched from before its load: what the reader does while it loads
-  // counts too. -> the record, which _apply completes once the fallback shows.
-  _watchFallback(controller) {
+  // counts too. A document that stands in for the images of a study of which more may come (`standsIn`) gives way for as long
+  // as the reader does nothing. -> the record, which _apply completes once the fallback shows.
+  _watchFallback(controller, assignment = {}) {
     if (!this._fallbacks) return null;
     this._forgetFallback(controller);
-    const kept = { series: null, attempt: null, shownAt: 0, timer: null };
+    const isLasting = !!assignment.standsIn && !this._isAllKnown(assignment.studyUid);
+    const kept = { series: null, attempt: null, shownAt: 0, timer: null, isLasting };
     this._fallbacks.set(controller, kept);
     this._listenForReader();
     return kept;
@@ -833,7 +842,7 @@ class HangingController {
     kept.series = controller.selectedSeries;
     kept.attempt = controller._readerAttempt;
     kept.shownAt = Date.now();
-    kept.timer = setTimeout(() => this._forgetFallback(controller), HangingController.FALLBACK_MS);
+    if (!kept.isLasting) kept.timer = setTimeout(() => this._forgetFallback(controller), HangingController.FALLBACK_MS);
   }
 
   // One listener per window of the viewer while any fallback may give way: whatever the reader does, wherever, ends that
@@ -883,7 +892,7 @@ class HangingController {
     const mpr = controller.mprController;
     const same = !controller.destroyed && !controller.userAssigned && controller.selectedSeries === kept.series
       && controller._readerAttempt === kept.attempt && !(mpr && mpr.active)
-      && Date.now() - kept.shownAt <= HangingController.FALLBACK_MS;
+      && (kept.isLasting || Date.now() - kept.shownAt <= HangingController.FALLBACK_MS);
     if (!same) this._forgetFallback(controller);
     return same;
   }

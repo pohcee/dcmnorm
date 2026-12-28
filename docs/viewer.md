@@ -745,6 +745,13 @@ What a reader sees while a study is arriving:
   unless the reader has clicked, scrolled or pressed a key anywhere in the viewer, in any window, since the fallback began
   to load. After that a fallback stays. A pane that waits is `"waiting"` in `session.layout`. A pane that waits, or is
   kept for a prior, says nothing of how much of the open study has come: it is black with its line ("Opening a study").
+- Under a protocol that names no series ("Single series") the first pane waits in the same way while only documents of the
+  study are known (a report whose header came before the slide's): what opens doesn't depend on which came first. A document
+  that is shown after the 15 seconds, because no image had come, gives way to the first image however late it comes, until
+  the reader has done anything in the viewer.
+- A slide opens once the study's list is complete and all of its files are here. Until then its pane waits, and what it says
+  after 10 seconds is "Images of this slide are still arriving"; "No slide image in this series" is only said once nothing
+  more of it is to come.
 - All of it holds for the windows on [other screens](#more-than-one-screen) too, at the same moment.
 
 Nothing on an image, in a menu or in the status bar says that a picture is reduced or not yet in full quality, also for files from
