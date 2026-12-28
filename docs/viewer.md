@@ -1717,7 +1717,7 @@ const work = labeling({
 const session = await mount(element, work.options({ storage, studyUid }));
 ```
 
-**The demo** is at [pohcee.com/dcmnorm/labeling](https://pohcee.com/dcmnorm/labeling/). Its source is `viewer/examples/labeling/`: serve `viewer/` (after `npm run sync-wasm`) and open `examples/labeling/`. Its images are made up in the
+**The demo** is at [pohcee.github.io/dcmnorm/labeling](https://pohcee.github.io/dcmnorm/labeling/). Its source is `viewer/examples/labeling/`: serve `viewer/` (after `npm run sync-wasm`) and open `examples/labeling/`. Its images are made up in the
 page, and a few lines of image processing stand in for a model. It can also ask a server of your own.
 
 **The task.**
