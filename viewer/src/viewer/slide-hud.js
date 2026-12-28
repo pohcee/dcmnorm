@@ -147,7 +147,7 @@
       const hasObjective = objective != null && Number.isFinite(Number(objective));
       this.objectiveEl.hidden = !hasObjective;
       if (hasObjective) this.objectiveEl.textContent = t("scanned {power}×", { power: Number(objective) });
-      const lossy = slide.levels.some(({ sop }) => this.isLossy(sop));
+      const lossy = slide.levels.map((level) => M.levelOfPath(level, this.sv.opticalPath)).some((own) => own && this.isLossy(own.level.sop));
       this.lossyEl.hidden = !lossy;
       this.magRow.hidden = !magText && !hasObjective && !lossy;
       // the slide of the study's slides
@@ -168,7 +168,7 @@
           : t("Level {index}/{count} ({ratio}) · Pinned", { index: index + 1, count: levels.length, ratio: M.levelRatioLabel(levels[index]) });
       this.levelEl.title = t("Level in use: show a level at its own resolution and keep it, or back to automatic");
       // focal plane and optical path
-      const planes = slide.focalPlanes || 1;
+      const planes = M.focalPlanesOf(slide, this.sv.opticalPath);
       this.focalEl.hidden = planes <= 1;
       if (planes > 1) {
         this.focalEl.textContent = t("Focal plane {index}/{count}", { index: this.sv.focalPlane + 1, count: planes });

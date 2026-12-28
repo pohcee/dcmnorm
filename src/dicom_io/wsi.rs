@@ -39,7 +39,10 @@
 //! origin, a frame with no path identifier on a slide with several paths, or several paths none
 //! of which has an identifier) - is reported in
 //! `skipped` with the reason, instead of failing the call; this happens before same-size
-//! duplicates are dropped, so a broken instance never displaces a good one. Only a
+//! duplicates are dropped, so a broken instance never displaces a good one. Instances of other
+//! optical paths than the base's, over a matrix of the same size (a slide with a file per
+//! channel), are `channels`, each a pyramid of its own; [`render_wsi`] doesn't draw them beside
+//! the base's: give it the instances of one channel. Only a
 //! SeriesInstanceUID mismatch among the level candidates fails the whole call.
 
 use dcmnorm_dictionary::{tags, uids};
@@ -299,8 +302,19 @@ impl WsiLevelLayout {
     }
 }
 
+/// Optical paths that a slide keeps in instances of their own (one file per fluorescence
+/// channel, for example): their own pyramid, over the same total pixel matrix as the slide's.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WsiChannelLayout {
+    /// Base first. The base is as large as the slide's; a level the slide has can be missing.
+    pub levels: Vec<WsiLevelLayout>,
+    /// The paths of these levels, which the levels' optical path indexes count from 0.
+    pub optical_paths: Vec<WsiOpticalPathInfo>,
+}
+
 /// A slide's levels (base first) with their tile layouts, its LABEL/OVERVIEW images, the level
-/// candidates that were left out and the base level's optical paths.
+/// candidates that were left out, the base level's optical paths and the pyramids of the optical
+/// paths that are in other instances.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WsiSlideLayout {
     pub levels: Vec<WsiLevelLayout>,
@@ -310,6 +324,9 @@ pub struct WsiSlideLayout {
     pub skipped: Vec<WsiSkippedInstance>,
     /// Empty when there is no level.
     pub optical_paths: Vec<WsiOpticalPathInfo>,
+    /// The optical paths that `levels` don't have, in the order of their InstanceNumber. Empty for
+    /// most slides.
+    pub channels: Vec<WsiChannelLayout>,
 }
 
 /// Describes the slide formed by `objects` (any of its instances; headers are enough - pixel
@@ -363,19 +380,127 @@ pub fn describe_wsi_layout(objects: &[&DefaultDicomObject]) -> Result<WsiSlideLa
             }),
         }
     }
-    let (infos, mut tiles): (Vec<WsiLevelInfo>, Vec<Option<WsiTileLayout>>) = candidates
-        .into_iter()
-        .map(|(level, tiles)| (level, Some(tiles)))
-        .unzip();
-    check_one_series(&infos)?;
-    // `tiles` is in candidate order: a level finds its tiles by its input index.
-    let input_slot: Vec<usize> = infos.iter().map(|level| level.input_index).collect();
-    // A viewer keeps one optical path index and one focal plane index for every level, and a
-    // level's index is its position in its own OpticalPathSequence / its own sorted Z offsets: a
-    // level whose paths aren't the base's in the base's order, or (both sparse) whose planes aren't
-    // the base's first planes, would show another path or plane at its zoom, so it is skipped.
-    // Checked before the same-size dedup, so an incompatible candidate never hides a compatible
-    // one of its size. The base is the largest candidate (the first given of equal size).
+    check_one_series(candidates.iter().map(|(level, _)| level))?;
+    // The base level's optical paths first. A slide can keep each channel in files of its own: the
+    // candidates of other paths then make pyramids of their own (`channels`), if they are of the
+    // base's size and none of their identifiers is an earlier one's. Such files come in any order
+    // (often by UID), so the channels are in that of their InstanceNumber (0 without
+    // one, as a viewer sorts a series' instances).
+    let first_path = |(level, _): &LevelCandidate| {
+        optical_path_infos(objects[level.input_index])
+            .into_iter()
+            .next()
+            .map(|path| path.identifier)
+    };
+    if candidates
+        .windows(2)
+        .any(|pair| first_path(&pair[0]) != first_path(&pair[1]))
+    {
+        candidates.sort_by_cached_key(|(level, _)| {
+            text(objects[level.input_index], tags::INSTANCE_NUMBER)
+                .and_then(|value| value.trim().parse::<i64>().ok())
+                .unwrap_or(0)
+        });
+    }
+    let group = path_group(objects, candidates);
+    skipped.extend(group.skipped);
+    let (levels, optical_paths) = (group.levels, group.optical_paths);
+    let mut channels = Vec::new();
+    let mut seen: Vec<String> = optical_paths.iter().map(|p| p.identifier.clone()).collect();
+    // Why each is not a level of the base's pyramid, for one that isn't in a channel either.
+    let mut left = group.other_paths;
+    while !left.is_empty() {
+        let reasons: std::collections::HashMap<usize, String> = left
+            .iter()
+            .map(|((level, _), reason)| (level.input_index, reason.clone()))
+            .collect();
+        let skip = |level: &WsiLevelInfo| {
+            skipped_level(
+                level,
+                reasons.get(&level.input_index).cloned().unwrap_or_default(),
+            )
+        };
+        let (others, repeats): (Vec<_>, Vec<_>) = left
+            .into_iter()
+            .map(|(candidate, _)| candidate)
+            .partition(|(level, _)| {
+                optical_path_infos(objects[level.input_index])
+                    .iter()
+                    .all(|path| !seen.contains(&path.identifier))
+            });
+        skipped.extend(repeats.iter().map(|(level, _)| skip(level)));
+        if others.is_empty() {
+            break;
+        }
+        let group = path_group(objects, others);
+        skipped.extend(group.skipped);
+        let is_whole = levels
+            .first()
+            .zip(group.levels.first())
+            .is_some_and(|(base, own)| {
+                (base.level.total_columns, base.level.total_rows)
+                    == (own.level.total_columns, own.level.total_rows)
+            });
+        if is_whole {
+            seen.extend(group.optical_paths.iter().map(|p| p.identifier.clone()));
+            channels.push(WsiChannelLayout {
+                levels: group.levels,
+                optical_paths: group.optical_paths,
+            });
+        } else {
+            skipped.extend(group.levels.iter().map(|entry| skip(&entry.level)));
+        }
+        left = group
+            .other_paths
+            .into_iter()
+            .map(|(candidate, reason)| {
+                let first = reasons.get(&candidate.0.input_index).cloned();
+                (candidate, first.unwrap_or(reason))
+            })
+            .collect();
+    }
+    skipped.sort_by_key(|skip| skip.input_index);
+    Ok(WsiSlideLayout {
+        levels,
+        extras,
+        skipped,
+        optical_paths,
+        channels,
+    })
+}
+
+type LevelCandidate = (WsiLevelInfo, WsiTileLayout);
+
+/// The pyramid of the largest of some level candidates, and those that are not of it.
+struct PathGroup {
+    levels: Vec<WsiLevelLayout>,
+    optical_paths: Vec<WsiOpticalPathInfo>,
+    /// Of other optical paths, with the reason they aren't levels of this pyramid.
+    other_paths: Vec<(LevelCandidate, String)>,
+    skipped: Vec<WsiSkippedInstance>,
+}
+
+fn skipped_level(level: &WsiLevelInfo, reason: String) -> WsiSkippedInstance {
+    WsiSkippedInstance {
+        input_index: level.input_index,
+        sop_instance_uid: level.sop_instance_uid.clone().unwrap_or_default(),
+        reason,
+    }
+}
+
+/// A viewer keeps one optical path index and one focal plane index for every level, and a
+/// level's index is its position in its own OpticalPathSequence / its own sorted Z offsets: a
+/// level whose paths aren't the base's in the base's order, or (both sparse) whose planes aren't
+/// the base's first planes, would show another path or plane at its zoom, so it is not of the
+/// base's pyramid. Checked before the same-size dedup, so an incompatible candidate never hides a
+/// compatible one of its size. The base is the largest candidate (the first given of equal size).
+fn path_group(objects: &[&DefaultDicomObject], candidates: Vec<LevelCandidate>) -> PathGroup {
+    let mut group = PathGroup {
+        levels: Vec::new(),
+        optical_paths: Vec::new(),
+        other_paths: Vec::new(),
+        skipped: Vec::new(),
+    };
     let path_ids = |input_index: usize| -> Vec<String> {
         optical_path_infos(objects[input_index])
             .into_iter()
@@ -386,8 +511,9 @@ pub fn describe_wsi_layout(objects: &[&DefaultDicomObject]) -> Result<WsiSlideLa
         (level.dimension_organization == WsiDimensionOrganization::TiledSparse)
             .then(|| sorted_focal_planes(objects[level.input_index]))
     };
-    let base = infos
+    let base = candidates
         .iter()
+        .map(|(level, _)| level)
         .fold(None::<&WsiLevelInfo>, |best, level| match best {
             Some(b)
                 if (b.total_columns, b.total_rows) >= (level.total_columns, level.total_rows) =>
@@ -395,78 +521,60 @@ pub fn describe_wsi_layout(objects: &[&DefaultDicomObject]) -> Result<WsiSlideLa
                 Some(b)
             }
             _ => Some(level),
-        });
-    let infos = if let Some(base) = base.cloned() {
-        let base_ids = path_ids(base.input_index);
-        let base_planes = plane_keys(&base);
-        let mut compatible = Vec::with_capacity(infos.len());
-        for level in infos {
-            let reason = if level.input_index == base.input_index {
-                None
-            } else {
-                let ids = path_ids(level.input_index);
-                let planes = plane_keys(&level);
-                if !(ids.len() <= base_ids.len() && ids.iter().zip(&base_ids).all(|(a, b)| a == b))
+        })
+        .cloned();
+    let Some(base) = base else {
+        return group;
+    };
+    let base_ids = path_ids(base.input_index);
+    let base_planes = plane_keys(&base);
+    let mut infos = Vec::with_capacity(candidates.len());
+    let mut tiles = std::collections::HashMap::with_capacity(candidates.len());
+    for (level, level_tiles) in candidates {
+        if level.input_index != base.input_index {
+            let ids = path_ids(level.input_index);
+            if !(ids.len() <= base_ids.len() && ids.iter().zip(&base_ids).all(|(a, b)| a == b)) {
+                let reason = format!(
+                    "its optical paths ({}) are not the base level's ({}) in the same order",
+                    ids.join(", "),
+                    base_ids.join(", ")
+                );
+                group.other_paths.push(((level, level_tiles), reason));
+                continue;
+            }
+            if let (Some(planes), Some(base_planes)) = (&plane_keys(&level), &base_planes) {
+                if !(planes.len() <= base_planes.len() && planes[..] == base_planes[..planes.len()])
                 {
-                    Some(format!(
-                        "its optical paths ({}) are not the base level's ({}) in the same order",
-                        ids.join(", "),
-                        base_ids.join(", ")
-                    ))
-                } else if let (Some(planes), Some(base_planes)) = (&planes, &base_planes) {
-                    (!(planes.len() <= base_planes.len() && planes[..] == base_planes[..planes.len()]))
-                        .then(|| {
-                            "its focal planes (Z offsets) are not the base level's first focal planes"
-                                .to_string()
-                        })
-                } else {
-                    None
+                    group.skipped.push(skipped_level(
+                        &level,
+                        "its focal planes (Z offsets) are not the base level's first focal planes"
+                            .to_owned(),
+                    ));
+                    continue;
                 }
-            };
-            match reason {
-                None => compatible.push(level),
-                Some(reason) => skipped.push(WsiSkippedInstance {
-                    input_index: level.input_index,
-                    sop_instance_uid: level.sop_instance_uid.clone().unwrap_or_default(),
-                    reason,
-                }),
             }
         }
-        skipped.sort_by_key(|skip| skip.input_index);
-        compatible
-    } else {
-        infos
-    };
-    let levels: Vec<WsiLevelLayout> = pyramid_from(infos)
+        tiles.insert(level.input_index, level_tiles);
+        infos.push(level);
+    }
+    group.levels = pyramid_from(infos)
         .into_iter()
-        .map(|level| {
-            let slot = input_slot
-                .iter()
-                .position(|&input| input == level.input_index)
-                .expect("every pyramid level comes from a candidate");
-            let tiles = tiles[slot]
-                .take()
-                .expect("dedup keeps each candidate at most once");
-            WsiLevelLayout { level, tiles }
+        .map(|level| WsiLevelLayout {
+            tiles: tiles
+                .remove(&level.input_index)
+                .expect("every pyramid level comes from a candidate, once"),
+            level,
         })
         .collect();
-    let optical_paths = levels
-        .first()
-        .map(|base| optical_path_infos(objects[base.level.input_index]))
-        .unwrap_or_default();
-    Ok(WsiSlideLayout {
-        levels,
-        extras,
-        skipped,
-        optical_paths,
-    })
+    group.optical_paths = optical_path_infos(objects[base.input_index]);
+    group
 }
 
 /// The layout as JSON (camelCase), the one shape every binding and the CLI return:
 /// `{ levels: [{ level, tiles }], extras, skipped, opticalPaths }`. A level's `tiles` is
 /// `{ kind: "full", tilesAcross, tilesDown, frameOrder }` or `{ kind: "sparse", frames }`.
 /// Optional values (`description`, `objectiveLensPower`, a level's UIDs and pixel spacing)
-/// are left out when absent.
+/// are left out when absent, and so is `channels: [{ levels, opticalPaths }]` when there are none.
 pub fn wsi_layout_json(layout: &WsiSlideLayout) -> serde_json::Value {
     use serde_json::{json, Map, Value};
     fn level_json(level: &WsiLevelInfo) -> Value {
@@ -503,9 +611,8 @@ pub fn wsi_layout_json(layout: &WsiSlideLayout) -> serde_json::Value {
         map.insert("downsample".into(), json!(level.downsample));
         Value::Object(map)
     }
-    let levels: Vec<Value> = layout
-        .levels
-        .iter()
+    let levels_json = |levels: &[WsiLevelLayout]| -> Vec<Value> {
+        levels.iter()
         .map(|entry| {
             let tiles = match &entry.tiles {
                 WsiTileLayout::Full {
@@ -533,7 +640,8 @@ pub fn wsi_layout_json(layout: &WsiSlideLayout) -> serde_json::Value {
             };
             json!({ "level": level_json(&entry.level), "tiles": tiles })
         })
-        .collect();
+        .collect()
+    };
     let extras: Vec<Value> = layout
         .extras
         .iter()
@@ -558,28 +666,42 @@ pub fn wsi_layout_json(layout: &WsiSlideLayout) -> serde_json::Value {
             })
         })
         .collect();
-    let optical_paths: Vec<Value> = layout
-        .optical_paths
-        .iter()
-        .map(|path| {
-            let mut map = Map::new();
-            map.insert("identifier".into(), json!(path.identifier));
-            if let Some(description) = &path.description {
-                map.insert("description".into(), json!(description));
-            }
-            if let Some(power) = path.objective_lens_power {
-                map.insert("objectiveLensPower".into(), json!(power));
-            }
-            map.insert("hasIccProfile".into(), json!(path.has_icc_profile));
-            Value::Object(map)
-        })
-        .collect();
-    json!({
-        "levels": levels,
+    let paths_json = |paths: &[WsiOpticalPathInfo]| -> Vec<Value> {
+        paths
+            .iter()
+            .map(|path| {
+                let mut map = Map::new();
+                map.insert("identifier".into(), json!(path.identifier));
+                if let Some(description) = &path.description {
+                    map.insert("description".into(), json!(description));
+                }
+                if let Some(power) = path.objective_lens_power {
+                    map.insert("objectiveLensPower".into(), json!(power));
+                }
+                map.insert("hasIccProfile".into(), json!(path.has_icc_profile));
+                Value::Object(map)
+            })
+            .collect()
+    };
+    let mut slide = json!({
+        "levels": levels_json(&layout.levels),
         "extras": extras,
         "skipped": skipped,
-        "opticalPaths": optical_paths,
-    })
+        "opticalPaths": paths_json(&layout.optical_paths),
+    });
+    if !layout.channels.is_empty() {
+        slide["channels"] = layout
+            .channels
+            .iter()
+            .map(|channel| {
+                json!({
+                    "levels": levels_json(&channel.levels),
+                    "opticalPaths": paths_json(&channel.optical_paths),
+                })
+            })
+            .collect();
+    }
+    slide
 }
 
 /// [`describe_wsi_layout`] for files, reading only each file's header (up to PixelData).
@@ -975,14 +1097,14 @@ fn build_pyramid(objects: &[&DefaultDicomObject]) -> Result<Vec<WsiLevelInfo>, R
     Ok(pyramid_from(levels))
 }
 
-pub(super) fn check_one_series(levels: &[WsiLevelInfo]) -> Result<(), RenderError> {
-    let Some(first) = levels.first() else {
+pub(super) fn check_one_series<'a>(
+    levels: impl IntoIterator<Item = &'a WsiLevelInfo>,
+) -> Result<(), RenderError> {
+    let mut levels = levels.into_iter();
+    let Some(first) = levels.next() else {
         return Ok(());
     };
-    if levels
-        .iter()
-        .any(|level| level.series_instance_uid != first.series_instance_uid)
-    {
+    if levels.any(|level| level.series_instance_uid != first.series_instance_uid) {
         return Err(wsi_error(
             "the inputs belong to different series; pass the levels of one pyramid",
         ));

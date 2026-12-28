@@ -329,6 +329,16 @@ export interface WsiSlideLayout {
   extras: WsiExtraImage[];
   skipped: WsiSkippedInstance[];
   opticalPaths: WsiOpticalPath[];
+  /** The optical paths that `levels` don't have, because they are in instances of their own (one file per channel). */
+  channels?: WsiChannel[];
+}
+
+/** Optical paths in instances of their own: a pyramid over the same total pixel matrix as the slide's. */
+export interface WsiChannel {
+  /** Base (largest) first. A level that the slide has can be missing. */
+  levels: WsiLevelLayout[];
+  /** What the `opticalPath` of these levels counts, from 0. */
+  opticalPaths: WsiOpticalPath[];
 }
 
 /**

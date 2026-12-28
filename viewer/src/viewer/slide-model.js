@@ -7,6 +7,10 @@
  *                                      base's by more than LEVEL_ASPECT_TOLERANCE is left out with a warning. The order and
  *                                      the same-size dedup are the core's (pyramid_from) and the study store's
  *                                      (groupSlideSeries): largest first, one level per size.
+ *                                      A layout's `channels` (optical paths in instances of their own: a file per channel) are
+ *                                      put with the levels of their size, and their paths counted after the base's.
+ *   levelOfPath(level, path)           { level, path }: where a level's tiles of an optical path are, its own or those of the
+ *                                      channel's instance of that size, and the path's index there; null when it has none
  *   levelToBase / baseToLevel          per-axis mapping; each axis uses its own ratio (a level need not be an exact
  *                                      power-of-two downsample, and rows and columns can round differently).
  *   tilesAcross / tilesDown            a level's grid size in tiles (a TILED_FULL level's own, else from its matrix)
@@ -16,7 +20,7 @@
  *   placeholderLevels                  coarser levels to draw first while a level's tiles load
  *   fitCamera, zoomAbout, panBy, screenToBase, baseToScreen, viewRect
  *                                      camera = { centerX, centerY, scale (CSS px per base px), rotation, flipH, flipV }
- *   magnification, formatMagnification, scaleBar, levelRatioLabel, opticalPathsOf
+ *   magnification, formatMagnification, scaleBar, levelRatioLabel, opticalPathsOf, focalPlanesOf, coarsestOf
  *
  * Base pixels are the one measuring space: a level's pixels never leave this module without levelToBase.
  */
@@ -68,6 +72,61 @@
     return { byPlanePath, onGrid, cellIndex, cellsAcross };
   }
 
+  // The channels' levels at the slide's levels of the same size: level.channels = [{ from, count, level }], `from` the index
+  // of the channel's first optical path in the slide. A level that a channel lacks isn't drawn for it (chooseLevel), and a
+  // size that only channels have is a level without a path of its own (opticalPaths 0).
+  function addChannels(slide, channels, warn) {
+    const byChannel = [];
+    for (const layout of channels) {
+      const channel = buildSlide(layout, { warn });
+      const { base } = channel;
+      if (!slide.base || !base || base.columns !== slide.base.columns || base.rows !== slide.base.rows) continue;
+      const from = slide.opticalPaths.length;
+      const count = base.opticalPaths;
+      slide.pathCount += count;
+      for (let i = 0; i < count; i++) slide.opticalPaths.push(channel.opticalPaths[i] || { identifier: String(from + i + 1) });
+      byChannel.push({ from, count, levels: channel.levels });
+    }
+    if (!byChannel.length) return;
+    const isSize = (a) => (b) => a.columns === b.columns && a.rows === b.rows;
+    for (const level of byChannel.flatMap(({ levels }) => levels)) {
+      if (!slide.levels.some(isSize(level))) slide.levels.push({ ...level, opticalPaths: 0 });
+    }
+    slide.levels.sort((a, b) => b.columns - a.columns || b.rows - a.rows);
+    slide.levels.forEach((level, i) => (level.index = i));
+    for (const level of slide.levels) {
+      level.channels = byChannel.flatMap(({ from, count, levels }) => {
+        const own = levels.find(isSize(level));
+        return own ? [{ from, count, level: own }] : [];
+      });
+    }
+  }
+
+  function levelOfPath(level, opticalPath) {
+    const path = opticalPath || 0;
+    if (path < (level.opticalPaths ?? 1)) return { level, path };
+    const channel = (level.channels || []).find(({ from, count }) => path >= from && path < from + count);
+    return channel && path - channel.from < channel.level.opticalPaths ? { level: channel.level, path: path - channel.from } : null;
+  }
+
+  // Whether a level has tiles of that focal plane and optical path at all.
+  function hasPath(level, focalPlane, opticalPath) {
+    const own = levelOfPath(level, opticalPath);
+    return !!own && (focalPlane || 0) < (own.level.focalPlanes || 1);
+  }
+
+  // How many focal planes an optical path has.
+  function focalPlanesOf(slide, opticalPath) {
+    const own = slide.base && levelOfPath(slide.base, opticalPath);
+    return (own && own.level.focalPlanes) || 1;
+  }
+
+  // The index of the coarsest level that has that focal plane and optical path.
+  function coarsestOf(slide, focalPlane, opticalPath) {
+    for (let i = slide.levels.length - 1; i > 0; i--) if (hasPath(slide.levels[i], focalPlane, opticalPath)) return i;
+    return 0;
+  }
+
   function buildSlide(layout, { warn = console.warn } = {}) {
     const entries = ((layout && layout.levels) || []).slice();
     const size = (e) => [e.level.totalColumns, e.level.totalRows];
@@ -108,17 +167,23 @@
     }
     const base = levels[0] || null;
     const spacing = baseEntry && Array.isArray(baseEntry.level.pixelSpacingMm) && baseEntry.level.pixelSpacingMm.length >= 2 ? baseEntry.level.pixelSpacingMm : null;
-    const opticalPaths = (layout && layout.opticalPaths) || [];
+    const described = (layout && layout.opticalPaths) || [];
+    const channels = (layout && layout.channels) || [];
+    // Where channels follow, each path of the base has its place, described or not.
+    const opticalPaths = channels.length && base ? Array.from({ length: base.opticalPaths }, (_, i) => described[i] || { identifier: String(i + 1) }) : described;
     const withPower = opticalPaths.find((p) => p && p.objectiveLensPower != null);
-    return {
+    const slide = {
       levels,
       base,
       pixelSpacingMm: spacing,
       objectiveLensPower: withPower ? withPower.objectiveLensPower : null,
       opticalPaths,
+      pathCount: base ? base.opticalPaths : 1, // that can be shown, the channels' included
       focalPlanes: base ? base.focalPlanes : 1,
       extras: (layout && layout.extras) || [],
     };
+    addChannels(slide, channels, warn);
+    return slide;
   }
 
   const levelToBase = (level, [x, y]) => [x * level.scaleX, y * level.scaleY];
@@ -134,7 +199,11 @@
   function frameFor(level, column, row, focalPlane, opticalPath) {
     const plane = focalPlane || 0;
     const path = opticalPath || 0;
-    if (plane < 0 || plane >= level.focalPlanes || path < 0 || path >= level.opticalPaths) return null;
+    if (path >= level.opticalPaths) {
+      const own = levelOfPath(level, path);
+      return own && frameFor(own.level, column, row, plane, own.path);
+    }
+    if (plane < 0 || plane >= level.focalPlanes || path < 0) return null;
     if (level.sparse) {
       const frame = level.sparse.onGrid[`${column},${row}|${planePathKey(plane, path)}`];
       return frame === undefined ? null : frame;
@@ -148,7 +217,7 @@
   // Only a level that has focal plane `focalPlane` and optical path `opticalPath` can be drawn: a pin on one that lacks
   // them falls back to the automatic choice among those that have them (the base always does).
   function chooseLevel(slide, screenPxPerBasePx, pinned, focalPlane = 0, opticalPath = 0) {
-    const has = (level) => (focalPlane || 0) < (level.focalPlanes || 1) && (opticalPath || 0) < (level.opticalPaths || 1);
+    const has = (level) => hasPath(level, focalPlane, opticalPath);
     if (pinned != null && slide.levels[pinned] && has(slide.levels[pinned])) return pinned;
     let best = 0;
     let bestScale = -Infinity;
@@ -209,7 +278,7 @@
     const h = Math.min(level.tileHeight, level.rows - y);
     if (w <= 0 || h <= 0) return null;
     return {
-      column, row, frame,
+      column, row, frame, sop: level.sop,
       baseRect: { x: x * level.scaleX, y: y * level.scaleY, w: w * level.scaleX, h: h * level.scaleY },
       uv: [w / level.tileWidth, h / level.tileHeight],
     };
@@ -238,12 +307,12 @@
   // maxTiles: on a sparse level, frames stacked on the same cells are bounded too. A frame a later frame at the same position
   // covers is never listed (the later one is drawn over it), and of the rest only the last maxTiles (in frame order, so the
   // frames drawn on top) are.
+  // Each has the `sop` that its frame is of: a channel's own instance, where it has one.
   function visibleTiles(slide, levelIndex, viewRectBase, focalPlane, opticalPath, maxTiles = Infinity) {
-    const level = slide.levels[levelIndex];
+    const { level, path } = (slide.levels[levelIndex] && levelOfPath(slide.levels[levelIndex], opticalPath)) || {};
     const r = level && levelRect(level, viewRectBase);
     if (!r) return [];
     const plane = focalPlane || 0;
-    const path = opticalPath || 0;
     const out = [];
     if (level.sparse) {
       const key = planePathKey(plane, path);
@@ -278,12 +347,12 @@
   }
 
   function missingCells(slide, levelIndex, viewRectBase, focalPlane, opticalPath) {
-    const level = slide.levels[levelIndex];
+    const { level, path } = (slide.levels[levelIndex] && levelOfPath(slide.levels[levelIndex], opticalPath)) || {};
     const r = level && level.sparse && levelRect(level, viewRectBase);
     if (!r) return [];
     // A cell no tile touches is a hole; one that tiles touch (the bucket index) has a hole wherever their rectangles
     // leave it uncovered (an off-grid tile covers only part of a cell).
-    const key = planePathKey(focalPlane || 0, opticalPath || 0);
+    const key = planePathKey(focalPlane || 0, path);
     const buckets = level.sparse.cellIndex[key];
     const tiles = level.sparse.byPlanePath[key] || [];
     const out = [];
@@ -457,8 +526,8 @@
 
   return Object.freeze({
     LEVEL_ASPECT_TOLERANCE, PLACEHOLDER_PRELOAD_MAX_TILES,
-    buildSlide, levelToBase, baseToLevel, tilesAcross, tilesDown, frameFor, chooseLevel, visibleTiles, missingCells, placeholderLevels, viewCellCount, boundedView,
+    buildSlide, levelToBase, baseToLevel, tilesAcross, tilesDown, levelOfPath, hasPath, frameFor, chooseLevel, visibleTiles, missingCells, placeholderLevels, viewCellCount, boundedView,
     fitCamera, zoomAbout, panBy, screenToBase, baseToScreen, viewRect,
-    magnification, formatMagnification, scaleBar, levelRatioLabel, opticalPathsOf,
+    magnification, formatMagnification, scaleBar, levelRatioLabel, opticalPathsOf, focalPlanesOf, coarsestOf,
   });
 });

@@ -242,7 +242,8 @@ const newHeader = await writeHeader(header.toBuilder().set(Tag.PatientID, VR.LO,
   from any of its files (levels, LABEL, OVERVIEW; headers only): `{ levels: [{ level, tiles }],
   extras, skipped, opticalPaths }`, where `tiles` is `{ kind: "full", tilesAcross, tilesDown,
   frameOrder }` or `{ kind: "sparse", frames: [{ frame, columnPx, rowPx, focalPlane,
-  opticalPath }] }`. The same JSON as the wasm package's `describeWsiLayout` and the CLI's
+  opticalPath }] }`; and `channels: [{ levels, opticalPaths }]` for a slide with a file per
+  channel. The same JSON as the wasm package's `describeWsiLayout` and the CLI's
   `--wsi-layout` ([docs/cli.md](../../docs/cli.md)).
 - `describeWsi(filePaths: string[]): Promise<WsiLevel[]>` — the pyramid those files form, base
   level first, from their headers alone: `{ index, inputIndex, totalColumns, totalRows,

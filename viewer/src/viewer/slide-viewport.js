@@ -153,9 +153,11 @@
   // ---- what a view needs (the viewport's requests and its load-ahead plan share it) ----
 
   // Tiles a level has on a focal plane and optical path, without listing them.
-  function tileCountOf(level, focalPlane, opticalPath) {
+  function tileCountOf(slideLevel, focalPlane, opticalPath) {
+    const { level, path } = model().levelOfPath(slideLevel, opticalPath) || {};
+    if (!level) return 0;
     if (level.sparse) {
-      const list = level.sparse.byPlanePath[`${focalPlane}|${opticalPath}`];
+      const list = level.sparse.byPlanePath[`${focalPlane}|${path}`];
       return list ? list.length : 0;
     }
     return model().tilesAcross(level) * model().tilesDown(level);
@@ -164,7 +166,8 @@
   // The tiles of level `levelIndex` the base-px rect `view` shows, at most MAX_VIEW_TILES: the view's cells are bounded
   // (boundedView) and so are the frames stacked on them (a sparse level's).
   function viewTilesOf(slide, levelIndex, view, focalPlane, opticalPath) {
-    const level = slide.levels[levelIndex];
+    const { level } = model().levelOfPath(slide.levels[levelIndex], opticalPath) || {};
+    if (!level) return [];
     return model().visibleTiles(slide, levelIndex, model().boundedView(level, view, MAX_VIEW_TILES), focalPlane, opticalPath, MAX_VIEW_TILES);
   }
 
@@ -174,11 +177,13 @@
     const M = model();
     const chosen = M.chooseLevel(slide, camera.scale * dpr, pinned, focalPlane, opticalPath);
     const view = M.viewRect(camera, size.width, size.height);
-    if (M.viewCellCount(slide.levels[chosen], view) <= MAX_VIEW_TILES) return chosen;
+    // By the tiles of the path that is shown: a channel's own may be of another size.
+    const fits = (level) => M.viewCellCount(M.levelOfPath(level, opticalPath).level, view) <= MAX_VIEW_TILES;
+    if (!M.hasPath(slide.levels[chosen], focalPlane, opticalPath) || fits(slide.levels[chosen])) return chosen;
     for (let i = chosen + 1; i < slide.levels.length; i++) {
       const level = slide.levels[i];
-      if (focalPlane >= (level.focalPlanes || 1) || opticalPath >= (level.opticalPaths || 1)) continue;
-      if (M.viewCellCount(level, view) <= MAX_VIEW_TILES) return i;
+      if (!M.hasPath(level, focalPlane, opticalPath)) continue;
+      if (fits(level)) return i;
     }
     return chosen;
   }
@@ -189,18 +194,17 @@
   function neededTilesOf(slide, camera, size, chosen, focalPlane, opticalPath) {
     const M = model();
     const view = M.viewRect(camera, size.width, size.height);
-    const coarsest = slide.levels.length - 1;
+    const coarsest = M.coarsestOf(slide, focalPlane, opticalPath);
     const needed = [];
     const seen = new Set();
     const add = (levelIndex, tiles) => {
-      const level = slide.levels[levelIndex];
       for (const t of tiles) {
-        const key = `${level.sop}:${t.frame}`;
+        const key = `${t.sop}:${t.frame}`;
         if (seen.has(key)) continue;
         seen.add(key);
         const dx = t.baseRect.x + t.baseRect.w / 2 - camera.centerX;
         const dy = t.baseRect.y + t.baseRect.h / 2 - camera.centerY;
-        needed.push({ key, level: levelIndex, sop: level.sop, frame: t.frame, distance: dx * dx + dy * dy });
+        needed.push({ key, level: levelIndex, sop: t.sop, frame: t.frame, distance: dx * dx + dy * dy });
       }
     };
     const whole = { x: 0, y: 0, w: slide.base.columns, h: slide.base.rows };
@@ -274,6 +278,7 @@
       this._invert = false;
       this._firstWindow = null;
       this._firstKey = null;
+      this._windows = new Map(); // optical path not shown now -> { own, first, key }: _window, _firstWindow, _firstKey
       this._lastDrawWindow = null;
       this._inflight = new Map(); // tile key -> { requestId, item }
       this._queue = [];
@@ -330,7 +335,9 @@
     }
     get focalPlane() { return this._focalPlane; }
     get opticalPath() { return this._opticalPath; }
-    get monochrome() { return !!(this._slide && this._slide.base && this._slide.base.monochrome); }
+    /** How many focal planes the optical path shown has. */
+    get focalPlanes() { return this._slide ? model().focalPlanesOf(this._slide, this._opticalPath) : 1; }
+    get monochrome() { return !!(this._slide && this._slide.base && model().levelOfPath(this._slide.base, this._opticalPath).level.monochrome); }
     /** The camera scale of 1:1 (one base-level pixel per device pixel), what zoomTo("1:1") sets. */
     get nativeScale() { return 1 / this._dpr(); }
     /** The zoom as a multiple of 1:1 (1 is 100%), or null when no slide is open. */
@@ -583,15 +590,27 @@
     setFocalPlane(i) {
       if (!this._active) return;
       const n = Number(i) || 0;
-      this._focalPlane = Math.max(0, Math.min((this._slide.focalPlanes || 1) - 1, n));
+      this._focalPlane = Math.max(0, Math.min(this.focalPlanes - 1, n));
       this._viewChanged();
     }
 
     setOpticalPath(i) {
       if (!this._active) return;
       const n = Number(i) || 0;
-      this._opticalPath = Math.max(0, Math.min((this._slide.base.opticalPaths || 1) - 1, n));
+      this._showPath(Math.max(0, Math.min((this._slide.pathCount || 1) - 1, n)));
       this._viewChanged();
+    }
+
+    // Each optical path has its own window: a stain's signal says nothing about the next one's.
+    _showPath(path) {
+      if (path === this._opticalPath) return;
+      this._windows.set(this._opticalPath, { own: this._window, first: this._firstWindow, key: this._firstKey });
+      this._opticalPath = path;
+      this._focalPlane = Math.min(this._focalPlane, this.focalPlanes - 1);
+      const { own = null, first = null, key = null } = this._windows.get(path) || {};
+      this._window = own;
+      this._firstWindow = first;
+      this._firstKey = key;
     }
 
     centerOn(x, y) {
@@ -638,6 +657,7 @@
       const size = this._cssSize();
       this._pinned = null;
       this._window = null;
+      for (const windows of this._windows.values()) windows.own = null;
       this._invert = false;
       this._camera = model().fitCamera(this._slide, size.width, size.height);
       this._viewChanged();
@@ -695,8 +715,8 @@
       const num = (v, fallback) => (Number.isFinite(Number(v)) && v !== null && v !== "" ? Number(v) : fallback);
       const level = view.level;
       this._pinned = level == null || level === "auto" || !this._slide.levels[Number(level)] ? null : Number(level);
-      this._focalPlane = Math.max(0, Math.min((this._slide.focalPlanes || 1) - 1, num(view.focalPlane, this._focalPlane)));
-      this._opticalPath = Math.max(0, Math.min((this._slide.base.opticalPaths || 1) - 1, num(view.opticalPath, this._opticalPath)));
+      this._showPath(Math.max(0, Math.min((this._slide.pathCount || 1) - 1, num(view.opticalPath, this._opticalPath))));
+      this._focalPlane = Math.max(0, Math.min(this.focalPlanes - 1, num(view.focalPlane, this._focalPlane)));
       const scale = num(view.scale, c.scale);
       this._setCamera({
         centerX: num(view.centerX, c.centerX),
@@ -1108,10 +1128,9 @@
         }
       };
       const addLevel = (levelIndex) => {
-        const level = slide.levels[levelIndex];
         const levelFailed = [];
         for (const t of this._viewTiles(levelIndex, rect)) {
-          const tileKey = this._tileKey(level.sop, t.frame);
+          const tileKey = this._tileKey(t.sop, t.frame);
           const key = this._cacheKey(tileKey);
           const entry = this.cache.get(key);
           if (!entry) {
@@ -1125,7 +1144,7 @@
         failed.push(...levelFailed);
       };
       for (const levelIndex of M.placeholderLevels(slide, chosen)) addLevel(levelIndex);
-      for (const cell of M.missingCells(slide, chosen, M.boundedView(slide.levels[chosen], rect, MAX_VIEW_TILES), this._focalPlane, this._opticalPath)) {
+      for (const cell of M.missingCells(slide, chosen, M.boundedView(M.levelOfPath(slide.levels[chosen], this._opticalPath).level, rect, MAX_VIEW_TILES), this._focalPlane, this._opticalPath)) {
         quads.push({ fill: WHITE, matrix: T.quadMatrix(cell.baseRect, view), uv: [1, 1] });
       }
       addLevel(chosen);
@@ -1174,7 +1193,7 @@
       const scale = Math.min(width / slide.base.columns, height / slide.base.rows);
       const view = { centerX: slide.base.columns / 2, centerY: slide.base.rows / 2, scale, rotation: 0, flipH: false, flipV: false, canvasWidth: width, canvasHeight: height };
       const quads = [{ fill: WHITE, matrix: T.quadMatrix({ x: 0, y: 0, w: slide.base.columns, h: slide.base.rows }, view), uv: [1, 1] }];
-      const coarsest = slide.levels.length - 1;
+      const coarsest = M.coarsestOf(slide, this._focalPlane, this._opticalPath);
       const level = slide.levels[coarsest];
       // A coarsest level with more tiles than the placeholder preload covers is not preloaded either: the inset would only
       // list every one of its tiles to find the few cached ones.
@@ -1182,7 +1201,7 @@
       const whole = { x: 0, y: 0, w: slide.base.columns, h: slide.base.rows };
       let tiles = 0;
       for (const t of M.visibleTiles(slide, coarsest, whole, this._focalPlane, this._opticalPath)) {
-        const cacheKey = this._cacheKey(this._tileKey(level.sop, t.frame));
+        const cacheKey = this._cacheKey(this._tileKey(t.sop, t.frame));
         const entry = this.cache.has(cacheKey) ? this.cache.get(cacheKey) : null;
         if (!entry || entry.layer !== this._layer) continue;
         quads.push({ key: entry.gpuKey, matrix: T.quadMatrix(t.baseRect, view), uv: t.uv });

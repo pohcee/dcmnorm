@@ -462,23 +462,7 @@ export interface ExtensionSession {
   readonly badges: { add(badge: ExtensionBadge): void };
   /** A line in a corner of every pane with an image or a document. */
   readonly overlay: { add(line: { corner: Corner; text(pane: PanePlace): string | null }): void };
-  readonly view: {
-    /**
-     * The active pane, the one with that number, or the place given. null when there is no such pane, when it doesn't show that
-     * study, series, image and frame any more, and once the session has ended.
-     */
-    state(pane?: number | PanePlace | ViewPlace): ViewPlace | null;
-    /**
-     * Shows it in the active pane. -> whether it is shown: `false` for what isn't in a study that is open here.
-     * `onMissing` is told, before the answer, which parts of `reference.view` couldn't be restored, if there are any.
-     */
-    open(reference: ViewReference, options?: { onMissing?(parts: ViewPart[]): void }): Promise<boolean>;
-    /**
-     * What a pane shows, as a PNG: the active one, the one with that number, or the place given. null when the pane
-     * doesn't show that study, series, image and frame any more, without an image, and without allow.exportImage.
-     */
-    capture(pane?: number | PanePlace | ViewPlace): Promise<Blob | null>;
-  };
+  readonly view: PaneViews;
   readonly annotations: {
     list(): AnnotationSummary[];
     /**
@@ -540,6 +524,25 @@ export interface ExtensionSession {
   on(event: "study-opened", listener: (opened: { studyUid: string }) => void): () => void;
   /** The answer `false` or a reason: the reader is asked. One that takes over 5 seconds is an error. */
   before(moment: "close" | "change-study", answer: () => boolean | string | Promise<boolean | string>): void;
+}
+
+/** What the panes show, to read, to show again and as a picture: `view` of an extension's session and of the page's. */
+export interface PaneViews {
+  /**
+   * The active pane, the one with that number, or the place given. null when there is no such pane, when it doesn't show that
+   * study, series, image and frame any more, and once the session has ended.
+   */
+  state(pane?: number | PanePlace | ViewPlace): ViewPlace | null;
+  /**
+   * Shows it in the active pane. -> whether it is shown: `false` for what isn't in a study that is open here.
+   * `onMissing` is told, before the answer, which parts of `reference.view` couldn't be restored, if there are any.
+   */
+  open(reference: ViewReference, options?: { onMissing?(parts: ViewPart[]): void }): Promise<boolean>;
+  /**
+   * What a pane shows, as a PNG: the active one, the one with that number, or the place given. null when the pane
+   * doesn't show that study, series, image and frame any more, without an image, and without allow.exportImage.
+   */
+  capture(pane?: number | PanePlace | ViewPlace): Promise<Blob | null>;
 }
 
 /**
@@ -1328,4 +1331,4 @@ export type Feature =
   | "save" | "document-titles" | "layout-4x4" | "persistence" | "playback" | "mpr-volumes"
   | "compact-chrome" | "status-slot" | "linked-windows" | "quiet-open" | "touch-input" | "phone-layout" | "tablet-layout"
   | "languages" | "ranged-reads" | "paired-protocols" | "saved-states" | "protocol-files" | "protocol-changes"
-  | "own-annotations" | "image-renders" | "labeling" | "model-runs" | "label-reviews" | "segmentations" | "slide-regions" | "parametric-maps";
+  | "own-annotations" | "image-renders" | "labeling" | "model-runs" | "label-reviews" | "segmentations" | "slide-regions" | "parametric-maps" | "page-view";

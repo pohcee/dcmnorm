@@ -30,9 +30,26 @@ export function createPictures({ DV, live, allowed }) {
   };
   const isHere = (i, frame) => DV.studyStore.imageArrived(i, frame);
 
+  // Of a slide, every image that a part of it can be drawn from: its levels, and the channels in files of their own.
+  const partsOf = ({ slide }) => (slide.members || slide.levels).filter((i) => i !== slide.label && i !== slide.overview);
+  // The version of all of them: the one they share, else the first level's with a digest of them all.
+  function slideVersion(series) {
+    const all = partsOf(series).map(versionOf);
+    const own = versionOf(series.slide.levels[0]);
+    if (all.every((version) => version === own)) return own;
+    let digest = 0x811c9dc5;
+    for (const c of JSON.stringify(all)) digest = Math.imul(digest ^ c.charCodeAt(0), 0x01000193) >>> 0;
+    return `${own}+${digest.toString(16)}`;
+  }
+  // true when any of them says that there is text in its pixels, false when all say that there is none.
+  function slideBurnedIn(entry, series) {
+    const said = partsOf(series).map((i) => burnedInOf(headerOf(entry, i)));
+    return said.includes(true) ? true : said.includes(null) ? null : false;
+  }
+
   function describe(entry, series, i, slide) {
     const header = headerOf(entry, i);
-    const version = versionOf(i);
+    const version = slide ? slideVersion(series) : versionOf(i);
     return {
       study: entry.studyInstanceUID,
       series: i.seriesInstanceUID,
@@ -44,7 +61,7 @@ export function createPictures({ DV, live, allowed }) {
       description: text(series.seriesDescription),
       number: Number(first(i.InstanceNumber)) || null,
       // What the file says about text in the pixels; null: nothing, which is no promise.
-      burnedIn: burnedInOf(header),
+      burnedIn: slide ? slideBurnedIn(entry, series) : burnedInOf(header),
       here: slide || isHere(i),
       ...(slide ? { slide: true } : {}),
       ...(version ? { version } : {}),
@@ -74,9 +91,9 @@ export function createPictures({ DV, live, allowed }) {
     const series = ((entry && entry.seriesList) || []).find(({ slide }) => slide && slide.levels && slide.levels[0] && slide.levels[0].sopInstanceUID === sop);
     if (!series) return null;
     const { levels } = series.slide;
-    const [version, burnedIn] = [versionOf(levels[0]), burnedInOf(headerOf(entry, levels[0]))];
-    const isSame = () => versionOf(levels[0]) === version;
-    const watched = DV.watchInstances(levels.map((instance) => ({ entry, instance })));
+    const [version, burnedIn] = [slideVersion(series), slideBurnedIn(entry, series)];
+    const isSame = () => slideVersion(series) === version;
+    const watched = DV.watchInstances(partsOf(series).map((instance) => ({ entry, instance })));
     try {
       const place = { studyInstanceUID: levels[0].studyInstanceUID, seriesInstanceUID: levels[0].seriesInstanceUID };
       const picture = await drawSlideRegion({ DV, series: place, sop }, reference, options, signal);

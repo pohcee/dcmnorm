@@ -24,6 +24,7 @@ test.beforeAll(async () => {
   // No PixelSpacing, no objective, no extras, one plane and one path; then (a second series of one study) the full kind.
   await writeSlideFolder(wasm, tmp, "no-spacing", { columns: 1024, rows: 768, tile: 256, levels: [1], pixelSpacingMm: null });
   await writeSlideFolder(wasm, tmp, "pair/a", { columns: 1024, rows: 768, tile: 256, levels: [1], pixelSpacingMm: null, series: 1 });
+  await writeSlideFolder(wasm, tmp, "path-files", { columns: 1024, rows: 768, tile: 256, levels: [1, 4], opticalPaths: 2, pathFiles: true, monochrome: true });
   await writeSlideFolder(wasm, tmp, "pair/b", { columns: 2048, rows: 1536, tile: 256, levels: [1, 4], extras: ["LABEL", "OVERVIEW"], objectiveLensPower: 40, opticalPaths: 2, focalPlanes: 2, series: 2 });
   // Non-square pixels: 0.5 um across (columns), 1 um down (rows).
   await writeSlideFolder(wasm, tmp, "aniso", { columns: 1024, rows: 768, tile: 256, levels: [1], pixelSpacingMm: [0.001, 0.0005] });
@@ -642,6 +643,51 @@ test("changing the optical path requests that path's frames and the line names t
       const l = levels.find((x) => x.sop === r.sopInstanceUID);
       return l && r.frameIndex >= l.tiles.tilesAcross * l.tiles.tilesDown; }); });
   expect(second).toBe(true);
+});
+
+test("optical paths in files of their own are one slide: the picker shows each with its own tiles and its own window", async ({ page }) => {
+  await openFolder(page, folder("path-files"));
+  await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
+  const hud = page.locator(".viewport-pane.active .slide-hud");
+  const pick = hud.locator('[data-hud-menu="slidePath"]');
+  await expect(pick).toHaveText("Optical path: 1");
+  const choose = async (name) => {
+    await pick.click();
+    await page.getByRole("menuitemcheckbox", { name }).click();
+  };
+  const asked = () => page.evaluate(() => [...new Set(window.__dvSource.requestLog.filter((r) => r.action === "studies.wsiTile").map((r) => r.sopInstanceUID))]);
+  // The files of each path: of the levels, and of what the levels hold for the second one.
+  const files = await page.evaluate(() => {
+    const { levels, pathCount } = DV.viewportGrid.activeController.slideViewport.slide;
+    return { pathCount, first: levels.map((l) => l.sop), second: levels.map((l) => l.channels[0].level.sop) };
+  });
+  expect(files.pathCount).toBe(2);
+  expect(files.first).toHaveLength(2);
+  await expect.poll(async () => (await asked()).length).toBeGreaterThan(0);
+  expect((await asked()).filter((sop) => files.second.includes(sop))).toEqual([]);
+  const window = () => page.evaluate(() => { const s = DV.viewportGrid.activeController.slideViewport; return s._window; });
+  const centre = () => page.evaluate(() => DV.viewportGrid.activeController.slideViewport._readPixelForTest());
+  await page.evaluate(() => DV.viewportGrid.activeController.updateWindowLevel(100, 40));
+  const one = await window();
+  expect(one).toMatchObject({ center: 100, width: 40 });
+  await choose(/^Optical path 2/);
+  await expect(pick).toHaveText(/Second path/);
+  await expect.poll(async () => (await asked()).some((sop) => files.second.includes(sop))).toBe(true);
+  expect(await window()).toBe(null);
+  // The pixels are the second file's: 3 grey levels from the first one's, here with 10 of 255 for each.
+  const grey = (path) => page.evaluate(({ path }) => {
+    const v = DV.viewportGrid.activeController.slideViewport;
+    const l = v.slide.levels[v.levelIndex];
+    const [x, y] = v.screenToBase(v._canvasCentreForTest());
+    const [c, r] = [Math.floor(x / l.scaleX / l.tileWidth), Math.floor(y / l.scaleY / l.tileHeight)];
+    return (40 + v.levelIndex * 53 + c * 29 + r * 47 + path * 3) % 256;
+  }, { path });
+  const value = await grey(1);
+  await page.evaluate((v) => DV.viewportGrid.activeController.updateWindowLevel(v, 26), value);
+  await expect.poll(async () => Math.abs((await centre())[0] - 133)).toBeLessThan(8); // the first one's is 30 darker
+  await page.evaluate(() => DV.viewportGrid.activeController.updateWindowLevel(30, 10));
+  await choose(/^Optical path 1/);
+  expect(await window()).toEqual(one);
 });
 
 test("the inset redraws when the cache changes even if its size does not", async ({ page }) => {

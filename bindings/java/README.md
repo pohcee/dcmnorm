@@ -237,7 +237,7 @@ options, not results" below for why only the options side of this binding leans 
   any of its files (levels, LABEL, OVERVIEW; headers only): the JSON of the wasm and Node
   `describeWsiLayout` and the CLI's `--wsi-layout` ([docs/cli.md](../../docs/cli.md)), parsed.
   `raw()` is the whole tree; `levels()`, `extras()`, `skipped()` and `opticalPaths()` its lists
-  (numbers are `Double`s).
+  (numbers are `Double`s). `raw()` has `channels` too for a slide with a file per channel.
 - `Dcmnorm.describeWsi(List<String> filePaths) -> List<WsiLevel>` - describes the pyramid formed
   by VL Whole Slide Microscopy files (one per level, one series), reading only each file's
   header; base (largest) level first. `WsiLevel` has `getIndex()`, `getInputIndex()`,

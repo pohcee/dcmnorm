@@ -426,7 +426,7 @@ class HangingController {
         // A study that the protocol needs isn't there: its panes say what they are for.
         if (cell.missing) cells[i] = { empty: true, refused: this._missingText(roleOf(cell)) };
         // The panes of a prior that is refused say so; nothing is coming for them.
-        else if (cell.pending && refused) cells[i] = { empty: true, refused: this._withRefusals(refused) };
+        else if (cell.pending && refused) cells[i] = { empty: true, refused: this._withRefusals(this._withWayIn(refused)) };
       });
     }
     if (station && typeof DV.fillEmptySections === "function") {
@@ -938,6 +938,13 @@ class HangingController {
     return [...this._hostRefused.values()]
       .sort((a, b) => String(b.row.studyDate).localeCompare(String(a.row.studyDate)))
       .map(({ row, why }) => t("The prior study of {date} can't be shown: {reason}", { date: DVDateFormat.format(row.studyDate), reason: why }));
+  }
+
+  // `refused`, with how the reader shows that study all the same: in one window, by the headers alone, it is theirs to say.
+  _withWayIn(refused) {
+    const { source, studyGuard } = this.grid;
+    if (studyGuard || (source && typeof source.samePatient === "function")) return refused;
+    return `${refused}\n${t("To show it all the same, open it in the list of studies and choose a series.")}`;
   }
 
   // `message`, with what the host refused before the prior that it is about.

@@ -879,6 +879,40 @@ test.describe("a study that changes", () => {
     expect((await state(page)).view.view.window).toBe(null);
   });
 
+  test("the page itself keeps a view and opens it again, on the session that mount() returns", async ({ page }) => {
+    await openStorage(page);
+    const answer = await page.evaluate(async () => {
+      const { view, close } = window.__s.session;
+      const kept = view.state();
+      const { DV } = globalThis;
+      DV.viewportGrid.activeController.updateWindowLevel(5, 10);
+      const missing = [];
+      const shown = await view.open({ view: kept.view }, { onMissing: (parts) => missing.push(...parts) });
+      const again = view.state();
+      const picture = await view.capture();
+      const nothing = await view.open({ series: "2.25.404" });
+      let refused = null;
+      await view.open({ series: kept.series }, { onMissing: 1 }).catch((error) => (refused = error.name));
+      await close.call(window.__s.session);
+      return { kept, again, shown, missing, picture: !!picture, nothing, refused, after: [view.state(), await view.open({ series: kept.series }), await view.capture()] };
+    });
+    expect(answer.kept.series).toBeTruthy();
+    expect(answer.again.view.view.window).toEqual(answer.kept.view.view.window);
+    expect(answer).toMatchObject({ shown: true, missing: [], picture: true, nothing: false, refused: "TypeError", after: [null, false, null] });
+  });
+
+  test("a session that was closed has no view of the one that is open now", async ({ page }) => {
+    await openStorage(page);
+    const answer = await page.evaluate(async () => {
+      const old = window.__s.session;
+      const { series } = old.view.state();
+      await old.close();
+      await window.__s.open({});
+      return { now: window.__s.session.view.state().series === series, old: [old.view.state(), await old.view.open({ series }), await old.view.capture()] };
+    });
+    expect(answer).toEqual({ now: true, old: [null, false, null] });
+  });
+
   test("that a study is open, the first one and the next, by the one subscription that stays", async ({ page }) => {
     await storagePage(page);
     await page.evaluate(asExtension);

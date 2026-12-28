@@ -642,6 +642,46 @@ test("both knees of the prior on screen: the one of the same side is asked for, 
   assert.equal(r.asked.length, 1);
 });
 
+test("the menu of the current study's pane is about the one other pane; with two other frames about none", async () => {
+  const r = rig();
+  for (const p of [r.current, r.prior]) Object.assign(p, { studyEntry: { metadata: { PatientID: "SYN-R", series: [] } }, shownContent: () => p.descriptor.seriesInstanceUID }); // no birth date
+  r.registration.update();
+  await tick();
+  const usable = (p) => r.registration.menuState(p).items.filter((i) => i.id && !i.disabled).map((i) => i.id);
+  assert.ok(["adjust", "capture", "rigid"].every((id) => usable(r.current).includes(id)));
+  assert.deepEqual(usable(r.current), usable(r.prior));
+  assert.match(r.registration.menuState(r.current).items[0].label, /scroll the other pane/);
+  assert.match(r.registration.menuState(r.prior).items[0].label, /scroll this pane/);
+  assert.equal(r.registration.shownPair(r.current), r.registration.shownPair(r.prior));
+  r.registration.perform("rigid", r.current);
+  assert.equal(r.asked.length, 1);
+  assert.equal(r.asked[0].payload.moving.seriesInstanceUID, r.prior.descriptor.seriesInstanceUID);
+  r.asked[0].resolve(good);
+  await tick();
+  r.registration.perform("accept", r.current);
+  assert.equal(r.edge().source, "rigid");
+
+  r.grid.controllers.push(pane("2.25.3", 1));
+  assert.deepEqual(usable(r.current), ["scanner"]);
+  assert.equal(r.registration.shownPair(r.current), "");
+});
+
+test("of two panes of the current study the one whose menu it is stays the fixed one, and Adjust makes the moved pane active", async () => {
+  for (const [name, shift] of [["first", -100], ["second", 0]]) {
+    const r = rig();
+    const second = { ...pane(CURRENT, 1), basis: { ...r.current.basis, origin: [0, 0, 100] } };
+    r.grid.controllers.push(second);
+    r.prior.basis = { ...r.prior.basis, origin: [0, 0, 100] };
+    const active = [];
+    r.grid.setActiveIndex = (i) => active.push(i);
+    r.registration.perform("capture", name === "first" ? r.current : second);
+    assert.equal(r.edge().matrix[11], shift, name);
+    r.registration.perform("adjust", name === "first" ? r.current : second);
+    assert.deepEqual(active, [1], name);
+    assert.equal(r.registration.adjusting.reference, name === "first" ? r.current : second);
+  }
+});
+
 // ---- whose studies these are ----
 
 test("studies that aren't provably of one patient: nothing runs by itself, and the line keeps saying so", async () => {

@@ -207,6 +207,7 @@ session.features             // FEATURES of the package: see Versions
   | `protocol-changes` | `stores.protocols.onChange`, `session.on("protocols-changed")`, `session.hanging.list()` and `refresh()` (§8, §9.2); a viewer without it reads the host's protocols as a study is opened and as its dialog is, and tells nothing |
   | `segmentations` | segmentations over the images: `ctx.session.segmentations` and `session.segmentations`, with what draws and changes them, the events `segmentations-changed` and `active-segment-changed` (§8), `config.segmentation`, the tool IDs `segment...`, `allow.segment`, the panel ID `"segments"` ([docs/viewer.md](viewer.md#segmentations)); a viewer without it names the IDs and keys on the console as unknown |
   | `parametric-maps` | parametric maps over the images: `ctx.session.parametricMaps` and `session.parametricMaps`, and the event `parametric-maps-changed` (§8) ([docs/viewer.md](viewer.md#parametric-maps)) |
+  | `page-view` | `session.view`: `state`, `open` and `capture` for the page around the viewer, as an extension's `ctx.session.view` (§9.3) |
   | `mpr-volumes` | the preparer's `plan(..., { volumes })` and `planOpen`'s `volumes` (§5.1, §6): the volume of a series that will be opened in MPR or 3D is prepared also where it is its frames in order, and the viewer opens MPR on it. A viewer without it builds such a volume from the frames; a preparer without it ignores the option |
 - 1.0: never published. Everything not listed under a later minor was already in it.
 
@@ -908,7 +909,7 @@ badges.add({ target: "series" | "study" | "pane", text(ref): string | null });
 overlay.add({ corner, text(pane): string | null });
 view.state(pane?);     // active or that pane's study, series, image, frame, window, layout; view: how it is shown, to keep
 view.open(reference, { onMissing? });  // show a saved reference: series, image, frame, window, measurement, view
-view.capture(pane);    // what it shows, as an image
+view.capture(pane);    // what it shows, as an image; all three also session.view
 annotations.list(); keyImages.list();     // annotations: kind, state, values and statistics with UCUM units, place
 segmentations.list();  segmentations.setVisible(ref, visible);  segmentations.goTo(ref);   // also session.segmentations
 segmentations.create({ on, title?, level?, keep? });  segmentations.add(id, { label, source }, mask?);  segmentations.update(ref, change);

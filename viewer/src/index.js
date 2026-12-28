@@ -13,6 +13,8 @@
 //                     (close() was called), or why the storage took the study back ("signed-out", "access", ...).
 //                     "layout-changed", session.layout and session.windows: src/start.js. The others say how far the
 //                     study has come (viewer/load-events.js, docs/viewer.md "Events")
+//   session.view      .state(pane), .open(reference, { onMissing }), .capture(pane): what the panes show, as an
+//                     extension's ctx.session.view
 //   session.configure(partial)  changes options.config while the viewer runs: what `partial` names, the rest stays
 //   session.hanging   .edit(id) shows a hanging protocol in the viewer's dialog -> whether there is one;
 //                     .saveCurrentAs({ name, scope, auto, match | studies }) -> Promise of the protocol saved of what is
@@ -432,6 +434,13 @@ export async function mount(element, options = {}) {
       listeners.add(fn);
       return () => listeners.delete(fn);
     };
+    // Of this session only: another one may be open when a host still has this one.
+    const { view } = viewerExtensions;
+    session.view = Object.freeze({
+      state: (pane) => (closing ? null : view.state(pane)),
+      open: async (reference, options) => (closing ? false : view.open(reference, options)),
+      capture: async (pane) => (closing ? null : view.capture(pane)),
+    });
     session.segmentations = viewerExtensions.segmentations;
     session.parametricMaps = viewerExtensions.parametricMaps;
     session.configure = (partial) => {

@@ -883,6 +883,7 @@ export function tileColour(textureOrResponse, dataBytes = textureOrResponse && t
  *   extras        ["LABEL", "OVERVIEW"]: one single-frame instance each, a flat SLIDE_EXTRA_COLOUR
  *   thumbnail     true: one more, THUMBNAIL, single-tile, smaller than every level (its tile colour is level `levels.length`)
  *   opticalPaths  1 or 2 (identifiers "1" and "2", the second with a description)
+ *   pathFiles     true: each level is one instance per optical path, which describes and holds that path alone (fluorescence)
  *   focalPlanes   1 or 2 (TotalPixelMatrixFocalPlanes; sparse frames carry Z offsets 0 and 0.001 mm)
  *   sparseHoles   [[column, row], ...]: the base level is TILED_SPARSE (in grid order, per-frame positions) without those tiles
  *   aspectSkew    { level, rows }: that level's TotalPixelMatrixRows (an index into `levels`, not 0), so its aspect ratio differs
@@ -900,7 +901,7 @@ export function tileColour(textureOrResponse, dataBytes = textureOrResponse && t
  */
 export function syntheticSlide(
   wasm,
-  { columns, rows, tile, levels = [1, 4, 16], extras = [], thumbnail = false, opticalPaths = 1, focalPlanes = 1, sparseHoles = [], aspectSkew = null, pixelSpacingMm = 0.0005, objectiveLensPower = null, monochrome = false, series = 1, specimen = null, place = null, study = SLIDE_STUDY, patient = SLIDE_ALPHA, date = "20261201" }
+  { columns, rows, tile, levels = [1, 4, 16], extras = [], thumbnail = false, opticalPaths = 1, pathFiles = false, focalPlanes = 1, sparseHoles = [], aspectSkew = null, pixelSpacingMm = 0.0005, objectiveLensPower = null, monochrome = false, series = 1, specimen = null, place = null, study = SLIDE_STUDY, patient = SLIDE_ALPHA, date = "20261201" }
 ) {
   const seriesUid = `${study}.${series}`;
   const sorted = (items) => items.sort((a, b) => a.tag - b.tag);
@@ -935,7 +936,7 @@ export function syntheticSlide(
     const [x, y] = [0, 1].map((i) => corner[i] + 0.5 * across * o[i] + 0.5 * down * o[3 + i]);
     return [el(0x00200052, "UI", frameOfReference), el(0x00480008, "SQ", [[el(0x0040072a, "DS", num(x)), el(0x0040073a, "DS", num(y))]]), el(0x00480102, "DS", o.map(num))];
   };
-  const instance = (n, { sop, imageType, cols, rowsOfLevel, tileCols, tileRows, frameCount, organization, fill, perFrame }) => {
+  const instance = (n, { sop, imageType, cols, rowsOfLevel, tileCols, tileRows, frameCount, organization, fill, perFrame, onlyPath = null }) => {
     // pixelSpacingMm: one number, or [row, col] (DICOM's order) for non-square pixels.
     const spacing = (axisTotal, levelTotal, axis) => num((Array.isArray(pixelSpacingMm) ? pixelSpacingMm[axis] : pixelSpacingMm) * (axisTotal / levelTotal));
     const document = doc([
@@ -956,8 +957,8 @@ export function syntheticSlide(
       el(0x00480006, "UL", cols),
       el(0x00480007, "UL", rowsOfLevel),
       ...placed(cols, rowsOfLevel),
-      el(0x00480105, "SQ", opticalPathSequence),
-      el(0x00480302, "UL", opticalPaths),
+      el(0x00480105, "SQ", onlyPath === null ? opticalPathSequence : [opticalPathSequence[onlyPath]]),
+      el(0x00480302, "UL", onlyPath === null ? opticalPaths : 1),
       el(0x00480303, "UL", focalPlanes),
       ...(pixelSpacingMm == null ? [] : [el(0x52009229, "SQ", [[el(0x00289110, "SQ", [[el(0x00280030, "DS", [spacing(rows, rowsOfLevel, 0), spacing(columns, cols, 1)])]])]])]),
       ...(perFrame ? [el(0x52009230, "SQ", perFrame)] : []),
@@ -1002,6 +1003,15 @@ export function syntheticSlide(
       ].sort((a, b) => a.tag - b.tag));
       const fill = flat(frames.length, tile * tile, (f) => colourOf(0, frames[f].c, frames[f].r, frames[f].path, frames[f].plane));
       add(`SLIDE/L${level}`, instance(n, { ...base, frameCount: frames.length, organization: "TILED_SPARSE", fill, perFrame }), sop);
+      return;
+    }
+    if (pathFiles) {
+      for (let path = 0; path < opticalPaths; path += 1) {
+        if (path) n += 1;
+        const fill = flat(focalPlanes * down * across, tile * tile, (f) => colourOf(level, f % across, Math.floor(f / across) % down, path, Math.floor(f / (across * down))));
+        const own = `${seriesUid}.${n}`;
+        add(`SLIDE/L${level}P${path}`, instance(n, { ...base, sop: own, frameCount: focalPlanes * down * across, organization: "TILED_FULL", fill, onlyPath: path }), own);
+      }
       return;
     }
     const frameCount = opticalPaths * focalPlanes * down * across;

@@ -570,6 +570,11 @@ for reading). Compare layouts as parsed JSON, not as text.
   i is taken to be the base's plane i.
 - `opticalPaths`: the base level's optical paths in order, with `description` and
   `objectiveLensPower` when present and whether the path has an ICC profile.
+- `channels`: only for a slide that keeps optical paths in files of their own, as fluorescence
+  slides with one file per channel do. Each is `{ levels, opticalPaths }`, a pyramid over the same
+  total pixel matrix as the slide's `levels`, for paths that these don't have; the `opticalPath`
+  of its frames counts its own `opticalPaths`. They, and which of them is the slide's first, are in the
+  order of the files' InstanceNumber.
 
 ### Describe a segmentation with `--seg-info`
 

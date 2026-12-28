@@ -537,9 +537,24 @@ const pageSegments = () => {
   if (!session || !session.grid) throw Object.assign(new Error("no study is open"), { code: "DV_SEG_GRID" });
   return session.view.segments;
 };
+// What the page asks of the panes, plain values in and out as an extension's; `none` with no study open, and of an error of the viewer's.
+const pageView = (none, ask) => {
+  if (!session || !session.grid) return none;
+  try {
+    return ask(session) ?? none;
+  } catch (error) {
+    warn(`session.view: ${why(error)}`);
+    return none;
+  }
+};
 const pageMaps = () => {
   if (!session || !session.grid) throw Object.assign(new Error("no study is open"), { code: "DV_PM_GRID" });
   return session.view.maps;
+};
+
+const failedAs = (none) => (error) => {
+  warn(`session.view: ${why(error)}`);
+  return none;
 };
 
 const api = {
@@ -559,6 +574,7 @@ const api = {
       off: [], // { id, text } of those switched off
       question: null, // Promise<boolean> while the reader is asked
       dismiss: null,
+      askView: null, // { open, capture }: the view's, which answer once the study is left too
       asked: null, // the moment that the question on the screen is about
       painting: null,
       timer: null,
@@ -593,12 +609,15 @@ const api = {
       placeOf: (controller) => mine.places.get(controller) || null,
       live: () => session === mine && !!mine.grid && DV.viewportGrid === mine.grid,
     }));
+    mine.askView = {
+      open: (reference, signal, onMissing) => ofStudy(false, () => view.open(reference, signal, onMissing)),
+      capture: (pane) => ofStudy(null, () => view.capture(pane)),
+    };
     const ours = (fn) => (...args) => session === mine && fn(...args);
     mine.registry = createRegistry({
       view: {
         ...view,
-        open: (reference, signal, onMissing) => ofStudy(false, () => view.open(reference, signal, onMissing)),
-        capture: (pane) => ofStudy(null, () => view.capture(pane)),
+        ...mine.askView,
         render: (reference, options, signal) => ofStudy(null, () => view.render(reference, options, AbortSignal.any([signal, mine.left.signal]))),
       },
       viewerKey: (key) => viewerConfig.commandOf(key),
@@ -683,6 +702,28 @@ const api = {
     mayHaveChanged(event);
     return () => void mine.hosts[event].delete(listener);
   },
+
+  /** What the panes show, for the page (session.view), as ctx.session.view. */
+  view: Object.freeze({
+    state: (pane) => pageView(null, ({ view }) => structuredClone(view.state(structuredClone(pane)))),
+    open: async (reference, { onMissing } = {}) => {
+      if (onMissing !== undefined && typeof onMissing !== "function") throw new TypeError("view.open: onMissing is not a function");
+      const given = structuredClone(reference);
+      const failed = (error) => console.error("[viewer] onMissing of session.view.open failed:", error);
+      const told = (parts) => {
+        try {
+          if (onMissing) Promise.resolve(onMissing(structuredClone(parts))).catch(failed);
+        } catch (error) {
+          failed(error);
+        }
+      };
+      return (await pageView(false, (mine) => mine.askView.open(given, mine.left.signal, told).catch(failedAs(false)))) === true;
+    },
+    capture: async (pane) => {
+      const given = structuredClone(pane);
+      return pageView(null, (mine) => mine.askView.capture(given).catch(failedAs(null)));
+    },
+  }),
 
   /** The segmentations for the page around the viewer (session.segmentations), as ctx.session.segmentations. */
   segmentations: Object.freeze({
@@ -938,6 +979,7 @@ const api = {
     safely(() => endEvents(mine));
     safely(() => mine.dismiss && mine.dismiss());
     safely(() => mine.registry.close());
+    mine.left.abort(); // what still waits for an answer has it now
     session = null;
   },
 };
