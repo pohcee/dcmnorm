@@ -2,8 +2,8 @@
 
 use j2k::{
     encode_j2k_lossless, CpuDecodeParallelism, DecodeSettings, J2kBlockCodingMode, J2kDecoder,
-    J2kEncodeValidation, J2kLosslessEncodeOptions, J2kLosslessSamples, J2kProgressionOrder,
-    J2kView, ReversibleTransform,
+    J2kEncodeValidation, J2kLosslessEncodeOptions, J2kLosslessSamples, J2kMarkerSegment,
+    J2kProgressionOrder, J2kView, ReversibleTransform,
 };
 
 use crate::threads::per_call_threads;
@@ -288,6 +288,9 @@ pub enum Progression {
 
 /// Lossless (reversible 5/3, single layer, no colour transform) HTJ2K encode of planar samples:
 /// `planes.len()` components, each `width * height` values at `bit_depth` bits (1-16).
+///
+/// Emits `PLT` (`0xFF58`) packet-length marker segments in the tile-part header so callers can
+/// locate packet and resolution boundaries in O(markers) without scanning packet headers.
 pub fn encode_lossless(
     planes: &[&[i32]],
     width: u32,
@@ -368,6 +371,7 @@ pub fn encode_lossless(
         })
         .with_reversible_transform(ReversibleTransform::None53)
         .with_max_decomposition_levels(Some(5))
+        .with_marker_segments(&[J2kMarkerSegment::Plt])
         .with_validation(J2kEncodeValidation::External);
 
     encode_j2k_lossless(samples, &options)
@@ -606,5 +610,89 @@ mod tests {
             decode_into(&again, &mut out_b, 2, 1, 256, 256).unwrap();
             assert_eq!(out_b, expected_b);
         });
+    }
+
+    #[test]
+    fn encode_lossless_writes_plt_marker_matching_packets() {
+        for &(width, height, bits, signed, components) in &[
+            (16u32, 16u32, 8u8, false, 1usize),
+            (300, 200, 16, true, 1),
+            (512, 512, 12, false, 1),
+            (64, 48, 8, false, 3),
+        ] {
+            let planes: Vec<Vec<i32>> = (0..components)
+                .map(|c| {
+                    let mut p = pattern(width, height, bits, signed);
+                    let n = p.len();
+                    p.rotate_left(c * 7 % n);
+                    p
+                })
+                .collect();
+            let refs: Vec<&[i32]> = planes.iter().map(Vec::as_slice).collect();
+            for progression in [Progression::Lrcp, Progression::Rpcl] {
+                let encoded = encode_lossless(&refs, width, height, bits, signed, progression)
+                    .unwrap_or_else(|e| panic!("{width}x{height}x{components} {bits}-bit: {e}"));
+                assert!(encoded.starts_with(&[0xFF, 0x4F]));
+
+                let mut pos = 2usize;
+                let mut nl = None;
+                let mut sot_start = None;
+                let mut psot = None;
+                let mut sod_end = None;
+                let mut plt_lengths = Vec::new();
+                while pos + 2 <= encoded.len() {
+                    assert_eq!(encoded[pos], 0xFF, "expected marker at offset {pos}");
+                    let marker = u16::from_be_bytes([encoded[pos], encoded[pos + 1]]);
+                    pos += 2;
+                    if marker == 0xFF93 {
+                        sod_end = Some(pos);
+                        break;
+                    }
+                    let seg_len = usize::from(u16::from_be_bytes([encoded[pos], encoded[pos + 1]]));
+                    let body = &encoded[pos + 2..pos + seg_len];
+                    match marker {
+                        0xFF52 => nl = Some(body[5]),
+                        0xFF90 => {
+                            sot_start = Some(pos - 2);
+                            psot =
+                                Some(u32::from_be_bytes([body[2], body[3], body[4], body[5]])
+                                    as usize);
+                        }
+                        0xFF58 => {
+                            let mut acc = 0usize;
+                            for &b in &body[1..] {
+                                acc = (acc << 7) | usize::from(b & 0x7F);
+                                if (b & 0x80) == 0 {
+                                    plt_lengths.push(acc);
+                                    acc = 0;
+                                }
+                            }
+                            assert_eq!(acc, 0, "unterminated PLT varint");
+                        }
+                        _ => {}
+                    }
+                    pos += seg_len;
+                }
+
+                let nl = nl.expect("COD marker missing");
+                let sot_start = sot_start.expect("SOT marker missing");
+                let psot = psot.expect("Psot missing");
+                let sod_end = sod_end.expect("SOD marker missing");
+                assert!(!plt_lengths.is_empty(), "PLT marker missing");
+                assert_eq!(
+                    plt_lengths.len(),
+                    (usize::from(nl) + 1) * components,
+                    "unexpected PLT packet count for {width}x{height}x{components} {progression:?}"
+                );
+                let payload_end = sod_end + plt_lengths.iter().sum::<usize>();
+                assert_eq!(payload_end, sot_start + psot, "PLT sum != tile-part end");
+                assert_eq!(&encoded[payload_end..], &[0xFF, 0xD9], "expected EOC");
+
+                let decoded = decode(&encoded).unwrap();
+                for (c, component) in decoded.components.iter().enumerate() {
+                    assert_eq!(component.data, planes[c]);
+                }
+            }
+        }
     }
 }
