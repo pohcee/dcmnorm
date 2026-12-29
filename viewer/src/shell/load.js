@@ -39,6 +39,7 @@ const SCRIPTS = [
   "../viewer/pane-video.js",
   "../viewer/study-store.js",
   "../viewer/diagnostics.js",
+  "../viewer/study-patient-box.js",
   "../viewer/series-panel.js",
   "../viewer/load-status.js",
   "../viewer/study-arrival.js",

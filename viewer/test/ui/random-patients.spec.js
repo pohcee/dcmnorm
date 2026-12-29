@@ -29,18 +29,23 @@ const VALUES = {
   issuer: ["SITE-A", "SITE-B", "", null, null],
 };
 
-// What has to be said of `prior` beside `open`: [{what differs}, {what it doesn't say}].
+// What has to be said of `prior` beside `open`: what differs, what it doesn't say, and each with both values.
 function rule(open, prior) {
   const plain = (text) => (text || "").toUpperCase().replace(/\^+$/, "");
   const differs = [];
   const unsaid = [];
+  const items = [];
   for (const [field, said] of [["id", "Patient ID"], ["born", "birth date"], ["name", "name"]]) {
     const [a, b] = [plain(open[field]), plain(prior[field])];
+    if ((b && a !== b) || (a && !b)) items.push([said, open[field] || "Not given", prior[field] || "Not given"]);
     if (b && a !== b) differs.push(said);
-    else if (field === "id" && open.issuer && prior.issuer && open.issuer !== prior.issuer) differs.push("issuer of the Patient ID");
+    else if (field === "id" && open.issuer && prior.issuer && open.issuer !== prior.issuer) {
+      differs.push("issuer of the Patient ID");
+      items.splice(items.length - (a && !b ? 1 : 0), 0, ["issuer of the Patient ID", open.issuer, prior.issuer]);
+    }
     if (a && !b) unsaid.push(said);
   }
-  return { differs: differs.join(", "), unsaid: unsaid.join(", ") };
+  return { differs: differs.join(", "), unsaid: unsaid.join(", "), items };
 }
 
 for (const seed of SEEDS) {
@@ -93,7 +98,6 @@ for (const seed of SEEDS) {
     const places = {
       "the pane": page.locator("#viewer .viewport-pane .hud-patient").nth(1),
       "the other screen": other.locator(".viewport-pane .hud-patient").first(),
-      "the list": page.locator("#viewer .study-panel-patient:visible"),
     };
     const now = { open: {}, prior: {} };
     const steps = [];
@@ -105,7 +109,7 @@ for (const seed of SEEDS) {
         await page.evaluate(([w, details]) => window.__s.correct(w, details), [which, now[which]]);
         steps.push(`${which}: ${JSON.stringify(now[which])}`);
       }
-      const { differs, unsaid } = rule(now.open, now.prior);
+      const { differs, unsaid, items } = rule(now.open, now.prior);
       const want = [...(differs ? [`Not as in the open study: ${differs}`] : []), ...(unsaid ? [`Not said in this study: ${unsaid}`] : [])];
       const read = async (where) => {
         const text = (await where.count()) && (await where.isVisible()) ? await where.innerText() : "";
@@ -122,6 +126,18 @@ for (const seed of SEEDS) {
       for (const [where, place] of Object.entries(places)) {
         await expect.poll(() => read(place), { timeout: 8000, message: `${where}, after ${steps.length} steps:\n${steps.slice(-4).join("\n")}` }).toEqual({ said: want, name: true, id: true });
       }
+      // The list: a warning with each detail in its box, or the line of what the prior only lacks.
+      const inList = () =>
+        page.evaluate(() => {
+          const visible = (selector) => [...document.querySelectorAll(`#viewer ${selector}`)].find((el) => el.offsetParent);
+          const [line, button] = [visible(".study-panel-patient"), visible(".study-panel-warning")];
+          if (button && button.getAttribute("aria-expanded") !== "true") button.click();
+          const rows = [...document.querySelectorAll("#viewer .study-patient-box tbody tr")];
+          return { line: line ? line.textContent.trim() : "", button: button ? button.textContent.trim() : "", rows: rows.map((row) => [...row.children].map((cell) => cell.textContent)) };
+        });
+      const rows = differs ? await page.evaluate((all) => all.map((row) => row.map((text) => (/^\d{8}$/.test(text) ? window.DVDateFormat.format(text) : text))), items) : [];
+      const list = { line: differs ? "" : want.join(" "), button: differs ? "Patient details differ" : "", rows };
+      await expect.poll(inList, { timeout: 8000, message: `the list, after ${steps.length} steps:\n${steps.slice(-4).join("\n")}` }).toEqual(list);
     }
   });
 }

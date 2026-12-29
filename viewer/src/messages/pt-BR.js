@@ -574,6 +574,13 @@ globalThis.DVI18n.add("pt-BR", {
   "issuer of the Patient ID": "emissor do ID do paciente",
   "Not as in the open study: {details}": "Diferente do estudo aberto: {details}",
   "Not said in this study: {details}": "Não informado neste estudo: {details}",
+  // src/viewer/study-patient-box.js
+  "Patient details differ": "Os dados do paciente diferem",
+  "Check patient details": "Verifique os dados do paciente",
+  "Open study": "Estudo aberto",
+  "This study": "Este estudo",
+  "Not given": "Não informado",
+  "Not known": "Não conhecido",
   // src/viewer/hanging-save.js
   "{n} pane shows a fifth study and is saved as empty: a protocol has four studies at most.": {"one": "{n} painel mostra um quinto estudo e é salvo vazio: um protocolo tem no máximo quatro estudos.", "other": "{n} painéis mostram um quinto estudo e são salvos vazios: um protocolo tem no máximo quatro estudos."},
   "Another study would be taken here": "Outro estudo seria usado aqui",
