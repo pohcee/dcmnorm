@@ -6,7 +6,7 @@ const assert = require("node:assert/strict");
 let Files, Buckets, Api, Head, Kit, Answers, Archive, Fixtures, wasm;
 const { fetch: realFetch } = globalThis;
 const SLIDE = "1.2.840.10008.5.1.4.1.1.77.1.6";
-const TEXT = { notFound: "no such study", missing: "no such file", failed: "no answer", list: "incomplete" };
+const TEXT = { notFound: "no such study", missing: "no such file", failed: "no answer", list: "incomplete", full: "no room" };
 
 test.before(async () => {
   Files = await import("../src/sources/file-study.js");
@@ -283,4 +283,65 @@ test("a closed study asks for nothing more", async () => {
   s.storage.listAgain();
   await quiet();
   assert.equal(s.service.asked.length, before);
+});
+
+test("a browser that has no room for more files: what can't come is failed with the reason, and the reader can try again", async () => {
+  const RealBlob = globalThis.Blob;
+  let left = 2; // files that there is room for
+  let isFull = true;
+  // As Chromium does it: the Blob is given, and reading it fails.
+  globalThis.Blob = class extends RealBlob {
+    slice(...range) {
+      if (range[0] !== -1 || !isFull || left-- > 0) return super.slice(...range);
+      this.arrayBuffer = async () => { throw new DOMException("The requested file could not be read", "NotReadableError"); };
+      return this;
+    }
+  };
+  try {
+    const objects = Array.from({ length: 30 }, (_, i) => big(1, i + 1));
+    const s = await opened({ studyUid: Kit.uid(1), objects });
+    await until(() => s.now.instances.filter((i) => i.bytes === "failed").length === 28, "the others are failed");
+    const failed = s.now.instances.filter((i) => i.bytes === "failed");
+    assert.deepEqual([failed[0].error.code, failed[0].error.message], ["DV_STORAGE_FAILED", "no room"]);
+    assert.equal(s.now.instances.filter((i) => i.bytes === "complete").length, 2);
+    const tried = objects.filter(({ sop }) => s.reads(sop).some((range) => !range.startsWith("0-"))).length;
+    assert.ok(tried <= 12, `${tried}: the others aren't asked for`);
+    // The reader tries one again, with room for it now.
+    isFull = false;
+    s.handle.demand([{ sop: failed[0].sop, priority: "interactive" }]);
+    await s.isHere(failed[0].sop);
+  } finally {
+    globalThis.Blob = RealBlob;
+  }
+});
+
+test("a request that fails because the browser is full isn't told as the network's failure", async () => {
+  const RealBlob = globalThis.Blob;
+  const objects = Array.from({ length: 30 }, (_, i) => big(1, i + 1));
+  const failing = (service) => {
+    const { answer } = service;
+    service.answer = (url, asked) => {
+      if (asked.range && !asked.range.startsWith("bytes=0-")) throw new TypeError("Failed to fetch");
+      return answer(url, asked);
+    };
+  };
+  const reasons = async () => {
+    const s = await opened({ studyUid: Kit.uid(1), objects }, { prepare: failing });
+    await until(() => s.now.instances.filter((i) => i.bytes === "failed").length === 30, "all are failed");
+    return s.now.instances.filter((i) => i.bytes === "failed").map((i) => i.error.message);
+  };
+  const lost = await reasons();
+  assert.match(lost[0], /^no answer/);
+  globalThis.Blob = class extends RealBlob {
+    slice(...range) {
+      if (range[0] !== -1) return super.slice(...range);
+      return { arrayBuffer: async () => { throw new DOMException("The requested file could not be read", "NotReadableError"); } };
+    }
+  };
+  try {
+    const full = await reasons();
+    assert.deepEqual([...new Set(full)], ["no room"]);
+  } finally {
+    globalThis.Blob = RealBlob;
+  }
 });

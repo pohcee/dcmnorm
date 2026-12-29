@@ -253,6 +253,8 @@ button's text, `api` another address of IDC's API. The page's policy needs its s
   closed.
 - A segmentation or another derived object over 50 MB (or past 100 MB of them together), and an image over 300 MB, wait for a "Load" button in the status
   bar, which also names the collection, the license and the publication.
+- The browser keeps the files while the study is open. A private window has less room for them (Chromium's about 2 GB): images past that are marked as failed,
+  with that reason and "Try again".
 - `idcStudy({ studyUid, series })` gives one study without the start screen: `mount(element, { storage, studyUid })` with its `storage`, and
   `session.statusSlot().append(credit)`.
 
@@ -3071,7 +3073,9 @@ What counts as a scan over time (`src/viewer/time-points.js`): CT, MR or PET who
 once and at least three quarters of all slices there at all time points. The time points can be in one series, in the frames of one enhanced object, or each a
 series of its own: of the same frame of reference, slices, technique and name, but for words such as "arterial", "delayed" or "2nd pass" (just two series have to have such a word).
 What says the order is the first of these that tells all images at a position apart: Temporal Position Index or Identifier, Nominal Percentage of
-Cardiac Phase, Trigger Time, Frame Reference Time, Acquisition Number, Acquisition Date and Time, Content Date and Time. A series whose images differ in something else at one
+Cardiac Phase (or `TP80PC` in a CT's Scan Options), Trigger Time, Frame Reference Time, Acquisition Number, Acquisition Date and Time, Content Date and Time. Where each time point is a series, also
+the percentage in the series' names, if no image has another one, a word such as "gated", "phase" or "4D" is in them, they are otherwise the same, and at least four make a whole
+cycle in even steps ("Gated, 0%" to "Gated, 90%", as of a breathing-gated CT). A series whose images differ in something else at one
 position, as b-values, echoes, inversion times or kernels, isn't one: its [sets](#sets-of-one-series) are listed apart.
 
 A host's metadata has to have those attributes for it, and a source that makes the volumes itself says whether it can make one of some of a series' images: the capability

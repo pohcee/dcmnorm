@@ -47,6 +47,7 @@ export function idcStudy({ studyUid, series = null, api = API, retryMs, limits }
     },
     text: {
       get notFound() { return t("The {archive} has no such study", { archive: NAME }); },
+      get full() { return t("The browser has no room left for more of this study. A private window has less room than a normal one."); },
       get missing() { return t("The {archive} doesn't have this file", { archive: NAME }); },
       get failed() { return t("The {archive} didn't answer", { archive: NAME }); },
       get list() { return t("The study is incomplete: not all of its images could be listed."); },

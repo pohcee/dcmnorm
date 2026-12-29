@@ -1979,4 +1979,5 @@ globalThis.DVI18n.add("fr-CA", {
   "Image {index}/{count} (no. {number})": "Image {index}/{count} (nᵒ {number})",
   "Show as {n} sets": "Afficher en {n} jeux",
   "Show as one series": "Afficher en une seule série",
+  "The browser has no room left for more of this study. A private window has less room than a normal one.": "Le navigateur n'a plus de place pour cet examen. Une fenêtre privée en a moins qu'une fenêtre normale.",
 });

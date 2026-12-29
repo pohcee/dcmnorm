@@ -11,6 +11,7 @@
 // - An archive that says itself what a file is (`known`: a DICOMweb server, whose list has the headers) has no first bytes read. One that gives files only as
 //   a whole (whole()) has no slides by ranges, and says how large a file is once it is here: until then its `estimate` stands for it.
 // - A list that could not be read to its end stays "partial": never a part of a study for all of it.
+import { WHOLE_MOST } from "../core/providers/worker-readable.js";
 import { uncovered } from "../core/storage/ranged-index.js";
 import { rangeFiles } from "./range-files.js";
 
@@ -23,6 +24,7 @@ const HEADS_BESIDE = 8; // of them for first bytes, while an object is waited fo
 const REST = 4; // and for the rest of the study
 const RANGE_GAP = 65536; // ranges with less between them are read as one
 const RANGE_MOST = 4 * 1048576; // and no more than this at once
+const ROOM = 4 * 1048576; // bytes that a browser with room for more can keep
 const TELL_MS = 40; // changes are told together
 
 export const LIMITS = Object.freeze({
@@ -35,6 +37,8 @@ const SLIDE_IMAGE = "1.2.840.10008.5.1.4.1.1.77.1.6";
 const DERIVED = new Set(["SEG", "ANN", "RTSTRUCT", "RTPLAN", "SR", "PR", "KO", "REG", "RWV", "FID", "M3D"]);
 
 const coded = (code, message, cause) => Object.assign(new Error(message, cause ? { cause } : undefined), { code });
+// Whether the browser can keep more. A private window keeps all files in memory, and once that is full its requests fail as if the network had.
+const hasRoom = () => new Blob([new Uint8Array(ROOM)]).slice(-1).arrayBuffer().then(() => true, () => false);
 const said = (object) => Object.fromEntries(Object.entries(object).filter(([, value]) => value !== undefined && value !== ""));
 
 function textOf(dicom, tag) {
@@ -50,7 +54,7 @@ function textOf(dicom, tag) {
  *     known: {sop, sopClass, transferSyntax, dicom}, as head() gives it, and `blob`: the first bytes, where they were read for it.
  *   read(file, from, to, signal) -> Promise<Blob>, head(bytes, isWhole) -> what file-head.js's readHead gives
  *   or, in the place of both, whole(file, signal) -> Promise<Blob>, with every file `known` }
- * text: {notFound, missing, failed, list, denied?}, for the reader. asked: a series that is never held back.
+ * text: {notFound, missing, failed, list, full, denied?}, for the reader. asked: a series that is never held back.
  * onState({found, held: [{series, name, modality, bytes}], problem}): each time what is to be said of the study changes. files(): range-files.js's.
  */
 export function fileStudies({ archive, text, asked = null, onState = () => {}, limits, files = rangeFiles }) {
@@ -370,6 +374,10 @@ class FileStudy {
       answer = await ask(AbortSignal.any([request.signal, this.ended.signal]));
     } catch (thrown) {
       error = thrown;
+      if (!error.status && !error.code && !request.signal.aborted && !this.ended.signal.aborted && !(await hasRoom())) {
+        error = coded("DV_STORAGE_FAILED", this.text.full, thrown);
+        this.giveUp(error);
+      }
     }
     this.running.delete(key);
     ended();
@@ -485,11 +493,28 @@ class FileStudy {
       }, failed, () => object.coming.splice(object.coming.indexOf(span), 1));
       return;
     }
-    this.run(sop, async (signal) => (this.archive.whole ? this.archive.whole(file, signal) : new Blob([blob, await this.archive.read(file, blob.size, file.size, signal)])), (whole) => {
+    this.run(sop, async (signal) => {
+      const whole = this.archive.whole ? await this.archive.whole(file, signal) : new Blob([blob, await this.archive.read(file, blob.size, file.size, signal)]);
+      // A Blob that the browser had no room for is made all the same, and can't be read. One of which only no slice can be made is (worker-readable.js).
+      await whole.slice(-1).arrayBuffer().catch((error) => {
+        if (whole.size > WHOLE_MOST) throw error;
+        return whole.arrayBuffer();
+      });
+      return whole;
+    }, (whole) => {
       this.done(sop);
       object.blob = whole;
       this.set(object, { bytes: "complete", size: whole.size, available: undefined, received: undefined });
     }, failed);
+  }
+
+  // The browser is full: what is not on its way can't come either, until the reader tries it again.
+  giveUp({ code, message }) {
+    for (const [sop, object] of this.objects) {
+      if (object.isRanged || object.state.bytes !== "none" || this.running.has(sop)) continue;
+      this.done(sop);
+      this.set(object, { bytes: "failed", error: { code, message, retrying: false } });
+    }
   }
 
   done(sop) {

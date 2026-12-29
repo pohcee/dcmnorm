@@ -1979,4 +1979,5 @@ globalThis.DVI18n.add("es-419", {
   "Image {index}/{count} (no. {number})": "Imagen {index}/{count} (n.º {number})",
   "Show as {n} sets": "Mostrar como {n} conjuntos",
   "Show as one series": "Mostrar como una sola serie",
+  "The browser has no room left for more of this study. A private window has less room than a normal one.": "El navegador no tiene más espacio para este estudio. Una ventana privada tiene menos espacio que una normal.",
 });
