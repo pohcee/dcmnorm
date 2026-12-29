@@ -893,6 +893,11 @@ globalThis.DVI18n.add("fr-CA", {
   "The file says {declared} frames, the video has {frames}.": "Le fichier indique {declared} trames, la vidéo en a {frames}.",
   // src/viewer/pdf-document.js
   "Page {page} of {count}": "Page {page} sur {count}",
+  "Previous page (Page Up)": "Page précédente (Page Up)",
+  "Next page (Page Down)": "Page suivante (Page Down)",
+  "First page": "Première page",
+  "Last page": "Dernière page",
+  "Page": "Page",
   // src/viewer/registration-controller.js
   "DICOM REG": "DICOM REG",
   "manual": "manuel",

@@ -2529,7 +2529,7 @@ stack, tile mode, a slide, MPR, 3D and a document.
 | Segment: brush, eraser, freehand and polygon fill (B R) | ✓ | ✓ | ✓ | ✓ | – | – |
 | Segment: grow region, by values | ✓ | ✓ | – | ✓ | – | – |
 | Cine controls | ✓ (multi-frame) | – | – | – | – | – |
-| Transform | ✓ | ✓ | ✓ | – | – | – |
+| Transform | ✓ | ✓ | ✓ | – | – | ✓ (a PDF: it turns, without the flips) |
 | MPR / 3D (V) | ✓ (a volume) | – | – | ✓ | ✓ | – |
 | Crosshair (C) | ✓ | – | – | ✓ | – | – |
 | Link | ✓ | ✓ | ✓ (with other slides) | ✓ | ✓ | ✓ |
@@ -2556,9 +2556,12 @@ scan isn't blown up. Each page is fitted by itself. 100% is the size the PDF say
   unless the host's config sets what the wheel does (`tools.mouse.wheel`): then it only scrolls.
 - The zoom panel and the menu of the zoom in the pane's corner have 50%, 100% and 200%, **Fit page** and **Fit width**. The reader
   can zoom from 25% (or the whole page, if that is less) to 500%. A fitted page is fitted again when the pane changes size.
-- The Pan tool drags the page. **Reset view** goes back to how the PDF opened. The zoom isn't linked between panes and is in no
-  saved view.
-- The pane's menu leaves out what is only an image's: window/level, transform, key image, fusion, saving the image.
+- The frame steppers and Page Up/Down go through the pages; Page Down on the last one goes on to the series' next document, and
+  Home and End to the first and the last page. ↑ and ↓ scroll the page. The pane's corner says which page is read ("Page 2 of 5").
+- Transform turns every page by 90° or 180°, for a scan that was fed in sideways. The PDF itself isn't changed.
+- The Pan tool drags the page. **Reset view** goes back to how the PDF opened. The zoom and the turn aren't linked between
+  panes and are in no saved view.
+- The pane's menu leaves out what is only an image's: window/level, flips, key image, fusion, saving the image.
 - Nothing can be measured on a PDF: a scan's page doesn't reliably say how large what is on it was.
 
 ## Touch
