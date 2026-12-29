@@ -992,6 +992,8 @@ globalThis.DVI18n.add("fr-CA", {
   "(No description)": "(Aucune description)",
   "Expand/collapse this study": "Développer/réduire cet examen",
   "Failed to load study: {message}": "Impossible de charger l'examen\u00a0: {message}",
+  "Whole slide image · levels: {levels}": "Image de lame entière · niveaux\u00a0: {levels}",
+  "Whole slide image · levels: {levels} · channels: {channels}": "Image de lame entière · niveaux\u00a0: {levels} · canaux\u00a0: {channels}",
   "Multiframe series": "Série multitrame",
   "Contains PDFs": "Contient des PDF",
   "Key Object Selection": "Sélection d'objets clés",

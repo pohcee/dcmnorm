@@ -171,3 +171,25 @@ test("the documents window has the host's titles and order, also when they chang
   await expect(heads.first()).toHaveText(/Consent$/);
   await expect(heads.nth(1)).toHaveText(/Referral$/);
 });
+
+test("of three reports the metadata is the one that was stepped to, and none once it was removed", async ({ page }) => {
+  await openDocument(page, "report", { count: 3 });
+  const shown = () => page.evaluate(() => {
+    const c = window.DV.viewportGrid.controllers[0];
+    const header = c.getSelectedInstanceMetadata();
+    return [header && header.SOPInstanceUID, c.shownDocument() && c.shownDocument().sopInstanceUID];
+  });
+  const sops = await page.evaluate(() => window.__s.extra.map((e) => e.sop));
+  const seen = [];
+  for (const at of [0, 1, 2]) {
+    if (at) await page.evaluate(() => window.DV.viewportGrid.controllers[0].navigateInstance(1));
+    await expect(pane(page).locator(".viewport-hud-top-left")).toContainText(`${at + 1}/3`);
+    const [header, document] = await shown();
+    expect(header).toBe(document);
+    seen.push(header);
+  }
+  expect([...seen].sort()).toEqual([...sops].sort());
+  await page.evaluate((sop) => window.__s.study.remove(sop), seen[2]);
+  await expect(note(page)).toHaveText(/was removed from the study/);
+  expect(await shown()).toEqual([null, null]);
+});

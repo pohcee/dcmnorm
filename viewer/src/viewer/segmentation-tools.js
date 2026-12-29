@@ -207,6 +207,7 @@
         this._corner(s);
         return true;
       }
+      if (this.c.holdPlayedFrame) this.c.holdPlayedFrame();
       const ctx = this._context(s);
       if (!ctx) { // a gap between tiles, or an image that isn't there yet: the press is the tool's all the same
         if (this.c.mprController && this.c.mprController.active) editor().setStatus(t("The volume is still loading: segments can be drawn on it once it is here"));

@@ -144,6 +144,23 @@ function findSlideSeriesForSop(entry, sop) {
   return seriesList.find((series) => slideOwnsSop(series, sop)) || null;
 }
 
+// How many optical paths a slide has, by the headers of its levels: in one file, or in a file per channel (fluorescence).
+// 1 where they don't say.
+function slideChannelCount(slide, rawInstances) {
+  const levels = new Set(slide.members.filter((inst) => !["LABEL", "OVERVIEW"].includes(wsiImageTypeValue3(inst))).map((inst) => inst.sopInstanceUID));
+  const paths = new Set();
+  let most = 1;
+  for (const inst of rawInstances) {
+    if (!levels.has(inst.SOPInstanceUID)) continue;
+    for (const item of Array.isArray(inst.OpticalPathSequence) ? inst.OpticalPathSequence : []) {
+      const identifier = dicomText(item && item.OpticalPathIdentifier);
+      if (identifier) paths.add(identifier);
+    }
+    most = Math.max(most, parseDicomNumeric(inst.NumberOfOpticalPaths) || 1);
+  }
+  return Math.max(most, paths.size);
+}
+
 function isSlideSeries(seriesInfo) {
   return !!(seriesInfo && seriesInfo.slide);
 }
@@ -773,9 +790,16 @@ function buildSeriesEntry(metadata, series, sIndex, partInstances, allImageCount
   // Tags for src/viewer/hanging-protocol.js, as read from the instance this entry opens on: series-level
   // values are just one file's (viewer-core's buildStudyMetadata spreads a representative row), and a
   // virtual part may hold different objects from that row. Unprocessed apart from orientation; null when absent.
+  // A slide opens on its base level, whatever its thumbnail is.
   const rawInstances = series.instances || [];
-  const openingRecord = representative ? rawInstances.find((inst) => inst.SOPInstanceUID === representative.sopInstanceUID) : null;
+  const opensOn = (slide && slide.levels[0]) || representative;
+  const openingRecord = opensOn ? rawInstances.find((inst) => inst.SOPInstanceUID === opensOn.sopInstanceUID) : null;
   const tagRecords = [openingRecord, series, rawInstances[0]];
+  // What differs from image to image is a part's own or nobody's: the series' row is another instance's. Only where no
+  // instance has the attribute at all is the series' value every part's.
+  const ownRecords = (...keywords) =>
+    virtual && openingRecord && rawInstances.some((inst) => keywords.some((k) => firstRecordValue([inst], k) !== null)) ? [openingRecord] : tagRecords;
+  const lateralityRecords = ownRecords("ImageLaterality", "Laterality");
 
   const baseId = series.SeriesInstanceUID || `series-${sIndex}`;
   return {
@@ -783,13 +807,13 @@ function buildSeriesEntry(metadata, series, sIndex, partInstances, allImageCount
     seriesInstanceUID: series.SeriesInstanceUID,
     seriesDescription: series.SeriesDescription || "",
     bodyPart: firstRecordValue(tagRecords, "BodyPartExamined"),
-    imageType: firstRecordValue(tagRecords, "ImageType"),
+    imageType: firstRecordValue(ownRecords("ImageType"), "ImageType"),
     protocolName: firstRecordValue(tagRecords, "ProtocolName"),
-    laterality: firstRecordValue(tagRecords, "ImageLaterality") || firstRecordValue(tagRecords, "Laterality"),
-    viewPosition: firstRecordValue(tagRecords, "ViewPosition"),
+    laterality: firstRecordValue(lateralityRecords, "ImageLaterality") || firstRecordValue(lateralityRecords, "Laterality"),
+    viewPosition: firstRecordValue(ownRecords("ViewPosition"), "ViewPosition"),
     // "FOR PROCESSING" (raw detector images, e.g. a mammo unit's tomo projections) is not for reading.
-    presentationIntent: firstRecordValue(tagRecords, "PresentationIntentType"),
-    imageOrientation: recordImageOrientation(tagRecords),
+    presentationIntent: firstRecordValue(ownRecords("PresentationIntentType"), "PresentationIntentType"),
+    imageOrientation: recordImageOrientation(virtual && openingRecord && rawInstances.some((inst) => recordImageOrientation([inst])) ? [openingRecord] : tagRecords),
     // Every image has full slice geometry and they all share one orientation - what a server
     // volume build requires (see isParallelSliceStack). MprController.isSeriesEligible gates the
     // volume/MPR path on it; set to false later if the server still rejects the volume.
@@ -808,7 +832,7 @@ function buildSeriesEntry(metadata, series, sIndex, partInstances, allImageCount
     prCount: prInstances.length,
     otherCount: instances.length - imageInstances.length - pdfInstances.length - srInstances.length - kosInstances.length - prInstances.length,
     representative,
-    ...(slide ? { slide } : {}),
+    ...(slide ? { slide, slideChannels: slideChannelCount(slide, rawInstances) } : {}),
     // { part (1-based), partCount, kind: "images"|"multiframe"|"pdf"|"kos"|"pr"|"mixed", label } for one part
     // of a split series (see splitIntoVirtualSeries), else null.
     virtual: virtual || null,

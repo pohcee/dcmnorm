@@ -529,6 +529,17 @@
       if (c && typeof c._notifyLinkInteraction === "function") c._notifyLinkInteraction("slide-view", { alone: !!this._altHeld });
     }
 
+    /**
+     * The instance that is drawn: { sop, index, count, columns, rows } of the level, or null when no slide is open. Of an
+     * optical path in files of its own it is that path's file.
+     */
+    get shownLevel() {
+      const index = this._active && this._slide && this._camera ? this.levelIndex : null;
+      const own = index === null ? null : model().levelOfPath(this._slide.levels[index], this._opticalPath);
+      if (!own) return null;
+      const { sop, columns, rows } = own.level;
+      return { sop, index, count: this._slide.levels.length, columns, rows };
+    }
     /** The base level as the link of two slides sees it (slide-link.js), or null when no slide is open. */
     get linkInfo() {
       const slide = this._active ? this._slide : null;

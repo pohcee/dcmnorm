@@ -894,6 +894,18 @@ export interface PanePlace {
   /** From 1; null for an image with one frame, and where `sop` is null. */
   frame: number | null;
 }
+/** A level of a slide. Its header says what is on the screen; places and measurements are of the largest one all the same. */
+export interface SlideLevel {
+  /** Its instance; of a channel in files of its own the file of the one that is shown. */
+  sop: string;
+  /** From 0, the largest level. */
+  index: number;
+  /** How many levels the slide has. */
+  count: number;
+  /** Of the whole level, in its own pixels. */
+  columns: number;
+  rows: number;
+}
 export interface ViewPlace extends Omit<PanePlace, "study" | "series"> {
   study: string | null;
   /** null for an empty pane. */
@@ -902,6 +914,8 @@ export interface ViewPlace extends Omit<PanePlace, "study" | "series"> {
   layout: string;
   /** Of a slide: the part of it that is in the pane, [x, y, width, height] in pixels of its largest level (`sop`). */
   region?: [number, number, number, number];
+  /** Of a slide: the level that is drawn at this zoom (feature `slide-levels`). Absent until the slide is open. */
+  level?: SlideLevel;
   /** How the pane shows it, to be kept and given to view.open(). null for an empty pane. */
   view: SavedView | null;
 }
@@ -1331,4 +1345,4 @@ export type Feature =
   | "save" | "document-titles" | "layout-4x4" | "persistence" | "playback" | "mpr-volumes"
   | "compact-chrome" | "status-slot" | "linked-windows" | "quiet-open" | "touch-input" | "phone-layout" | "tablet-layout"
   | "languages" | "ranged-reads" | "paired-protocols" | "saved-states" | "protocol-files" | "protocol-changes"
-  | "own-annotations" | "image-renders" | "labeling" | "model-runs" | "label-reviews" | "segmentations" | "slide-regions" | "parametric-maps" | "page-view";
+  | "own-annotations" | "image-renders" | "labeling" | "model-runs" | "label-reviews" | "segmentations" | "slide-regions" | "parametric-maps" | "page-view" | "slide-levels";

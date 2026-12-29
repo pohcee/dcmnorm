@@ -1470,7 +1470,7 @@ and open `examples/extension/`.
 | `panels.add({ id, title, side, mount(el), unmount(), resizable? })` | A place at the `"left"`, `"right"` or `"top"` of the images, which get smaller by it. |
 | `badges.add({ target, text(ref) })` | A short text at a `"series"` (`{ study, series }`) or a `"study"` (`{ study }`) of the series list, or at a `"pane"`. `null`: none. |
 | `overlay.add({ corner, text(pane) })` | Text in a corner of every pane (`"tl"`, `"tr"`, `"bl"`, `"br"`), past the viewer's own there; `\n` starts another line. |
-| `view.state(pane?)` | What a pane shows, the active one or the one that is named as for `view.capture`, `null` when there is no such pane or it shows something else now: `{ pane, study, series, sop, frame, window, layout, view, region? }`. `region` is the part of a slide that is in the pane, `[x, y, width, height]` in pixels of its largest level. `view` is how it shows it, to keep ([below](#extensions-keep-a-view)). |
+| `view.state(pane?)` | What a pane shows, the active one or the one that is named as for `view.capture`, `null` when there is no such pane or it shows something else now: `{ pane, study, series, sop, frame, window, layout, view, region?, level? }`. `region` is the part of a slide that is in the pane, `[x, y, width, height]` in pixels of its largest level, whose instance `sop` is. `level` is the level that is drawn at this zoom, `{ sop, index, count, columns, rows }`: its `sop` has the header of what is on the screen (feature `slide-levels`). `view` is how it shows it, to keep ([below](#extensions-keep-a-view)). |
 | `view.open(reference, { onMissing? })` | Shows it again in the active pane: any of `study`, `series`, `sop`, `frame`, `window`, a `view` that was kept, or a `measurement` by its id. Resolves with whether it is shown. |
 | `view.capture(pane?)` | What a pane shows, as a PNG `Blob`, without the text in its corners: the active one, the one with that number, or a place as `view.state()` or `text` gave it. `null` without an image, when the pane doesn't show that image any more, and when the image or the patient's details were replaced, corrected or withdrawn before the picture was made, or may have been (the host told of a change and didn't say within 5 s what it is). The page around the viewer has `state`, `open` and `capture` too, as `session.view` (feature `page-view`). |
 | `annotations.list()`, `keyImages.list()` | The measurements, with their [values](#measurements-as-values), and the key images of the opened study. |
@@ -2584,6 +2584,10 @@ as fast as a small one.
   pixels per device pixel) about the same centre, or to the whole slide when the level is coarser than the fitted view
   needs. "Pinned" holds the level while zooming; "Auto" returns to the automatic choice and leaves the view as it is.
 - A sparse level (TILED_SPARSE) is drawn at each tile's own position; a hole is white.
+- **Metadata** shows the header of the level that is drawn, so another one after zooming to another level, and of an optical
+  path in files of its own that path's file. Measurements and key images are of the largest level whatever is drawn.
+- In the series list a slide has a mark of its own, a pyramid of levels, and not the film of a multi-frame image. The pyramid is in
+  colours when the slide has several optical paths (fluorescence). Its tooltip says how many levels and channels there are.
 
 **The overlay** (top right and bottom right of the pane):
 - the magnification, "≈ 12×", is 10 / (µm per screen pixel), so 40× is 0.25 µm per pixel and 10× is 1 µm; "scanned 40×" is
@@ -2849,6 +2853,9 @@ closed, a server error or timeout): the slab's own error stands, as before.
 Ahead of time the viewer decodes the colour JPEG cines of a study only near the reader: the stacks of the open loop and of
 the next two in series order, within half of the page's texture cache (a pane still decodes any loop it opens). While a pane
 plays a cine, the viewer's own prefetch (lossy and lossless) waits, but for that cine's own work, and goes on when it stops.
+
+Drawing on a cine that plays (a measurement, an annotation, a segment) stops it: the press holds the frame that is on the
+screen, and what is drawn is on that frame. Play goes on from there.
 
 A remote source keeps its own route: a colour JPEG baseline image that it sends as it is (its passthrough) is shown frame by frame from what
 it sends, each one in turn.

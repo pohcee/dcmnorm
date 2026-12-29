@@ -27,6 +27,16 @@ function currentThumbnailDrag() {
   return spThumbnailDrag;
 }
 
+// The mark of a whole slide image in the list: three levels of a pyramid, each in a channel's colour when it has several.
+function slideBadge({ slide, slideChannels: channels }) {
+  const levels = slide.levels.length;
+  const title = channels > 1
+    ? t("Whole slide image · levels: {levels} · channels: {channels}", { levels, channels })
+    : t("Whole slide image · levels: {levels}", { levels });
+  const [top, middle, base] = channels > 1 ? ["#6fb1ff", "#6fe08a", "#ff8a80"] : ["currentColor", "currentColor", "currentColor"];
+  return `<div class='thumb-badge thumb-slide-icon' ${channels > 1 ? "data-channels " : ""}title='${DV.escapeHtml(title)}'><svg viewBox='0 0 12 12' width='12' height='12' aria-hidden='true'><path fill='${top}' d='M6 .5 8 3.5H4z'/><path fill='${middle}' d='M3.4 4.5h5.2l1.6 3H1.8z'/><path fill='${base}' d='M1.3 8.5h9.4l1.3 3H0z'/></svg></div>`;
+}
+
 class SeriesPanel {
   constructor(studyStore, containerEl) {
     this.studyStore = studyStore;
@@ -379,7 +389,10 @@ class SeriesPanel {
       const isPr = representativeKind === "pr";
       const modality = seriesInfo.modality || t("N/A");
 
-      const multiframeIconHtml = hasMultiframe
+      // A slide's frames are its tiles: it has a mark of its own, the levels of its pyramid, in colours where it has several
+      // channels (fluorescence).
+      const slideIconHtml = seriesInfo.slide ? slideBadge(seriesInfo) : "";
+      const multiframeIconHtml = hasMultiframe && !seriesInfo.slide
         ? `<div class='thumb-badge thumb-multiframe-icon' title='${DV.escapeHtml(t("Multiframe series"))}'><i class='fas fa-film'></i></div>`
         : "";
       const pdfIconHtml = hasPdf
@@ -413,6 +426,7 @@ class SeriesPanel {
             <div class='thumb-overlay'>
               <div class='thumb-badge thumb-modality'>${DV.escapeHtml(modality)}</div>
               <div class='thumb-icons-group'>
+                ${slideIconHtml}
                 ${multiframeIconHtml}
                 ${pdfIconHtml}
                 ${kosIconHtml}

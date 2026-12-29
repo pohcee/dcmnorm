@@ -1629,3 +1629,58 @@ test("reopening a view-less key image of the open monochrome slide resets its pr
   expect(after.index).not.toBe(0);
   expect(after.override).toBe(null);
 });
+
+// The metadata dialog, as the Metadata button opens it: its header.
+async function shownHeader(page) {
+  await page.evaluate(() => DV.viewportGrid.activeController.showSelectedInstanceMetadata());
+  return page.evaluate(() => JSON.parse(DV.$("#instance-metadata-json").text()));
+}
+
+test("the metadata is the header of the level that is drawn, and view.state() names it", async ({ page }) => {
+  await openFolder(page, folder("slide"));
+  await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
+  for (const index of [0, 2, 1]) {
+    const level = await page.evaluate((i) => {
+      const s = DV.viewportGrid.activeController.slideViewport;
+      s.showLevel(i);
+      const { sop, columns, rows } = s.slide.levels[i];
+      return { sop, columns, rows };
+    }, index);
+    const header = await shownHeader(page);
+    expect([header.SOPInstanceUID, Number(header.TotalPixelMatrixColumns)]).toEqual([level.sop, level.columns]);
+    const state = await page.evaluate(() => DcmnormViewer.session.view.state());
+    expect(state.level).toEqual({ ...level, index, count: 3 });
+    // Places and measurements are of the largest level all the same.
+    expect(state.sop).toBe(await page.evaluate(() => DV.viewportGrid.activeController.slideViewport.slide.base.sop));
+  }
+  // By the zoom alone.
+  await page.evaluate(() => { const s = DV.viewportGrid.activeController.slideViewport; s.showLevel(null); s.zoomTo("1:1"); });
+  expect((await shownHeader(page)).SOPInstanceUID).toBe(await page.evaluate(() => DV.viewportGrid.activeController.slideViewport.slide.levels[0].sop));
+});
+
+test("of a channel in files of its own the metadata is that file's", async ({ page }) => {
+  await openFolder(page, folder("path-files"));
+  await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
+  const identifiers = [];
+  for (const path of [0, 1]) {
+    await page.evaluate((p) => DV.viewportGrid.activeController.slideViewport.setOpticalPath(p), path);
+    const header = await shownHeader(page);
+    identifiers.push(header.OpticalPathSequence[0].OpticalPathIdentifier);
+    expect((await page.evaluate(() => DcmnormViewer.session.view.state())).level.sop).toBe(header.SOPInstanceUID);
+  }
+  expect(identifiers).toEqual(["1", "2"]);
+});
+
+test("in the series list a slide has the mark of a pyramid, in colours with several channels, and not a clip's film", async ({ page }, testInfo) => {
+  for (const [name, title, coloured] of [["slide", "Whole slide image · levels: 3", 0], ["path-files", "Whole slide image · levels: 2 · channels: 2", 1], ["two-paths", "Whole slide image · levels: 2 · channels: 2", 1]]) {
+    await page.goto(`${process.env.DV_UITEST_WEB}/${process.env.DV_UITEST_PAGE}`);
+    await openFolder(page, folder(name));
+    const badge = page.locator(".thumb-item .thumb-slide-icon");
+    await expect(badge).toHaveAttribute("title", title, { timeout: 30000 });
+    await expect(badge.locator("svg")).toBeVisible();
+    await expect(page.locator(".thumb-item .thumb-slide-icon[data-channels]")).toHaveCount(coloured);
+    await expect(page.locator(".thumb-item .thumb-multiframe-icon")).toHaveCount(0);
+    await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
+    await page.locator(".thumb-item").first().screenshot({ path: testInfo.outputPath(`${name}.png`) });
+  }
+});

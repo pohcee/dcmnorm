@@ -999,10 +999,12 @@ class ViewportController {
 
   // What is drawn over the image (measurements, orientation letters, reference lines) is hidden with it. `_drawnKey`: which
   // image and frame the pane shows (_frameKey), "" for none, for a plane and for tiles.
+  // `_drawnFrame`: the frame (0-based) of that image, or null.
   _nothingShown(nothing) {
     const isOther = (mode) => !!mode && mode.active;
     const selected = nothing || isOther(this.mprController) || isOther(this.tileMode) ? null : this.getSelectedImageInstance();
     this._drawnKey = selected ? this._frameKey(selected, this.selectedFrameIndex) : "";
+    this._drawnFrame = selected ? this.selectedFrameIndex : null;
     if (this.$root.hasClass("nothing-shown") === nothing) return;
     this.$root.toggleClass("nothing-shown", nothing);
     if (this.onPainted) this.onPainted(); // another state (pictureShown)
@@ -1518,6 +1520,7 @@ class ViewportController {
 
   // The instance of the document shown (a PDF, an SR, a KOS), or null.
   shownDocument() {
+    if (this._document && this._document.removed) return null; // the pane says so; its place in the list is another's now
     const info = this._containerInstanceKindAndList();
     return (info && info.instances[this.activeContainerInstanceIndex]) || null;
   }
@@ -2030,6 +2033,22 @@ class ViewportController {
     vcPlayback.buffer(this, on);
     if (this.$root) this.$root.attr("data-buffering", on ? "" : null);
     this.updateMultiframeControls();
+  }
+
+  // A press of a drawing tool on a cine that plays stops it at the frame that is on the screen, so that what is drawn is on
+  // the frame that the reader saw. The next one may be on its way already (playbackRenderInFlight): it isn't shown any more.
+  holdPlayedFrame() {
+    if (!this.playbackTimer) return;
+    const selected = this.getSelectedImageInstance();
+    const drawn = this._drawnFrame;
+    const isDrawn = !!selected && drawn != null && this._drawnKey === this._frameKey(selected, drawn);
+    this.stopMultiframePlayback();
+    if (!isDrawn || drawn === this.selectedFrameIndex) return;
+    this.selectedFrameIndex = drawn;
+    this.renderCurrentSeriesImage().catch((error) => {
+      console.error(error);
+      this.setStatusText(error.message || t("Frame navigation failed"));
+    });
   }
 
   stopMultiframePlayback() {
@@ -2757,16 +2776,21 @@ class ViewportController {
   // the image-only list, getSelectedImageInstance, also for a KOS/PR reference series), else the series' instance at
   // that index (an SR/PDF/... document). Indexing selectedSeries.instances for an image series gave another
   // instance's attributes (zoom readout, orientation markers, display rules) whenever non-image instances sat among
-  // its images.
+  // its images. Of a series of documents it is the one that was stepped to (shownDocument); of a slide the instance of the
+  // level that is drawn.
   getSelectedInstanceMetadata() {
     if (!this.selectedSeries) return null;
     if (this.isImageSelectionActive()) {
       const image = this.getSelectedImageInstance();
-      return image ? this.findInstanceMetadataBySop(image.seriesInstanceUID, image.sopInstanceUID) : null;
+      const slide = this._openSlideViewport();
+      const level = slide && slide.shownLevel;
+      const drawn = image && level && this.findInstanceMetadataBySop(image.seriesInstanceUID, level.sop);
+      return drawn || (image ? this.findInstanceMetadataBySop(image.seriesInstanceUID, image.sopInstanceUID) : null);
     }
-    const activeInstance = this.selectedSeries.instances && this.selectedSeries.instances[this.selectedSeriesImageIndex];
-    if (!activeInstance) return null;
-    return this.findInstanceMetadataBySop(activeInstance.seriesInstanceUID, activeInstance.sopInstanceUID);
+    if (this._document && this._document.removed) return null;
+    const instances = this.selectedSeries.instances || [];
+    const document = this.shownDocument() || instances[this.selectedSeriesImageIndex];
+    return document ? this.findInstanceMetadataBySop(null, document.sopInstanceUID) : null;
   }
 
   resetViewerImageState() {
