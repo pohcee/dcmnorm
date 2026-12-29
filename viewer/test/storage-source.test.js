@@ -1047,7 +1047,8 @@ test("which details of two studies differ, and which one doesn't say: each once 
   const study = (studyInstanceUID, metadata) => ({ studyInstanceUID, metadata });
   const open = { PatientID: "SYN-90", PatientBirthDate: "19600101", PatientName: "SYNTHETIC^ALPHA", IssuerOfPatientID: "A" };
   const all = "Patient ID, birth date, name";
-  const details = (one, two, from = source) => otherDetails(from, study("1", one), study("2", two));
+  const said = (one, two, from = source) => otherDetails(from, study("1", one), study("2", two));
+  const details = (...args) => (({ items, ...rest }) => rest)(said(...args));
   const nothing = { differs: "", unsaid: "", isNews: false, isOtherIssuer: false };
   assert.deepEqual(details(open, open), nothing);
   assert.deepEqual(details(open, {}), nothing, "no header of the prior");
@@ -1078,6 +1079,14 @@ test("which details of two studies differ, and which one doesn't say: each once 
   assert.deepEqual(details(open, {}, hasAll), { ...nothing, unsaid: all });
   assert.deepEqual(details(open, null, hasAll), nothing, "not loaded: nothing is known of it");
   assert.deepEqual(details(null, open, hasAll), { ...nothing, isNews: true }, "not open yet");
+  // Each as the headers have it.
+  const items = (...args) => said(...args).items.map(({ name, kind, open: one, other }) => [name, kind, one, other]);
+  assert.deepEqual(items(open, open, hasAll), []);
+  assert.deepEqual(items(open, { ...open, IssuerOfPatientID: "B" }, hasAll), [["IssuerOfPatientID", "differs", "A", "B"]]);
+  assert.deepEqual(items({ ...open, PatientBirthDate: "" }, { PatientID: "ZZ", PatientBirthDate: "1970" }, hasAll),
+    [["PatientID", "differs", "SYN-90", "ZZ"], ["PatientBirthDate", "differs", "", "1970"], ["PatientName", "unsaid", "SYNTHETIC^ALPHA", ""]]);
+  here.clear();
+  assert.deepEqual(items({ PatientID: "SYN-90" }, open), [["PatientBirthDate", "news", "", "19600101"], ["PatientName", "news", "", "SYNTHETIC^ALPHA"]]);
 });
 
 test("until something of the study was made ready to show, what arrives is told at once; after that it is gathered", async () => {

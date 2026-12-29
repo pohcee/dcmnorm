@@ -360,8 +360,10 @@ test("a prior whose name or ID is another says whose it is: in its pane in every
   await expect(pane(page, 1).locator(".hud-prior")).toContainText("PRIOR");
   await expect(whose(page, 1)).toHaveText(/^OTHER\^PERSON\s+ID: ZZ-1\s+DOB: \S+\s+Not as in the open study: Patient ID, name$/);
   await expect(whose(page, 0)).toBeHidden();
-  await expect(panel(page, "2024").locator(".study-panel-patient")).toContainText("OTHER^PERSON");
-  await expect(page.locator("#viewer .study-panel").first().locator(".study-panel-patient")).toBeHidden();
+  await expect(panel(page, "2024").locator(".study-panel-warning")).toHaveText("Patient details differ");
+  await expect(panel(page, "2024").locator(".study-panel-patient")).toBeHidden();
+  await expect(page.locator("#viewer .study-panel").first().locator(".study-panel-patient, .study-panel-warning")).toHaveCount(2);
+  for (const said of [".study-panel-patient", ".study-panel-warning"]) await expect(page.locator("#viewer .study-panel").first().locator(said)).toBeHidden();
   // Active, the patient line still is the open study's; the pane says its own.
   await page.evaluate(() => window.DV.viewportGrid.setActiveIndex(1));
   await expect(whose(page, 1)).toBeVisible();
