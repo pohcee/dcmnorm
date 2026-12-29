@@ -215,7 +215,7 @@ itself).
 ### The start screen's sources
 
 Without a `storage`, `provider` or `source`, `mount` shows the start screen. `startScreen.sources` says what it offers, and in which order; the first button
-is the prominent one:
+is the prominent one. The viewer's own and the page's sources are apart: the kind that is listed first is above, and the other is a quieter group under it:
 
 ```js
 import { mount } from "dcmnorm-viewer";
@@ -229,7 +229,8 @@ await mount(element, {
 
 - `"folder"`, `"files"` and `"drop"` are the viewer's own, and what there is without the option. What isn't listed isn't there: without `"drop"` files
   that are dropped on it do nothing. `branding.start` has their texts.
-- Anything else is an object of the page's: `{ id, label, title?, icon?, render(panel, ctx) }`. Its button opens a panel, which `render` fills. `title` is
+- Anything else is an object of the page's: `{ id, label, title?, icon?, render(panel, ctx) }`. Its button opens a panel, which `render` fills. A name is enough
+  for `label` ("Our archive"): the buttons stand under "Or open from". `title` is
   the panel's (default: the label), `icon` the name of a Glyphicon. What `render` returns is called when the panel goes.
 - `ctx.open({ storage, studyUid })` opens a study of a [`StudyStorage`](viewer-host-contract.md), `ctx.open({ provider })` one of files. It resolves with
   the session once the study is open. When it can't be opened the reader is told, the panel is there again as it was, and the promise rejects with the

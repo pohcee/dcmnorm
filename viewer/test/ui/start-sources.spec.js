@@ -55,6 +55,26 @@ test("the page says what is offered, and in which order", async ({ page }) => {
   await expect(buttons(page)).toHaveText([/Open files/, /Open folder/]);
 });
 
+test("the viewer's own and the page's sources are apart, and the kind that is listed first is above", async ({ page }) => {
+  await hostPage(page);
+  const or = page.locator("#viewer #local-start-or");
+  await mounted(page, ["files", "drop"]);
+  await expect(or).toBeHidden();
+  for (const [sources, text] of [[["files", "worklist", "drop"], "Or open from"], [["worklist", "files", "drop"], "Or from this computer"]]) {
+    await mounted(page, sources);
+    await expect(or).toHaveText(text);
+    const [own, between, others] = await Promise.all([page.locator("#viewer #local-start-own"), or, page.locator("#viewer #local-start-others")].map(async (one) => (await one.boundingBox()).y));
+    const isOwnFirst = sources[0] === "files";
+    expect([own < between, between < others]).toEqual([isOwnFirst, isOwnFirst]);
+    await expect(page.locator("#viewer .local-start-own")).toHaveCSS("border-top-style", "dashed");
+  }
+  await mounted(page, ["files", "worklist"]);
+  await expect(page.locator("#viewer .local-start-own")).toHaveCSS("border-top-style", "none");
+  await mounted(page, ["worklist"]);
+  await expect(page.locator("#viewer .local-start-own")).toBeHidden();
+  await expect(or).toBeHidden();
+});
+
 test("a list that can't be used is refused before anything is drawn", async ({ page }) => {
   await hostPage(page);
   const said = (startScreen) => page.evaluate(async (given) => {
@@ -122,4 +142,15 @@ test("a source that can't be shown leaves the start screen as it was", async ({ 
   await buttons(page).nth(1).click();
   await expect(page.locator("#viewer #local-start-message")).toHaveText("no worklist today");
   await expect(buttons(page)).toHaveCount(2);
+});
+
+test("on a small screen the start screen begins at its top, and scrolls to its end", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 500 });
+  await hostPage(page);
+  await mounted(page, ["folder", "files", "worklist", "broken", "drop"]);
+  const start = page.locator("#viewer #local-start");
+  const top = async (one) => (await one.boundingBox()).y;
+  expect(await top(start.locator("h1"))).toBeGreaterThanOrEqual(await top(start));
+  await buttons(page).last().click({ trial: true });
+  expect(await start.evaluate((element) => element.scrollHeight > element.clientHeight)).toBe(true);
 });

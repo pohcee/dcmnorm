@@ -32,7 +32,7 @@ async function withArchive(page, consoleErrors, { studies, isOn = true, ...optio
   return service;
 }
 const picture = (page) => expect(panes(page).first()).toHaveAttribute("data-picture", "full", { timeout: 20000 });
-const search = (page) => page.getByRole("button", { name: "Search the Imaging Data Commons..." });
+const search = (page) => page.getByRole("button", { name: "Imaging Data Commons" });
 const synthetic = async () => [(await module("../../src/testing/synthetic.js")).syntheticStudy(1)];
 
 test("a study is searched for and opened, and the page says where it is from", async ({ page, consoleErrors }) => {
@@ -77,7 +77,7 @@ test("a pasted link opens; a study that isn't there is said so, and the search i
   const [study] = await synthetic();
   await withArchive(page, consoleErrors, { studies: [study] });
   await page.goto(`${PAGE()}?lang=es`);
-  await page.getByRole("button", { name: "Buscar en Imaging Data Commons..." }).click();
+  await page.getByRole("button", { name: "Imaging Data Commons" }).click();
   const field = page.getByRole("searchbox", { name: "Buscar" });
   await field.fill("1.2.3.4");
   await field.press("Enter");

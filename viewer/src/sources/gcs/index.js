@@ -35,7 +35,7 @@ export function gcs({ id = "gcs", label, title = NAME, icon = "cloud", bucket, p
   return {
     id,
     get label() {
-      return label || t("Open from {archive}...", { archive: NAME });
+      return label || bucket || t("Cloud Storage bucket");
     },
     title,
     icon,

@@ -42,7 +42,7 @@ test("an open DICOMweb server is searched, and a study of it opens", async ({ pa
   await routed(page, consoleErrors, "https://pacs.example", service.answer);
   await hostPage(page, { csp: EVAL(CSP(["https://pacs.example"])) });
   await mounted(page, ({ dicomweb }) => dicomweb({ url: "https://pacs.example/dicom-web/", name: "Test PACS" }));
-  await open(page, "Search the Test PACS...");
+  await open(page, "Test PACS");
   await expect(rows(page)).toHaveCount(2);
   await page.getByLabel("Patient name").fill("nobody");
   await page.keyboard.press("Enter");
@@ -64,7 +64,7 @@ test("the reader types a server's address; one that asks for a sign-in is said t
   await routed(page, consoleErrors, "https://closed.example", closed.answer);
   await hostPage(page, { csp: EVAL(CSP(["https:"])) });
   await mounted(page, ({ dicomweb }) => dicomweb());
-  await open(page, "Search a DICOMweb server...");
+  await open(page, "DICOMweb server");
   const address = page.getByLabel("Address of the DICOMweb server");
   await address.fill("https://closed.example/rs");
   await page.keyboard.press("Enter");
@@ -99,7 +99,7 @@ test("Cloud Storage: a public bucket's folders, and the study in one of them", a
   });
   await hostPage(page, { csp: EVAL(CSP(gcs.connect)) });
   await mounted(page, ({ gcs: source }) => source());
-  await open(page, "Open from Cloud Storage...");
+  await open(page, "Cloud Storage bucket");
   const address = page.getByLabel("Bucket or folder");
   await address.fill("not a bucket");
   await page.keyboard.press("Enter");

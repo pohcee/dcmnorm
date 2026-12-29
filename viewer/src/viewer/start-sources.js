@@ -1,5 +1,6 @@
 // What the start screen offers (mount's `startScreen.sources`, docs/viewer.md "The start screen's sources"): the viewer's own "folder", "files" and "drop", and
-// sources of the page, each a button that opens the source's panel. open-shell.js has the screen itself. A classic script; Node tests load it through the
+// sources of the page, each a button that opens the source's panel. The two kinds are apart: first the one that is
+// listed first, large, and under it the other in a quiet row. open-shell.js has the screen itself. A classic script; Node tests load it through the
 // module.exports guard below.
 //
 //   DVStartSources.open({ sources, onOpen(pick) -> Promise<session>, onPanel(isOpen), onError(error) })
@@ -7,6 +8,7 @@
 //     has(id): whether it is offered. isOpen: a panel is. show(on): the buttons, or the panel that is open. close(): the panel ends, and the buttons made here go.
 (function (root) {
   "use strict";
+  const { t } = typeof DVI18n !== "undefined" ? DVI18n : require("./i18n.js");
   const BUILT_IN = Object.freeze({ folder: "local-btn-folder", files: "local-btn-files", drop: "local-drop" });
   const DEFAULT = Object.freeze(["folder", "files", "drop"]);
 
@@ -41,26 +43,40 @@
   function open({ sources = DEFAULT, onOpen, onPanel, onError }) {
     const byId = (id) => DV.byId(id);
     const doc = byId("local-start").ownerDocument;
-    const actions = byId("local-btn-folder").parentElement;
+    const choose = byId("local-start-choose");
+    const own = byId("local-start-own");
+    const ownActions = byId("local-btn-folder").parentElement;
+    const others = byId("local-start-others");
+    const or = byId("local-start-or");
     const made = [];
     let panel = null; // { stop, off, button }
 
     const ids = sources.map((source) => (typeof source === "string" ? source : source.id));
-    const buttons = sources.filter((source) => source !== "drop").map((source) => (typeof source === "string" ? byId(BUILT_IN[source]) : buttonOf(source)));
+    const isOwn = (source) => typeof source === "string";
+    const buttons = sources.filter((source) => source !== "drop").map((source) => (isOwn(source) ? byId(BUILT_IN[source]) : buttonOf(source)));
+    const hasBoth = sources.some(isOwn) && !sources.every(isOwn);
+    const isOwnFirst = isOwn(sources[0]);
     buttons.forEach((button, i) => {
+      const isMade = made.includes(button);
+      const isFirst = !hasBoth || isMade !== isOwnFirst;
       button.classList.toggle("btn-primary", i === 0);
       button.classList.toggle("btn-default", i > 0);
-      actions.append(button);
+      button.classList.toggle("btn-lg", isFirst);
+      (isMade ? others : ownActions).append(button);
     });
+    own.hidden = !sources.some(isOwn);
+    others.hidden = !made.length;
+    or.hidden = !hasBoth;
+    or.textContent = isOwnFirst ? t("Or open from") : t("Or from this computer");
+    choose.prepend(...(isOwnFirst ? [own, or, others] : [others, or, own]));
     // Only what isn't offered: the page's branding may have hidden one that is (an empty text).
     const notOffered = Object.keys(BUILT_IN).filter((id) => !ids.includes(id)).map((id) => byId(BUILT_IN[id])).filter((element) => !element.hidden);
     for (const element of notOffered) element.hidden = true;
-    actions.hidden = !buttons.length;
 
     function buttonOf(source) {
       const button = doc.createElement("button");
       button.type = "button";
-      button.className = "btn btn-lg";
+      button.className = "btn";
       button.dataset.source = source.id;
       const icon = doc.createElement("span");
       icon.className = `glyphicon glyphicon-${/^[a-z-]+$/.test(source.icon || "") ? source.icon : "cloud"}`;
@@ -146,6 +162,8 @@
         byId("local-start").classList.remove("has-source");
         for (const button of made.splice(0)) button.remove();
         for (const element of notOffered) element.hidden = false;
+        own.hidden = false;
+        or.hidden = others.hidden = true;
       },
     };
   }
