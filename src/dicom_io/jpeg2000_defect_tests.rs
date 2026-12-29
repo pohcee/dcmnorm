@@ -11,7 +11,10 @@ use dcmnorm_object::DefaultDicomObject;
 use super::{
     build_volume, build_volume_from_objects, check_dicom_logic, frame_warning, index_frames,
     pack_dicom_frame_stack_texture, pack_dicom_frame_texture, pack_volume_texture,
-    read_dicom_bytes, write_dicom_bytes, FrameDecoder, IndexFramesOptions, TextureCompression,
+    read_dicom_bytes, redact_dicom_pixels_to_transfer_syntax, render_all_dicom_frames,
+    render_dicom_frame, transcode_dcmnorm_object, transcode_dicom_bytes, transcode_dicom_file,
+    write_dicom_bytes, FrameDecoder, IndexFramesOptions, RenderOutputFormat, RenderPipelineOptions,
+    TextureCompression,
 };
 
 /// One tile in 12 tile-parts, 64x64, one component of 12 bits.
@@ -30,6 +33,11 @@ fn incomplete() -> Vec<u8> {
 
 fn without_end_marker() -> Vec<u8> {
     [&WHOLE[..WHOLE.len() - 2], &[0, 0]].concat()
+}
+
+/// `WHOLE` cut off inside its 9th tile-part: what is left to show is `incomplete`.
+fn cut_off() -> Vec<u8> {
+    WHOLE[..incomplete().len() + 40].to_vec()
 }
 
 /// An MR slice at `z` whose frames are `frames`, a fragment for each.
@@ -106,10 +114,77 @@ fn a_frame_that_is_refused_has_no_warning() {
     let mut span = bytes[offset as usize..(offset + length) as usize].to_vec();
     decoder.decode_into(&span, &mut out).unwrap();
     assert_eq!(decoder.warning(), MISSING);
-    let end = span.windows(2).rposition(|m| m == [0xFF, 0xD9]).unwrap();
-    span[end..end + 2].fill(0);
+    let first = span.windows(2).position(|m| m == [0xFF, 0x90]).unwrap();
+    span[first + 4] = 0x7F; // a tile that the image doesn't have
     decoder.decode_into(&span, &mut out).unwrap_err();
     assert_eq!(decoder.warning(), None);
+}
+
+/// A frame that is cut off is shown like one that lacks the same tile-parts but has an end marker.
+#[test]
+fn cut_off_frames_are_shown_with_a_warning() {
+    let mut cine = object(0.0, &[WHOLE.to_vec(), incomplete(), cut_off()]);
+    let texture = |frame| {
+        pack_dicom_frame_texture(&cine, frame, None, None, TextureCompression::None).unwrap()
+    };
+    let (left, cut) = (texture(1), texture(2));
+    assert_eq!(cut.meta.warning, MISSING);
+    assert_eq!(cut.payload, left.payload);
+    assert_ne!(cut.payload, texture(0).payload);
+    assert_eq!(frame_warning(&cine, 2), MISSING);
+
+    let options = |frame_index| RenderPipelineOptions {
+        frame_index,
+        ..Default::default()
+    };
+    let render = |frame| {
+        let png = RenderOutputFormat::Png;
+        render_dicom_frame(&cine, png, &options(frame)).unwrap()
+    };
+    let all = render_all_dicom_frames(&cine, RenderOutputFormat::Png, &options(0)).unwrap();
+    assert_eq!(all.len(), 3);
+    for (frame, rendered) in all.iter().enumerate() {
+        assert_eq!(rendered.bytes, render(frame).bytes, "{frame}");
+    }
+    assert_eq!(all[2].bytes, all[1].bytes);
+
+    let bytes = write_dicom_bytes(&mut cine).unwrap();
+    let index = index_frames(&mut Cursor::new(&bytes[..]), &IndexFramesOptions::default()).unwrap();
+    let mut decoder = FrameDecoder::new(index.pixel.as_ref().unwrap()).unwrap();
+    let mut decode = |frame: usize| {
+        let (offset, length) = index.spans.as_ref().unwrap()[frame];
+        let mut out = vec![0u8; decoder.frame_bytes()];
+        let span = &bytes[offset as usize..(offset + length) as usize];
+        decoder.decode_into(span, &mut out).unwrap();
+        (out, decoder.warning())
+    };
+    assert_eq!(decode(2), decode(1));
+}
+
+/// The new file would look whole.
+#[test]
+fn cut_off_frames_are_not_converted() {
+    let explicit = "1.2.840.10008.1.2.1";
+    let convert = |frames: &[Vec<u8>]| {
+        let mut object = object(0.0, frames);
+        let folder = std::env::temp_dir().join(format!("dcmnorm-cut-off-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let (input, output) = (folder.join("in.dcm"), folder.join("out.dcm"));
+        let bytes = write_dicom_bytes(&mut object).unwrap();
+        std::fs::write(&input, &bytes).unwrap();
+        let results = [
+            transcode_dicom_file(&input, &output, explicit).is_ok(),
+            transcode_dicom_bytes(bytes, explicit).is_ok(),
+            transcode_dcmnorm_object(&object, explicit).is_ok(),
+            redact_dicom_pixels_to_transfer_syntax(&object, explicit, &[], [0; 3]).is_ok(),
+        ];
+        std::fs::remove_dir_all(&folder).ok();
+        assert_eq!(results, [results[0]; 4]);
+        results[0]
+    };
+    assert!(convert(&[WHOLE.to_vec(), incomplete()]));
+    assert!(!convert(&[cut_off()]));
+    assert!(!convert(&[WHOLE.to_vec(), cut_off()]));
 }
 
 #[test]
@@ -194,6 +269,7 @@ fn volumes_say_that_a_slice_lacks_image_data() {
         warning([whole(), incomplete(), without_end_marker()]),
         MISSING
     );
+    assert_eq!(warning([whole(), cut_off(), whole()]), MISSING);
     assert_eq!(
         warning([whole(), whole(), without_end_marker()]),
         Some("end_marker_missing")
@@ -215,7 +291,7 @@ fn the_logic_check_counts_frames_that_lack_image_data() {
         found(&[
             WHOLE.to_vec(),
             incomplete(),
-            incomplete(),
+            cut_off(),
             without_end_marker()
         ]),
         [

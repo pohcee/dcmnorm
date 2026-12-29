@@ -849,7 +849,8 @@ the pane's own.
 stored) is shown, as what is left may be needed, with **Image data missing** near the top of the pane. The words' tooltip, and a
 click on them, say more: areas may be blurred or blank, and detail may be lost. A frame has them when that frame lacks data, a
 plane and a 3D view when any image of their series does, tiles and a slide when any that is shown does. Nothing turns them off. An
-image that lacks only its end marker is whole and has no such words. A fused series isn't looked at.
+image that lacks only its end marker is whole and has no such words. An image that is cut off before its first tile-part ends
+has nothing to show, and is an error. A fused series isn't looked at.
 `source.frameWarnings(studyUid, sopUid)` gives `[{frameIndex, warning}]` for the frames decoded so far, or null: `warning` is
 `"image_data_missing"` or `"end_marker_missing"`, as dcmnorm's `FrameDecoder.warning`. A source of a host's own that has this
 method (it is optional) gets the words too. The textures of the source say the same: `texture.warning`, a stack's

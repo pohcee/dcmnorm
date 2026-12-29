@@ -241,7 +241,8 @@ All functions operate synchronously on in-memory `Uint8Array` buffers after `awa
   span to stored `uint16`/`int16` grey or `rgba8`; `warning` then says what was wrong with a frame that was
   decoded nevertheless: `"end_marker_missing"` for a JPEG 2000 frame that is whole but for its end marker,
   `"image_data_missing"` for one that lacks part of its image data, which has less detail than it should or blank
-  parts, so say so wherever it is shown; else `undefined`), `frameDecoderSupport(pixelFacts)` and
+  parts, so say so wherever it is shown, also for a frame that is cut off after a whole tile-part, which transcoding
+  refuses; else `undefined`), `frameDecoderSupport(pixelFacts)` and
   `singleFrameObject(header, frameIndex, span, pixelFacts)`; for volumes of such frames
   `planVolume`, `packStoredLayers` and `finishVolume`, and `finishedVolumeSize(plan, targetMaxDim?)`:
   the `{width, height, depth}` of `finishVolume`'s texture before any frame is decoded. The Node,
