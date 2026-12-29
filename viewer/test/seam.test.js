@@ -277,11 +277,16 @@ test("3D and MPR take the full volume's window once it replaces the downsampled 
 
 test("a 2D slice of a volume is drawn in the volume's window, whichever texture landed last", async () => {
   const inner = await openWasm();
-  const { pane, entry } = await loadPane(inner, { seriesNumber: 1, mpr: true });
+  const { pane, entry } = await loadPane(inner, { seriesNumber: 6, mpr: true });
   withoutWindow(entry, pane);
   for (const own of ["_renderCurrentSeriesImageViaGpu"]) delete pane[own];
   const m = pane.mprController;
-  const renderer = drawingRenderer(VOLUME);
+  // Of the series' own images, as dcmnorm makes it.
+  const { Columns, Rows } = pane.findInstanceMetadataBySop(pane.selectedSeries.seriesInstanceUID, pane.getSelectedImageInstance().sopInstanceUID);
+  const { rowDir, colDir, axialOriginHint: origin } = m.checkGeometry(pane.selectedSeries);
+  const normalDir = [0, 1, 2].map((i) => rowDir[(i + 1) % 3] * colDir[(i + 2) % 3] - rowDir[(i + 2) % 3] * colDir[(i + 1) % 3]);
+  const volume = { ...VOLUME, width: Number(Columns), height: Number(Rows), depth: pane.selectedSeries.volumeLayers.size, origin, normalDir, sliceSpacingMm: 1, rowDir, colDir };
+  const renderer = drawingRenderer(volume);
   Object.assign(m, { gpuRenderer: renderer, ensureGpuRenderer: () => renderer, adoptSharedGpuTexture: async () => null });
   m._getCachedGpuVolumeTexture = async () => ({ meta: {}, dataBytes: new Uint8Array(1) });
   // As another series' MPR left it.
