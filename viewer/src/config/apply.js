@@ -69,7 +69,7 @@ const PANE_LINES = {
 // The entries of the pane's menus (src/viewer/viewport-context-menu.js) by tool: a tool's own id is its entry's too.
 const ENTRIES = [
   [/^(window-level|auto-wl|wl-.*)$/, "window"],
-  [/^(zoom-options|zoom-fit|zoom-native-.*|zoom-true-size|zoom-linked)$/, "zoom"],
+  [/^(zoom-options|zoom-fit.*|zoom-pdf-.*|zoom-native-.*|zoom-true-size|zoom-linked)$/, "zoom"],
   [/^(zoom-transform|rotate-(cw|ccw|180)|flip-.|reset-transform)$/, "transform"],
   [/^nav-mpr$/, "mpr"],
   [/^nav-cine$/, "cine"],

@@ -84,6 +84,9 @@
     { id: "reset-transform", label: () => t("Reset transform"), selector: "#btn-transform-reset" },
   ]);
 
+  // The tools of the pane's menu that a PDF has.
+  const PDF_ITEMS = new Set(["zoom", "pan"]);
+
   const usable = (control) => !!(control && control.shown && !control.disabled);
 
   // Joins non-empty groups with separators.
@@ -104,6 +107,7 @@
    *   imageActive, mprActive, vrAvailable, vrActive (3D), keyImage: null (key images off) | { shown, marked }, paneCount, maximized,
    *   registration: null | { items: [{ id, label, disabled, checkable?, checked? } | { separator: true }] },
    *   fusion: null | { items: [same shape] } (fusion.js PaneFusion.menuState)
+   *   pdf: null | { how }: a PDF is shown, zoomed as PdfView.how says
    *   fusionLayer: null | { items: [same shape, `items` = a submenu] } (PaneFusion.layerMenuState: the fusion line's menu)
    * }
    * -> [{ type: "item", id, label, key, icon, checkable, checked, disabled, action } | { type: "separator" }
@@ -118,6 +122,7 @@
     const tools = [];
     TOOL_ITEMS.forEach((tool) => {
       const c = control(tool.id);
+      if (s.pdf && !PDF_ITEMS.has(tool.id)) return;
       if (tool.omitWhenHidden && !c.shown) return;
       tools.push({
         type: "item", id: tool.id, label: tool.label(), key: tool.key, icon: tool.icon, checkable: true, checked: !!c.active,
@@ -151,13 +156,14 @@
     }
 
     const transformDisabled = !usable(control("transform"));
-    const view = [
+    const resetItem = { type: "item", id: "reset-view", label: t("Reset view"), key: "", icon: "fullscreen", checkable: false, checked: false, disabled: !(s.imageActive || s.mprActive || s.pdf), action: { run: "resetView" } };
+    const view = s.pdf ? [resetItem] : [
       {
         type: "submenu", id: "transform", label: t("Transform"), icon: "repeat", disabled: transformDisabled,
         items: transformItems(transformDisabled),
       },
       { type: "item", id: "auto-wl", label: t("Auto window/level"), key: "A", icon: "flash", checkable: false, checked: false, disabled: !s.imageActive, action: { run: "autoWindowLevel" } },
-      { type: "item", id: "reset-view", label: t("Reset view"), key: "", icon: "fullscreen", checkable: false, checked: false, disabled: !(s.imageActive || s.mprActive), action: { run: "resetView" } },
+      resetItem,
     ];
     // The HUD values' own menus as submenus here too: W/L presets + invert, zoom, image navigation.
     // Their tool items are the tools above, linked W/L / zoom are in Link group, Auto is the item above.
@@ -166,7 +172,7 @@
     // A colour slide has no window, so no Window/level submenu (nor the toolbar's W/L panel): Invert, which works on it, is
     // offered on its own.
     else if (s.slide && s.windowLevel) view.push(item("wl-invert", t("Invert"), { icon: "adjust", checkable: true, checked: !!s.windowLevel.invert, disabled: !s.imageActive, action: { run: "invert" } }));
-    if (s.imageActive && !s.vrActive && s.zoom) {
+    if (s.pdf || (s.imageActive && !s.vrActive && s.zoom)) {
       view.push({ type: "submenu", id: "zoom-options", label: t("Zoom"), icon: "zoom-in", disabled: false, items: trimSeparators(zoomItems(s, { tools: false, reset: false, linked: false, transform: false })) });
     }
     const nav = imageNavigationItems(s);
@@ -176,7 +182,7 @@
     if (slides.length) view.push({ type: "submenu", id: "slides", label: t("Slides"), icon: "th-list", disabled: false, items: slides });
 
     const extra = [];
-    if (s.keyImage) {
+    if (s.keyImage && !s.pdf) {
       extra.push({
         type: "item", id: "key-image", label: s.keyImage.marked ? t("Unmark key image") : t("Mark key image"), key: "K", icon: "star",
         checkable: false, checked: false, disabled: !s.keyImage.shown, action: { run: "keyImage" },
@@ -185,7 +191,7 @@
     if (s.registration && s.registration.items && s.registration.items.length) {
       extra.push({ type: "submenu", id: "registration", label: t("Registration"), icon: "link", disabled: false, items: registrationItems(s.registration) });
     }
-    if (s.fusion && s.fusion.items && s.fusion.items.length) {
+    if (!s.pdf && s.fusion && s.fusion.items && s.fusion.items.length) {
       extra.push({ type: "submenu", id: "fusion", label: t("Fusion & colour"), icon: "tint", disabled: false, items: fusionItems(s.fusion) });
     }
     const link = linkItems(s, { aspects: true });
@@ -209,9 +215,9 @@
     // Listed only when the session's sink can store a Secondary Capture (state.canSaveDicom); disabled while the button is hidden.
     const info = [
       { type: "item", id: "metadata", label: t("Metadata"), key: "", icon: "info-sign", checkable: false, checked: false, disabled: !usable(control("metadata")), action: { click: CONTROLS.metadata.selector } },
-      { type: "item", id: "save-image", label: t("Save image"), key: "", icon: "download-alt", checkable: false, checked: false, disabled: !usable(control("saveImage")), action: { click: CONTROLS.saveImage.selector } },
     ];
-    if (s.canSaveDicom) {
+    if (!s.pdf) info.push({ type: "item", id: "save-image", label: t("Save image"), key: "", icon: "download-alt", checkable: false, checked: false, disabled: !usable(control("saveImage")), action: { click: CONTROLS.saveImage.selector } });
+    if (s.canSaveDicom && !s.pdf) {
       info.push({ type: "item", id: "save-image-dicom", label: t("Save as DICOM"), key: "", icon: "floppy-disk", checkable: false, checked: false, disabled: !usable(control("saveImageDicom")), action: { click: CONTROLS.saveImageDicom.selector } });
     }
 
@@ -340,6 +346,15 @@
   // reset. The pane menu leaves out the parts it has elsewhere (tools, reset, transform, linked).
   function zoomItems(state, { tools = true, reset = true, linked = true, transform = true } = {}) {
     const s = state || {};
+    if (s.pdf) {
+      const size = (id, how, label) => item(id, label, { checkable: true, checked: s.pdf.how === how, action: { pdfZoom: how } });
+      return joinGroups([
+        tools ? [toolItem(s, "zoom"), toolItem(s, "pan")].filter(Boolean) : [],
+        [size("zoom-fit-page", "page", t("Fit page")), size("zoom-fit-width", "width", t("Fit width"))],
+        [size("zoom-pdf-050", 0.5, t("50% of real size")), size("zoom-pdf-100", 1, t("Real size (100%)")), size("zoom-pdf-200", 2, t("200% of real size"))],
+        reset ? [item("zoom-reset", t("Reset view"), { icon: "refresh", action: { run: "resetView" } })] : [],
+      ]);
+    }
     const z = s.zoom || {};
     const flat = !!s.imageActive && !s.vrActive;
     const native = flat && !!z.native;
@@ -819,6 +834,7 @@
       mpr: readMpr(controller),
       windowLevel: readWindowLevel(controller),
       zoom: readZoom(controller),
+      pdf: call(controller, "_isPdfShown") ? { how: controller._pdfView.how } : null,
       navigation: readNavigation(controller),
       slide: readSlide(controller),
       count: slidePane && controller.measureOverlay && typeof controller.measureOverlay.countState === "function" ? controller.measureOverlay.countState() : null,
@@ -862,7 +878,7 @@
   // The entries for how the pane shows its series, whatever image it is at. Any other is for the image that was clicked
   // on, or for where the pane is (a registration).
   const FOR_PANE = Object.freeze([
-    "measure", "segment", "tileGrid", "fusion", "wlPreset", "nativeZoom", "imageEdge", "linkGroup", "linkPanes", "paneAspect",
+    "measure", "segment", "tileGrid", "fusion", "wlPreset", "nativeZoom", "pdfZoom", "imageEdge", "linkGroup", "linkPanes", "paneAspect",
     "mprView", "mprSlab", "mprProjection", "vrPreset", "vrCamera",
   ]);
   const RUNS_FOR_PANE = new Set([
@@ -987,6 +1003,8 @@
       else controller.toggleViewerImageInvert();
     } else if (action.run === "fit") {
       controller.fitToPane();
+    } else if (action.pdfZoom) {
+      controller.setPdfZoom(action.pdfZoom);
     } else if (action.nativeZoom) {
       controller.setZoomToNativeMultiple(action.nativeZoom);
     } else if (action.run === "trueSize") {

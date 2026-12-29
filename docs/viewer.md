@@ -2516,8 +2516,8 @@ stack, tile mode, a slide, MPR, 3D and a document.
 | Scroll (S) | ✓ | ✓ | – | – | – | ✓ |
 | Rotate (the MPR plane) | – | – | – | ✓ | ✓ | – |
 | Window/Level (W) | ✓ | ✓ | ✓ (monochrome slides) | ✓ | ✓ | – |
-| Zoom (Z), including Fit and 1x | ✓ | ✓ | ✓ | ✓ | ✓ (no Fit or 1x) | – |
-| Pan (P) | ✓ | ✓ | ✓ | ✓ | ✓ | – |
+| Zoom (Z), including Fit and 1x | ✓ | ✓ | ✓ | ✓ | ✓ (no Fit or 1x) | ✓ (a PDF) |
+| Pan (P) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ (a PDF) |
 | Measure: length, angle, ellipse, rectangle, freehand, polygon (M G E X F U) | ✓ | ✓ | ✓ | ✓ | – | – |
 | Measure: arrow, text (Q T) | ✓ | ✓ | ✓ | ✓ | – | – |
 | Measure: Cobb angle (O) | ✓ | ✓ | – | ✓ | – | – |
@@ -2542,12 +2542,27 @@ The audit found no control that is shown but greyed out in every MPR and 3D stat
 linked), so no MPR or 3D tool is hidden beyond the table: those columns have no greyed-out-forever entries ("–"). Scroll is shown, and greyed out, on a
 document that is the only instance of its series.
 
+### PDFs
+
+A PDF (`src/viewer/pdf-document.js`) opens as wide as its pane, but at most at 125% of its real size, in the middle: a small
+scan isn't blown up. Each page is fitted by itself. 100% is the size the PDF says its pages have, at 96 CSS pixels an inch.
+
+- The wheel scrolls the pages, also where the host's config gives it something else to do. Ctrl or Cmd + wheel, a touchpad's pinch
+  and two fingers zoom about where they are, whatever the tool is; so does the wheel with the Zoom tool,
+  unless the host's config sets what the wheel does (`tools.mouse.wheel`): then it only scrolls.
+- The zoom panel and the menu of the zoom in the pane's corner have 50%, 100% and 200%, **Fit page** and **Fit width**. The reader
+  can zoom from 25% (or the whole page, if that is less) to 500%. A fitted page is fitted again when the pane changes size.
+- The Pan tool drags the page. **Reset view** goes back to how the PDF opened. The zoom isn't linked between panes and is in no
+  saved view.
+- The pane's menu leaves out what is only an image's: window/level, transform, key image, fusion, saving the image.
+- Nothing can be measured on a PDF: a scan's page doesn't reliably say how large what is on it was.
+
 ## Touch
 
 On a phone or a tablet the panes take fingers (`viewer/src/viewer/touch-input.js`, feature `touch-input`). A finger is the
 active tool, as the left mouse button is; two fingers zoom and pan whatever the tool is. The browser's own zoom, scrolling,
 text selection and callout never take a touch that starts on an image. A touch that starts on a control in a pane (a HUD
-value, a button, a field, a PDF's pages, a report's text) is the browser's: a tap there is a click, a PDF scrolls. A pen that
+value, a button, a field, a PDF's pages, a report's text) is the browser's: a tap there is a click, a PDF scrolls (two fingers zoom it, "PDFs" above). A pen that
 the browser gives as a mouse is a mouse. A mouse works as it always has.
 
 | Gesture | What it does |

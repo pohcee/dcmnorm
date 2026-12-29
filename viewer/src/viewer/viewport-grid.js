@@ -188,14 +188,14 @@ class ViewportGrid {
       c.setViewerToolMode("scroll");
     }));
     $("#btn-tool-zoom").on("click", () => dispatch((c) => {
-      if (!c.isImageSelectionActive()) return;
+      if (!c.isImageSelectionActive() && !c.isPdfSelected()) return;
       c.setViewerToolMode(c.viewerToolMode === "zoom" ? defaultToolMode(c) : "zoom");
     }));
     $("#btn-tool-zoom-toggle").on("click", (event) => {
       event.stopPropagation();
       $("#link-tool-panel").hide();
       dispatch((c) => {
-        if (!c.isImageSelectionActive()) return;
+        if (!c.isImageSelectionActive() && !c.isPdfSelected()) return;
         if (c.viewerToolMode !== "zoom") c.setViewerToolMode("zoom");
         c.zoomPanelOpen = !c.zoomPanelOpen;
         c.updateToolSettingsVisibility();
@@ -206,10 +206,14 @@ class ViewportGrid {
     $("#btn-zoom-native-200").on("click", () => dispatch((c) => c.setZoomToNativeMultiple(2)));
     $("#btn-zoom-true-size").on("click", () => dispatch((c) => c.setTrueSize()));
     $("#btn-zoom-fit").on("click", () => dispatch((c) => c.isImageSelectionActive() && !c._isVolumeRendering() && c.fitToPane()));
+    $("#viewer-zoom-pdf-row").on("click", "[data-pdf-zoom]", (event) => {
+      const how = event.currentTarget.getAttribute("data-pdf-zoom");
+      dispatch((c) => c.setPdfZoom(Number(how) || how));
+    });
     $("#btn-zoom-reset").on("click", () => dispatch((c) => (c.isImageSelectionActive() || c.mprController.active) && c.resetView()));
 
     $("#btn-tool-pan").on("click", () => dispatch((c) => {
-      if (!c.isImageSelectionActive()) return;
+      if (!c.isImageSelectionActive() && !c.isPdfSelected()) return;
       c.setViewerToolMode("pan");
     }));
 
@@ -438,6 +442,7 @@ class ViewportGrid {
 
     $("#viewer-zoom-range").on("input", (event) => dispatch((c) => {
       if (c.slideViewport && c.slideViewport.active) return;
+      if (c.isPdfSelected()) return void c.setPdfZoom(Number(event.currentTarget.value) / 100 || 1);
       const nativeInfo = c.getNativeZoomInfo();
       const minPercent = c.zoomToNativePercent(c.zoomBounds.min, nativeInfo);
       const maxPercent = c.zoomToNativePercent(c.zoomBounds.max, nativeInfo);
