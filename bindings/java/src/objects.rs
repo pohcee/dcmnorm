@@ -4,17 +4,17 @@
 use std::path::PathBuf;
 
 use dcmnorm::dicom_io::{
-    build_annotations, build_parametric_map_of_values, build_segmentation_of_bytes,
-    build_structure_set, build_surface_segmentation, read_annotations, read_dicom_file,
-    read_source_header, read_structure_set, read_surface_segmentation, write_new_object,
-    ObjectBuildEnv, PointObjectError, WrittenObject,
+    build_annotations, build_cad_report, build_parametric_map_of_values,
+    build_segmentation_of_bytes, build_structure_set, build_surface_segmentation, read_annotations,
+    read_cad_report, read_dicom_file, read_source_header, read_structure_set,
+    read_surface_segmentation, write_new_object, ObjectBuildEnv, PointObjectError, WrittenObject,
 };
 use dcmnorm_object::{DefaultDicomObject, InMemDicomObject};
 use jni::objects::{
     JByteArray, JClass, JDoubleArray, JFloatArray, JIntArray, JObject, JObjectArray, JString,
     JValue,
 };
-use jni::sys::jobject;
+use jni::sys::{jobject, jstring};
 use jni::JNIEnv;
 use serde_json::Value as Json;
 
@@ -146,6 +146,45 @@ pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeWriteParametricMap<
         })
     });
     hand_over(env, result)
+}
+
+/// Describes a CAD report; returns its JSON form.
+#[no_mangle]
+pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeReadCadReport<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    file_path: JString<'local>,
+) -> jstring {
+    let result = get_string(&mut env, &file_path).and_then(|path| {
+        guarded(|| {
+            let object = read_dicom_file(PathBuf::from(path)).map_err(|e| e.to_string())?;
+            let report = read_cad_report(&object).map_err(|e| e.to_string())?;
+            serde_json::to_string(&report).map_err(|e| e.to_string())
+        })
+    });
+    match result.and_then(|text| env.new_string(text).map_err(|e| e.to_string())) {
+        Ok(text) => text.into_raw(),
+        Err(message) => throw(&mut env, message),
+    }
+}
+
+/// Writes a CAD report.
+#[no_mangle]
+pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeWriteCadReport<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    spec_json: JString<'local>,
+    source_paths: JObjectArray<'local>,
+    output_path: JString<'local>,
+) -> jobject {
+    let result =
+        Request::read(&mut env, &spec_json, &source_paths, &output_path).and_then(|request| {
+            request.write(|spec, sources| {
+                build_cad_report(spec, sources, &ObjectBuildEnv::system())
+                    .map_err(|e| e.to_string())
+            })
+        });
+    hand_over(&mut env, result)
 }
 
 type Points = (Json, Vec<f64>, Vec<u32>);

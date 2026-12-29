@@ -1013,6 +1013,33 @@ public final class Dcmnorm {
     }
 
     /**
+     * Describes a Mammography CAD report (1.2.840.10008.5.1.4.1.1.88.50) as JSON: what an algorithm marked,
+     * where, and what it looked for. The same JSON as {@code dcmnorm --cad-info} (docs/cli.md, "CAD
+     * reports"). Throws for any other object.
+     */
+    public static String readCadReport(String filePath) throws DcmnormException {
+        return nativeReadCadReport(Objects.requireNonNull(filePath, "filePath"));
+    }
+
+    /** {@link #readCadReport(String)} for a {@link Path}. */
+    public static String readCadReport(Path file) throws DcmnormException {
+        return readCadReport(Objects.requireNonNull(file, "file").toString());
+    }
+
+    /**
+     * Writes a Mammography CAD report to {@code outputPath}, or returns its bytes when {@code outputPath} is
+     * {@code null}. {@code specJson} says what it is in the words of {@link #readCadReport(String)}
+     * (docs/cli.md, "CAD reports"); the patient, the study and what the report says of each image come from
+     * the mammograms {@code sourcePaths}, of which only the headers are read. UIDs that the description
+     * doesn't have are made up.
+     */
+    public static WrittenObject writeCadReport(String specJson, List<String> sourcePaths, String outputPath)
+        throws DcmnormException {
+        return nativeWriteCadReport(Objects.requireNonNull(specJson, "specJson"),
+            sourcePaths.toArray(new String[0]), outputPath);
+    }
+
+    /**
      * Reads an RT Structure Set (1.2.840.10008.5.1.4.1.1.481.3): {@link PointObject#getJson()} is what
      * {@code dcmnorm --seg-info} prints of it (docs/cli.md, "Structure sets"), {@link
      * PointObject#getPoints()} the x, y and z of all points of all contours in patient coordinates
@@ -1287,6 +1314,11 @@ public final class Dcmnorm {
 
     private static native WrittenObject nativeWriteParametricMap(String specJson, String[] sourcePaths,
         double[] values, String outputPath) throws DcmnormException;
+
+    private static native String nativeReadCadReport(String filePath) throws DcmnormException;
+
+    private static native WrittenObject nativeWriteCadReport(String specJson, String[] sourcePaths,
+        String outputPath) throws DcmnormException;
 
     private static native SurfaceObject nativeReadSurfaceSegmentation(String filePath) throws DcmnormException;
 

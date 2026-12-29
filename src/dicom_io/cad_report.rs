@@ -482,7 +482,7 @@ impl<'a> Reader<'a> {
             }
             let numbers = floats_of(child, tags::GRAPHIC_DATA).unwrap_or_default();
             if numbers.is_empty()
-                || numbers.len() % 2 != 0
+                || !numbers.len().is_multiple_of(2)
                 || numbers.iter().any(|n| !n.is_finite())
             {
                 self.warn("a mark without its points isn't given".to_owned());

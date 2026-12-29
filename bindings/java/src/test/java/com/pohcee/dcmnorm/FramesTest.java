@@ -78,6 +78,7 @@ public final class FramesTest {
         testSpatialRegistration();
         testSegmentations();
         testParametricMaps();
+        testCadReports();
         testStructureSets();
         testSlideAnnotations();
         testSurfaceSegmentations();
@@ -226,6 +227,28 @@ public final class FramesTest {
             } catch (DcmnormException error) {
                 check(error.getMessage().contains(words[i]), error.getMessage());
             }
+        }
+    }
+
+    private static void testCadReports() throws Exception {
+        String density = "{\"codeValue\":\"129793001\",\"codingSchemeDesignator\":\"SCT\","
+            + "\"codeMeaning\":\"Mammography breast density\"}";
+        String spec = "{\"algorithm\":{\"name\":\"Finder\",\"version\":\"1.0\"},\"detections\":[{\"finding\":"
+            + density + "}],\"findings\":[{\"finding\":" + density + ",\"image\":0,\"center\":[10,20]}]}";
+        List<String> image = List.of(fixture("dx.dcm").toString());
+        Path file = Files.createTempFile("dcmnorm-cad", ".dcm");
+        WrittenObject written = Dcmnorm.writeCadReport(spec, image, file.toString());
+        String text = Dcmnorm.readCadReport(file);
+        Files.delete(file);
+        Map<String, Object> report = Json.asMap(Json.parse(text));
+        checkEquals(written.getSopInstanceUid(), report.get("sopInstanceUid"), "the report's UID");
+        checkEquals(1, Json.asList(report.get("findings")).size(), "findings");
+        check(Dcmnorm.writeCadReport(text, List.of(), null).getData().length > 132, "written again");
+        try {
+            Dcmnorm.readCadReport(fixture("ct.dcm"));
+            throw new AssertionError("expected DcmnormException");
+        } catch (DcmnormException error) {
+            check(error.getMessage().contains("not a Mammography CAD SR"), error.getMessage());
         }
     }
 

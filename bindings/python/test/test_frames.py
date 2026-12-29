@@ -540,6 +540,33 @@ def test_parametric_maps():
             raise AssertionError("expected DcmnormError")
 
 
+def test_cad_reports():
+    density = {"codeValue": "129793001", "codingSchemeDesignator": "SCT", "codeMeaning": "Mammography breast density"}
+    spec = {
+        "algorithm": {"name": "Finder", "version": "1.0"}, "detections": [{"finding": density}],
+        "findings": [{"finding": density, "image": 0, "center": [10, 20], "certainty": 75}],
+    }
+    image = fixture("dx.dcm")
+    with tempfile.TemporaryDirectory() as folder:
+        out = os.path.join(folder, "cad.dcm")
+        written = dcmnorm.write_cad_report(spec, [image], out)
+        text = dcmnorm.read_cad_report(out)
+    report = json.loads(text)
+    assert report["sopInstanceUid"] == written.sop_instance_uid
+    assert report["findings"][0]["center"] == [10, 20]
+    assert dcmnorm.write_cad_report(text, []).data[128:132] == b"DICM"
+    for call, words in (
+        (lambda: dcmnorm.write_cad_report(dict(spec, detections=[]), [image]), "detections is missing"),
+        (lambda: dcmnorm.read_cad_report(image), "not a Mammography CAD SR"),
+    ):
+        try:
+            call()
+        except dcmnorm.DcmnormError as error:
+            assert words in str(error), str(error)
+        else:
+            raise AssertionError("expected DcmnormError")
+
+
 def test_surface_segmentations():
     spec = {"segments": [{"number": 1, "label": "Body"}], "surfaces": [{"segment": 1, "points": 4, "triangles": 4}]}
     points = [0, 0, 0, 10, 0, 0, 0, 10, 0, 0, 0, 10]

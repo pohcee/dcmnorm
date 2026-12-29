@@ -971,6 +971,13 @@ export interface PointObject {
 export declare function readAnnotations(filePath: string): Promise<PointObject>
 
 /**
+ * Describes a Mammography CAD report (1.2.840.10008.5.1.4.1.1.88.50) as a JSON string: what an algorithm
+ * marked, where, and what it looked for. The same JSON as `dcmnorm --cad-info` (docs/cli.md, "CAD
+ * reports"). Rejects any other object.
+ */
+export declare function readCadReport(filePath: string): Promise<string>
+
+/**
  * Reads the full DICOM dataset as JSON. Mirrors plain `dcmnorm file.dcm`
  * (flat/name keys, bulk data as a URI reference, by default) or
  * `--format standard --keys hex --bulk-data inline`.
@@ -1772,6 +1779,14 @@ export declare function vrOf(tag: number): string | null
  * the base level of the slide. UIDs that the description doesn't have are made up.
  */
 export declare function writeAnnotations(specJson: string, sourcePaths: Array<string>, points: Float64Array, offsets: Uint32Array, outputPath?: string | undefined | null): Promise<WrittenObject>
+
+/**
+ * Writes a Mammography CAD report to `outputPath`, or resolves with its bytes as `data` without one.
+ * `specJson` says what it is in the words of `readCadReport` (docs/cli.md, "CAD reports"); the patient, the
+ * study and what the report says of each image come from the mammograms `sourcePaths`, of which only the
+ * headers are read. UIDs that the description doesn't have are made up.
+ */
+export declare function writeCadReport(specJson: string, sourcePaths: Array<string>, outputPath?: string | undefined | null): Promise<WrittenObject>
 
 /**
  * Writes a DICOMDIR (Media Storage Directory, Explicit VR Little Endian) for a File-set:
