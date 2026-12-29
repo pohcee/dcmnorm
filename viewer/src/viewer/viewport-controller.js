@@ -6252,9 +6252,9 @@ class ViewportController {
     this.$root.find(".viewer-pdf").hide();
   }
 
+  // Hiding the box closes the view, so one with pages is on the pane.
   _isPdfShown() {
-    const box = this.$root.find(".viewer-pdf")[0];
-    return !!(box && box.style.display !== "none" && this._pdfView && this._pdfView.pageCount() > 0);
+    return !!this._pdfView && this._pdfView.pageCount() > 0;
   }
 
   async renderFirstSeriesPdf() {
