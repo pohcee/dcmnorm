@@ -1492,11 +1492,19 @@ export declare function singleFrameObject(header: Uint8Array, frameIndex: number
  * N-CREATE for storage commitment) are answered 0x0211; a data set the callback won't get is dropped as it arrives, and the association stays usable.
  * The callback decides who may change a step: a UID is no authority (remember the creator, check it at N-SET).
  *
+ * `onFindPage(pageJson, associationJson)`, if given, answers study-level C-FINDs instead of `onFind`, a page at a
+ * time, each page sent to the requestor as soon as it is there: for searches that can match so many studies that
+ * collecting them all first would keep the requestor waiting too long. `pageJson` is
+ * `{"filter":{...},"cursor":null}`, `filter` as `onFind` gets it. It must resolve to a JSON string
+ * `{"matches":[...],"next"?:"..."}`, `matches` as `onFind`'s; while there is a `next` (any string but the page's own
+ * cursor), it is called again with it as `cursor`. It isn't called again once the requestor has cancelled the C-FIND
+ * or gone away. A throw, rejection, or a resolution that isn't that shape answers 0xC000, also after earlier pages.
+ *
  * Accepts every proposed presentation context regardless of abstract syntax (but the MPPS and storage commitment SOP
  * classes, unless listed in `normalizedSopClasses`) - this is a permissive "accept anything a real sender proposes" SCP, not a
  * curated allow-list. A C-CANCEL-RQ during a C-FIND stops the matches and answers 0xFE00.
  */
-export declare function startDicomServer(port: number, cachePath: string, aeTitle: string, maxPduLength: number | undefined | null, idleTimeoutMs: number | undefined | null, onFind: TwoStringCallback, onMove: MoveCallback, onAssociationComplete: TwoStringCallback, onLog?: (((err: Error | null, arg: string) => any)) | undefined | null, onFindDataset?: JsonCallback | undefined | null, datasetFindSopClasses?: Array<string> | undefined | null, onNormalizedRequest?: JsonCallback | undefined | null, normalizedSopClasses?: Array<string> | undefined | null): DicomServerHandle
+export declare function startDicomServer(port: number, cachePath: string, aeTitle: string, maxPduLength: number | undefined | null, idleTimeoutMs: number | undefined | null, onFind: TwoStringCallback, onMove: MoveCallback, onAssociationComplete: TwoStringCallback, onLog?: (((err: Error | null, arg: string) => any)) | undefined | null, onFindDataset?: JsonCallback | undefined | null, datasetFindSopClasses?: Array<string> | undefined | null, onNormalizedRequest?: JsonCallback | undefined | null, normalizedSopClasses?: Array<string> | undefined | null, onFindPage?: TwoStringCallback | undefined | null): DicomServerHandle
 
 /**
  * Same as `echoScu`, but returns immediately with a handle instead of blocking until the
@@ -1545,6 +1553,12 @@ export interface StoreScuResult {
   /** Why the file was not sent at all (`status` is 0x0110 then), although the others were. */
   error?: string
 }
+
+/**
+ * Whether this build's `startDicomServer` takes `onFindPage`: lets a caller detect the feature before relying on it.
+ * Always `true` here.
+ */
+export declare function supportsFindPages(): boolean
 
 /**
  * Whether this build's `startDicomServer` answers N-CREATE/N-SET (`onNormalizedRequest`) and has `normalizedScu`:

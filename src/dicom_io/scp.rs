@@ -98,7 +98,7 @@ pub trait ScpHandlers: Send + Sync {
     /// association.
     fn on_association_complete(&self, stored_instances_by_study: &HashMap<String, Vec<String>>);
 
-    /// What the SCP actually calls for a study-level C-FIND: as [`Self::on_find_with_sop_class`], plus the association
+    /// What [`Self::on_find_page`] calls by default: as [`Self::on_find_with_sop_class`], plus the association
     /// the request came on, so an application can log which association a request came from. The default ignores the
     /// association and calls `on_find_with_sop_class`, so an implementation that doesn't know this keeps working
     /// unchanged.
@@ -109,6 +109,23 @@ pub trait ScpHandlers: Send + Sync {
         filter: &HashMap<String, String>,
     ) -> Result<Vec<HashMap<String, String>>, String> {
         self.on_find_with_sop_class(sop_class_uid, filter)
+    }
+
+    /// One page of the answer to a study-level C-FIND: what the SCP actually calls. The page's matches are sent to the
+    /// requestor as soon as this returns; while a page says there is a [`FindPage::next`] one, the SCP calls this again
+    /// with it as [`FindPageRequest::cursor`]. A search that matches a great many studies thus starts answering at once
+    /// (a requestor may give up on one that stays silent), and holds only one page in memory. The requestor cancelling
+    /// or leaving is noticed between matches, and no further page is asked for. An `Err` is answered 0xC000 and logged,
+    /// also after earlier pages were sent.
+    ///
+    /// The default answers with everything [`Self::on_find_from`] returns as one page, so an implementation that
+    /// doesn't know pages keeps working unchanged.
+    fn on_find_page(&self, request: &FindPageRequest<'_>) -> Result<FindPage, String> {
+        self.on_find_from(request.association, request.sop_class_uid, request.filter)
+            .map(|matches| FindPage {
+                matches,
+                next: None,
+            })
     }
 
     /// What the SCP actually calls for a C-MOVE: as [`Self::on_move`], plus the association the request came on. The
@@ -145,6 +162,29 @@ pub struct AssociationInfo<'a> {
     pub called_ae_title: &'a str,
     /// The requestor's address, `ip:port`.
     pub peer: &'a str,
+}
+
+/// What [`ScpHandlers::on_find_page`] is given: a study-level C-FIND and which page of its answer is wanted.
+#[derive(Debug, Clone, Copy)]
+pub struct FindPageRequest<'a> {
+    /// The association the request came on.
+    pub association: &'a AssociationInfo<'a>,
+    /// Affected SOP Class UID of the C-FIND-RQ (one of [`ScpOptions::find_sop_classes`]).
+    pub sop_class_uid: &'a str,
+    /// The request's Identifier, as [`ScpHandlers::on_find`] gets it. The same for every page.
+    pub filter: &'a HashMap<String, String>,
+    /// `None` for the first page, then the previous page's [`FindPage::next`].
+    pub cursor: Option<&'a str>,
+}
+
+/// One page of matches from [`ScpHandlers::on_find_page`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FindPage {
+    /// The matched studies, as [`ScpHandlers::on_find`] returns them. May be empty while there is a next page.
+    pub matches: Vec<HashMap<String, String>>,
+    /// Where the next page starts, in whatever form the handler likes (an offset, a key); `None` on the last page.
+    /// The same value as the page's own cursor is refused (0xC000), as it would never end.
+    pub next: Option<String>,
 }
 
 /// An [`AssociationInfo`] as a JSON object for a binding's callback: `{"callingAeTitle","calledAeTitle","peer"}`
@@ -824,6 +864,8 @@ fn handle_association(
                 };
 
                 let command_field = command_u16(&command, tags::COMMAND_FIELD);
+                // Why the association ends, when the operation can say more than that it failed.
+                let mut close_reason: Option<String> = None;
                 let outcome = match command_field {
                     0x0030 => handle_echo(&mut association, pc_id, &command, logger),
                     0x0001 => handle_store(
@@ -845,6 +887,7 @@ fn handle_association(
                         options,
                         &association_info,
                         &mut deferred,
+                        &mut close_reason,
                         logger,
                     ),
                     0x0021 => handle_move(
@@ -889,7 +932,10 @@ fn handle_association(
                 };
                 if outcome.is_err() {
                     log_event(logger, || {
-                        format!("association with {peer} closed: error handling command field 0x{command_field:04X}")
+                        let reason = close_reason.unwrap_or_else(|| {
+                            format!("error handling command field 0x{command_field:04X}")
+                        });
+                        format!("association with {peer} closed: {reason}")
                     });
                     break;
                 }
@@ -1668,6 +1714,7 @@ fn handle_find(
     options: &ScpOptions,
     association_info: &AssociationInfo<'_>,
     deferred: &mut Option<Incoming>,
+    close_reason: &mut Option<String>,
     logger: Option<&dyn DimseLogger>,
 ) -> Result<(), ()> {
     let peer = association_info.peer;
@@ -1758,69 +1805,74 @@ fn handle_find(
     });
 
     let mut match_count = 0usize;
-    let final_status =
-        match handlers.on_find_from(association_info, &affected_sop_class_uid, &filter) {
-            Ok(studies) => {
-                let mut cancelled = false;
-                for study in &studies {
-                    // A C-CANCEL-RQ may arrive at any time before the final response (PS3.4 C.4.1.3.1): stop sending
-                    // matches and answer 0xFE00. Checked before each match (the handler may have taken a while).
-                    if find_cancel_requested(association, message_id, deferred, logger)? {
-                        cancelled = true;
-                        break;
-                    }
-                    // SpecificCharacterSet is declared unconditionally (not just when a value
-                    // actually needs it) - PS3.5 6.1.2.3's default repertoire (used when this is
-                    // absent) is 7-bit ASCII, and `on_find` results come from customer data
-                    // (patient/study text) that isn't guaranteed to be ASCII-only. Without this,
-                    // dicom-rs's writer hard-fails on encountering the first non-ASCII byte in any
-                    // LO/SH/PN/etc. value below - aborting the whole C-FIND response (and, since
-                    // that error propagates out of this association's handling loop, the connection
-                    // itself) rather than just garbling that one field.
-                    let mut elements = vec![DataElement::new(
-                        tags::SPECIFIC_CHARACTER_SET,
-                        VR::CS,
-                        dicom_value!(Str, "ISO_IR 192"),
-                    )];
-                    elements.extend(FIND_RESPONSE_FIELDS.iter().filter_map(
-                        |(keyword, tag, vr)| {
-                            study.get(*keyword).map(|value| {
-                                DataElement::new(*tag, *vr, dicom_value!(Str, value.clone()))
-                            })
-                        },
-                    ));
-                    let match_dataset = InMemDicomObject::from_element_iter(elements);
-                    let mut match_bytes = Vec::new();
-                    match_dataset
-                        .write_dataset_with_ts(&mut match_bytes, negotiated_ts)
-                        .map_err(|_| ())?;
-
-                    // 0xFF00: Pending, matches follow (PS3.7 C.4.1) - the standard "another match
-                    // is coming next" status for a C-FIND-RSP.
-                    send_command(
-                        association,
-                        pc_id,
-                        &find_response_command(&affected_sop_class_uid, message_id, 0xFF00, None),
-                    )?;
-                    send_data(association, pc_id, match_bytes)?;
-                    match_count += 1;
+    let mut cursor: Option<String> = None;
+    let final_status = 'pages: loop {
+        let page = handlers
+            .on_find_page(&FindPageRequest {
+                association: association_info,
+                sop_class_uid: &affected_sop_class_uid,
+                filter: &filter,
+                cursor: cursor.as_deref(),
+            })
+            .and_then(|page| {
+                if page.next.is_some() && page.next == cursor {
+                    return Err("on_find_page returned its own cursor as the next one".to_owned());
                 }
-                if cancelled || find_cancel_requested(association, message_id, deferred, logger)? {
-                    // 0xFE00: "Matching terminated due to Cancel request" (PS3.4 C.4.1.1.4).
-                    0xFE00u16
-                } else {
-                    0x0000u16
-                }
-            }
+                Ok(page)
+            });
+        let page = match page {
+            Ok(page) => page,
             // 0xC000: "Unable to process" (generic C-FIND failure). Logged, not just swallowed - the
             // handler's own error (e.g. a malformed match JS returned, an HTTP failure it hit) is the
             // only trace of *why* a C-FIND failed, since the DIMSE status code itself carries none of
             // that detail to the SCU.
             Err(error) => {
                 eprintln!("[dicom-scp] C-FIND on_find handler failed: {error}");
-                0xC000u16
+                break 0xC000u16;
             }
         };
+        for study in &page.matches {
+            // A C-CANCEL-RQ may arrive at any time before the final response (PS3.4 C.4.1.3.1): stop sending
+            // matches and answer 0xFE00. Checked before each match (the handler may have taken a while).
+            if find_interrupted(
+                association,
+                message_id,
+                match_count,
+                deferred,
+                close_reason,
+                logger,
+            )? {
+                break 'pages 0xFE00u16;
+            }
+            let match_bytes = find_match_bytes(study, negotiated_ts)?;
+            // 0xFF00: Pending, matches follow (PS3.7 C.4.1) - the standard "another match
+            // is coming next" status for a C-FIND-RSP.
+            send_command(
+                association,
+                pc_id,
+                &find_response_command(&affected_sop_class_uid, message_id, 0xFF00, None),
+            )
+            .and_then(|()| send_data(association, pc_id, match_bytes))
+            .map_err(|()| *close_reason = Some(find_connection_lost(match_count)))?;
+            match_count += 1;
+        }
+        // Also before asking for the next page: nobody may be waiting for it any more.
+        if find_interrupted(
+            association,
+            message_id,
+            match_count,
+            deferred,
+            close_reason,
+            logger,
+        )? {
+            // 0xFE00: "Matching terminated due to Cancel request" (PS3.4 C.4.1.1.4).
+            break 0xFE00u16;
+        }
+        cursor = page.next;
+        if cursor.is_none() {
+            break 0x0000u16;
+        }
+    };
 
     log_event(logger, || {
         format!("sending C-FIND-RSP: {match_count} match(es), final status=0x{final_status:04X}")
@@ -1831,6 +1883,67 @@ fn handle_find(
         pc_id,
         &find_response_command(&affected_sop_class_uid, message_id, final_status, None),
     )
+    .map_err(|()| *close_reason = Some(find_connection_lost(match_count)))
+}
+
+/// Why the association ended when its requestor went away in the middle of a C-FIND.
+fn find_connection_lost(match_count: usize) -> String {
+    format!("the requestor closed the connection during C-FIND, after {match_count} match(es) had been sent")
+}
+
+/// Whether to stop answering C-FIND `message_id`: `Ok(true)` when the requestor cancelled it (see
+/// [`find_cancel_requested`]), `Err`, with `close_reason` set, when the requestor is gone.
+fn find_interrupted(
+    association: &mut ServerAssociation<TcpStream>,
+    message_id: u16,
+    match_count: usize,
+    deferred: &mut Option<Incoming>,
+    close_reason: &mut Option<String>,
+    logger: Option<&dyn DimseLogger>,
+) -> Result<bool, ()> {
+    let cancelled = find_cancel_requested(association, message_id, deferred, logger)
+        .map_err(|()| *close_reason = Some(find_connection_lost(match_count)))?;
+    if matches!(deferred, Some(Incoming::Pdu(Pdu::AbortRQ { .. }))) {
+        *close_reason = Some(format!(
+            "aborted by the requestor during C-FIND, after {match_count} match(es) had been sent"
+        ));
+        return Err(());
+    }
+    Ok(cancelled)
+}
+
+/// The Identifier of one Pending C-FIND-RSP: `study`'s fields, encoded in the negotiated transfer syntax.
+fn find_match_bytes(
+    study: &HashMap<String, String>,
+    negotiated_ts: &TransferSyntax,
+) -> Result<Vec<u8>, ()> {
+    // SpecificCharacterSet is declared unconditionally (not just when a value
+    // actually needs it) - PS3.5 6.1.2.3's default repertoire (used when this is
+    // absent) is 7-bit ASCII, and `on_find` results come from customer data
+    // (patient/study text) that isn't guaranteed to be ASCII-only. Without this,
+    // dicom-rs's writer hard-fails on encountering the first non-ASCII byte in any
+    // LO/SH/PN/etc. value below - aborting the whole C-FIND response (and, since
+    // that error propagates out of this association's handling loop, the connection
+    // itself) rather than just garbling that one field.
+    let mut elements = vec![DataElement::new(
+        tags::SPECIFIC_CHARACTER_SET,
+        VR::CS,
+        dicom_value!(Str, "ISO_IR 192"),
+    )];
+    elements.extend(
+        FIND_RESPONSE_FIELDS
+            .iter()
+            .filter_map(|(keyword, tag, vr)| {
+                study
+                    .get(*keyword)
+                    .map(|value| DataElement::new(*tag, *vr, dicom_value!(Str, value.clone())))
+            }),
+    );
+    let mut match_bytes = Vec::new();
+    InMemDicomObject::from_element_iter(elements)
+        .write_dataset_with_ts(&mut match_bytes, negotiated_ts)
+        .map_err(|_| ())?;
+    Ok(match_bytes)
 }
 
 /// How long [`wait_for_find_dataset`] waits between checks for a C-CANCEL-RQ.

@@ -12707,3 +12707,231 @@ fn colour_in_every_layout_looks_the_same_in_every_transfer_syntax() {
         }
     }
 }
+
+/// Answers `on_find_page` with `pages` of one match each, or fails at page `fail_at`. The cursor is the page number.
+struct PagedFindHandlers {
+    pages: usize,
+    fail_at: Option<usize>,
+    cursors: std::sync::Mutex<Vec<Option<String>>>,
+    /// If set, every page but the first waits for a message.
+    gate: Option<std::sync::Mutex<std::sync::mpsc::Receiver<()>>>,
+}
+
+impl ScpHandlers for PagedFindHandlers {
+    fn on_find(
+        &self,
+        _filter: &std::collections::HashMap<String, String>,
+    ) -> Result<Vec<std::collections::HashMap<String, String>>, String> {
+        panic!("the SCP calls on_find_page");
+    }
+
+    fn on_find_page(
+        &self,
+        request: &super::FindPageRequest<'_>,
+    ) -> Result<super::FindPage, String> {
+        assert_eq!(request.association.calling_ae_title, "ARCHIVE");
+        assert_eq!(request.filter["PatientID"], "A*");
+        let page: usize = request.cursor.map_or(0, |cursor| cursor.parse().unwrap());
+        if let Some(gate) = self.gate.as_ref().filter(|_| page > 0) {
+            gate.lock()
+                .unwrap()
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .unwrap();
+        }
+        self.cursors
+            .lock()
+            .unwrap()
+            .push(request.cursor.map(str::to_owned));
+        if self.fail_at == Some(page) {
+            return Err("index unavailable".to_owned());
+        }
+        Ok(super::FindPage {
+            matches: vec![study_match(&format!("1.2.{}", page + 1))],
+            next: (page + 1 < self.pages).then(|| (page + 1).to_string()),
+        })
+    }
+
+    fn on_move(&self, _study: &str, _destination: &str) -> Result<bool, String> {
+        Ok(false)
+    }
+
+    fn on_association_complete(&self, _stored: &std::collections::HashMap<String, Vec<String>>) {}
+}
+
+/// Starts an SCP over `handlers`, sends it one Study Root C-FIND (message id 1) and hands the association to `run`.
+/// Returns the SCP's log once the association has ended.
+fn with_paged_find(
+    handlers: std::sync::Arc<PagedFindHandlers>,
+    run: impl FnOnce(dcmnorm_dimse::ClientAssociation<std::net::TcpStream>, u8),
+) -> Vec<String> {
+    let cache_dir = std::env::temp_dir().join(format!(
+        "dcmnorm-scp-paged-find-test-{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir_all(&cache_dir).unwrap();
+    let logger = std::sync::Arc::new(MockLogger {
+        lines: std::sync::Mutex::new(Vec::new()),
+    });
+    let scp = start_scp(
+        0,
+        cache_dir.clone(),
+        handlers,
+        ScpOptions {
+            ae_title: "TEST-SCP".to_owned(),
+            on_log: Some(logger.clone()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let study_root = uids::STUDY_ROOT_QUERY_RETRIEVE_INFORMATION_MODEL_FIND;
+    let mut association = dcmnorm_dimse::association::client::ClientAssociationOptions::new()
+        .calling_ae_title("ARCHIVE")
+        .called_ae_title("TEST-SCP")
+        .with_presentation_context(study_root, vec![uids::IMPLICIT_VR_LITTLE_ENDIAN.to_owned()])
+        .read_timeout(std::time::Duration::from_secs(10))
+        .establish_with(&format!("127.0.0.1:{}", scp.local_port()))
+        .unwrap();
+    let pc_id = context_id(&association, study_root);
+    send_raw_find(
+        &mut association,
+        pc_id,
+        study_root,
+        1,
+        &study_identifier("A*"),
+    );
+    run(association, pc_id);
+    let log = wait_for(|| {
+        let lines = logger.lines.lock().unwrap();
+        lines
+            .iter()
+            .any(|line| line.contains("ended with no C-STORE"))
+            .then(|| lines.clone())
+    });
+    scp.stop();
+    fs::remove_dir_all(&cache_dir).unwrap();
+    log
+}
+
+/// The next C-FIND-RSP, which must be a match, and its StudyInstanceUID.
+fn receive_one_match(
+    association: &mut dcmnorm_dimse::ClientAssociation<std::net::TcpStream>,
+) -> String {
+    assert_eq!(response_status(&receive_raw_command(association)), 0xFF00);
+    let data = association.receive_data_set().unwrap();
+    InMemDicomObject::read_dataset_with_ts(data.as_slice(), dimse_implicit_vr_le())
+        .unwrap()
+        .element(tags::STUDY_INSTANCE_UID)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .trim_end_matches(['\0', ' '])
+        .to_owned()
+}
+
+#[test]
+fn scp_sends_each_find_page_before_asking_for_the_next() {
+    let (open, gate) = std::sync::mpsc::channel();
+    let handlers = std::sync::Arc::new(PagedFindHandlers {
+        pages: 3,
+        fail_at: None,
+        cursors: std::sync::Mutex::new(Vec::new()),
+        gate: Some(std::sync::Mutex::new(gate)),
+    });
+    let log = with_paged_find(handlers.clone(), |mut association, _| {
+        // Each match arrives while the handler still waits for permission to answer the next page.
+        assert_eq!(receive_one_match(&mut association), "1.2.1");
+        open.send(()).unwrap();
+        assert_eq!(receive_one_match(&mut association), "1.2.2");
+        open.send(()).unwrap();
+        let (matches, last) = receive_raw_find_responses(&mut association);
+        assert_eq!(matches, ["1.2.3"]);
+        assert_eq!(response_status(&last), 0x0000);
+        association.release().unwrap();
+    });
+    assert_eq!(
+        *handlers.cursors.lock().unwrap(),
+        [None, Some("1".to_owned()), Some("2".to_owned())]
+    );
+    assert!(log
+        .iter()
+        .any(|line| line == "sending C-FIND-RSP: 3 match(es), final status=0x0000"));
+}
+
+#[test]
+fn scp_asks_for_no_further_find_page_after_a_cancel() {
+    let (open, gate) = std::sync::mpsc::channel();
+    let handlers = std::sync::Arc::new(PagedFindHandlers {
+        pages: 100,
+        fail_at: None,
+        cursors: std::sync::Mutex::new(Vec::new()),
+        gate: Some(std::sync::Mutex::new(gate)),
+    });
+    with_paged_find(handlers.clone(), |mut association, pc_id| {
+        assert_eq!(receive_one_match(&mut association), "1.2.1");
+        send_raw_cancel(&mut association, pc_id, 1);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        open.send(()).unwrap();
+        let (matches, last) = receive_raw_find_responses(&mut association);
+        assert!(matches.is_empty(), "matches after the cancel: {matches:?}");
+        assert_eq!(response_status(&last), 0xFE00);
+        association.release().unwrap();
+    });
+    // The second page may already have been asked for when the cancel arrived.
+    assert!(handlers.cursors.lock().unwrap().len() <= 2);
+}
+
+#[test]
+fn scp_answers_a_failure_after_the_find_pages_already_sent() {
+    let handlers = std::sync::Arc::new(PagedFindHandlers {
+        pages: 3,
+        fail_at: Some(1),
+        cursors: std::sync::Mutex::new(Vec::new()),
+        gate: None,
+    });
+    with_paged_find(handlers, |mut association, _| {
+        let (matches, last) = receive_raw_find_responses(&mut association);
+        assert_eq!(matches, ["1.2.1"]);
+        assert_eq!(response_status(&last), 0xC000);
+        association.release().unwrap();
+    });
+}
+
+#[test]
+fn scp_log_says_when_the_requestor_left_during_a_find() {
+    for abort in [false, true] {
+        let (open, gate) = std::sync::mpsc::channel();
+        let handlers = std::sync::Arc::new(PagedFindHandlers {
+            pages: 100,
+            fail_at: None,
+            cursors: std::sync::Mutex::new(Vec::new()),
+            gate: Some(std::sync::Mutex::new(gate)),
+        });
+        let log = with_paged_find(handlers.clone(), |mut association, _| {
+            assert_eq!(receive_one_match(&mut association), "1.2.1");
+            if abort {
+                association.abort().unwrap();
+            } else {
+                drop(association);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            open.send(()).unwrap();
+        });
+        let expected = if abort {
+            "closed: aborted by the requestor during C-FIND, after 1 match(es) had been sent"
+        } else {
+            "closed: the requestor closed the connection during C-FIND, after 1 match(es) had been sent"
+        };
+        assert!(
+            log.iter().any(|line| line.ends_with(expected)),
+            "no {expected:?} in {log:?}"
+        );
+        // The second page may already have been asked for when it left.
+        assert!(
+            handlers.cursors.lock().unwrap().len() <= 2,
+            "no page is asked for once the requestor is gone"
+        );
+    }
+}

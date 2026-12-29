@@ -57,21 +57,21 @@ use dcmnorm::dicom_io::{
     EchoScuOptions as DcmEchoScuOptions, FileIdInstance as DcmFileIdInstance,
     FileIdLayout as DcmFileIdLayout, FindInformationModel as DcmFindInformationModel,
     FindJsonNaming as DcmFindJsonNaming, FindMatchOptions as DcmFindMatchOptions,
-    FindOutcome as DcmFindOutcome, FindRequest as DcmFindRequest,
-    FindRequestEnded as DcmFindRequestEnded, FindScuOptions as DcmFindScuOptions,
-    HistogramOptions as DcmHistogramOptions, Initialization as DcmInitialization,
-    Interpolation as DcmInterpolation, MaskMode as DcmMaskMode, MetricChoice as DcmMetricChoice,
-    MoveScuOptions as DcmMoveScuOptions, NormalizedOutcome as DcmNormalizedOutcome,
-    NormalizedRequest as DcmNormalizedRequest, NormalizedScuOptions as DcmNormalizedScuOptions,
-    OverlaySummary as DcmOverlaySummary, PatientFolders as DcmPatientFolders,
-    PlaneParams as DcmPlaneParams, QueryRetrieveLevel as DcmQueryRetrieveLevel,
-    Region as DcmRegion, RegistrationOptions as DcmRegistrationOptions,
-    RenderOutputFormat as DcmRenderOutputFormat, RenderPipelineOptions as DcmRenderPipelineOptions,
-    ScpHandlers as DcmScpHandlers, ScpOptions as DcmScpOptions,
-    SlabProjection as DcmSlabProjection, StoreScuOptions as DcmStoreScuOptions,
-    TextureCompression as DcmTextureCompression, TextureMeta as DcmTextureMeta,
-    TranslationOptions as DcmTranslationOptions, Volume as DcmVolume,
-    WsiLevelInfo as DcmWsiLevelInfo, WsiRenderOptions as DcmWsiRenderOptions,
+    FindOutcome as DcmFindOutcome, FindPage as DcmFindPage, FindPageRequest as DcmFindPageRequest,
+    FindRequest as DcmFindRequest, FindRequestEnded as DcmFindRequestEnded,
+    FindScuOptions as DcmFindScuOptions, HistogramOptions as DcmHistogramOptions,
+    Initialization as DcmInitialization, Interpolation as DcmInterpolation,
+    MaskMode as DcmMaskMode, MetricChoice as DcmMetricChoice, MoveScuOptions as DcmMoveScuOptions,
+    NormalizedOutcome as DcmNormalizedOutcome, NormalizedRequest as DcmNormalizedRequest,
+    NormalizedScuOptions as DcmNormalizedScuOptions, OverlaySummary as DcmOverlaySummary,
+    PatientFolders as DcmPatientFolders, PlaneParams as DcmPlaneParams,
+    QueryRetrieveLevel as DcmQueryRetrieveLevel, Region as DcmRegion,
+    RegistrationOptions as DcmRegistrationOptions, RenderOutputFormat as DcmRenderOutputFormat,
+    RenderPipelineOptions as DcmRenderPipelineOptions, ScpHandlers as DcmScpHandlers,
+    ScpOptions as DcmScpOptions, SlabProjection as DcmSlabProjection,
+    StoreScuOptions as DcmStoreScuOptions, TextureCompression as DcmTextureCompression,
+    TextureMeta as DcmTextureMeta, TranslationOptions as DcmTranslationOptions,
+    Volume as DcmVolume, WsiLevelInfo as DcmWsiLevelInfo, WsiRenderOptions as DcmWsiRenderOptions,
 };
 #[cfg(feature = "video-codec")]
 use dcmnorm::dicom_io::{
@@ -4608,6 +4608,21 @@ struct NapiScpHandlers {
     on_association_complete: TwoStringCallback,
     on_find_dataset: Option<JsonCallback>,
     on_normalized_request: Option<JsonCallback>,
+    on_find_page: Option<TwoStringCallback>,
+}
+
+/// What `onFindPage` resolved to: `{"matches":[...],"next"?:"..."|null}`.
+fn find_page_from_json(response: &str) -> std::result::Result<DcmFindPage, String> {
+    let mut page: serde_json::Value =
+        serde_json::from_str(response).map_err(|e| format!("onFindPage: {e}"))?;
+    if !page.is_object() {
+        return Err("onFindPage must resolve to a JSON object string".to_owned());
+    }
+    let matches = serde_json::from_value(page["matches"].take())
+        .map_err(|e| format!("onFindPage: matches: {e}"))?;
+    let next = serde_json::from_value(page["next"].take())
+        .map_err(|e| format!("onFindPage: next: {e}"))?;
+    Ok(DcmFindPage { matches, next })
 }
 
 impl DcmScpHandlers for NapiScpHandlers {
@@ -4634,6 +4649,30 @@ impl DcmScpHandlers for NapiScpHandlers {
             &request,
             dcm_association_info_json(association, DcmFindJsonNaming::CamelCase),
         )
+    }
+
+    fn on_find_page(
+        &self,
+        request: &DcmFindPageRequest<'_>,
+    ) -> std::result::Result<DcmFindPage, String> {
+        let Some(callback) = &self.on_find_page else {
+            return self
+                .on_find_from(request.association, request.sop_class_uid, request.filter)
+                .map(|matches| DcmFindPage {
+                    matches,
+                    next: None,
+                });
+        };
+        let mut filter = request.filter.clone();
+        filter.insert(
+            "AffectedSOPClassUID".to_owned(),
+            request.sop_class_uid.to_owned(),
+        );
+        let payload = serde_json::json!({ "filter": filter, "cursor": request.cursor }).to_string();
+        let association =
+            dcm_association_info_json(request.association, DcmFindJsonNaming::CamelCase);
+        let response = call_two_string_callback(callback, (payload, association))?;
+        find_page_from_json(&response)
     }
 
     fn on_find_dataset(
@@ -4828,6 +4867,14 @@ impl DicomServerHandle {
 /// N-CREATE for storage commitment) are answered 0x0211; a data set the callback won't get is dropped as it arrives, and the association stays usable.
 /// The callback decides who may change a step: a UID is no authority (remember the creator, check it at N-SET).
 ///
+/// `onFindPage(pageJson, associationJson)`, if given, answers study-level C-FINDs instead of `onFind`, a page at a
+/// time, each page sent to the requestor as soon as it is there: for searches that can match so many studies that
+/// collecting them all first would keep the requestor waiting too long. `pageJson` is
+/// `{"filter":{...},"cursor":null}`, `filter` as `onFind` gets it. It must resolve to a JSON string
+/// `{"matches":[...],"next"?:"..."}`, `matches` as `onFind`'s; while there is a `next` (any string but the page's own
+/// cursor), it is called again with it as `cursor`. It isn't called again once the requestor has cancelled the C-FIND
+/// or gone away. A throw, rejection, or a resolution that isn't that shape answers 0xC000, also after earlier pages.
+///
 /// Accepts every proposed presentation context regardless of abstract syntax (but the MPPS and storage commitment SOP
 /// classes, unless listed in `normalizedSopClasses`) - this is a permissive "accept anything a real sender proposes" SCP, not a
 /// curated allow-list. A C-CANCEL-RQ during a C-FIND stops the matches and answers 0xFE00.
@@ -4847,6 +4894,7 @@ pub fn start_dicom_server(
     dataset_find_sop_classes: Option<Vec<String>>,
     on_normalized_request: Option<JsonCallback>,
     normalized_sop_classes: Option<Vec<String>>,
+    on_find_page: Option<TwoStringCallback>,
 ) -> Result<DicomServerHandle> {
     let dataset_find_sop_classes = match (&on_find_dataset, dataset_find_sop_classes) {
         (None, _) => Vec::new(),
@@ -4864,6 +4912,7 @@ pub fn start_dicom_server(
         on_association_complete,
         on_find_dataset,
         on_normalized_request,
+        on_find_page,
     });
     let options = DcmScpOptions {
         ae_title,
@@ -4906,6 +4955,13 @@ pub fn supports_normalized_services() -> bool {
 /// commitment needs: lets a caller detect the feature before relying on it. Always `true` here.
 #[napi]
 pub fn supports_storage_commitment() -> bool {
+    true
+}
+
+/// Whether this build's `startDicomServer` takes `onFindPage`: lets a caller detect the feature before relying on it.
+/// Always `true` here.
+#[napi]
+pub fn supports_find_pages() -> bool {
     true
 }
 
