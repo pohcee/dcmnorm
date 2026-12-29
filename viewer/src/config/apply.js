@@ -24,7 +24,7 @@ import { protocolChecks } from "../hanging/checks.js";
 import { SETTINGS, putSettings, takeSettings } from "./settings.js";
 import { isHostRole } from "../overlay-rules/check.js";
 import { fitting, rulesInOrder, setOfList } from "../overlay-rules/resolve.js";
-import { OFF, imageOf, paintCorners, placeKey, resolve } from "./overlay.js";
+import { OFF, fitLines, imageOf, paintCorners, placeKey, resolve } from "./overlay.js";
 import { closeOverlayEditor, openOverlayEditor } from "./overlay-editor.js";
 import { overlayStore } from "./overlay-store.js";
 import { adaptStores } from "./stores.js";
@@ -630,6 +630,9 @@ const api = {
     if (painted.get(controller) === placeKey(controller)) return;
     paintOverlay(controller);
   },
+
+  /** A pane's image area is `height` pixels high now. */
+  paneResized: (controller, height) => fitLines(controller.$root[0], height),
 
   /** The rules of the text on the images, for the session and the editor. */
   overlays: {

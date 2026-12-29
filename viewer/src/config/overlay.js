@@ -168,6 +168,35 @@ export function paintCorners(pane, corners, view) {
       else el.removeAttribute("title");
     }));
   }
+  fitLines(pane);
+}
+
+// ---- a low pane ----
+
+const LINE_PX = 15; // .viewport-hud's line
+const heights = new WeakMap(); // pane -> the height of its image area
+const hasWords = (pane, line) =>
+  line.hasAttribute("data-fixed") ||
+  [...line.children].some((el) => (el.dataset.own ? partText(pane, el.dataset.own) !== "" : el.dataset.field !== "text" && el.textContent !== ""));
+
+/**
+ * Where a corner has more lines than half of the pane has room for, the last ones of plain text go. What the viewer has to say (which study
+ * it is, what is missing, "Lossy") always stays. `height`: of the pane's image area, when it is another one now.
+ */
+export function fitLines(pane, height) {
+  if (height) heights.set(pane, height);
+  const has = heights.get(pane);
+  if (!has || !pane.dataset.dvOverlay) return;
+  const most = Math.max(1, Math.floor(has / 2 / LINE_PX));
+  for (const box of pane.querySelectorAll(".viewport-hud, .slide-hud-lines")) {
+    const lines = [...box.querySelectorAll(LINES)];
+    let over = lines.filter((line) => hasWords(pane, line)).length - most;
+    for (const line of lines.reverse()) {
+      const goes = over > 0 && hasWords(pane, line) && !line.querySelector(":scope > .hud-own");
+      if (goes) over -= 1;
+      line.toggleAttribute("data-cut", goes);
+    }
+  }
 }
 
 /** What a part of the pane says now, for the editor's picture of it; "" for nothing. */

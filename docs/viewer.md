@@ -700,6 +700,7 @@ name may change in any release.
 | `dcmnorm-viewer/testing` | `testing.js` | [Testing a host's storage](#testing-a-hosts-storage) |
 | `dcmnorm-viewer/labeling` | `labeling.js` | [Labeling](#labeling); `FEATURES` too |
 | `dcmnorm-viewer/sources` | `sources.js` | [The start screen's sources](#the-start-screens-sources): `idc`, `dicomweb`, `gcs`; `FEATURES` too |
+| `dcmnorm-viewer/overlay-rules` | `overlay-rules.js` | [Text on the images](#text-on-the-images) without a viewer: `validate`, `resolve`, `studyRole`, the viewer's own rules; `FEATURES` too |
 | `dcmnorm-viewer/model` | `model.js` | [Asking a model](#asking-a-model); `FEATURES` too |
 | `dcmnorm-viewer/surface` | `surface.js` | the page for a second screen ([More than one screen](#more-than-one-screen)), as a module; `dcmnorm-viewer/surface/index.html` is the page |
 | none | `classic/dcmnorm-viewer.js` | the viewer for a page opened from disk, below |
@@ -1322,10 +1323,9 @@ config: {
   The tools make room for these fields. Where the bar is too narrow for that the fields have a row of their own, and when that
   is too short too, `accession`, `sex` and `birthDate` leave it, in this order. The name's tooltip has them all, and so has **Info > Metadata** (the
   attributes of the image on screen), which can be opened by touch and from the keyboard too.
-- **`overlay`** replaces the text of all four corners (`tl`, `tr`, `bl`, `br`): `series`, `image`, `window`, `zoom` (a
-  click on them still opens their menu), `patientName`, `patientId`, `patientBirthDate`, `studyDate`,
-  `studyDescription`, `accession`. The study's date (once, where `studyDate` is among the fields), a prior's label, the
-  registration, the link group, the fusion note and what is missing or failed always stay, and so does "Lossy".
+- **`overlay`**: what the corners of the panes say, as a set of [rules](#text-on-the-images). The older list of
+  `{ corner, fields }` still counts: it replaces the text of all four corners with `series`, `image`, `window`, `zoom`, `patientName`,
+  `patientId`, `patientBirthDate`, `studyDate`, `studyDescription` and `accession`.
 - **`dateFormat`**: `YYYYMMDD`, `YYYY-MM-DD` (the default), `MM/DD/YYYY` or `DD/MM/YYYY`.
 - **`language`** is the language of the viewer's words, a BCP 47 tag; English when there is none. See [Languages](#languages).
 - **`messages`**: the host's own words, English text -> its translation, before those of the language's catalog. See
@@ -1342,7 +1342,7 @@ config: {
     overlap when it is opened to be drawn on, as the targets and organs of a radiotherapy plan do, goes on with `"allow"`. The reader can change it.
   - `encoding` of new segmentations: `"binary"` (the default), `"labelmap"`, `"fractional"` or `"rtstruct"` (contours).
 - **`notice`** is the line in the top bar, before that of `branding`; `null` is none.
-- **`allow`**, each true unless it is set to false. It hides the feature; it is no access control, which is the host's,
+- **`allow`**, each true unless it is set to false (`editOrgOverlays` the other way round). It hides the feature; it is no access control, which is the host's,
   behind its sink and stores.
   - `save`: nothing goes to the sink, drafts neither, and there is no Report tab.
   - `measure`: no measuring tools; what was drawn stays.
@@ -1350,6 +1350,9 @@ config: {
   - `keyImages`: no star, strip, menu entry or key.
   - `registrationStore`: registrations are kept for the page only, and not offered to the study.
   - `editOrgProtocols`: the organisation's hanging protocols can be used, not made or changed.
+  - `editOverlays`: no **Text on the images** in the menu, and the reader's own [rules](#text-on-the-images) don't count.
+  - `editOrgOverlays`, the only one that is false unless it is set to true: this reader may change the organisation's rules. It needs
+    `stores.overlays`.
   - `exportImage`, `exportMovie`: no Save Image, no Save Movie.
 
 **On other screens** ([More than one screen](#more-than-one-screen)) all of it holds too: in the windows' toolbars, panes,
@@ -1429,6 +1432,7 @@ stores: {
   states?:        { list(studyUids: string[]): Promise<SavedState[]>; save(state); remove(id) },
   registrations?: { list(studyUids: string[]); put(r); remove(id, version); storeToStudy?(id) },
   preferences?:   { load(): Promise<object>; save(partial): Promise<void>; onChange?(listener) },
+  overlays?:      { load(): Promise<{ org?, personal? }>; save(scope, set, version): Promise<version>; onChange?(listener) },
   identity?:      { current(): { name: string; id?: string } | null },
 }
 ```
@@ -1467,6 +1471,10 @@ stores: {
   - When `save` rejects or doesn't answer, the reader is told once, and the next save has what is missing too.
   - An answer of `load` that comes late is applied to what is on the screen. What the reader set meanwhile stands.
   - `onChange(listener)`, if there is one: call `listener` when the settings were changed elsewhere, and they are loaded again.
+- **`overlays`**: the rules of the [text on the images](#text-on-the-images). `load` answers with `{ org, personal }`, each
+  `{ set, version }` or nothing. `save` gets the whole set of one scope and the version it was made from, and answers with the new version. Reject with `status: 409`
+  when the stored one is newer: the viewer loads it, puts the reader's change into it and saves again, and asks the reader only where both changed the same
+  rule. Nothing is saved before a `load` has succeeded. Refuse `"org"` for whoever may not change it.
 - **`identity`**: who reads and saves. When it gives no name, fails or doesn't answer, the viewer asks for one, and says
   that the page didn't give it. That name counts until the viewer closes. It isn't kept, and one that this browser or the
   host's `preferences` have from before is never used.
@@ -1522,9 +1530,83 @@ study with any one of its modalities. It rejects when there is nothing on the sc
 `session.hanging.importDicom(bytes, { scope })` stores the protocol of one and resolves with `{ protocol, notes }`
 ([As DICOM files](#protocols-as-dicom-files)).
 
+### Text on the images
+
+What the four corners of a pane say is decided by rules, as JSON. The viewer's own text is such rules too, the last ones asked. The
+organisation's rules come from the host; readers make their own in **Info > Text on the images**.
+
+```js
+const overlay = {
+  version: 1,
+  rules: [
+    {
+      id: "ct",
+      name: "CT: slice and dose",
+      match: { modalities: ["CT"], views: ["stack"] },
+      corners: {
+        bl: [
+          [{ tag: "KVP", after: " kV" }, { tag: "XRayTubeCurrent", after: " mA", decimals: 0 }],
+          [{ tag: "SliceThickness", after: " mm", decimals: 2 }],
+          [{ value: "window" }],
+        ],
+      },
+    },
+    { id: "baseline", match: { study: ["baseline"] }, corners: { tr: [[{ text: "Baseline" }], [{ value: "studyAge" }]] } },
+  ],
+};
+await mount(element, { storage, studyUid, config: { overlay }, studyRoles: { [firstStudyUid]: "baseline" } });
+```
+
+**A corner** (`tl`, `tr`, `bl`, `br`) is a list of lines, a line is a list of values, shown with " · " between them. A value that the image
+doesn't have isn't shown, nor a line without any. Where a pane is too low for all its lines, the last ones of plain text are left out, never what the viewer has to say (`study`, `notes`, `lossy`). A value is one of:
+
+- `{ value }`, what the viewer calculates: `series`, `image`, `window`, `zoom`, `link`, `study` (the study's date, or which prior it is),
+  `notes` (registration, fusion, what is missing or failed), `lossy`; on slides `magnification`, `slide`, `level`, `focalPlane`, `opticalPath`
+  and `count`. Each of these is in one place only and keeps its menu there. `link`, `study`, `notes` and `lossy` can be moved, not left out: where no
+  rule names them they are where the viewer has them. As plain text: `studyDate`, `studyRole` ("Current", "Prior 1"), `studyAge` (the time to the open study),
+  `studyDescription`, `accession`, `patientName`, `patientId`, `patientBirthDate`.
+- `{ tag }`, an attribute of the image: a keyword, a tag as `"(0018,0050)"`, or a path into a sequence
+  (`"RadiopharmaceuticalInformationSequence.Radiopharmaceutical"`). Of a list the first that has a value is taken. A private one needs its `creator`.
+  `decimals` rounds a number, `max` is the most characters. Dates are shown by `dateFormat`.
+- `{ text }`, the same for every patient.
+
+`before` and `after` put a text around the first two, only where there is a value. All of it is shown as text, never as markup.
+
+**Which rule counts.** For each corner the first rule that fits the pane and has that corner. `[]` is a corner that is empty on purpose. The
+rules are asked in this order: the organisation's with `locked: true`, the reader's, the organisation's others, the viewer's own (not with
+`defaults: false` in the organisation's set). `match` has the conditions, all of which have to hold; without any the rule is for every pane:
+
+| | Fits when |
+| --- | --- |
+| `modalities`, `sopClassUids` | the image has one of them |
+| `views` | the pane is one of `stack`, `tiles`, `plane`, `3d`, `slide`, `document` |
+| `study` | the study is one of these, beside the open one: `"current"`, `"prior"`, `{ prior: 1 }` (the latest) to `9`, `{ prior: "oldest" }`, `"sameDay"`, `"later"`, `"undated"`, or a word of the host's |
+| `bodyParts` | one of them is part of the body part |
+| `descriptions` | one of them is part of the series' description or protocol name |
+| `imageTypes` | Image Type has all of them |
+| `attributes` | each holds: `{ tag, in }`, `contains`, `exists`, `min` or `max` |
+
+**Baseline and other words.** Which study is current, a prior, and which prior, the viewer finds by the dates. What it can't know the host
+says: `studyRoles`, by Study Instance UID, a word or a list of words of up to 40 characters, such as `"baseline"` or `"nadir"`. It is an option of `mount` and of
+`openStudy(uid, { studyRoles })`, and `session.setStudyRoles(roles)` changes it later. `studyRole` shows the words.
+
+**The editor** has a picture of the active pane with its corners: values are dragged there, or clicked and moved with the arrows. It says when a line is too
+long for the pane. Nothing changes on the panes before **Save**. A reader saves for themselves. **Save for the organisation** is there only
+with `allow.editOrgOverlays: true` and `stores.overlays`. `allow.editOverlays: false` takes the editor away, and the readers' own rules with it.
+
+**Where they are kept.** The reader's rules are among their settings, so they follow the reader with `stores.preferences` and are in the file of
+[Export my settings](#settings-that-travel). A host that wants the two scopes apart has `stores.overlays` ([Stores](#stores)). Rules in
+`config.overlay` count instead of the stored ones of their `scope` (`"org"` without one), and are read only in the editor.
+
+**From code.** `session.overlayRules.get()` has the rules that count, in order. `explain(pane)` says which rule gave each corner, what
+the study is, and which rules fit. `edit()` opens the editor. `session.on("overlay-rules-changed", ({ scope, source, set }) => ...)` tells of rules that were
+saved, here (`"viewer"`) or elsewhere (`"store"`). `dcmnorm-viewer/overlay-rules` has the same rules without a viewer, for a server or a page of settings:
+`validate(set)` gives `{ valid, errors }`, `resolve({ org, personal }, { headers, view, study })` what the corners say, `DEFAULT_RULES` the viewer's own, `EXAMPLES` some to
+start from. A rule that is wrong is named on the console and left out; the others count. Feature `overlay-rules`.
+
 ### Settings that travel
 
-**Info > Export my settings** downloads `viewer-settings.json`: the reader's settings (above) and own hanging protocols. **Import
+**Info > Export my settings** downloads `viewer-settings.json`: the reader's settings (above), own hanging protocols and own rules of the text on the images. **Import
 my settings** takes such a file over on another computer. The settings of the file replace those there. Its protocols are added: one with the
 same rules isn't added again, and one with a name that is taken gets a number. What can't be used is said, and the rest
 is used. The file never has the reader's name (a colleague's work would be signed with it), what depends on the monitors (`screen`), saved states, drafts or

@@ -234,3 +234,18 @@ test("the study's role: the host says which study is the baseline", async ({ pag
   await page.evaluate((uid) => window.__host.session.setStudyRoles({ [uid]: "baseline" }), FIRST);
   await expect(hud(page, "top-right")).toContainText("BASE");
 });
+
+test("a low pane: the last lines of plain text go, and come back with the room", async ({ page }) => {
+  const overlay = { version: 1, rules: [{ id: "many", match: {}, corners: { tl: [...Array.from({ length: 7 }, (_, i) => [{ text: `L${i}` }]), [{ value: "study" }]] } }] };
+  await open(page, { config: { overlay } });
+  const seen = () => hud(page, "top-left").locator(".hud-line").evaluateAll((lines) => lines.filter((line) => line.getClientRects().length).map((line) => line.textContent.trim()));
+  await expect.poll(seen).toHaveLength(8);
+  await page.evaluate(() => globalThis.DV.viewportGrid.setLayout("3x3", { autoFill: false }));
+  await page.setViewportSize({ width: 1000, height: 600 });
+  await expect.poll(async () => (await seen()).length).toBeLessThan(6);
+  expect((await seen())[0]).toBe("L0");
+  expect((await seen()).at(-1)).toBe("2026-11-01");
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.evaluate(() => globalThis.DV.viewportGrid.setLayout("1x1"));
+  await expect.poll(seen).toHaveLength(8);
+});
