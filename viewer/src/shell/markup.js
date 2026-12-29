@@ -698,6 +698,7 @@ export const MARKUP = `
             <button type="button" class="hud-link hidden" data-hud-menu="link" data-group="none" aria-label="Link group"><span
               class="glyphicon glyphicon-link" aria-hidden="true"></span><span class="hud-link-text"></span></button>
           </div>
+          <div class="hud-study-date hidden"></div>
           <div class="hud-prior hidden"></div>
           <div class="hud-patient hidden"></div>
           <!-- Why images of the series failed, and "Try again" (src/viewer/study-arrival.js labelFailure). -->

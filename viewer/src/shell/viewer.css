@@ -2951,6 +2951,8 @@
 .dv-viewer:not(#_) .viewport-hud .hud-link[data-group="B"] { color: var(--link-group-B); }
 .dv-viewer:not(#_) .viewport-hud .hud-link[data-group="C"] { color: var(--link-group-C); }
 .dv-viewer:not(#_) .viewport-hud .hud-link[data-group="none"] { color: #8b949e; font-weight: 400; border-style: dashed; }
+.dv-viewer:not(#_) .viewport-hud .hud-study-date { color: #cfd8e6; }
+.dv-viewer:not(#_) .viewport-area:has(.hud-field[data-field="studyDate"]) .hud-study-date { display: none; }
 .dv-viewer:not(#_) .viewport-hud .hud-prior { color: #ffb547; font-weight: 600; letter-spacing: 0.02em; }
 .dv-viewer:not(#_) .viewport-hud .hud-prior[title] { pointer-events: auto; }
 .dv-viewer:not(#_) .viewport-hud .hud-patient { color: #ffb547; font-weight: 600; white-space: pre-wrap; overflow-wrap: anywhere; }

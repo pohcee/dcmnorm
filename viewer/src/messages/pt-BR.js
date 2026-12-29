@@ -1549,6 +1549,7 @@ globalThis.DVI18n.add("pt-BR", {
   "Overlay: {line}": "Sobreposição: {line}",
   "Issuer: {issuer}": "Emissor: {issuer}",
   "OTHER STUDY": "OUTRO ESTUDO",
+  "OTHER STUDY {date}": "OUTRO ESTUDO {date}",
   "PRIOR {date}": "ANTERIOR {date}",
   "Not shown: this window is not the viewer's any more": "Não exibido: esta janela não pertence mais ao visualizador",
   // src/viewer/volume-panel.js

@@ -1244,9 +1244,9 @@ class ViewportGrid {
     this._updatePriorLabels();
   }
 
-  // A label in the HUD of every pane showing a study other than the one this viewer was opened
-  // for (with panes on several screens, each must say which study it shows): "PRIOR <date>"
-  // only when that study is dated before the opened one, otherwise just its date.
+  // In the HUD of every pane, the date of the study it shows: a plain one (.hud-study-date) for the study this viewer
+  // was opened for, a label that stands out (.hud-prior, priorLabel) for any other. With panes on several screens, each
+  // must say which study it shows.
   _updatePriorLabels() {
     const current = this.currentStudyUid ? this.studyStore.getEntry(this.currentStudyUid) : null;
     const currentDate = current && current.metadata ? current.metadata.StudyDate : "";
@@ -1260,6 +1260,10 @@ class ViewportGrid {
       if ($label.text() !== label) $label.text(label);
       if (($label.attr("title") || "") !== note.title) $label.attr("title", note.title || null);
       $label.toggleClass("hidden", !label);
+      const own = entry && !isOther ? ViewportGrid.studyDateText(entry.metadata) : "";
+      const $own = controller.$root.find(".hud-study-date");
+      if ($own.text() !== own) $own.text(own);
+      $own.toggleClass("hidden", !own);
       if (DV.viewerConfig) DV.viewerConfig.paintPane(controller.$root[0], entry && entry.metadata);
     });
     this._updatePatientLines();
@@ -1325,15 +1329,21 @@ class ViewportGrid {
     return [...(details.differs || details.isNews ? [{ kind: "own", text: own }] : []), ...DV.detailLines(details)];
   }
 
-  // "PRIOR 2024-03-05" for a study dated before the opened one's date; "2024-03-05" for one dated
-  // the same day or later (or when the opened study has no usable date); "OTHER STUDY" without a
-  // usable date of its own.
+  // The study's date as the viewer writes dates; "" without a usable one.
+  static studyDateText(metadata) {
+    const d = String((metadata && metadata.StudyDate) || "");
+    return /^\d{8}$/.test(d) ? DVDateFormat.format(d) : "";
+  }
+
+  // "PRIOR 2024-03-05" for a study dated before the opened one's date; "OTHER STUDY 2024-03-05" for one dated
+  // the same day or later (or when the opened study has no usable date): the opened study's panes have a date too, so
+  // a date alone doesn't tell them apart. "OTHER STUDY" without a usable date of its own.
   static priorLabel(yyyymmdd, currentYyyymmdd) {
     const d = String(yyyymmdd || "");
     if (!/^\d{8}$/.test(d)) return t("OTHER STUDY");
     const date = DVDateFormat.format(d);
     const cur = String(currentYyyymmdd || "");
-    return /^\d{8}$/.test(cur) && d < cur ? t("PRIOR {date}", { date }) : date;
+    return /^\d{8}$/.test(cur) && d < cur ? t("PRIOR {date}", { date }) : t("OTHER STUDY {date}", { date });
   }
 
   // Called whenever a pane's series/instance selection changes (not on every playback frame or
@@ -1643,7 +1653,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = { Viewport
 if (DV.studyViews) {
   DV.studyViews.register({
     name: "which study a pane shows",
-    shows: [".hud-prior", ".hud-patient"],
+    shows: [".hud-study-date", ".hud-prior", ".hud-patient"],
     reread: ({ grid, metadata }) => metadata && grid._updatePriorLabels(),
   });
 }
