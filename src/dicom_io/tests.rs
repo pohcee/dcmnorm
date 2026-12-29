@@ -12885,6 +12885,42 @@ fn scp_asks_for_no_further_find_page_after_a_cancel() {
 }
 
 #[test]
+fn scp_asks_for_no_further_find_page_after_a_release() {
+    let (open, gate) = std::sync::mpsc::channel();
+    let handlers = std::sync::Arc::new(PagedFindHandlers {
+        pages: 100,
+        fail_at: None,
+        cursors: std::sync::Mutex::new(Vec::new()),
+        gate: Some(std::sync::Mutex::new(gate)),
+    });
+    let log = with_paged_find(handlers.clone(), |mut association, _| {
+        assert_eq!(receive_one_match(&mut association), "1.2.1");
+        association
+            .send(&dcmnorm_dimse::pdu::Pdu::ReleaseRQ)
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        for _ in 0..3 {
+            let _ = open.send(());
+        }
+        drop(open);
+        let (matches, last) = receive_raw_find_responses(&mut association);
+        assert!(matches.is_empty(), "matches after the release: {matches:?}");
+        assert_eq!(response_status(&last), 0xFE00);
+        assert!(matches!(
+            association.receive().unwrap(),
+            dcmnorm_dimse::pdu::Pdu::ReleaseRP
+        ));
+    });
+    // The second page may already have been asked for when the release arrived.
+    assert!(handlers.cursors.lock().unwrap().len() <= 2);
+    assert!(
+        log.iter().any(|line| line
+            == "the requestor released the association during C-FIND, after 1 match(es) had been sent"),
+        "{log:?}"
+    );
+}
+
+#[test]
 fn scp_answers_a_failure_after_the_find_pages_already_sent() {
     let handlers = std::sync::Arc::new(PagedFindHandlers {
         pages: 3,

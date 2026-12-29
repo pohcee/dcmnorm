@@ -1924,7 +1924,7 @@ fn find_connection_lost(match_count: usize) -> String {
 }
 
 /// Whether to stop answering C-FIND `message_id`: `Ok(true)` when the requestor cancelled it (see
-/// [`find_cancel_requested`]), `Err`, with `close_reason` set, when the requestor is gone.
+/// [`find_cancel_requested`]) or asked to release the association, `Err`, with `close_reason` set, when the requestor is gone.
 fn find_interrupted(
     association: &mut ServerAssociation<TcpStream>,
     message_id: u16,
@@ -1940,6 +1940,13 @@ fn find_interrupted(
             "aborted by the requestor during C-FIND, after {match_count} match(es) had been sent"
         ));
         return Err(());
+    }
+    // It stays deferred, so the association loop answers it once this C-FIND has its final response.
+    if matches!(deferred, Some(Incoming::Pdu(Pdu::ReleaseRQ))) {
+        log_event(logger, || {
+            format!("the requestor released the association during C-FIND, after {match_count} match(es) had been sent")
+        });
+        return Ok(true);
     }
     Ok(cancelled)
 }
