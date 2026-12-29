@@ -55,7 +55,7 @@ async function loadPane({ kind = "textureFirst", mprEligible = true, overlay = f
     console, setTimeout, clearTimeout, setImmediate, performance, Blob, Uint8Array,
     URL: { createObjectURL: () => "blob:frame", revokeObjectURL() {} },
     DV: {
-      MprController: { isSeriesEligible: () => mprEligible },
+      MprController: { isSeriesEligible: () => mprEligible, drawsImagesFromVolume: () => mprEligible },
       resolveGpuRenderMode: () => true,
       getGpuRenderModeOverride: () => null,
       vcColorPassthroughEligible: () => false,

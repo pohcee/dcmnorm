@@ -72,6 +72,11 @@ test("Documents (N) lists the PDF and the Secondary Capture image in a window of
   await expect(popup.locator("section[data-kind=sc] h2")).toContainText("Scanned form");
   expect(await popup.title()).toMatch(/SYNTHETIC ALPHA.*CT CHEST SYNTHETIC.*2026-11-01/);
   await expect(popup.locator("section[data-kind=pdf] canvas").first()).toBeVisible({ timeout: 30000 });
+  // The page is 400 pt wide: as wide as the window, but at most 125% of its real size.
+  expect(await popup.evaluate(() => {
+    const page = document.querySelector("section[data-kind=pdf] .viewer-pdf-page");
+    return page.offsetWidth - Math.min(666, page.parentElement.clientWidth - 16);
+  })).toBe(0);
   await expect.poll(() => popup.evaluate(() => { const i = document.querySelector("section[data-kind=sc] img"); return !!i && i.complete && i.naturalWidth > 0; }), { timeout: 30000 }).toBe(true);
   // Styled without an inline <style> (a strict host policy would drop it): a constructed stylesheet of the popup.
   expect(await popup.evaluate(() => ({ styles: document.querySelectorAll("style").length, sheets: document.adoptedStyleSheets.length }))).toEqual({ styles: 0, sheets: 1 });
