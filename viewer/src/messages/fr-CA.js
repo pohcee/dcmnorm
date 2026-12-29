@@ -1057,7 +1057,6 @@ globalThis.DVI18n.add("fr-CA", {
   "{which} could not be loaded: {reason}": "Impossible de charger {which}\u00a0: {reason}",
   "Image {number}: {reason}": "Image {number}\u00a0: {reason}",
   // src/viewer/study-save.js
-  "colour images": "images en couleur",
   "image size unknown": "taille d'image inconnue",
   "image type unknown": "type d'image inconnu",
   "incomplete": "incomplète",

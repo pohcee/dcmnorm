@@ -2377,8 +2377,7 @@ have something. (See [Drawing segments](#drawing-segments).)
   that are damaged or gone aren't shown, and the status line says so.
 - What code made with `readOnly: true` or `keep: false` is no unsaved work, and no save has it.
 
-**What can't be saved.** Measurements on an MPR or 3D view (no source image), on colour images (no grayscale pipeline
-for a GSPS), on an image of unknown SOP class, and on an image whose size (Rows, Columns) is unknown stay in the draft.
+**What can't be saved.** Measurements on an MPR or 3D view (no source image), on an image of unknown SOP class, and on an image whose size (Rows, Columns) is unknown stay in the draft.
 So do a slide's when the sink takes no SR (its capabilities have no `"sr"`): "on a slide: this storage takes no SR".
 A key image the study doesn't have is reported the same way. The Save badge counts them and the status line says how many weren't saved and why.
 Saving never tries them again by itself.
@@ -2386,6 +2385,12 @@ If the viewer can't work out what changed in your measurements, key images or re
 before leaving and the status line after a save name it, and the rest is saved.
 
 **Details of the objects.**
+- Measurements and annotations on a grayscale image are saved as a Grayscale Softcopy Presentation State (GSPS), on a colour image
+  (ultrasound, video, photographs, captures, palette images) as a Color Softcopy Presentation State, SOP class
+  `1.2.840.10008.5.1.4.1.1.11.2`. Both have the kind `"gsps"` and are in the series "Measurements"; a series with images of both
+  sorts gets one of each. A storage that takes objects by their SOP class has to take both. A slide's are an SR.
+- A colour presentation state must have an ICC profile, which says what the image's stored colours are. It is always sRGB's. So for an image that has another
+  profile of its own, another viewer that applies the presentation state may show slightly other colours.
 - Dates and times follow the study's own convention, since the StudyDate and StudyTime copied from it are in it and one
   TimezoneOffsetFromUTC covers every date and time of an object: when the study's instance has a TimezoneOffsetFromUTC,
   it is copied and the object's own dates and times (instance creation, series, content) are written in that offset;

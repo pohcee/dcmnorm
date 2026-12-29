@@ -172,7 +172,6 @@
   function skipText(reason) {
     switch (reason) {
       case "mpr": return "MPR";
-      case "colour_image": return t("colour images");
       case "image_size_unknown": return t("image size unknown");
       case "sop_class_unknown": return t("image type unknown");
       case "not_drawable": return t("incomplete");

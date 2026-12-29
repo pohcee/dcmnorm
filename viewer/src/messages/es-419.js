@@ -1057,7 +1057,6 @@ globalThis.DVI18n.add("es-419", {
   "{which} could not be loaded: {reason}": "{which} no se pudo cargar: {reason}",
   "Image {number}: {reason}": "Imagen {number}: {reason}",
   // src/viewer/study-save.js
-  "colour images": "imágenes en color",
   "image size unknown": "tamaño de imagen desconocido",
   "image type unknown": "tipo de imagen desconocido",
   "incomplete": "incompleta",
