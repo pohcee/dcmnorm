@@ -140,6 +140,7 @@ class HangingController {
     this.relatedState = "searching"; // "searching" | "settled"
     this._hostRefused = new Map(); // studyInstanceUID -> { row, why } of the priors that the host doesn't open
     grid.priorNote = (entry) => this.priorNote(entry);
+    grid.relatedStudies = () => ({ rows: this._related || [], settled: this.relatedState === "settled" });
     this.automatic = true; // whether nobody asked for this.protocol
     this._aim = "prior"; // which studies the slots are for: "prior", or the rules of a protocol that says which it needs
     this._linked = new WeakMap(); // pane -> the generation whose protocol set its link group
@@ -974,6 +975,7 @@ class HangingController {
   relatedSettled(related) {
     this.relatedState = "settled";
     this._related = related;
+    this.grid.refreshStudyText(); // which prior a pane has is known now
     for (const slot of this._slots.values()) slot.message = HangingController.RESERVED_MESSAGE;
     if (!this.entry || this._closed) return;
     this._settlePriors();

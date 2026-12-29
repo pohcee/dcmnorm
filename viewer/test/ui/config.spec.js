@@ -253,7 +253,7 @@ test.describe("config", () => {
     });
     const corner = (name) => pane(page).locator(`.viewport-hud-${name}`);
     await expect(corner("bottom-right").locator(".hud-field")).toHaveText([/ALPHA/, "2026-11-01"]);
-    const [first, second] = await corner("top-left").evaluate((el) => [el.children[0].className, el.children[1].className]);
+    const [first, second] = await corner("top-left").evaluate((el) => [...el.children].slice(0, 2).map((line) => line.innerHTML));
     expect(first).toContain("hud-windowlevel");
     expect(second).toContain("hud-title");
     for (const gone of [".hud-subtitle", ".hud-zoom"]) {
@@ -270,6 +270,55 @@ test.describe("config", () => {
     await expect(corner("top-right").locator(".hud-subtitle")).toBeVisible();
     await expect(pane(page).locator(".hud-field")).toHaveCount(0);
     await expect(pane(page).locator(".hud-title")).toBeHidden();
+  });
+
+  test("overlay: rules by what a pane shows, with values of the header of each image", async ({ page }) => {
+    const lines = warnings(page);
+    const text = (value) => [[{ text: value }]];
+    const overlay = {
+      version: 1,
+      rules: [
+        {
+          id: "ct",
+          match: { modalities: ["CT"], views: ["stack"] },
+          corners: {
+            tr: [[{ tag: "InstanceNumber", before: "No. " }, { tag: "SliceThickness", after: " mm", decimals: 1 }], [{ tag: "EchoTime", before: "TE " }]],
+            bl: [[{ value: "zoom" }, { value: "window" }], [{ text: "<b>plain</b>" }]],
+          },
+        },
+        { id: "other", match: {}, corners: { tr: text("OTHER"), br: [] } },
+        { id: "wrong", match: { colour: ["red"] }, corners: {} },
+      ],
+    };
+    await open(page, { config: { overlay } });
+    expect(lines.join("\n")).toContain('config.overlay: rule "wrong"');
+    const corner = (name, n = 0) => pane(page, n).locator(`.viewport-hud-${name}`);
+    const first = await corner("top-right").innerText();
+    expect(first).toMatch(/^No\. \d+$|^No\. \d+ ?/);
+    // A line without a value of its own is not there; a text is never markup; a moved value keeps its menu.
+    await expect(corner("top-right").locator(".hud-line")).toHaveCount(1);
+    await expect(corner("bottom-left")).toContainText("<b>plain</b>");
+    await corner("bottom-left").locator(".hud-windowlevel").click();
+    await expect(page.locator(".vp-ctx-menu")).toContainText("Invert");
+    await page.keyboard.press("Escape");
+    // What no rule says is the viewer's own.
+    await expect(corner("top-left").locator(".hud-title")).toBeVisible();
+    // Another image, another text.
+    await page.keyboard.press("ArrowDown");
+    await expect(corner("top-right")).not.toHaveText(first);
+    // Another series: the rule for the rest. And back to the viewer's own, as it was.
+    const other = await page.evaluate((study) => {
+      const { seriesList } = globalThis.DV.studyStore.getEntry(study);
+      const index = seriesList.findIndex((s) => s.modality !== "CT" && s.imageCount);
+      if (index >= 0) globalThis.DV.viewportGrid.activateSeriesInPane(0, study, index);
+      return index;
+    }, FIRST);
+    expect(other).toBeGreaterThanOrEqual(0);
+    await expect(corner("top-right")).toContainText("OTHER");
+    await expect(corner("bottom-left").locator(".hud-windowlevel")).toHaveCount(1);
+    await configure(page, { overlay: null });
+    await expect(corner("top-right")).not.toContainText("OTHER");
+    await expect(pane(page).locator(".hud-line")).toHaveCount(0);
   });
 
   test("every pane says the date of its study: the open study's plainly, another's with a word", async ({ page }) => {

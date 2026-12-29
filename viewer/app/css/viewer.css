@@ -2083,28 +2083,116 @@ body.dv-opening .thumb-progress {
   border-radius: 4px;
 }
 
-/* A host's own choice of the corners' text (config.overlay, src/config/apply.js): a corner with text has the scrim. */
-[data-dv-overlay] .viewport-hud-top-left.has-content,
-[data-dv-overlay] .viewport-hud-bottom-left.has-content,
-[data-dv-overlay] .viewport-hud-bottom-right.has-content {
+/* A pane whose text rules say (src/config/overlay.js): a corner has the scrim while there is text in it. */
+.viewport-hud[data-dv-lines] {
   background: none;
-}
-
-[data-dv-overlay] .viewport-hud[data-dv-text] {
-  background: rgba(0, 0, 0, 0.55);
-  padding: 3px 6px;
-  border-radius: 4px;
   max-width: 42%;
 }
 
-[data-dv-overlay] .viewport-hud-top-right,
-[data-dv-overlay] .viewport-hud-bottom-right {
+.viewport-hud[data-dv-lines]:has(:is(.hud-field, .hud-title, .hud-value, .hud-link, .hud-study-date, .hud-prior, .hud-patient, .hud-failure, .hud-display-note, .hud-registration, .hud-fusion, .hud-cad, .hud-lossy, .slide-hud-value, .slide-mag):not(:empty, .hidden, [hidden], [data-dv-off])) {
+  background: rgba(0, 0, 0, 0.55);
+  padding: 3px 6px;
+  border-radius: 4px;
+}
+
+.viewport-hud-top-right[data-dv-lines],
+.viewport-hud-bottom-right[data-dv-lines] {
   text-align: right;
 }
 
-[data-dv-overlay] .viewport-hud-top-right > *,
-[data-dv-overlay] .viewport-hud-bottom-right > * {
+.viewport-hud-top-right[data-dv-lines] > *,
+.viewport-hud-bottom-right[data-dv-lines] > * {
   margin-left: auto;
+}
+
+/* A rule's line: its values side by side, " \00b7 " before each that isn't the first to be seen. */
+.hud-line {
+  display: flex;
+  align-items: baseline;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.viewport-hud-top-right > .hud-line,
+.viewport-hud-bottom-right > .hud-line,
+.slide-hud-lines > .hud-line {
+  justify-content: flex-end;
+}
+
+.hud-line > * {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.hud-line > .hud-own {
+  display: flex;
+  align-items: baseline;
+}
+
+.hud-line > .hud-own > * {
+  min-width: 0;
+}
+
+.hud-line > .hud-own > * + * {
+  margin-left: 6px;
+}
+
+.hud-line > .hud-own[data-own="notes"] {
+  display: block;
+  white-space: normal;
+}
+
+.hud-line [hidden],
+.hud-line > .hud-own:not(:has(> :not(:empty, .hidden, [hidden], [data-dv-off]))),
+.hud-line:not([data-fixed]):not(:has(> .hud-field:not([data-field="text"], :empty), > .hud-own > :not(:empty, .hidden, [hidden], [data-dv-off]))) {
+  display: none !important;
+}
+
+.hud-line > .hud-own::before {
+  content: attr(data-before);
+  white-space: pre;
+}
+
+.hud-line > .hud-own::after {
+  content: attr(data-after);
+  white-space: pre;
+}
+
+.hud-line > .hud-own:not([data-before])::before,
+.hud-line > .hud-own:not([data-after])::after {
+  display: none;
+}
+
+.hud-line > :is(.hud-field:not(:empty), .hud-own:has(> :not(:empty, .hidden, [hidden], [data-dv-off]))) ~ .hud-field::before,
+.hud-line > :is(.hud-field:not(:empty), .hud-own:has(> :not(:empty, .hidden, [hidden], [data-dv-off]))) ~ .hud-own:not([data-before])::before {
+  content: " \00b7 ";
+  display: inline;
+  white-space: pre;
+}
+
+.hud-line > :is(.hud-field:not(:empty), .hud-own:has(> :not(:empty, .hidden, [hidden], [data-dv-off]))) ~ .hud-own[data-before]::before {
+  content: " \00b7 " attr(data-before);
+}
+
+.hud-line > .hud-field[title] {
+  pointer-events: auto;
+}
+
+/* The link chip has a frame: no dot before it. */
+.hud-line > * + .hud-own[data-own="link"] {
+  margin-left: 6px;
+}
+
+.hud-line > * ~ .hud-own[data-own="link"]::before {
+  display: none !important;
+}
+
+/* A low pane has room for the first two lines of a corner; what warns of something is not among them (.pane-low below). */
+.pane-low .viewport-hud[data-dv-lines] > .hud-line:nth-child(n + 3):not(:has(> [data-own="notes"], > [data-own="study"], > [data-own="lossy"])) {
+  display: none;
 }
 
 /* dir="auto" text (a description, a name): at the side of the box that its neighbours are at, whichever way it is
@@ -2166,7 +2254,7 @@ body.dv-opening .thumb-progress {
   background: none;
   font-weight: 700;
 }
-.dv-ext-corner .dv-ext-badge + .dv-ext-badge::before { content: " \00b7  "; }
+.dv-ext-corner .dv-ext-badge + .dv-ext-badge::before { content: " \00b7 "; }
 .dv-ext-cut { pointer-events: auto; }
 
 /* Of a study or a series in the list: one line. */
@@ -2358,7 +2446,7 @@ body.dv-opening .thumb-progress {
 
 /* A low pane (viewport-controller.js VC_LOW_PANE_PX): whose study it is comes first, one row a line; the whole of it is
    in its title. */
-.pane-low .viewport-hud-top-left:has(> .hud-patient:not(.hidden)) {
+.pane-low .viewport-hud-top-left:has(.hud-patient:not(.hidden)) {
   display: flex;
   flex-direction: column;
   /* Over the other corners: the pane's whole width. */

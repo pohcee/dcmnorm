@@ -2905,10 +2905,27 @@
 .dv-viewer:not(#_) .viewport-hud { position: absolute; z-index: 6; pointer-events: none; font-size: 11px; line-height: 1.35; color: #fff; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9), 0 0 4px rgba(0, 0, 0, 0.9); max-width: 80%; }
 .dv-viewer:not(#_) .viewport-hud-top-left { top: 4px; left: 6px; z-index: 7; }
 .dv-viewer:not(#_) .viewport-hud-top-left.has-content, .dv-viewer:not(#_) .viewport-hud-bottom-left.has-content, .dv-viewer:not(#_) .viewport-hud-bottom-right.has-content { background: rgba(0, 0, 0, 0.55); padding: 3px 6px; border-radius: 4px; }
-.dv-viewer:not(#_) [data-dv-overlay] .viewport-hud-top-left.has-content, .dv-viewer:not(#_) [data-dv-overlay] .viewport-hud-bottom-left.has-content, .dv-viewer:not(#_) [data-dv-overlay] .viewport-hud-bottom-right.has-content { background: none; }
-.dv-viewer:not(#_) [data-dv-overlay] .viewport-hud[data-dv-text] { background: rgba(0, 0, 0, 0.55); padding: 3px 6px; border-radius: 4px; max-width: 42%; }
-.dv-viewer:not(#_) [data-dv-overlay] .viewport-hud-top-right, .dv-viewer:not(#_) [data-dv-overlay] .viewport-hud-bottom-right { text-align: right; }
-.dv-viewer:not(#_) [data-dv-overlay] .viewport-hud-top-right > *, .dv-viewer:not(#_) [data-dv-overlay] .viewport-hud-bottom-right > * { margin-left: auto; }
+.dv-viewer:not(#_) .viewport-hud[data-dv-lines] { background: none; max-width: 42%; }
+.dv-viewer:not(#_) .viewport-hud[data-dv-lines]:has(:is(.hud-field, .hud-title, .hud-value, .hud-link, .hud-study-date, .hud-prior, .hud-patient, .hud-failure, .hud-display-note, .hud-registration, .hud-fusion, .hud-cad, .hud-lossy, .slide-hud-value, .slide-mag):not(:empty, .hidden, [hidden], [data-dv-off])) { background: rgba(0, 0, 0, 0.55); padding: 3px 6px; border-radius: 4px; }
+.dv-viewer:not(#_) .viewport-hud-top-right[data-dv-lines], .dv-viewer:not(#_) .viewport-hud-bottom-right[data-dv-lines] { text-align: right; }
+.dv-viewer:not(#_) .viewport-hud-top-right[data-dv-lines] > *, .dv-viewer:not(#_) .viewport-hud-bottom-right[data-dv-lines] > * { margin-left: auto; }
+.dv-viewer:not(#_) .hud-line { display: flex; align-items: baseline; min-width: 0; max-width: 100%; }
+.dv-viewer:not(#_) .viewport-hud-top-right > .hud-line, .dv-viewer:not(#_) .viewport-hud-bottom-right > .hud-line, .dv-viewer:not(#_) .slide-hud-lines > .hud-line { justify-content: flex-end; }
+.dv-viewer:not(#_) .hud-line > * { flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.dv-viewer:not(#_) .hud-line > .hud-own { display: flex; align-items: baseline; }
+.dv-viewer:not(#_) .hud-line > .hud-own > * { min-width: 0; }
+.dv-viewer:not(#_) .hud-line > .hud-own > * + * { margin-left: 6px; }
+.dv-viewer:not(#_) .hud-line > .hud-own[data-own="notes"] { display: block; white-space: normal; }
+.dv-viewer:not(#_) .hud-line [hidden], .dv-viewer:not(#_) .hud-line > .hud-own:not(:has(> :not(:empty, .hidden, [hidden], [data-dv-off]))), .dv-viewer:not(#_) .hud-line:not([data-fixed]):not(:has(> .hud-field:not([data-field="text"], :empty), > .hud-own > :not(:empty, .hidden, [hidden], [data-dv-off]))) { display: none !important; }
+.dv-viewer:not(#_) .hud-line > .hud-own::before { content: attr(data-before); white-space: pre; }
+.dv-viewer:not(#_) .hud-line > .hud-own::after { content: attr(data-after); white-space: pre; }
+.dv-viewer:not(#_) .hud-line > .hud-own:not([data-before])::before, .dv-viewer:not(#_) .hud-line > .hud-own:not([data-after])::after { display: none; }
+.dv-viewer:not(#_) .hud-line > :is(.hud-field:not(:empty), .hud-own:has(> :not(:empty, .hidden, [hidden], [data-dv-off]))) ~ .hud-field::before, .dv-viewer:not(#_) .hud-line > :is(.hud-field:not(:empty), .hud-own:has(> :not(:empty, .hidden, [hidden], [data-dv-off]))) ~ .hud-own:not([data-before])::before { content: " \00b7 "; display: inline; white-space: pre; }
+.dv-viewer:not(#_) .hud-line > :is(.hud-field:not(:empty), .hud-own:has(> :not(:empty, .hidden, [hidden], [data-dv-off]))) ~ .hud-own[data-before]::before { content: " \00b7 " attr(data-before); }
+.dv-viewer:not(#_) .hud-line > .hud-field[title] { pointer-events: auto; }
+.dv-viewer:not(#_) .hud-line > * + .hud-own[data-own="link"] { margin-left: 6px; }
+.dv-viewer:not(#_) .hud-line > * ~ .hud-own[data-own="link"]::before { display: none !important; }
+.dv-viewer:not(#_) .pane-low .viewport-hud[data-dv-lines] > .hud-line:nth-child(n + 3):not(:has(> [data-own="notes"], > [data-own="study"], > [data-own="lossy"])) { display: none; }
 .dv-viewer:not(#_) .viewport-hud .hud-field, .dv-viewer:not(#_) .viewport-hud .hud-title, .dv-viewer:not(#_) .study-panel-desc, .dv-viewer:not(#_) .thumb-item .thumb-title, .dv-viewer:not(#_) .fm-series, .dv-viewer:not(#_) .kis-label { text-align: match-parent; }
 .dv-viewer:not(#_) .viewport-hud .hud-field { color: #cfd8e6; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .dv-viewer:not(#_) .viewport-hud .hud-field:empty { display: none; }
@@ -2920,7 +2937,7 @@
 .dv-viewer:not(#_) .viewport-hud-bottom-right > .dv-ext-corner { bottom: calc(100% + 2px); right: 0; }
 .dv-viewer:not(#_) .dv-ext-corner > * { height: 15px; overflow: hidden; white-space: pre; text-overflow: ellipsis; }
 .dv-viewer:not(#_) .dv-ext-corner .dv-ext-badge { border: 0; background: none; font-weight: 700; }
-.dv-viewer:not(#_) .dv-ext-corner .dv-ext-badge + .dv-ext-badge::before { content: " \00b7  "; }
+.dv-viewer:not(#_) .dv-ext-corner .dv-ext-badge + .dv-ext-badge::before { content: " \00b7 "; }
 .dv-viewer:not(#_) .dv-ext-cut { pointer-events: auto; }
 .dv-viewer:not(#_) .dv-ext-badges { min-width: 0; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .dv-viewer:not(#_) .dv-ext-badge { padding: 1px 4px; border-radius: 3px; font-size: 10px; line-height: 1.3; }
@@ -2956,7 +2973,7 @@
 .dv-viewer:not(#_) .viewport-hud .hud-prior { color: #ffb547; font-weight: 600; letter-spacing: 0.02em; }
 .dv-viewer:not(#_) .viewport-hud .hud-prior[title] { pointer-events: auto; }
 .dv-viewer:not(#_) .viewport-hud .hud-patient { color: #ffb547; font-weight: 600; white-space: pre-wrap; overflow-wrap: anywhere; }
-.dv-viewer:not(#_) .pane-low .viewport-hud-top-left:has(> .hud-patient:not(.hidden)) { display: flex; flex-direction: column; max-width: calc(100% - 12px); }
+.dv-viewer:not(#_) .pane-low .viewport-hud-top-left:has(.hud-patient:not(.hidden)) { display: flex; flex-direction: column; max-width: calc(100% - 12px); }
 .dv-viewer:not(#_) .pane-low .viewport-hud .hud-patient { order: -1; pointer-events: auto; }
 .dv-viewer:not(#_) .pane-low .viewport-hud .hud-patient > span { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .dv-viewer:not(#_) .pane-low .viewport-hud .hud-patient > :is(.patient-differs, .patient-unsaid) { white-space: normal; }

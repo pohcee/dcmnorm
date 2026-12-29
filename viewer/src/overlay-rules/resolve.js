@@ -113,6 +113,6 @@ export function resolve(sets, image = {}, { t = asIs, date = (text) => text } = 
 
 /** The older form of config.overlay, a list of { corner, fields }, as a set: it says all four corners. */
 export function setOfList(list) {
-  const fieldsOf = (id) => ((list.find((part) => part.corner === id) || {}).fields || []).map((value) => [{ value }]);
+  const fieldsOf = (id) => ((list.find((part) => part.corner === id) || {}).fields || []).map((value) => (id === "tl" && value === "image" ? [{ value }, { value: "link" }] : [{ value }]));
   return { version: 1, rules: [{ id: "config:overlay", match: {}, corners: Object.fromEntries(CORNERS.map((id) => [id, fieldsOf(id)])) }] };
 }

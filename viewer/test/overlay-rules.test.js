@@ -163,3 +163,28 @@ test("a wrong rule costs only itself, and is named", async () => {
   assert.equal(validate(set(rule("a", { tl: [] }), rule("a", { tr: [] }))).valid, false);
   assert.equal(readSet(set(...Array.from({ length: 120 }, (_, i) => rule(`r${i}`, { tl: [] })))).set.rules.length, 100);
 });
+
+test("a reader's changes go into rules that were changed elsewhere meanwhile, rule by rule", async () => {
+  const { mergeSets } = await import("../src/overlay-rules/merge.js");
+  const one = (id, name = id) => rule(id, {}, {}, { name });
+  const names = ({ set: { rules } }) => rules.map(({ name }) => name).join(" ");
+  const opened = set(one("a"), one("b"), one("c"));
+  // Changed, new and removed on both sides.
+  const both = mergeSets(opened, set(one("a", "A"), one("c"), one("d")), set(one("a"), one("b"), one("e"), one("c", "C")));
+  assert.equal(names(both), "A e C d");
+  assert.deepEqual(both.conflicts, []);
+  // The same rule: the reader's is kept, and it is said.
+  const clash = mergeSets(opened, set(one("a", "mine"), one("b"), one("c")), set(one("a", "theirs"), one("b"), one("c")));
+  assert.deepEqual([names(clash), clash.conflicts], ["mine b c", ["a"]]);
+  assert.deepEqual(mergeSets(opened, set(one("b"), one("c")), set(one("a", "theirs"), one("b"), one("c"))).conflicts, ["a"]);
+  assert.deepEqual(mergeSets(opened, set(one("a", "x"), one("b"), one("c")), set(one("a", "x"), one("b"), one("c"))).conflicts, []);
+  // An order of the reader's stands; else the stored one does.
+  assert.equal(names(mergeSets(opened, set(one("c"), one("a"), one("b")), set(one("a"), one("n"), one("b"), one("c")))), "c a n b");
+  assert.equal(names(mergeSets(opened, set(one("a"), one("b"), one("c"), one("d")), set(one("c"), one("b"), one("a")))), "c d b a");
+  // Nothing stored yet, or not any more.
+  assert.equal(names(mergeSets(null, opened, null)), "a b c");
+  assert.equal(names(mergeSets(opened, set(one("a"), one("b", "B"), one("c")), null)), "B");
+  // The viewer's own rules switched off, by either.
+  assert.equal(mergeSets(opened, { ...opened, defaults: false }, opened).set.defaults, false);
+  assert.equal(mergeSets(opened, opened, { ...opened, defaults: false }).set.defaults, false);
+});

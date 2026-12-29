@@ -69,7 +69,8 @@
       this._insetKey = null;
       this._destroyed = false;
       if (!this.el) throw new Error("SlideHud: the pane has no .slide-hud markup");
-      const q = (selector) => this.el.querySelector(selector);
+      // A rule may have put a line of it in another corner of the pane (src/config/overlay.js).
+      const q = (selector) => this.el.querySelector(selector) || root.querySelector(selector);
       this.lines = q(".slide-hud-lines");
       this.magRow = q(".slide-hud-mag-row");
       this.magEl = q(".slide-mag");
