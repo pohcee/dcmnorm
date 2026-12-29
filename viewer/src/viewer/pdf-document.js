@@ -150,6 +150,7 @@
     this.redrawTimer = null;
     this.wheelZooms = options.wheelZooms || null;
     this.onZoom = options.onZoom || null;
+    this.toldZoom = null; // the zoom at the last onZoom()
     this._listen();
   }
 
@@ -218,7 +219,7 @@
         });
       }, { root: self.container, rootMargin: KEEP_MARGIN });
       self.slots.forEach(function (slot) { self.observer.observe(slot.frame); });
-      if (self.onZoom) self.onZoom();
+      self._zoomChanged();
       return pages.length;
     });
   };
@@ -301,7 +302,7 @@
     var after = this._frameBox(slot);
     this.container.scrollLeft = after.left + fx * after.width - to.x;
     this.container.scrollTop = after.top + fy * after.height + gap - to.y;
-    if (this.onZoom) this.onZoom();
+    this._zoomChanged();
   };
 
   // Where a page's frame is in what the box scrolls.
@@ -362,12 +363,18 @@
   });
 
   Object.defineProperty(PdfView.prototype, "bounds", {
-    get: function () {
-      var slot = this.slots.length ? this._slotAt(this.layoutHeight / 2) : null;
-      var whole = slot ? pageZoom("page", slot.width, slot.height, this.layoutWidth, this.layoutHeight) : MIN_ZOOM;
-      return { min: Math.min(MIN_ZOOM, whole), max: MAX_ZOOM };
-    },
+    get: function () { return this._boundsOf(this.slots.length ? this._slotAt(this.layoutHeight / 2) : null); },
   });
+
+  PdfView.prototype._boundsOf = function (slot) {
+    var whole = slot ? pageZoom("page", slot.width, slot.height, this.layoutWidth, this.layoutHeight) : MIN_ZOOM;
+    return { min: Math.min(MIN_ZOOM, whole), max: MAX_ZOOM };
+  };
+
+  PdfView.prototype._zoomChanged = function () {
+    this.toldZoom = this.zoom;
+    if (this.onZoom) this.onZoom();
+  };
 
   // `how`: "auto", "width", "page" or a zoom. at: {clientX, clientY}, the point that stays where it is, else the middle; a
   // page that is fitted whole is put in view whole.
@@ -375,7 +382,7 @@
     if (!this.slots.length) return;
     var point = (at && this.pointIn(at)) || { x: this.layoutWidth / 2, y: this.layoutHeight / 2 };
     var slot = this._slotAt(point.y);
-    var bounds = this.bounds;
+    var bounds = this._boundsOf(slot);
     this.how = typeof how === "number" ? Math.max(bounds.min, Math.min(bounds.max, how)) : how;
     this._resize(point, point);
     if (how === "page") {
@@ -426,10 +433,13 @@
       var now = pair(event);
       var from = self.pointIn(fingers);
       var to = self.pointIn(now);
+      // Zoom first: a page as wide as the box has nowhere to go sideways before it is larger.
+      self.zoomBy(now.distance / fingers.distance, fingers);
       if (from && to) self.panBy(to.x - from.x, to.y - from.y);
-      self.zoomBy(now.distance / fingers.distance, now);
       fingers = now;
     });
+    // Fitted pages of other sizes have other zooms: the one in the middle is the one that is told.
+    on("scroll", function () { if (self.slots.length && self.zoom !== self.toldZoom) self._zoomChanged(); });
     var end = function () { fingers = null; };
     on("touchend", end);
     on("touchcancel", end);

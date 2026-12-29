@@ -139,6 +139,40 @@ test("two fingers zoom the page about their middle", async ({ page, context }) =
   expect(await page.evaluate(() => window.visualViewport.scale)).toBe(1);
 });
 
+test("two fingers that move sideways as they spread take the page along", async ({ page, context }) => {
+  test.skip(!!process.env.DV_UITEST_WEBKIT, "the fingers are Chromium's own");
+  await openPdf(page, [LETTER]);
+  await page.evaluate(() => DV.viewportGrid.controllers[0].setPdfZoom("width"));
+  const cdp = await context.newCDPSession(page);
+  const [x, y] = await middle(page);
+  const before = await onPage(page, [x, y]);
+  const fingers = (type, at, half) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: half == null ? [] : [{ x: at - half, y, id: 1 }, { x: at + half, y, id: 2 }] });
+  await fingers("touchStart", x, 50);
+  await fingers("touchMove", x - 80, 100);
+  const after = await onPage(page, [x - 80, y]);
+  await fingers("touchEnd");
+  expect(Math.abs(after[0] - before[0])).toBeLessThan(0.002);
+  expect(Math.abs(after[1] - before[1])).toBeLessThan(0.002);
+});
+
+test("pages of very different sizes: the readout follows the page in the middle, the wheel's limits are those of the page under it", async ({ page }) => {
+  await openPdf(page, [{ ...LETTER, width: 2550, height: 3300 }, CARD]);
+  await page.evaluate(() => DV.viewportGrid.controllers[0].setPdfZoom("page"));
+  const large = await readout(page).textContent();
+  expect(parseInt(large, 10)).toBeLessThan(25);
+  // The large page's end stays at the top of the pane, the card is in the middle.
+  await box(page).evaluate((el) => { el.scrollTop = el.querySelector(".viewer-pdf-page").offsetHeight - 60; });
+  await expect(readout(page)).not.toHaveText(large);
+  const [width] = (await frames(page))[0];
+  const pane = await box(page).boundingBox();
+  await page.mouse.move(pane.x + pane.width / 2, pane.y + 30);
+  await page.keyboard.down("Control");
+  await page.mouse.wheel(0, 100);
+  await page.keyboard.up("Control");
+  await expect.poll(async () => (await frames(page))[1][0]).toBeLessThan(100); // the card has the large page's zoom now
+  expect((await frames(page))[0][0]).toBeLessThanOrEqual(width);
+});
+
 test("a pane that changes size fits its PDF again, and keeps a zoom the reader chose", async ({ page }) => {
   await openPdf(page, [LETTER]);
   await page.setViewportSize({ width: 900, height: 700 });

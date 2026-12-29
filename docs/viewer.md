@@ -2548,7 +2548,8 @@ A PDF (`src/viewer/pdf-document.js`) opens as wide as its pane, but at most at 1
 scan isn't blown up. Each page is fitted by itself. 100% is the size the PDF says its pages have, at 96 CSS pixels an inch.
 
 - The wheel scrolls the pages, also where the host's config gives it something else to do. Ctrl or Cmd + wheel, a touchpad's pinch
-  and two fingers zoom about where they are, whatever the tool is; so does the wheel with the Zoom tool.
+  and two fingers zoom about where they are, whatever the tool is; so does the wheel with the Zoom tool,
+  unless the host's config sets what the wheel does (`tools.mouse.wheel`): then it only scrolls.
 - The zoom panel and the menu of the zoom in the pane's corner have 50%, 100% and 200%, **Fit page** and **Fit width**. The reader
   can zoom from 25% (or the whole page, if that is less) to 500%. A fitted page is fitted again when the pane changes size.
 - The Pan tool drags the page. **Reset view** goes back to how the PDF opened. The zoom isn't linked between panes and is in no
