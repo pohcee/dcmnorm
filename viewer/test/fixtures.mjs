@@ -1253,9 +1253,10 @@ export const gridValue = (column, row, slice) => slice * 192 + row * 16 + column
  * A stack of GRID.slices images, GRID.columns x GRID.rows, for tests of which voxel is where. `value(column, row, slice)`
  * is the voxel's value (by default each voxel has its own), `rowMm` and `colMm` are the pixel's height and width, `stepMm`
  * is the slices' distance; `rowDir`, `colDir` and `origin` (the centre of the first voxel) are the patient's. The series of
- * one study share a frame of reference, unless `frame` says another. `slope(slice)`: each slice's own rescale slope.
+ * one study share a frame of reference, unless `frame` says another. `slope(slice)`: each slice's own rescale slope. `tiltMm`: how far
+ * each slice is moved along its columns against the one before, as a tilted gantry does.
  */
-export function gridStack(wasm, { series = 1, modality = "CT", rowMm = 3, colMm = 3, stepMm = 3, rowDir = [1, 0, 0], colDir = [0, 1, 0], origin = [0, 0, 0], value = gridValue, slope = null, frame = 9 } = {}) {
+export function gridStack(wasm, { series = 1, modality = "CT", rowMm = 3, colMm = 3, stepMm = 3, rowDir = [1, 0, 0], colDir = [0, 1, 0], origin = [0, 0, 0], value = gridValue, slope = null, frame = 9, tiltMm = 0 } = {}) {
   const normal = [0, 1, 2].map((i) => rowDir[(i + 1) % 3] * colDir[(i + 2) % 3] - rowDir[(i + 2) % 3] * colDir[(i + 1) % 3]);
   return Array.from({ length: GRID.slices }, (_, k) => {
     const px = Int16Array.from({ length: GRID.rows * GRID.columns }, (_v, i) => value(i % GRID.columns, Math.floor(i / GRID.columns), k) / (slope ? slope(k) : 1) + (slope ? 0 : 1024));
@@ -1265,7 +1266,7 @@ export function gridStack(wasm, { series = 1, modality = "CT", rowMm = 3, colMm 
       size: GRID.rows, date: "20261206", description: "GRID SYNTHETIC", pixels: () => new Uint8Array(px.buffer),
     });
     const own = {
-      0x00200032: origin.map((o, i) => (o + normal[i] * k * stepMm).toFixed(6)),
+      0x00200032: origin.map((o, i) => (o + normal[i] * k * stepMm + colDir[i] * k * tiltMm).toFixed(6)),
       0x00200037: [...rowDir, ...colDir].map((v) => v.toFixed(8)),
       0x00280011: GRID.columns,
       0x00280030: [String(rowMm), String(colMm)],

@@ -2504,7 +2504,8 @@ and, of a fusion, both series with the opacity.
   series underneath as it is where it has no uptake is kept for this viewer; another one may darken it there.
 - A state opens from its series in the panel, like any presentation state, also one that another program made, with that program's own colours. A fusion
   opens when both series are here. Where the colours can't be drawn (a series that isn't a volume, a browser without WebGL2, the other series missing or
-  not registered), the images are shown with the state's window, and a line on the pane says "Shown without its colours" and the reason.
+  not registered), the images are shown with the state's window, and a line on the pane says "Shown without its colours" and the reason. Of a series whose
+  colours show in MPR only (several images at one position, uneven spacing, a tilted gantry), the pane says "only on planes", and MPR has them.
 - They are saved where the sink takes `"gsps"`. A storage that takes objects by their SOP class has to take `1.2.840.10008.5.1.4.1.1.11.3` and
   `1.2.840.10008.5.1.4.1.1.11.4`. (Feature `colour-states`.)
 

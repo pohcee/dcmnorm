@@ -197,3 +197,40 @@ test("two frames of reference: the registration has to be in the study, and the 
   await page.waitForFunction(() => DV.viewportGrid.controllers[0]._fusion?.overlay?.state === "ready", null, { timeout: 30000 });
   expect(await page.evaluate(() => { const f = DV.viewportGrid.controllers[0]._fusion; return [f.isAligned(), f.overlay.transform.matrix[3]]; })).toEqual([true, 5]);
 });
+
+for (const [name, stacks] of Object.entries({ "a colour map": [{ ...PET, series: 1, tiltMm: 1 }], "a fusion": [{ series: 1, rowMm: 2, colMm: 2, tiltMm: 1 }, PET] })) {
+  test(`${name} over a tilted series is saved from its planes, and its state is in colour there and says so`, async ({ page }, testInfo) => {
+    const isFusion = stacks.length > 1;
+    await open(page, testInfo, stacks);
+    const load = () => page.evaluate(async (m) => {
+      const c = DV.viewportGrid.controllers[0];
+      await c.loadStudySeries(c.studyEntry, c.studyEntry.seriesList.findIndex((s) => s.modality === m), { byReader: true });
+    }, isFusion ? "CT" : "PT");
+    const plane = () => page.evaluate(async () => {
+      const c = DV.viewportGrid.controllers[0];
+      await c.activateMpr("axial");
+      for (let i = 0; i < 400 && !c.mprController.gpuMode; i += 1) await new Promise((r) => setTimeout(r, 25));
+    });
+    const hasColour = () => picture(page).then((data) => data.some((v, i) => i % 4 === 0 && Math.abs(v - data[i + 2]) > 30));
+    await load();
+    await plane();
+    await page.evaluate(async (fuses) => {
+      const c = DV.viewportGrid.controllers[0];
+      const fusion = DV.PaneFusion.for(c);
+      if (fuses) await fusion.startOverlay(c.studyEntry, c.studyEntry.seriesList.find((s) => s.modality === "PT"), { colormap: "hot-iron", opacity: 0.6, window: { low: 0, width: 200 } });
+      else fusion.setBaseColormap("hot-iron");
+    }, isFusion);
+    await expect.poll(hasColour, { timeout: 20000 }).toBe(true);
+    expect(await save(page)).toBe(true);
+
+    await page.reload();
+    await page.waitForFunction(() => !!globalThis.DcmnormViewer);
+    await startOnOpfs(page, FOLDER);
+    await openState(page);
+    await expect(page.locator(".hud-fusion").first()).toContainText("only on planes", { timeout: 30000 });
+    expect(await hasColour()).toBe(false);
+    await plane();
+    await expect.poll(hasColour, { timeout: 30000 }).toBe(true);
+    await expect(page.locator(".hud-fusion").first()).not.toContainText("only on planes");
+  });
+}

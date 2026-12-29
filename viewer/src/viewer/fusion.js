@@ -388,15 +388,15 @@ class PaneFusion {
   }
 
   // -> null when this pane can take a colour map / an overlay, else why not. `overlay` also needs the shared context.
-  // `geometry: false` leaves out the base's drop rules.
-  static unavailableReason(controller, { overlay = false, geometry = true } = {}) {
+  // `geometry: false` leaves out the base's drop rules; `stack: true` takes them also where they show on the planes only.
+  static unavailableReason(controller, { overlay = false, geometry = true, stack = false } = {}) {
     if (!controller || !controller.selectedSeries) return t("No series in this pane");
     if (!(typeof DV.resolveGpuRenderMode === "function" && DV.resolveGpuRenderMode())) return t("Fusion and colour maps need GPU rendering (WebGL2), which this browser or device does not offer");
     const find = (series, sop) => controller.findInstanceMetadataBySop(series, sop);
     if (!DV.MprController.isMprAvailable(controller.selectedSeries, find)) return t("Fusion and colour maps need a volume (a CT, MR or PET slice stack)");
     if (controller.mprController && controller.mprController.isVolumeRendering && controller.mprController.isVolumeRendering()) return t("Not in 3D: switch the pane to a plane or the stack");
     if (overlay && !(typeof DV.gpuSharedContextEnabled === "function" && DV.gpuSharedContextEnabled())) return t("Fusion needs the shared GPU context (?gpuShared=0 is set)");
-    if (fsnNeedsPlane(controller)) return t("Fusion and colour maps of this series are shown on planes: choose MPR first");
+    if (!stack && fsnNeedsPlane(controller)) return t("Fusion and colour maps of this series are shown on planes: choose MPR first");
     // The drop rules for the pane's own series: an overlay needs the base's geometry too (a colour map does not).
     if (overlay && geometry) {
       const reason = PaneFusion._baseGeometryReason(controller);
@@ -531,9 +531,10 @@ class PaneFusion {
   }
 
   // look: { colormap, opacity, window, hidden, transparentBelow } of an overlay that was kept (kept()) or saved (colour-state.js); each left out: the modality's own.
+  // stack: true starts it also over a stack that shows it on its planes only.
   async startOverlay(studyEntry, seriesInfo, look = {}) {
     const c = this.controller;
-    const why = PaneFusion.unavailableReason(c, { overlay: true });
+    const why = PaneFusion.unavailableReason(c, { overlay: true, stack: look.stack });
     if (why) return this._refuse(why);
     const refusal = PaneFusion.overlayRefusal(c, studyEntry, seriesInfo);
     if (refusal) return this._refuse(t("Cannot fuse {series}: {reason}", { series: DV.getSeriesDisplayLabel(seriesInfo), reason: refusal }));
