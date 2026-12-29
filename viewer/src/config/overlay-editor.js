@@ -12,14 +12,15 @@ import { mergeSets } from "../overlay-rules/merge.js";
 import { shownOf } from "../overlay-rules/resolve.js";
 import { freeId, put, remove, step, takeCorner, valueAt } from "./overlay-draft.js";
 import { partText } from "./overlay.js";
+import "../viewer/i18n.js";
+
+const { t, tn } = globalThis.DVI18n;
 
 const DV = (globalThis.DV = globalThis.DV || {});
 const EMPTY = () => ({ version: 1, rules: [] });
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const SHARE = 0.42; // of the pane's width: what a corner has (.viewport-hud[data-dv-lines])
 const MOST_BYTES = 4 * 1024 * 1024;
-let t;
-let tn;
 let open = null; // { close() }
 
 export function closeOverlayEditor() {
@@ -51,7 +52,7 @@ const valueName = (id) =>
     opticalPath: () => t("Optical path"),
     count: () => t("Count"),
     studyDate: () => t("Study date"),
-    studyRole: () => t("Current, prior 1, ..."),
+    studyRole: () => t("Current or prior"),
     studyAge: () => t("Time to the open study"),
     studyDescription: () => t("Study description"),
     accession: () => t("Accession number"),
@@ -76,7 +77,7 @@ const ruleName = ({ id, name }) => {
   };
   return Object.hasOwn(known, id) ? known[id]() : name || id;
 };
-const scopeName = (scope) => ({ personal: () => t("My rules"), org: () => t("Organisation"), builtin: () => t("Viewer") })[scope]();
+const scopeName = (scope) => ({ personal: () => t("My rules"), org: () => t("Organization"), builtin: () => t("Viewer") })[scope]();
 
 // The conditions: how they are typed, and what the pane has for a new one.
 const words = (text) => [...new Set(text.split(",").map((word) => word.trim()).filter(Boolean))];
@@ -102,7 +103,6 @@ const testOf = (attribute) => (attribute.exists !== undefined ? (attribute.exist
 
 export function openOverlayEditor({ overlays, controller, words: said, onChange }) {
   closeOverlayEditor();
-  ({ t, tn } = globalThis.DVI18n);
   const { $ } = DV;
   const pane = controller.$root[0];
   const image = (overlays.of(controller) || { image: { headers: [], view: "stack" } }).image;
@@ -128,6 +128,13 @@ export function openOverlayEditor({ overlays, controller, words: said, onChange 
 
   // ---- the dialog ----
   const button = (cls, text, more = {}) => $("<button type='button'></button>").addClass(cls).text(text).attr(more);
+  // What can be dragged is no <button>: browsers don't drag one.
+  const grip = (cls, text, more = {}) =>
+    $("<div role='button' tabindex='0'></div>").addClass(cls).text(text).attr(more).on("keydown", (event) => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      event.preventDefault();
+      $(event.currentTarget).trigger("click");
+    });
   const icon = (name, title) => $("<button type='button' class='btn btn-default btn-xs'></button>").attr({ title, "aria-label": title }).append($("<span aria-hidden='true'></span>").addClass(`glyphicon glyphicon-${name}`));
   $("#overlay-editor").remove();
   const $m = $(`<div class="modal" tabindex="-1" role="dialog" id="overlay-editor" aria-labelledby="oe-title"><div class="modal-dialog"><div class="modal-content">
@@ -445,7 +452,7 @@ export function openOverlayEditor({ overlays, controller, words: said, onChange 
       const one = rule();
       const mine = isMine();
       const made = looked();
-      $picture.append(snapshot.el || $("<span></span>"));
+      if (snapshot.el) $picture.append(snapshot.el);
       const longs = [];
       for (const id of CORNERS) {
         const isSet = !!one && !!one.corners[id];
@@ -479,8 +486,8 @@ export function openOverlayEditor({ overlays, controller, words: said, onChange 
           if (mine && isSet) canDrop($line, { corner: id, line });
           values.forEach((value, index) => {
             const { shown, name } = wordsOf(value);
-            const $chip = button("oe-chip", shown || name, { title: name, dir: "auto", "data-key": `chip ${id} ${line} ${index}` }).toggleClass("oe-none", !shown);
-            if (!mine || !isSet) $chip.prop("disabled", true);
+            const $chip = grip("oe-chip", shown || name, { title: name, dir: "auto", "data-key": `chip ${id} ${line} ${index}` }).toggleClass("oe-none", !shown);
+            if (!mine || !isSet) $chip.attr("aria-disabled", "true").removeAttr("tabindex");
             else {
               const isChosen = !!place && place.corner === id && place.line === line && place.index === index;
               $chip.attr("aria-pressed", String(isChosen)).on("click", () => {
@@ -589,7 +596,7 @@ export function openOverlayEditor({ overlays, controller, words: said, onChange 
       });
       const choice = (value, name, now) => {
         const make = () => structuredClone(value);
-        const $one = button("oe-choice", "", { "data-key": `choice ${JSON.stringify(value)}`, title: name }).append($("<span></span>").text(name), $("<span class='oe-now' dir='auto'></span>").text(now));
+        const $one = grip("oe-choice", "", { "data-key": `choice ${JSON.stringify(value)}`, title: name }).append($("<span></span>").text(name), $("<span class='oe-now' dir='auto'></span>").text(now));
         return canDrag($one, value).on("dragstart", () => (dragged = make())).on("click", () => putIn(make(), { corner }));
       };
       const fill = () => {
@@ -628,8 +635,9 @@ export function openOverlayEditor({ overlays, controller, words: said, onChange 
     try {
       const kept = await overlays.save(scope, sent, opened[scope], options);
       if (closed) return;
+      // What was changed while it was being saved stays, unsaved.
+      draft[scope] = same(draft[scope], sent) ? structuredClone(kept) : mergeSets(sent, draft[scope], kept).set;
       opened[scope] = structuredClone(kept);
-      draft[scope] = structuredClone(kept);
       if (!isChanged("personal") && !isChanged("org")) return leave();
       drawAll();
     } catch (error) {
@@ -670,12 +678,12 @@ export function openOverlayEditor({ overlays, controller, words: said, onChange 
       $foot.append(button("btn btn-default btn-sm oe-export", t("Export"), { title: t("Rules as a file: {name}", { name: scopeName(group()) }) }).prop("disabled", !draft[group()].rules.length).on("click", exportRules));
       if (isAny) $foot.append(button("btn btn-default btn-sm oe-import", t("Import...")).on("click", () => $file.trigger("click")));
       $foot.append($("<span class='oe-space'></span>"), button("btn btn-default btn-sm oe-cancel", isAny ? t("Cancel") : t("Close")).on("click", () => askLeave()));
-      if (canEdit("org")) $foot.append(button("btn btn-default btn-sm oe-save-org", t("Save for the organisation"), { "data-key": "save org" }).prop("disabled", !canSave("org")).on("click", () => save("org")));
+      if (canEdit("org")) $foot.append(button("btn btn-default btn-sm oe-save-org", t("Save for the organization"), { "data-key": "save org" }).prop("disabled", !canSave("org")).on("click", () => save("org")));
       if (canEdit("personal")) $foot.append(button("btn btn-primary btn-sm oe-save", t("Save"), { "data-key": "save", title: t("For you, wherever you sign in or on this computer") }).prop("disabled", !canSave("personal")).on("click", () => save("personal")));
     });
   }
   const exportRules = () => globalThis.DVHangingFiles.download({ name: "overlay-rules.json", bytes: JSON.stringify(draft[group()], null, 2), type: "application/json" });
-  const $file = $("<input type='file' accept='.json,application/json' hidden>").appendTo($m);
+  const $file = $("<input type='file' class='oe-file' accept='.json,application/json'>").css("display", "none").appendTo($m);
   $file.on("change", async () => {
     const [file] = $file[0].files;
     $file.val("");
