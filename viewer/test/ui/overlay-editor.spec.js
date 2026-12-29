@@ -60,6 +60,11 @@ test("a rule made in the editor is what the panes say, and is there again after 
   const [left, right] = await Promise.all(["tl", "tr"].map((id) => corner(page, id).boundingBox()));
   expect(left.x).toBeLessThan(right.x);
   expect(Math.abs(left.y - right.y)).toBeLessThan(2);
+  for (const name of ["Slides", "Everything else"]) {
+    await editor(page).locator(".oe-one").filter({ hasText: name }).click();
+    await expect(editor(page).locator(".oe-rule").getByLabel("Name")).toHaveValue(name);
+    await expect(editor(page).getByRole("button", { name: "Copy to my rules" })).toBeVisible();
+  }
   await addRule(page);
   await corner(page, "tr").locator(".oe-corner-name").click();
   await choice(page, "Patient ID").click();

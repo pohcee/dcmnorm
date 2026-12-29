@@ -6,7 +6,7 @@
 //   given(): the config's { org, personal }. The config's rules of a scope count instead of the kept ones.
 //   storage(): where the settings are. onChange({ scope, source: "viewer" | "store", set }): the kept rules of a scope are others now.
 import { readSet } from "../overlay-rules/check.js";
-import { mergeSets } from "../overlay-rules/merge.js";
+import { mergeSets, same } from "../overlay-rules/merge.js";
 import { SETTINGS } from "./settings.js";
 import { DEADLINES, LATE, within } from "./within.js";
 
@@ -15,7 +15,6 @@ const TRIES = 3;
 const EMPTY = Object.freeze({ version: 1, rules: Object.freeze([]) });
 const isObject = (value) => !!value && typeof value === "object" && !Array.isArray(value);
 const why = (error) => (error && error.message ? error.message : String(error));
-const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const coded = (code, message, more) => Object.assign(new Error(message), { code, ...more });
 
 // Whose a rule is, its place says; only the organisation can lock one.

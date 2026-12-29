@@ -8,7 +8,7 @@
 import { ATTRIBUTES } from "../overlay-rules/attributes.js";
 import { CORNERS, LIMITS, STUDY_ROLES, VIEWS, readSet } from "../overlay-rules/check.js";
 import { DEFAULT_RULES, EXAMPLES, VALUES } from "../overlay-rules/defaults.js";
-import { mergeSets } from "../overlay-rules/merge.js";
+import { mergeSets, same } from "../overlay-rules/merge.js";
 import { shownOf } from "../overlay-rules/resolve.js";
 import { freeId, put, remove, step, takeCorner, valueAt } from "./overlay-draft.js";
 import { partText } from "./overlay.js";
@@ -18,7 +18,6 @@ const { t, tn } = globalThis.DVI18n;
 
 const DV = (globalThis.DV = globalThis.DV || {});
 const EMPTY = () => ({ version: 1, rules: [] });
-const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const SHARE = 0.42; // of the pane's width: what a corner has (.viewport-hud[data-dv-lines])
 const MOST_BYTES = 4 * 1024 * 1024;
 let open = null; // { close() }
@@ -278,7 +277,8 @@ export function openOverlayEditor({ overlays, controller, words: said, onChange 
   function drawConditions(one, mine) {
     const $list = $("<div class='oe-conditions'></div>").appendTo($rule);
     $list.append($("<span class='oe-label'></span>").text(t("Used for")));
-    const match = (one.match = one.match || {});
+    const match = one.match || {};
+    if (mine) one.match = match; // the viewer's own rules are frozen
     if (!mine) return void $list.append($("<span dir='auto'></span>").text(summary(one)));
     const again = () => {
       changed();

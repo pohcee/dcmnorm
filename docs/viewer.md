@@ -1574,7 +1574,7 @@ doesn't have isn't shown, nor a line without any. Where a pane is too low for al
 
 **Which rule counts.** For each corner the first rule that fits the pane and has that corner. `[]` is a corner that is empty on purpose. The
 rules are asked in this order: the organisation's with `locked: true`, the reader's, the organisation's others, the viewer's own (not with
-`defaults: false` in the organisation's set). `match` has the conditions, all of which have to hold; without any the rule is for every pane:
+`defaults: false` in a set). `match` has the conditions, all of which have to hold; without any the rule is for every pane:
 
 | | Fits when |
 | --- | --- |

@@ -116,3 +116,19 @@ test("a store that fails, is late or gives what can't be read: nothing is saved 
   assert.deepEqual([names(late.store.sets().personal), late.store.whyNot("personal")], ["a", ""]);
   await assert.rejects(late.store.save("personal", set(), null), { code: "late" });
 });
+
+test("a host whose database gives the members back in another order: that is no change", async () => {
+  const { mergeSets } = await import("../src/overlay-rules/merge.js");
+  const turned = (value) =>
+    Array.isArray(value) ? value.map(turned) : value && typeof value === "object" ? Object.fromEntries(Object.entries(value).reverse().map(([key, held]) => [key, turned(held)])) : value;
+  const opened = { version: 1, rules: [{ id: "a", name: "A", match: { modalities: ["CT"], views: ["stack"] }, corners: { tl: [[{ tag: "KVP", after: " kV" }]], br: [] } }] };
+  const edited = structuredClone(opened);
+  edited.rules[0].name = "B";
+  const { set, conflicts } = mergeSets(opened, edited, turned(opened));
+  assert.deepEqual(conflicts, []);
+  assert.equal(set.rules[0].name, "B");
+  // The order of lines and values does count.
+  const other = structuredClone(opened);
+  other.rules[0].match.modalities = ["MR"];
+  assert.deepEqual(mergeSets(opened, edited, other).conflicts, ["a"]);
+});

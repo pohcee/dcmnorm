@@ -1,6 +1,10 @@
 // A reader's changes brought to rules that were changed elsewhere meanwhile: rule by rule, so that two people, or two windows,
 // can each change their own.
-const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const isObject = (value) => !!value && typeof value === "object" && !Array.isArray(value);
+// Whatever the order of an object's members: some databases give them back in one of their own.
+const sorted = (_, value) => (isObject(value) ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, value[key]])) : value);
+/** Whether two sets, or parts of one, say the same. */
+export const same = (a, b) => JSON.stringify(a, sorted) === JSON.stringify(b, sorted);
 
 /**
  * opened, edited: the set as the reader found and left it. stored: as it is now where it is kept.
