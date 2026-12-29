@@ -1281,6 +1281,81 @@ test.describe("the other stores", () => {
     expect(await page.evaluate(() => localStorage.getItem("dv-viewer-sidebar-tab"))).toBe(null);
   });
 
+  test("preferences: the look of segments and the brush travel too, also from an answer that comes late or anew", async ({ page }) => {
+    await hostPage(page);
+    await page.evaluate((studyUid) => {
+      window.__saved = [];
+      window.__stored = { segmentLook: { mode: "outline", width: 4, opacity: 0.2 }, brush: { size: 0.2, ball: true, spread: 0.5, through: false } };
+      const preferences = {
+        load: () => new Promise((resolve) => { window.__answer = () => resolve(window.__stored); }),
+        save: async (partial) => void window.__saved.push(partial),
+        onChange: (listener) => ((window.__changed = listener), () => {}),
+      };
+      return window.__host.open({ studyUid, stores: { preferences } });
+    }, FIRST);
+    await expectPaneImage(page);
+    const look = () => page.evaluate(() => ({ ...DV.segmentations.style, size: DV.segmentationEditor.tool.size, ball: DV.segmentationEditor.tool.ball }));
+    expect(await look()).toMatchObject({ mode: "both", size: 0.04 });
+    await page.evaluate(() => window.__answer());
+    await expect.poll(look).toEqual({ mode: "outline", width: 4, opacity: 0.2, size: 0.2, ball: true });
+
+    await page.evaluate(() => DV.segmentations.setStyle({ width: 1 }));
+    expect(await page.evaluate(() => window.__saved)).toEqual([{ segmentLook: { mode: "outline", width: 1, opacity: 0.2 } }]);
+    expect(await page.evaluate(() => localStorage.getItem("dv-viewer-segments"))).toBe(null);
+
+    await page.evaluate(() => {
+      window.__stored = { brush: { size: 0.1, ball: false, spread: 0.5, through: false } };
+      window.__changed();
+      window.__answer();
+    });
+    await expect.poll(look).toEqual({ mode: "outline", width: 1, opacity: 0.2, size: 0.1, ball: false });
+  });
+
+  test("preferences: the reader is told when they can't be saved", async ({ page }) => {
+    await hostPage(page);
+    await page.evaluate((studyUid) => {
+      const preferences = { load: async () => null, save: async () => { throw new Error("full"); } };
+      return window.__host.open({ studyUid, stores: { preferences } });
+    }, FIRST);
+    await expectPaneImage(page);
+    await $(page, "#sidebar-tab-findings").click();
+    await expect($(page, "#status-text")).toHaveText("Your settings could not be saved. They count until the viewer is closed.");
+  });
+
+  test("settings as a file: exported, and imported in another browser", async ({ page, browser }, testInfo) => {
+    await open(page);
+    await page.evaluate(async () => {
+      DV.segmentations.setStyle({ mode: "fill", opacity: 0.7 });
+      await window.__host.session.hanging.saveCurrentAs({ name: "Mine", match: { modalities: ["CT"] } });
+    });
+    await $(page, "#sidebar-tab-findings").click();
+    await $(page, "#sidebar-tab-series").click();
+    await $(page, "#btn-info-select > button").click();
+    const waiting = page.waitForEvent("download");
+    await $(page, "#btn-settings-export").click();
+    const download = await waiting;
+    expect(download.suggestedFilename()).toBe("viewer-settings.json");
+    const file = testInfo.outputPath("viewer-settings.json");
+    await download.saveAs(file);
+    await expect($(page, "#status-text")).toHaveText("Your settings were exported: viewer-settings.json");
+
+    const context = await browser.newContext({ baseURL: testInfo.project.use.baseURL });
+    const other = await context.newPage();
+    await open(other);
+    await $(other, "#sidebar-tab-findings").click(); // the file's tab is shown all the same
+    await $(other, "#btn-info-select > button").click();
+    const choosing = other.waitForEvent("filechooser");
+    await $(other, "#btn-settings-import").click();
+    await (await choosing).setFiles(file);
+    await expect($(other, "#status-text")).toHaveText("Your settings were imported. 1 hanging protocol was added.");
+    expect(await other.evaluate(() => [DV.segmentations.style, window.__host.session.hanging.list().map((p) => p.name)])).toEqual([{ mode: "fill", width: 2, opacity: 0.7 }, ["Mine"]]);
+
+    await expect($(other, "#sidebar-tab-series")).toHaveClass(/active/);
+    await configure(other, { tools: { hide: ["settings"] } });
+    await expect($(other, "#btn-settings-import")).toBeHidden();
+    await context.close();
+  });
+
   test("identity: the host says who saves, and nobody is asked", async ({ page }) => {
     await hostPage(page);
     await page.evaluate((studyUid) => {
