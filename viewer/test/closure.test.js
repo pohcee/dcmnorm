@@ -80,7 +80,7 @@ test("write path modules are in the page closure", async () => {
     ...["index", "common", "encode", "gsps", "kos", "sc", "reg", "sr", "pdf", "pdf-writer"].map((n) => `src/core/objects/${n}.js`),
     ...["index", "path", "directory", "download", "zip-writer", "drafts"].map((n) => `src/core/sinks/${n}.js`),
     ...[
-      ...["identity", "record-versions", "study-outbox", "draft-merge", "measurement-part", "key-image-part"],
+      ...["identity", "record-versions", "study-outbox", "draft-merge", "measurement-report-part", "measurement-part", "key-image-part"],
       ...["report-part", "study-save", "report-tab"],
     ].map((n) => `src/viewer/${n}.js`),
   ];

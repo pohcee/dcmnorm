@@ -138,7 +138,7 @@
  *
  * Measurements: planned by DVMeasurementSave.planSeriesSave against the user's own stored GSPS and slide SRs,
  * built by DVObjects.planMeasurementGsps (a slide series' as a slide SR, src/core/objects/slide-sr.js). A series whose measurements can no longer have a GSPS (or have all been
- * deleted) gets a tombstone over its old one; the records that can't be saved are reported and stay in the draft.
+ * deleted) gets a tombstone over its old one; with them goes the measurement report (measurement-report-part.js). The records that can't be saved are reported and stay in the draft.
  * Hydration (measurement-part.js) runs once the study's metadata is loaded and on every
  * dv:study-metadata-changed: a stored version is shown unless one here was made from it or the user deleted it here.
  */
@@ -872,7 +872,11 @@
   function dirtyOf(p) {
     const d = changedOf(p);
     if (!ctx || !ctx.out.size || heldOf(p)) return d;
-    return { ...d, savable: d.savable + failedSent(ctx, [p.name]).reduce((n, item) => n + failedCount(item), 0) };
+    const failed = failedSent(ctx, [p.name]);
+    const isReport = (item) => item.marker.set === "measurement-report";
+    const savable = d.savable + failed.filter((item) => !isReport(item)).reduce((n, item) => n + failedCount(item), 0);
+    // The report of the measurements is no work of its own: it counts when it is all that is left to save.
+    return { ...d, savable: savable || (failed.some((item) => isReport(item) && failedCount(item)) ? 1 : 0) };
   }
 
   function workOf(p) {
@@ -930,6 +934,13 @@
     laterSent,
     keyOf: (r) => kiKey(r),
     can: (capability) => can(capability),
+    // Not beside a host's own report, unless it says so (config.measurementReport): a measurement would be in two.
+    writesMeasurementReport() {
+      if (!can("sr")) return false;
+      const { viewerConfig, DcmnormViewer } = DV;
+      const said = viewerConfig && viewerConfig.measurementReport ? viewerConfig.measurementReport() : undefined;
+      return typeof said === "boolean" ? said : !(DcmnormViewer && DcmnormViewer.can("reporting"));
+    },
     mustBuildAgain: (sop) => mustBuildAgain(sop),
     withHidden: (sops, each) => withHidden(sops, each),
     sentSet: (user, set) => sentSet(user, set),

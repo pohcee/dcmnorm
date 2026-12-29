@@ -102,6 +102,7 @@ const SCRIPTS = [
   "../viewer/parametric-map-panel.js",
   "../viewer/study-outbox.js",
   "../viewer/draft-merge.js",
+  "../viewer/measurement-report-part.js",
   "../viewer/measurement-part.js",
   "../viewer/key-image-part.js",
   "../viewer/report-part.js",

@@ -15,6 +15,7 @@ import { buildSurfaces } from "./surface.js";
 import { buildParametricMap } from "./pm.js";
 import { buildReportSr } from "./sr.js";
 import { buildSlideSr, slideMeasurementSkip, countsIn, regionContains, SLIDE_SET } from "./slide-sr.js";
+import { buildMeasurementReport, hasReportValue, MEASUREMENT_REPORT_SET } from "./measurement-report.js";
 import { buildHangingProtocol, parseHangingProtocol } from "./hanging-protocol.js";
 import { renderReportPdf, buildEncapsulatedPdf } from "./pdf.js";
 
@@ -23,7 +24,7 @@ globalThis.DVObjects = {
   recordsOf, seriesUidFor, nextInstanceNumber, planMeasurementGsps, measurementGspsSkip, measurementShapes,
   measurementText, buildKos, resolveKosReferences, buildSecondaryCapture, buildRegistration, regSetOf, buildSegmentation, isWithoutImages, buildStructureSet, buildAnnotations, buildSurfaces, buildParametricMap, buildReportSr, renderReportPdf,
   buildEncapsulatedPdf, buildSlideSr, slideMeasurementSkip, countsIn, regionContains, SLIDE_SET,
-  buildHangingProtocol, parseHangingProtocol,
+  buildHangingProtocol, parseHangingProtocol, buildMeasurementReport, hasReportValue, MEASUREMENT_REPORT_SET,
 };
 
 export {
@@ -31,5 +32,5 @@ export {
   recordsOf, seriesUidFor, nextInstanceNumber, planMeasurementGsps, measurementGspsSkip, measurementShapes,
   measurementText, buildKos, resolveKosReferences, buildSecondaryCapture, buildRegistration, regSetOf, buildSegmentation, isWithoutImages, buildStructureSet, buildAnnotations, buildSurfaces, buildParametricMap, buildReportSr, renderReportPdf,
   buildEncapsulatedPdf, buildSlideSr, slideMeasurementSkip, countsIn, regionContains, SLIDE_SET,
-  buildHangingProtocol, parseHangingProtocol,
+  buildHangingProtocol, parseHangingProtocol, buildMeasurementReport, hasReportValue, MEASUREMENT_REPORT_SET,
 };

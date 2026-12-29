@@ -212,6 +212,7 @@ session.features             // FEATURES of the package: see Versions
   | `colour-marks` | marks on colour images are saved: `kind: "gsps"`, SOP class `1.2.840.10008.5.1.4.1.1.11.2` (Color Softcopy Presentation State) |
   | `all-frame-marks` | `allFrames: true`, without `frame`, in `annotations.list()`: a mark on every frame of its image |
   | `start-sources` | `mount`'s `startScreen.sources` ([docs/viewer.md](viewer.md#the-start-screens-sources)), `sources.js`, and `rest: false` of a handle's `onDemand` (§3.5) |
+  | `measurement-reports` | measurements for reports: `annotations.toDicom()` and `trackingUid` of an annotation (§9.3), and a measurement report (SR, TID 1500) that is saved with them, unless the host has `reporting`; `config.measurementReport` decides otherwise (§9.1) |
   | `mpr-volumes` | the preparer's `plan(..., { volumes })` and `planOpen`'s `volumes` (§5.1, §6): the volume of a series that will be opened in MPR or 3D is prepared also where it is its frames in order, and the viewer opens MPR on it. A viewer without it builds such a volume from the frames; a preparer without it ignores the option |
 - 1.0: never published. Everything not listed under a later minor was already in it.
 
@@ -849,6 +850,7 @@ interface ViewerConfig {
   language?:  string;                                         // BCP 47, e.g. "es-419"; English by default
   messages?:  Record<string, string | { one?: string; other: string }>;  // English text -> the host's translation
   theme?:     Record<ThemeToken, string>;                     // published tokens (colours, font), not selectors
+  measurementReport?: boolean;                                // an SR of the measurements beside the presentation states (§10.1)
   notice?:    string | null;                                  // e.g. "Not for diagnostic use"
   allow?:     Partial<Record<"save" | "measure" | "keyImages" | "registrationStore" | "editOrgProtocols" | "exportImage" | "exportMovie", boolean>>;
 }
@@ -962,6 +964,9 @@ before("close" | "change-study", async () => boolean | string);   // false or a 
 - `presentationState` of an annotation is the SOP Instance UID of the presentation state it is saved in now (on a slide, of the
   slide measurement SR), absent while it is unsaved (also after a change, until the next save). One in a plane has `view`, the view it was drawn in, for `view.open({ view })`;
   one on an image has `sop` and `frame`.
+- `annotations.toDicom({ ids?, coordinates3d? })` gives measurements as SR content (Measurement Groups of TID 1500, in the DICOM JSON
+  Model) for a report that the host writes itself, with the images they refer to. `trackingUid` of an annotation is the Tracking Unique
+  Identifier it has there, and in what the viewer saves ([docs/viewer.md](viewer.md#measurements-for-a-report)).
 - A number in `annotations.list()` is of the image that is here now. While it is waited for, or after it was withdrawn, replaced
   or failed, `state` says so and there is none; `value` stays the viewer's text. A replaced image goes from `"replaced"` to
   `"waiting"` to `"ready"`; `"withdrawn"` is only one that was taken away.
@@ -1062,6 +1067,8 @@ finish(session);
   answer; a change made meanwhile is saved too.
 - It is about the reader's marks, key images, presentation states and report. A registration or a picture saved as DICOM is stored
   when it is made, and isn't in the answer.
+- With measurements comes a measurement report, a Comprehensive SR (TID 1500) of all the reader's in the study, kind `"sr"`, when the sink takes `"sr"` and the
+  host has no `reporting` of its own; `config.measurementReport` decides otherwise. A next one replaces it, as with the presentation states.
 - `reason` may have more values in a later minor version: a host takes one it doesn't know as "not saved".
 - It saves the open study and no other. `save({ study })` for a study that isn't open any more, or one that is left meanwhile, is
   `"not-open"`: that work is in its draft.

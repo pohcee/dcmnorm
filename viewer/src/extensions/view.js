@@ -1,7 +1,7 @@
 // What an extension asks the viewer (docs/viewer-host-contract.md section 9.3, ctx.session.view, annotations and
 // keyImages), over the viewer's scripts. Plain values only: nothing of the viewer itself is handed out.
 //
-//   createView({ DV, placeOf, live }) -> { state, open, capture, annotations, keyImages, images, render, tool } and, for the
+//   createView({ DV, placeOf, live }) -> { state, open, capture, annotations, annotationContent, keyImages, images, render, tool } and, for the
 //   annotations an extension has itself (own-annotations.js), { annotate, change, remove, use, release }
 //     live     () -> whether the session it was made for is still there: after it, whatever is open then is not its own
 //     placeOf  (controller) -> the place it shows ({ study, series, sop, frame }), or null
@@ -11,7 +11,7 @@
 //              reference.view (saved-view.js) couldn't be restored, if any
 //
 // open() shows studies the reader can open here, no others: a reference that names another patient's finds nothing.
-import { createAnnotations } from "./annotation-values.js";
+import { createAnnotations, createContent } from "./annotation-values.js";
 import { createParametricMaps } from "./parametric-maps.js";
 import { createSegmentations } from "./segmentations.js";
 import { createOwnAnnotations } from "./own-annotations.js";
@@ -313,6 +313,9 @@ export function createView({ DV, placeOf, live }) {
   const summary = createAnnotations({ DV });
   const annotations = () => (live() ? globalThis.DVMeasurementSave.studyRecords() : []).map(summary);
 
+  const content = createContent({ DV, summary });
+  const annotationContent = (options) => content(live() ? globalThis.DVMeasurementSave.studyRecords() : [], options);
+
   const keyImages = () => {
     if (!live() || !allowed("keyImages")) return [];
     return DV.KeyImages.items().map(({ study, series, sop, frame }) => ({
@@ -324,5 +327,5 @@ export function createView({ DV, placeOf, live }) {
   };
 
   const context = { DV, live, allowed };
-  return { state, open, capture, annotations, keyImages, ...createSegmentations(context), ...createParametricMaps(context), ...createOwnAnnotations(context), ...createPictures(context) };
+  return { state, open, capture, annotations, annotationContent, keyImages, ...createSegmentations(context), ...createParametricMaps(context), ...createOwnAnnotations(context), ...createPictures(context) };
 }

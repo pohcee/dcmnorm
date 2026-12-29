@@ -198,7 +198,7 @@
   // What a measurement is stored with that this viewer knows. Anything else (a later viewer's) it keeps as it is, as long as it
   // writes the measurement and its text as they were (record.told.more).
   const KNOWN = new Set(["id", "type", "series", "sop", "sopClass", "points", "frame", "allFrames", "frameCount", "instanceNumber", "seriesNumber", "modality",
-    "label", "text", "cal", "versionOf", "made", "more", "view", "createdAt", "image", "space", "plane", "uid", "cls"]);
+    "label", "text", "cal", "versionOf", "made", "stats", "more", "view", "createdAt", "image", "space", "plane", "uid", "cls"]);
 
   // What a mean was made from, as it was stored, or undefined: {factor, unit, content?} (unitOf, contentOf).
   function madeFrom(made) {
@@ -206,11 +206,19 @@
     return { factor: made.factor, unit: made.unit, ...(made.content && typeof made.content === "string" ? { content: made.content } : {}) };
   }
 
+  // The numbers of a region as they are written: {mean, sd, min, max, unit, ucum}, or undefined.
+  function numbersOf(stats) {
+    if (!isObj(stats) || !["mean", "sd", "min", "max"].every((k) => Number.isFinite(stats[k]))) return undefined;
+    const { mean, sd, min, max, unit, ucum } = stats;
+    return { mean, sd, min, max, unit: textOf(unit), ucum: textOf(ucum) };
+  }
+
   // The text of a stored measurement, with what belongs to it (isTrue).
   function toldOf(m) {
     const more = isObj(m.more) ? m.more : Object.fromEntries(Object.entries(m).filter(([key]) => !KNOWN.has(key)));
     const made = madeFrom(m.made);
-    return { of: Versions.markToken(m), text: textOf(m.label), ...(made ? { made } : {}), ...(Object.keys(more).length ? { more } : {}) };
+    const stats = numbersOf(m.stats);
+    return { of: Versions.markToken(m), text: textOf(m.label), ...(made ? { made } : {}), ...(stats ? { stats } : {}), ...(Object.keys(more).length ? { more } : {}) };
   }
 
   const blankDerived = () => ({ stats: null, statsState: null, statsSig: null, geom: 1 });
@@ -564,7 +572,8 @@
   }
 
   /**
-   * Gives `req`, what a save or a draft writes of `record`, its text (label) and what the mean in it was made from (made).
+   * Gives `req`, what a save or a draft writes of `record`, its text (label), what the mean in it was made from (made) and the
+   * region's numbers (stats).
    * Where what it reads now can't be told (isCertain) that is the text it came with, if it still holds, else the one without a
    * mean: a missing number is right, a wrong one isn't.
    */
@@ -575,19 +584,25 @@
   }
 
   function chooseText(req, record, md, told) {
-    if (Measurements.isRoi(record.type) && record.stats && isHeader(md)) req.made = madeNow(record, md);
+    if (Measurements.isRoi(record.type) && record.stats && isHeader(md)) {
+      req.made = madeNow(record, md);
+      const stats = numbersOf(Measurements.statisticsOf(record, md));
+      if (stats) req.stats = stats;
+    }
     if (isCertain(record, md) || (!told && !record.outdated)) return;
     delete req.made;
+    delete req.stats;
     if (told && told.text && isTrue(told, record, md)) {
       req.label = told.text;
       if (told.made) req.made = told.made;
+      if (told.stats) req.stats = told.stats;
     } else req.label = Measurements.describe({ ...record, stats: null }, md || undefined).short.slice(0, 128);
   }
 
   // What a save wrote of each measurement: Map id -> record.told, once it is stored (applyStored).
   const toldIn = (plan) =>
     new Map(Object.values(plan).flatMap(({ measurements }) => measurements).map((m) => [String(m.id), {
-      of: Versions.markToken(m), text: m.label || "", made: m.made, more: m.more, content: contentsOf(m.sop),
+      of: Versions.markToken(m), text: m.label || "", made: m.made, stats: m.stats, more: m.more, content: contentsOf(m.sop),
     }]));
 
   // The factors and units that the study says, each image's first: a later one is a correction in this session.
@@ -607,6 +622,29 @@
 
   // The same length, whether or not it is said to be the one on the detector.
   const plain = (text) => text.replace(" (detector)", "");
+
+  // What a save writes of a record, before its text (putText), or why it can't: {md, req, reason}.
+  function requestOf(r, metadataFor, skipOf) {
+    const md = metadataFor && r.sopUid ? metadataFor(r.sopUid) : null;
+    const req = toRequestMeasurement(r, md);
+    if (req && (!req.image || !req.image.rows || !req.image.columns) && isObj(r.imageFacts)) req.image = r.imageFacts;
+    return { md, req, reason: req ? skipOf(req) : "mpr" };
+  }
+
+  /** The user's own measurements on images as a measurement report has them (src/core/objects/measurement-report.js): those with a value. */
+  function reportedMeasurements(own, { metadataFor, skip } = {}) {
+    const skipOf = gspsSkipFn(skip);
+    const out = [];
+    for (const r of own || []) {
+      if (!isReported(r)) continue;
+      const { md, req, reason } = requestOf(r, metadataFor, skipOf);
+      if (reason) continue;
+      putText(req, r, md);
+      out.push(req);
+    }
+    return out;
+  }
+  const isReported = (r) => !!r && !r.readOnly && r.space !== "patient" && r.space !== "slide" && Measurements.isMeasurable(r.type) && !!Measurements.computeValues(r);
 
   /**
    * What a save of the user's own measurements writes: one SeriesPlan entry (gsps.js planMeasurementGsps) per image series
@@ -630,10 +668,7 @@
     const current = new Map(); // series -> {measurements, ids, unsaved}
     for (const r of own || []) {
       if (!r || r.readOnly) continue;
-      const md = metadataFor && r.sopUid ? metadataFor(r.sopUid) : null;
-      const req = toRequestMeasurement(r, md);
-      if (req && (!req.image || !req.image.rows || !req.image.columns) && isObj(r.imageFacts)) req.image = r.imageFacts;
-      const reason = req ? skipOf(req) : "mpr";
+      const { md, req, reason } = requestOf(r, metadataFor, skipOf);
       if (reason) {
         unsavable.push({ id: r.id, reason });
         continue;
@@ -946,6 +981,8 @@
     recordsFromMetadata,
     storedOwnFrom,
     planSeriesSave,
+    reportedMeasurements,
+    isReported,
     sopIndex,
     init,
     close,
