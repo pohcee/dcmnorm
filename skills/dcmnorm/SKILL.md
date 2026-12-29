@@ -9,10 +9,10 @@ description: Read, inspect, edit, anonymize, convert, transcode, and render DICO
 
 ## Setup
 
-This skill is written for **dcmnorm 0.48.0**. Before the first `dcmnorm` or `dcmtalk` command in a session, run `dcmnorm --version` (it prints e.g. `dcmnorm 0.7.2-<build id>`).
+This skill is written for **dcmnorm 0.54.0**. Before the first `dcmnorm` or `dcmtalk` command in a session, run `dcmnorm --version` (it prints e.g. `dcmnorm 0.7.2-<build id>`).
 
-- **Found, version 0.48.0 or newer:** go ahead.
-- **Not found, or older:** stop and tell the user this skill needs the dcmnorm command-line tools (`dcmnorm` and `dcmtalk`, version 0.48.0 or newer), and that the dcmnorm project's README lists the ways to get them (a Python package of prebuilt binaries, release archives, a Debian package and a container image). Don't install anything yourself, and don't substitute another DICOM tool without asking. If the user says the tools are installed but the command isn't found, ask for the full path to the `dcmnorm` binary and use that.
+- **Found, version 0.54.0 or newer:** go ahead.
+- **Not found, or older:** stop and tell the user this skill needs the dcmnorm command-line tools (`dcmnorm` and `dcmtalk`, version 0.54.0 or newer), and that the dcmnorm project's README lists the ways to get them (a Python package of prebuilt binaries, release archives, a Debian package and a container image). Don't install anything yourself, and don't substitute another DICOM tool without asking. If the user says the tools are installed but the command isn't found, ask for the full path to the `dcmnorm` binary and use that.
 
 MPEG-2, H.264 and HEVC video and `.mp4`/`.mov` output are built in, so no video needs another program. HEVC is only read: to store a video, use H.264 or MPEG-2. `dcmnorm --list-transfer-syntaxes` shows what the installed build can decode and encode.
 
@@ -330,6 +330,17 @@ dcmnorm --pm-create fat.nii.gz dixon-series/ fat.dcm --pm-description fat.json
 ```
 
 `fat.json` says what the values are, in the words of `--pm-info`: `{"maps": [{"name": "Fat fraction", "unit": {"codeValue": "%", "codingSchemeDesignator": "UCUM", "codeMeaning": "percent"}, "range": [0, 50]}]}`. Always give the unit when it is known, and ask when it isn't: a map without one is written as having none. NaN is no value.
+
+## CAD reports (`--cad-info`, `--cad-create`)
+
+A Mammography CAD SR says what an algorithm marked on mammograms and what it looked for. `--cad-info` describes one as JSON; `--cad-create` writes one from JSON in the same words and the images that it is of:
+
+```bash
+dcmnorm --cad-info cad.dcm                              # findings, images, what was looked for
+dcmnorm --cad-create result.json left.dcm right.dcm cad.dcm
+```
+
+`detections` has to say what was looked for, also when nothing was found. Don't make up a certainty, an algorithm version or a finding: ask when the source doesn't have it.
 
 ## DICOM media (DICOMDIR)
 
