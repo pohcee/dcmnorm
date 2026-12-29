@@ -1,5 +1,5 @@
 /* The start screen's sources (src/viewer/start-sources.js): the panel of the one that is open, what an opened study says of where it is from (the status
-   bar), and the search of the Imaging Data Commons (src/sources/idc). */
+   bar), and what the searches are made of (src/sources/panel-parts.js). */
 
 .local-start.has-source {
   align-items: flex-start;
@@ -98,10 +98,10 @@
   color: #ff7b72;
 }
 
-/* ---- The Imaging Data Commons ---- */
+/* ---- The searches ---- */
 
-.dv-idc-line,
-.dv-idc-filters {
+.dv-search-line,
+.dv-search-filters {
   display: flex;
   flex-wrap: wrap;
   align-items: flex-end;
@@ -109,12 +109,12 @@
   margin-bottom: 12px;
 }
 
-.dv-idc-field {
+.dv-search-field {
   flex: 1 1 200px;
   min-width: 0;
 }
 
-.dv-idc-field label {
+.dv-search-field label {
   display: block;
   margin: 0 0 4px;
   color: var(--text-muted);
@@ -122,20 +122,24 @@
   font-weight: 400;
 }
 
-.dv-idc-status {
+.dv-search-field input[type="date"] {
+  color-scheme: dark; /* the browser's calendar button */
+}
+
+.dv-search-status {
   min-height: 20px;
   margin: 14px 0 8px;
   color: var(--text-muted);
 }
 
-.dv-idc-results {
+.dv-search-results {
   display: flex;
   flex-direction: column;
   gap: 8px;
   margin-bottom: 12px;
 }
 
-.dv-idc-study {
+.dv-search-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 2px 16px;
@@ -148,43 +152,51 @@
   text-align: left;
 }
 
-.dv-idc-study:hover,
-.dv-idc-study:focus {
+.dv-search-row:hover,
+.dv-search-row:focus {
   border-color: var(--primary-color);
   outline: none;
 }
 
-.dv-idc-name {
+.dv-search-name {
   font-size: 15px;
   font-weight: 600;
   overflow-wrap: anywhere;
 }
 
-.dv-idc-collection,
-.dv-idc-facts,
-.dv-idc-size {
+.dv-search-corner,
+.dv-search-facts,
+.dv-search-size {
   color: var(--text-muted);
   font-size: 13px;
 }
 
-.dv-idc-collection,
-.dv-idc-size {
+.dv-search-corner,
+.dv-search-size {
   text-align: right;
 }
 
-.dv-idc-note {
+.dv-search-note {
   margin: 14px 0 0;
   color: var(--text-muted);
   font-size: 13px;
 }
 
+.dv-search-path {
+  margin-top: 8px;
+}
+
+.dv-search-path .btn-link {
+  padding: 0 2px;
+}
+
 @media (max-width: 600px) {
-  .dv-idc-study {
+  .dv-search-row {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .dv-idc-collection,
-  .dv-idc-size {
+  .dv-search-corner,
+  .dv-search-size {
     text-align: left;
   }
 

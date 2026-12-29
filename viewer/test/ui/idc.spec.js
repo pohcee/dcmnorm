@@ -108,7 +108,7 @@ test("a search that fails is said so, and may be tried again", async ({ page, co
   service.fail(/^sql/, 403);
   await page.goto(PAGE());
   await search(page).click();
-  await expect(page.locator(".dv-idc-status")).toHaveText("The Imaging Data Commons didn't answer (HTTP 403)");
+  await expect(page.locator(".dv-search-status")).toHaveText("The Imaging Data Commons didn't answer (HTTP 403)");
   service.fail(/^sql/, null);
   await page.getByRole("button", { name: "Search", exact: true }).click();
   await expect(page.locator("#viewer [data-study]")).toHaveCount(1);

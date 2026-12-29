@@ -65,9 +65,8 @@ test("no absolute URLs", async () => {
   }
 });
 
-test("only a build with --idc asks another server: the Imaging Data Commons' API and the buckets", async () => {
+test("only a build with --idc asks another server", async () => {
   const { buildSite, withIdc } = await import("../scripts/build-site.mjs");
-  const { idc: source } = await import("../src/sources/index.js");
   const outs = [];
   const page = (options) => {
     const out = fs.mkdtempSync(path.join(os.tmpdir(), "dv-site-"));
@@ -80,7 +79,7 @@ test("only a build with --idc asks another server: the Imaging Data Commons' API
     const plain = page({});
     assert.deepEqual([plain.asks, plain.meta], [["'self'"], ""]);
     const idc = page({ idc: true });
-    assert.deepEqual([idc.asks, idc.meta], [["'self'", ...source.connect], "on"]);
+    assert.deepEqual([idc.asks, idc.meta], [["'self'", "https:"], "on"]);
     assert.notEqual(idc.hash, plain.hash, "an installed page is told of the change");
     assert.throws(() => withIdc("<html></html>"), /dv-idc/);
   } finally {

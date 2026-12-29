@@ -38,3 +38,42 @@ export function idcStudy(options: { studyUid: string; series?: string | null; ap
 
 /** The study that an address asks for by `?idc=<StudyInstanceUID>[&series=<SeriesInstanceUID>]`; null: none. */
 export function askedOf(query: URLSearchParams): { study: string; series: string | null } | null;
+
+// ---- DICOMweb ---------------------------------------------------------------------------------------------------------
+
+export interface SourceStudy {
+  storage: StudyStorage;
+  studyUid: string;
+  /** Where the study is from, and what of it isn't loaded: for `session.statusSlot()`. */
+  credit: HTMLElement;
+}
+
+export interface DicomwebServer {
+  /** The server's address, up to "/studies". It has to ask for no sign-in, and to answer pages of other sites (CORS). */
+  url: string;
+  /** What the server is called; default: its host. */
+  name?: string;
+  retryMs?: readonly number[];
+}
+
+/** What each source here may be given of its button and panel. */
+export interface SourceLook {
+  id?: string;
+  label?: string;
+  title?: string;
+  icon?: string;
+}
+
+/** An open DICOMweb server: a search by patient, accession number and date, and its studies. Without `url` the reader types the server's address. */
+export function dicomweb(options?: Partial<DicomwebServer> & SourceLook): StartSource;
+/** One study of a DICOMweb server, for `mount` without the start screen. */
+export function dicomwebStudy(options: DicomwebServer & { studyUid: string }): SourceStudy;
+
+// ---- Cloud Storage ----------------------------------------------------------------------------------------------------
+
+/** Google Cloud Storage: a public bucket's folders, and the studies in their files. `bucket` and `prefix` keep it to one place. */
+export const gcs: {
+  (options?: { bucket?: string; prefix?: string; retryMs?: readonly number[] } & SourceLook): StartSource;
+  /** The server for `connect-src` of the page's policy. */
+  readonly connect: readonly string[];
+};
