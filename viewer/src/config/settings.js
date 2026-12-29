@@ -70,7 +70,7 @@ export function takeSettings(storage) {
   return taken;
 }
 
-/** Puts `given` in `storage` -> { used, unused }: names. An object's members that `given` lacks stay as they are. */
+/** Puts `given` in `storage` -> { used, unused }: names; of a member that can't be used "brush.size". An object's members that `given` lacks stay as they are. */
 export function putSettings(storage, given) {
   const used = [];
   const unused = [];
@@ -83,6 +83,7 @@ export function putSettings(storage, given) {
     }
     const next = setting.isObject ? { ...parse(setting, storage.getItem(setting.key)), ...right } : right;
     storage.setItem(setting.key, written(setting, next));
+    if (setting.isObject) unused.push(...Object.keys(value).filter((member) => !Object.hasOwn(right, member)).map((member) => `${name}.${member}`));
     used.push(name);
   }
   return { used, unused };

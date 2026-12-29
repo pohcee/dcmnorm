@@ -442,8 +442,10 @@ const api = {
 
   /** The reader's settings that go to another computer (settings.js), once the host's are there. */
   async settings() {
-    if (stores && stores.preferences) await stores.preferences.ready();
-    return takeSettings(api.storage());
+    const [mine, storage] = [stores, api.storage()];
+    if (mine && mine.preferences) await mine.preferences.ready();
+    if (stores !== mine) throw new Error("the viewer is closed"); // another reader's may be there now
+    return takeSettings(storage);
   },
   /** Takes them over, on the screen too -> { used, unused }: names. */
   putSettings(given) {

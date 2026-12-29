@@ -1277,6 +1277,8 @@ test.describe("the other stores", () => {
       DV.segmentations.setStyle({ mode: "fill", opacity: 0.7 });
       await window.__host.session.hanging.saveCurrentAs({ name: "Mine", match: { modalities: ["CT"] } });
     });
+    await $(page, "#sidebar-tab-findings").click();
+    await $(page, "#sidebar-tab-series").click();
     await $(page, "#btn-info-select > button").click();
     const waiting = page.waitForEvent("download");
     await $(page, "#btn-settings-export").click();
@@ -1289,6 +1291,7 @@ test.describe("the other stores", () => {
     const context = await browser.newContext({ baseURL: testInfo.project.use.baseURL });
     const other = await context.newPage();
     await open(other);
+    await $(other, "#sidebar-tab-findings").click(); // the file's tab is shown all the same
     await $(other, "#btn-info-select > button").click();
     const choosing = other.waitForEvent("filechooser");
     await $(other, "#btn-settings-import").click();
@@ -1296,6 +1299,7 @@ test.describe("the other stores", () => {
     await expect($(other, "#status-text")).toHaveText("Your settings were imported. 1 hanging protocol was added.");
     expect(await other.evaluate(() => [DV.segmentations.style, window.__host.session.hanging.list().map((p) => p.name)])).toEqual([{ mode: "fill", width: 2, opacity: 0.7 }, ["Mine"]]);
 
+    await expect($(other, "#sidebar-tab-series")).toHaveClass(/active/);
     await configure(other, { tools: { hide: ["settings"] } });
     await expect($(other, "#btn-settings-import")).toBeHidden();
     await context.close();

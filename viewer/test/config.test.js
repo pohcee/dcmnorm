@@ -343,6 +343,30 @@ test("preferences: one save at a time, the newest value last, also after the vie
   assert.deepEqual(calls.map((c) => c.partial), [{ sidebarTab: "findings" }, { sidebarTab: "report" }]);
 });
 
+test("preferences: nothing is saved before a late host has done what it was asked for; what it takes back goes", async () => {
+  const [saved, answers] = [[], []];
+  let told = 0;
+  let stored = { readerName: "Ana", sidebarTab: "report" };
+  let changed;
+  const { preferences } = await adapt(
+    { preferences: { load: async () => stored, save: (partial) => (saved.push(partial), new Promise((resolve) => answers.push(resolve))), onChange: (fn) => ((changed = fn), () => {}) } },
+    { deadlines: { open: 5, answer: 5 }, onUnsaved: () => told++ },
+  );
+  await preferences.loading;
+  stored = { readerName: null };
+  changed();
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.deepEqual([preferences.getItem("dv-identity-name"), preferences.getItem("dv-viewer-sidebar-tab")], [null, "report"]);
+  preferences.setItem("dv-viewer-sidebar-tab", "findings");
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  preferences.setItem("dv-viewer-sidebar-tab", "series");
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.deepEqual([saved, told], [[{ sidebarTab: "findings" }], 1]);
+  answers[0]();
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.deepEqual(saved, [{ sidebarTab: "findings" }, { sidebarTab: "series" }]);
+});
+
 test("preferences: the reader is told once that saving fails, and the next save has what is missing", async () => {
   const saved = [];
   let works = false;
