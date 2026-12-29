@@ -3243,12 +3243,20 @@
 .dv-viewer:not(#_) .local-topbar-help { color: var(--text-muted); font-size: 13px; }
 .dv-viewer:not(#_) .local-topbar-help:hover, .dv-viewer:not(#_) .local-topbar-help:focus { color: #fff; text-decoration: none; }
 .dv-viewer:not(#_) .local-topbar #local-btn-open { margin-left: 8px; }
-.dv-viewer:not(#_) .local-start { position: fixed; top: var(--dv-start-top, 60px); bottom: var(--dv-status-h, 30px); left: 0; right: 0; z-index: 1020; display: flex; align-items: center; justify-content: center; padding: 24px; background: var(--bg-darker); overflow: auto; }
+.dv-viewer:not(#_) .local-start { position: fixed; top: var(--dv-start-top, 60px); bottom: var(--dv-status-h, 30px); left: 0; right: 0; z-index: 1020; display: flex; align-items: safe center; justify-content: center; padding: 24px; background: var(--bg-darker); overflow: auto; }
 .dv-viewer:not(#_) .local-start-card { width: min(640px, 100%); text-align: center; }
 .dv-viewer:not(#_) .local-start-card h1 { margin: 0 0 8px; font-size: 30px; font-weight: 600; }
 .dv-viewer:not(#_) .local-start-lead { color: var(--text-muted); font-size: 16px; margin-bottom: 24px; }
 .dv-viewer:not(#_) .local-start-actions { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; margin-bottom: 16px; }
 .dv-viewer:not(#_) .local-start-actions .btn { min-width: 200px; }
+.dv-viewer:not(#_) .local-start-actions.has-menu .btn { min-width: 0; }
+.dv-viewer:not(#_) .local-start-others > .dropdown-toggle::after { content: ""; display: inline-block; margin-left: 8px; vertical-align: middle; border-top: 5px solid; border-right: 5px solid transparent; border-left: 5px solid transparent; }
+.dv-viewer:not(#_) .local-start-others.open > .btn-default.dropdown-toggle, .dv-viewer:not(#_) .local-start-others.open > .btn-default.dropdown-toggle:hover, .dv-viewer:not(#_) .local-start-others.open > .btn-default.dropdown-toggle:focus { color: var(--text-light); background-color: var(--border-color); border-color: var(--border-color); }
+.dv-viewer:not(#_) .local-start-others > .dropdown-menu { min-width: 100%; margin-top: 6px; padding: 6px; }
+.dv-viewer:not(#_) .local-start-others > .dropdown-menu > li > a { display: flex; align-items: center; gap: 12px; padding: 8px 10px; border-radius: 4px; }
+.dv-viewer:not(#_) .local-start-other, .dv-viewer:not(#_) .local-start-about { display: block; }
+.dv-viewer:not(#_) .local-start-other { font-weight: 600; }
+.dv-viewer:not(#_) .local-start-about { font-size: 12px; opacity: 0.75; }
 .dv-viewer:not(#_) .local-disc-steps { max-width: 520px; margin: 0 auto 20px; padding-left: 22px; text-align: left; color: var(--text-light); font-size: 15px; }
 .dv-viewer:not(#_) .local-disc-steps li { margin: 6px 0; }
 .dv-viewer:not(#_) .disc-unsupported [data-disc-needs-support] { display: none !important; }

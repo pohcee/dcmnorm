@@ -13,7 +13,7 @@ const mounted = (page, sources, more = {}) => page.evaluate(async ({ sources: na
   const studyUid = "1.2.826.0.1.3680043.10.1512.90.1";
   const refusing = { contract: "1.4", related: async () => [], open: async () => { throw Object.assign(new Error("the archive is closed"), { code: "DV_STORAGE_FAILED" }); } };
   const worklist = {
-    id: "worklist", label: "Open from the worklist...", icon: "list", title: "Worklist",
+    id: "worklist", label: "Open from the worklist...", icon: "list", title: "Worklist", about: "Who is next",
     render(panel, ctx) {
       host.ctx = ctx;
       const credit = Object.assign(document.createElement("span"), { textContent: "From the worklist" });
@@ -53,6 +53,31 @@ test("the page says what is offered, and in which order", async ({ page }) => {
   await expect(drop(page)).toHaveText("Here");
   await mounted(page, ["files", "folder", "drop"]);
   await expect(buttons(page)).toHaveText([/Open files/, /Open folder/]);
+});
+
+test("several sources of the page are in a menu beside the viewer's own, and are buttons without those", async ({ page }) => {
+  await hostPage(page);
+  const menu = page.locator("#viewer #local-start-others ul");
+  await mounted(page, ["files", "worklist", "drop", "broken"], { branding: { start: { others: "From the clinic" } } });
+  await expect(buttons(page)).toHaveText([/Open files/, "From the clinic"]);
+  await expect(menu).toBeHidden();
+  const toggle = buttons(page).nth(1);
+  await toggle.press("Enter");
+  await expect(menu.getByRole("menuitem")).toHaveText([/Open from the worklist.*Who is next/, "Broken"]);
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Escape");
+  await expect(menu).toBeHidden();
+  await toggle.click();
+  await menu.getByRole("menuitem").first().click();
+  await expect(page.getByRole("region", { name: "Worklist" })).toBeVisible();
+  await page.getByRole("button", { name: "Back" }).click();
+  await expect(toggle).toBeFocused();
+  await expect(menu).toBeHidden();
+  await mounted(page, ["worklist", "files", "broken"]);
+  await expect(buttons(page)).toHaveText(["Open from the web", /Open files/]);
+  await expect(buttons(page).first()).toHaveClass(/btn-primary/);
+  await mounted(page, ["worklist", "broken", "drop"]);
+  await expect(buttons(page)).toHaveText([/Open from the worklist/, "Broken"]);
 });
 
 test("a list that can't be used is refused before anything is drawn", async ({ page }) => {
@@ -122,4 +147,15 @@ test("a source that can't be shown leaves the start screen as it was", async ({ 
   await buttons(page).nth(1).click();
   await expect(page.locator("#viewer #local-start-message")).toHaveText("no worklist today");
   await expect(buttons(page)).toHaveCount(2);
+});
+
+test("on a small screen the start screen begins at its top, and scrolls to its end", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 400 });
+  await hostPage(page);
+  await mounted(page, ["folder", "files", "worklist", "broken", "drop"]);
+  const start = page.locator("#viewer #local-start");
+  const top = async (one) => (await one.boundingBox()).y;
+  expect(await start.evaluate((element) => element.scrollHeight > element.clientHeight)).toBe(true);
+  expect(await top(start.locator("h1"))).toBeGreaterThanOrEqual(await top(start));
+  await buttons(page).last().click({ trial: true });
 });

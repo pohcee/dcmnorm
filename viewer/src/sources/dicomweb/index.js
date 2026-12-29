@@ -9,13 +9,16 @@ export { dicomwebStudy } from "./study.js";
  * A source for `startScreen.sources`. url: the server's address, up to "/studies"; without it the reader types one. name: what the server is called. id, label,
  * title, icon: the source's.
  */
-export function dicomweb({ id = "dicomweb", label, title, icon = "search", name, url, retryMs } = {}) {
+export function dicomweb({ id = "dicomweb", label, title, icon = "hdd", name, url, retryMs } = {}) {
   const { t } = globalThis.DVI18n;
   const server = url === undefined ? null : serverOf({ url, name, retryMs });
   return {
     id,
     get label() {
-      return label || (server ? t("Search the {archive}...", { archive: server.name }) : t("Search a DICOMweb server..."));
+      return label || (server ? server.name : t("DICOMweb server"));
+    },
+    get about() {
+      return server ? new URL(server.url).host : t("By its address");
     },
     title: title || (server ? server.name : "DICOMweb"),
     icon,

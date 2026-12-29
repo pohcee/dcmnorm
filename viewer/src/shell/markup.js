@@ -64,6 +64,11 @@ export const MARKUP = `
         <div class="local-start-actions">
           <button type="button" class="btn btn-primary btn-lg" id="local-btn-folder" data-dv-start="folder"><span class="glyphicon glyphicon-folder-open"></span> <span>Open folder or disc...</span></button>
           <button type="button" class="btn btn-default btn-lg" id="local-btn-files" data-dv-start="files"><span class="glyphicon glyphicon-file"></span> <span>Open files...</span></button>
+          <!-- Several sources of the page, beside a button of the viewer's own (src/viewer/start-sources.js). -->
+          <div class="btn-group local-start-others" id="local-start-others" hidden>
+            <button type="button" class="btn btn-default btn-lg dropdown-toggle" id="local-btn-others" data-dv-toggle="dropdown" data-dv-start="others" aria-haspopup="true" aria-expanded="false"><span class="glyphicon glyphicon-cloud"></span> <span>Open from the web</span></button>
+            <ul class="dropdown-menu" role="menu" aria-labelledby="local-btn-others"></ul>
+          </div>
         </div>
         <div id="local-drop" class="local-drop" data-dv-start="drop">Or drop files here</div>
         <input type="file" id="local-input-folder" webkitdirectory multiple hidden aria-label="Folder" />

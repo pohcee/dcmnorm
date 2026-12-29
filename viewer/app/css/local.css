@@ -66,7 +66,7 @@
   right: 0;
   z-index: 1020;
   display: flex;
-  align-items: center;
+  align-items: safe center; /* one that is taller than the screen begins at its top, and scrolls */
   justify-content: center;
   padding: 24px;
   background: var(--bg-darker);
@@ -100,6 +100,58 @@
 
 .local-start-actions .btn {
   min-width: 200px;
+}
+
+/* With the menu there are three in a row. */
+.local-start-actions.has-menu .btn {
+  min-width: 0;
+}
+
+.local-start-others > .dropdown-toggle::after {
+  content: "";
+  display: inline-block;
+  margin-left: 8px;
+  vertical-align: middle;
+  border-top: 5px solid;
+  border-right: 5px solid transparent;
+  border-left: 5px solid transparent;
+}
+
+/* Open it stays dark: Bootstrap's own is light gray. */
+.local-start-others.open > .btn-default.dropdown-toggle,
+.local-start-others.open > .btn-default.dropdown-toggle:hover,
+.local-start-others.open > .btn-default.dropdown-toggle:focus {
+  color: var(--text-light);
+  background-color: var(--border-color);
+  border-color: var(--border-color);
+}
+
+.local-start-others > .dropdown-menu {
+  min-width: 100%;
+  margin-top: 6px;
+  padding: 6px;
+}
+
+.local-start-others > .dropdown-menu > li > a {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 10px;
+  border-radius: 4px;
+}
+
+.local-start-other,
+.local-start-about {
+  display: block;
+}
+
+.local-start-other {
+  font-weight: 600;
+}
+
+.local-start-about {
+  font-size: 12px;
+  opacity: 0.75;
 }
 
 /* The patient disc viewer's two steps above the buttons (scripts/build-disc-viewer.mjs adds them). */

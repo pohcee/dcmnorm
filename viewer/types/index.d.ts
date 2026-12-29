@@ -402,8 +402,10 @@ export interface Branding {
 export interface StartSource {
   /** Its own, not "folder", "files" or "drop". */
   id: string;
-  /** The button's text. */
+  /** The button's text, or its name in the menu that several sources are in. */
   label: string;
+  /** A few words about it, under its name in the menu. */
+  about?: string;
   /** The panel's title; default the label. */
   title?: string;
   /** The name of a Glyphicon ("search", "list"); default "cloud". */
@@ -434,6 +436,8 @@ export interface StartTexts {
   folder?: string;
   /** The button for files. */
   files?: string;
+  /** The menu of the page's own sources, when there are several: "Open from the web". */
+  others?: string;
   /** The field that files are dropped on. */
   drop?: string;
   /** The last line, after a lock. Left out with a host: none. */

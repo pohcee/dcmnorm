@@ -22,7 +22,10 @@ export function idc({ collections, modalities, label, api = API, retryMs } = {})
   return {
     id: "idc",
     get label() {
-      return label || globalThis.DVI18n.t("Search the {archive}...", { archive: NAME });
+      return label || NAME;
+    },
+    get about() {
+      return globalThis.DVI18n.t("Public cancer images");
     },
     title: NAME,
     icon: "search",
