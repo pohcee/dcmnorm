@@ -37,6 +37,7 @@ function reading(read) {
 
 // 256 KiB blocks: a header is read in a few hundred small calls (the import engine's cachedSource rule).
 const BLOCK_BYTES = 256 * 1024;
+const WHOLE_MOST = 512 * 1048576; // bytes of a file that is read as a whole where a part of it can't be
 
 function coded(code, message) {
   const error = new Error(message);
@@ -77,11 +78,31 @@ function blockCached(size, readAt, endFor = () => size) {
   };
 }
 
+// The bytes of a Blob, whose failure is the storage's: its file was moved, or the browser had no room for it.
+function readBlob(reader, blob) {
+  try {
+    return new Uint8Array(reading(() => reader.readAsArrayBuffer(blob)));
+  } catch (error) {
+    throw storageFailed(error);
+  }
+}
+
 /** A random-access source over a Blob or File (FileReaderSync, so workers only). */
 export function blobSource(blob) {
   const reader = new FileReaderSync(); // eslint-disable-line no-undef
-  const readAt = (offset, length) => reader.readAsArrayBuffer(blob.slice(offset, offset + length));
-  return blockCached(blob.size, (offset, length) => new Uint8Array(reading(() => readAt(offset, length))));
+  let all = null;
+  return blockCached(blob.size, (offset, length) => {
+    if (!all) {
+      try {
+        return readBlob(reader, blob.slice(offset, offset + length));
+      } catch (error) {
+        // A browser whose room for files is full can't make a slice, and still reads the file as a whole.
+        if (blob.size > WHOLE_MOST) throw error;
+        all = readBlob(reader, blob);
+      }
+    }
+    return all.slice(offset, offset + length);
+  });
 }
 
 function bytesSource(bytes) {
@@ -221,7 +242,7 @@ export function toSyncSource(r) {
 /** The whole file (a copy only where the source has to read one). */
 export function readAll(r) {
   if (r && r.kind === "bytes") return r.bytes instanceof Uint8Array ? r.bytes : new Uint8Array(r.bytes);
-  if (r && r.kind === "file") return new Uint8Array(reading(() => new FileReaderSync().readAsArrayBuffer(r.file))); // eslint-disable-line no-undef
+  if (r && r.kind === "file") return readBlob(new FileReaderSync(), r.file); // eslint-disable-line no-undef
   const source = toSyncSource(r);
   return source.read(0, source.size);
 }

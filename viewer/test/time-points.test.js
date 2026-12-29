@@ -42,6 +42,33 @@ test("the order of the files is no matter: slice after slice, or from the last s
   assert.deepEqual(one(downwards).at("1.0.0"), { t: 0, k: 0 }, "slice 1 is the series' first image");
 });
 
+test("a heart CT whose Scan Options alone tell the phase, with times that some phases share", () => {
+  const found = one(grid(11, 4, (t, k) => ({ ScanOptions: `TP${10 * t}PC0796\\PULSTART_P0000PC\\PULSEND_P0100PC`, AcquisitionTime: clock(k + Math.floor(t / 3)), AcquisitionNumber: 11 })));
+  assert.equal(found.slices, 4);
+  assert.deepEqual([found.points[0].label, found.points[8].label, found.points[10].label], ["0%", "80%", "100%"]);
+  assert.equal(one(grid(3, 4, () => ({ ScanOptions: "PULSTART_P0000PC\\HELICAL MODE" }))), null);
+});
+
+test("a breathing-gated CT whose phases only the series' names tell, and percentages that are something else", () => {
+  const phase = (name, more = {}) => ({ description: name, images: grid(1, 5, () => ({ AcquisitionTime: clock(0), AcquisitionNumber: 1, ...more })) });
+  const cycle = (count, name) => Array.from({ length: count }, (_, i) => phase(name((100 * i) / count)));
+  // As they come, two scans of it in the study.
+  const entry = study(...cycle(10, (p) => `S1, Gated, ${p.toFixed(1)}%`).reverse(), ...cycle(10, (p) => `S2, Gated, ${p.toFixed(1)}%`));
+  const found = scan(entry, 0);
+  assert.equal(found.isAcross, true);
+  assert.deepEqual(found.points.map((p) => p.label), ["0%", "10%", "20%", "30%", "40%", "50%", "60%", "70%", "80%", "90%"]);
+  assert.deepEqual([found.at("1.9.2"), found.at("1.0.2"), found.at("1.10.2")], [{ t: 0, k: 2 }, { t: 9, k: 2 }, null]);
+  assert.deepEqual(scan(entry, 10).at("1.13.4"), { t: 3, k: 4 });
+  assert.equal(scan(study(...cycle(8, (p) => `4D CT ${Math.round(p)} %`))).points.length, 8, "phases of 12.5% that are rounded");
+  const not = (name, ...series) => assert.equal(scan(study(...series)), null, name);
+  not("strengths of a reconstruction", phase("ASIR 20%"), phase("ASIR 40%"), phase("ASIR 60%"), phase("ASIR 80%"));
+  not("a reconstruction in quarters", ...[0, 25, 50, 75].map((p) => phase(`LUNG A${p}% ASiR`)));
+  not("all of them, to 100%", ...[0, 20, 40, 60, 80, 100].map((p) => phase(`Mix ${p}%`)));
+  not("three", phase("DR 0%"), phase("DR 33%"), phase("DR 67%"));
+  not("breathing out and in", ...[0, 25, 50, 75].map((p, i) => phase(`Resp ${p}% ${i % 2 ? "Ex" : "In"}`)));
+  not("a cycle with a phase missing", ...[0, 10, 20, 40, 50, 60, 70, 80, 90].map((p) => phase(`Gated ${p}%`)));
+});
+
 test("temporal position, cardiac phase, trigger time, PET frame times and acquisition number each tell the time points", () => {
   const temporal = one(grid(3, 4, (t) => ({ TemporalPositionIdentifier: 3 - t, AcquisitionTime: clock(9 * (3 - t)) })), { modality: "MR" });
   assert.deepEqual(temporal.at("1.0.0"), { t: 2, k: 0 });

@@ -1960,4 +1960,5 @@ globalThis.DVI18n.add("pt-BR", {
   "Image {index}/{count} (no. {number})": "Imagem {index}/{count} (n.º {number})",
   "Show as {n} sets": "Mostrar como {n} conjuntos",
   "Show as one series": "Mostrar como uma única série",
+  "The browser has no room left for more of this study. A private window has less room than a normal one.": "O navegador não tem mais espaço para este estudo. Uma janela anônima tem menos espaço que uma normal.",
 });

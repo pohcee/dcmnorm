@@ -124,3 +124,43 @@ test("providerFor picks the provider for what was opened", () => {
   const own = { kind: "host", list: async function* () {}, readable: () => ({ kind: "bytes", bytes: new Uint8Array(0) }) };
   assert.equal(providers.providerFor(own), own, "a provider is taken as it is");
 });
+
+test("a file that the browser can't read any more is the storage's failure, not the image's", async () => {
+  const WR = await import("../src/core/providers/worker-readable.js");
+  const before = globalThis.FileReaderSync;
+  globalThis.FileReaderSync = class {
+    readAsArrayBuffer() {
+      throw new DOMException("The requested file could not be read", "NotReadableError");
+    }
+  };
+  try {
+    const readable = { kind: "file", file: new Blob(["abcdef"]) };
+    for (const read of [() => WR.readAll(readable), () => WR.toSyncSource(readable).read(0, 4)]) {
+      assert.throws(read, (error) => error.code === "DV_STORAGE_FAILED" && error.cause.name === "NotReadableError");
+    }
+  } finally {
+    globalThis.FileReaderSync = before;
+  }
+});
+
+test("a file of which the browser has no room to make a slice is read as a whole, once", async () => {
+  const WR = await import("../src/core/providers/worker-readable.js");
+  const before = globalThis.FileReaderSync;
+  const file = new Blob(["abcdef"]);
+  let wholes = 0;
+  globalThis.FileReaderSync = class {
+    readAsArrayBuffer(blob) {
+      if (blob !== file) throw new DOMException("The requested file could not be read", "NotReadableError");
+      wholes += 1;
+      return new TextEncoder().encode("abcdef").buffer;
+    }
+  };
+  try {
+    const source = WR.toSyncSource({ kind: "file", file });
+    const text = (offset, length) => new TextDecoder().decode(source.read(offset, length));
+    assert.deepEqual([text(0, 4), text(2, 3), text(5, 9)], ["abcd", "cde", "f"]);
+    assert.equal(wholes, 1);
+  } finally {
+    globalThis.FileReaderSync = before;
+  }
+});

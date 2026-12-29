@@ -61,6 +61,7 @@ function studyIn({ found, place, options }) {
     },
     text: {
       get notFound() { return t("The {archive} has no such study", { archive: NAME }); },
+      get full() { return t("The browser has no room left for more of this study. A private window has less room than a normal one."); },
       get missing() { return t("The {archive} doesn't have this file", { archive: NAME }); },
       get failed() { return t("The {archive} didn't answer", { archive: NAME }); },
       get denied() { return t("You may not read this from {archive}", { archive: NAME }); },
