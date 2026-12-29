@@ -408,7 +408,10 @@ class SeriesPanel {
       // One part of a DICOM series the viewer split up (several clips, or PDFs alongside other
       // content - see splitIntoVirtualSeries).
       const virtual = seriesInfo.virtual;
-      const virtualIconHtml = virtual
+      const set = virtual && virtual.set;
+      const virtualIconHtml = set
+        ? `<div class='thumb-badge thumb-set-badge' title='${DV.escapeHtml(t("Set {index} of {count} of series {number}", { index: set.index, count: set.count, number: seriesInfo.seriesNumber }))}'>${set.index}/${set.count}</div>`
+        : virtual
         ? `<div class='thumb-badge thumb-virtual-icon' title='${DV.escapeHtml(t("Part {part} of {count} of series {number}", { part: virtual.part, count: virtual.partCount, number: seriesInfo.seriesNumber }))}'><i class='fas fa-object-ungroup'></i></div>`
         : "";
       // A DICOM Spatial Registration: read into the frame graph when Link is on, not an image to view.
@@ -421,7 +424,7 @@ class SeriesPanel {
         : "";
 
       const html =
-        `<div class='thumb-item' draggable='true' data-study-uid='${DV.escapeHtml(entry.studyInstanceUID)}' data-index='${index}'>
+        `<div class='thumb-item${set ? ` thumb-set${set.index === 1 ? " thumb-set-first" : ""}${set.index === set.count ? " thumb-set-last" : ""}` : ""}' draggable='true' data-study-uid='${DV.escapeHtml(entry.studyInstanceUID)}' data-index='${index}'>
           <div class='series-thumb-media'>
             <div class='thumb-overlay'>
               <div class='thumb-badge thumb-modality'>${DV.escapeHtml(modality)}</div>

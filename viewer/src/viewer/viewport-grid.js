@@ -1409,7 +1409,12 @@ class ViewportGrid {
     }
     DV.eachOne(this.controllers, "the series after a change", (controller) => {
       if (!controller.studyEntry || controller.studyEntry.studyInstanceUID !== studyUid) return;
-      const followed = !!this.source && typeof this.source.studyState === "function" && controller.followShownImage();
+      const isArriving = !!this.source && typeof this.source.studyState === "function";
+      // The images of a series that is made of sets are in another entry once it is listed another way: the pane stays at its image.
+      const isRelisted = !!(controller.selectedSeries && controller.selectedSeries.setCount) && !controller.studyEntry.seriesList.includes(controller.selectedSeries);
+      if (isRelisted && controller.mprController && controller.mprController.active) controller.exitMpr();
+      const followed = (isArriving || isRelisted) && controller.followShownImage();
+      if (isRelisted && controller.isImageSelectionActive()) controller.renderCurrentSeriesImage();
       if (controller.selectedSeries && !followed) {
         const index = controller.studyEntry.seriesList.indexOf(controller.selectedSeries);
         if (index >= 0) controller.seriesIndex = index;

@@ -619,7 +619,7 @@ class PaneFusion {
   onContentChanged(studyUid) {
     const ov = this.overlay;
     if (!ov || !ov.volumeKey || ov.studyEntry.studyInstanceUID !== studyUid) return;
-    if (DV.getGpuVolumeCacheKey(studyUid, ov.seriesInfo.seriesInstanceUID) === ov.volumeKey) return;
+    if (DV.getSeriesVolumeCacheKey(studyUid, ov.seriesInfo) === ov.volumeKey) return;
     this.removeOverlay();
     this._toast(t("The fused series has changed: fuse it again"));
   }
@@ -808,7 +808,7 @@ class PaneFusion {
     const caps = DV.probeGpuTextureCapabilities();
     const study = ov.studyEntry.studyInstanceUID;
     const series = ov.seriesInfo.seriesInstanceUID;
-    const key = DV.getGpuVolumeCacheKey(study, series);
+    const key = DV.getSeriesVolumeCacheKey(study, ov.seriesInfo);
     ov.volumeKey = key;
     const canvas = c.getGpuCanvasElement();
     // Only the window's shared context can hold a second renderer for this canvas: without it (it failed to start) a
@@ -841,6 +841,7 @@ class PaneFusion {
         studyInstanceUID: study, seriesInstanceUID: series,
         clientCapabilities: { webgl2: caps.webgl2, maxTextureSize: caps.maxTextureSize, max3DTextureSize: caps.max3DTextureSize },
         targetMaxDim,
+        ...DV.volumeSlicesPayload(ov.seriesInfo.volumeSlices),
       });
       const downsampled = target != null && target < (caps.max3DTextureSize || 2048);
       if (!downsampled) {

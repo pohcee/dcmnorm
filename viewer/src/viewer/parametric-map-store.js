@@ -454,8 +454,9 @@
     inVolumes(record) {
       const open = this.grid ? this.grid.controllers.filter((c) => c.mprController && c.mprController.active) : [];
       const isOpen = open.length > 0;
-      const isOut = ({ studyEntry, selectedSeries, time }) => {
-        const out = studyEntry && selectedSeries && this.outsideVolume(record, studyEntry, selectedSeries, time ? time.volumeSlices(selectedSeries) : null);
+      const isOut = (controller) => {
+        const { studyEntry, selectedSeries } = controller;
+        const out = studyEntry && selectedSeries && this.outsideVolume(record, studyEntry, selectedSeries, DV.mprSlices(controller, selectedSeries));
         return !!out && out.size === record.frames[record.at].size;
       };
       return {

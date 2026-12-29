@@ -14,7 +14,7 @@
 // - whatever dcmnorm-wasm has no decoder for, and instances that are removed or failed.
 
 import viewerCore from "../core/viewer-core/index.js";
-import { WSI_SOP_CLASS_UID, instanceOrderValue, seriesPictures, viewFields } from "../core/viewer-core/series-parts.js";
+import { WSI_SOP_CLASS_UID, instanceOrderValue, seriesPictures, setFields, viewFields } from "../core/viewer-core/series-parts.js";
 import { bySopFile, coded, fitDimensionsToViewport, frameCountOf } from "../core/decode/frame-jobs.js";
 import { checkVolumeBytes, checkVolumeImages } from "../core/decode/volume-texture.js";
 import { canDecodeWith, transferSyntaxOf, valueOf } from "./can-decode.js";
@@ -67,6 +67,22 @@ const FACTS = Object.freeze({
   TotalPixelMatrixRows: "00480007",
 });
 const IMAGE_TYPE = "00080008";
+// What tells the place of an image and its set (series-sets.js).
+const SET_FACTS = Object.freeze({
+  Modality: "00080060",
+  ImageType: IMAGE_TYPE,
+  ImageOrientationPatient: "00200037",
+  ImagePositionPatient: "00200032",
+  PixelSpacing: "00280030",
+  FrameOfReferenceUID: "00200052",
+  DiffusionBValue: "00189087",
+  SequenceName: "00180024",
+  EchoTime: "00180081",
+  InversionTime: "00180082",
+  FlipAngle: "00181314",
+  KVP: "00180060",
+  ConvolutionKernel: "00181210",
+});
 
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 
@@ -147,6 +163,7 @@ const listed = (image) => {
     columns: m.Columns,
     rows: m.Rows,
     ...viewFields(m),
+    setFields: setFields({ ...m, ...Object.fromEntries(Object.entries(SET_FACTS).map(([key, tag]) => [key, isObject(dicom[tag]) ? dicom[tag].Value : null])) }),
   };
 };
 

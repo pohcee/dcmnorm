@@ -4738,7 +4738,15 @@ class ViewportController {
   // "Image 3/40", "Key Image 2/5" (index and count from 1).
   getSeriesSubtitleImageLabel(index, count) {
     const params = { index, count };
+    // Of a set the place in it, and the number that the image has in the series.
+    const image = this.selectedSeries && this.selectedSeries.volumeSlices ? this.getSelectedImageInstance() : null;
+    if (image && image.InstanceNumber) return t("Image {index}/{count} (no. {number})", { ...params, number: image.InstanceNumber });
     return this.selectedSeries && this.selectedSeries.isKosReference ? t("Key Image {index}/{count}", params) : t("Image {index}/{count}", params);
+  }
+
+  // The sets of the series that is shown each as a series, or all as one (study-store.js showSeriesWhole): the pane stays at its image.
+  showSets(isApart) {
+    return this.studyStore.showSeriesWhole(this.studyEntry.studyInstanceUID, this.selectedSeries.seriesInstanceUID, !isApart);
   }
 
   // The W/L presets of the selected image (its own windows, then the modality's), once per image.

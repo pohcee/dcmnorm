@@ -207,7 +207,8 @@ export function createParametricMaps({ DV, live }) {
       const s = store();
       need(keep === false || !s.heldFor, "DV_PM_LOCKED", "the page holds another user's unsaved maps");
       const entry = DV.studyStore.getEntry(on.study || DV.getStudyUid());
-      const series = ((entry && entry.seriesList) || []).find((one) => one.seriesInstanceUID === on.series);
+      const listed = ((entry && entry.seriesList) || []).filter((one) => one.seriesInstanceUID === on.series);
+      const series = listed.find((one) => on.sop && DV.getSeriesImageInstances(one).some((i) => i.sopInstanceUID === on.sop)) || listed[0];
       need(series, "DV_PM_GRID", "there is no such series in the studies that are open");
       const { any, ...made } = (series.slide ? onSlide : onImages)(entry, series, on.sop || null, { size, planes, level, anyAspect });
       need(any, "DV_PM_VALUES", "there is no value in it");
