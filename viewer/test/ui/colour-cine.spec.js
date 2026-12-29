@@ -265,3 +265,55 @@ test.describe("a colour JPEG cine in the local viewer", () => {
     await page.locator("#btn-multiframe-play").click();
   });
 });
+
+test.describe("drawing on a cine that plays", () => {
+  const press = async (page, x, y) => {
+    const box = await page.locator(".viewport-pane.active .viewport-area").boundingBox();
+    await page.mouse.click(box.x + box.width * x, box.y + box.height * y);
+  };
+  const records = (page) => page.evaluate(() => DV.viewportGrid.controllers[0].studyStore.getMeasurementStore().list().map((r) => ({ type: r.type, frame: r.frameIndex })));
+
+  test("the first press of a measuring tool stops it at the frame on the screen, and the measurement is on that frame", async ({ page }, testInfo) => {
+    await openCine(page, testInfo);
+    await page.evaluate(() => DV.viewportGrid.controllers[0].setViewerToolMode("measure-length"));
+    await page.locator("#btn-multiframe-play").click();
+    await expect.poll(async () => (await state(page)).frame, { timeout: 15000 }).toBeGreaterThan(3);
+    await press(page, 0.4, 0.4);
+    const held = await state(page);
+    expect(held.playing).toBe(false);
+    expect(await page.evaluate(() => DV.viewportGrid.controllers[0]._drawnFrame)).toBe(held.frame);
+    await page.waitForTimeout(300);
+    expect((await state(page)).frame).toBe(held.frame);
+    await press(page, 0.6, 0.6);
+    expect(await records(page)).toEqual([{ type: "length", frame: held.frame }]);
+    // It plays on from there, and the measurement is still that frame's.
+    await page.locator("#btn-multiframe-play").click();
+    await expect.poll(async () => (await state(page)).frame).not.toBe(held.frame);
+    expect(await records(page)).toEqual([{ type: "length", frame: held.frame }]);
+  });
+
+  test("pressed while the next frame is on its way, it is the one that was seen", async ({ page }, testInfo) => {
+    // No frame stack: one that lands draws the selected frame, and frame 7 would then be the one that is seen.
+    await openCine(page, testInfo, { holdStacks: true });
+    const at = await page.evaluate(async () => {
+      const c = DV.viewportGrid.controllers[0];
+      c.selectedFrameIndex = 5;
+      await c.renderCurrentSeriesImage();
+      c.setViewerToolMode("measure-length");
+      c.startMultiframePlayback();
+      // As in a tick whose draw has not landed: the next frame is selected, the picture is still frame 6's.
+      c.win.clearInterval(c.playbackTimer);
+      const render = c.renderCurrentSeriesImage;
+      c.renderCurrentSeriesImage = function (...args) {
+        return this.selectedFrameIndex === 6 ? Promise.resolve() : render.apply(this, args); // a resize draws too
+      };
+      c.selectedFrameIndex = 6;
+      return c._drawnFrame;
+    });
+    expect(at).toBe(5);
+    await press(page, 0.4, 0.4);
+    await press(page, 0.6, 0.6);
+    expect(await records(page)).toEqual([{ type: "length", frame: 5 }]);
+    expect(await state(page)).toMatchObject({ playing: false, frame: 5 });
+  });
+});

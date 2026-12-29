@@ -2168,6 +2168,7 @@
     onMouseDown(event) {
       const tool = this.tool();
       if (!tool || event.button !== 0) return false;
+      if (this.c.holdPlayedFrame) this.c.holdPlayedFrame();
       const tiles = this._tiles();
       let s = this._local(event);
       // Tile mode: the cell under the pointer, or for the next point of a drawing, the cell it started in.

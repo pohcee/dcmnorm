@@ -45,7 +45,9 @@ export function placeIn(DV, controller) {
     return { ...place, sop: image.sopInstanceUID, frame: many ? controller.selectedFrameIndex + 1 : null };
   }
   const documents = controller._containerInstanceKindAndList();
-  const list = (documents && documents.instances) || [];
+  // One that was removed from the study: its place in the list is another's now.
+  const isRemoved = !!controller._document && controller._document.removed;
+  const list = (!isRemoved && documents && documents.instances) || [];
   const one = list[Math.max(0, Math.min(controller.activeContainerInstanceIndex || 0, list.length - 1))];
   return { ...at, sop: (one && one.sopInstanceUID) || null };
 }
@@ -130,11 +132,12 @@ export function createView({ DV, placeOf, live }) {
     };
   }
 
-  // Of a slide: which part of it is in the pane, in pixels of its largest level.
+  // Of a slide: which part of it is in the pane, in pixels of its largest level, and the level that is drawn.
   function regionOf({ slideViewport: slides }) {
     const rect = slides && slides.active ? slides.seenRect() : null;
     const region = rect && cutToSlide(rect, slides.slide.base);
-    return region ? { region } : {};
+    const level = region ? slides.shownLevel : null;
+    return { ...(region ? { region } : {}), ...(level ? { level } : {}) };
   }
 
   // The series of `entry` the reference names: its index, or -1. `wanted` has a series, an instance or neither.
