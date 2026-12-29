@@ -134,6 +134,23 @@ const mprNow = () => (typeof performance !== "undefined" && performance.now ? pe
 const VR_INTERACTIVE_RENDER_SCALE = 0.5;
 const VR_ZOOM_STEP = 1.1;
 
+// The images that a series' volume is made of: [{metadata, frame}], frame null for an image of one frame; of a scan over time, those
+// of the time point that the pane shows. null: one of them has no metadata. `controller` may be only the finder of metadata
+// (extensions/view.js, for a series that no pane shows).
+function mprVolumeImages(controller, seriesInfo) {
+  const slices = controller.time ? controller.time.volumeSlices(seriesInfo) : null;
+  const images = slices || DV.getSeriesImageInstances(seriesInfo);
+  const out = [];
+  for (const one of images) {
+    const metadata = slices ? controller.findInstanceMetadataBySop(seriesInfo.seriesInstanceUID, one.sop) : controller.findInstanceMetadataBySop(one.seriesInstanceUID, one.sopInstanceUID);
+    if (!metadata) return null;
+    const frames = typeof DV.plgFrameCount === "function" ? Math.max(1, DV.plgFrameCount(metadata) || 1) : 1;
+    if (slices) out.push({ metadata, frame: frames > 1 ? one.frame : null });
+    else for (let f = 0; f < frames; f++) out.push({ metadata, frame: frames > 1 ? f : null });
+  }
+  return out;
+}
+
 class MprController {
   static MIN_IMAGE_COUNT = MPR_MIN_IMAGE_COUNT;
 
@@ -400,7 +417,7 @@ class MprController {
 
   // The series' volume size before it is built (first image's Columns/Rows, the slice count), or null.
   _volumeDims(seriesInfo) {
-    const images = this._volumeImagesOf(seriesInfo);
+    const images = mprVolumeImages(this.controller, seriesInfo);
     if (!images || images.length === 0) return null;
     const [{ metadata }] = images;
     return { columns: Number(metadata.Columns) || 0, rows: Number(metadata.Rows) || 0, slices: images.length };
@@ -868,7 +885,7 @@ class MprController {
 
     // Every slice: each image instance, or each frame of an enhanced multi-frame volume,
     // with its own geometry from the functional groups (plgFrameGeometry). Of a scan over time: of the time point shown.
-    const slices = this._volumeImagesOf(seriesInfo);
+    const slices = mprVolumeImages(this.controller, seriesInfo);
     if (!slices) return null;
     for (const { metadata, frame } of slices) {
       const fg = frame != null ? DV.plgFrameGeometry(metadata, frame) : null;
@@ -1836,23 +1853,6 @@ class MprController {
     return slices ? `#${slices[0].sop}:${slices[0].frame}` : "";
   }
 
-  // The images of the volume: [{metadata, frame}], frame null for an image of one frame. null: one of them has no metadata.
-  _volumeImagesOf(seriesInfo) {
-    const find = (uid, sop) => this.controller.findInstanceMetadataBySop(uid, sop);
-    const framesOf = (metadata) => (typeof DV.plgFrameCount === "function" ? Math.max(1, DV.plgFrameCount(metadata) || 1) : 1);
-    const slices = this._timeSlices(seriesInfo);
-    const images = slices ? null : DV.getSeriesImageInstances(seriesInfo);
-    const out = [];
-    for (const one of slices || images) {
-      const metadata = slices ? find(seriesInfo.seriesInstanceUID, one.sop) : find(one.seriesInstanceUID, one.sopInstanceUID);
-      if (!metadata) return null;
-      const frames = framesOf(metadata);
-      if (slices) out.push({ metadata, frame: frames > 1 ? one.frame : null });
-      else for (let f = 0; f < frames; f++) out.push({ metadata, frame: frames > 1 ? f : null });
-    }
-    return out;
-  }
-
   // The pane shows another time point (time-browse.js goTo): the same plane, camera and window, of its volume. The picture
   // stays until that is here.
   timePointChanged() {
@@ -2497,7 +2497,7 @@ class MprController {
     let width = 0;
     let height = 0;
     let depth = 0;
-    for (const { metadata } of (seriesInfo && this._volumeImagesOf(seriesInfo)) || []) {
+    for (const { metadata } of (seriesInfo && mprVolumeImages(this.controller, seriesInfo)) || []) {
       const columns = Number(metadata.Columns);
       const rows = Number(metadata.Rows);
       if (!(columns > 0 && rows > 0) || (width && (columns !== width || rows !== height))) return null;

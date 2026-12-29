@@ -94,6 +94,14 @@ class TimeCurve {
     if (this.marks) this.marks.remove();
   }
 
+  // Images have other content, or came after all: nothing that was read before stays.
+  forget() {
+    if (!this.slice) return;
+    this.slice = null;
+    this.table.replaceChildren();
+    this.update();
+  }
+
   get canOpen() {
     return this.time.steps && !!this.controller.measureOverlay && !!DV.SegmentValues;
   }
@@ -299,6 +307,7 @@ class TimeCurve {
       : read < count ? t("Reading {index}/{count}\u2026", { index: read, count })
         : slice.failed.size ? tn("{n} image could not be read", "{n} images could not be read", slice.failed.size)
           : this.left ? t("The first {count} regions", { count: COLORS.length }) : "";
+    this.note.hidden = !this.note.textContent;
     this._paintItems(regions, digits);
     if (isEmpty) return;
     this._paintPlot(regions, digits);
@@ -483,6 +492,13 @@ class TimeCurve {
     }
     this.marks.replaceChildren(...out);
   }
+}
+
+if (DV.studyViews) {
+  const forget = ({ grid, studyUid }) => DV.eachPane(grid.controllers, "the curves over time", (c) => {
+    if (c.time && c.time.curve && c.studyEntry && c.studyEntry.studyInstanceUID === studyUid) c.time.curve.forget();
+  });
+  DV.studyViews.register({ name: "the curves over time", shows: [".time-bar"], replaced: forget, reread: forget });
 }
 
 Object.assign(DV, { TimeCurve, timeCurveTicks, timeCurveAxis });

@@ -372,3 +372,27 @@ test("an image that can't be read leaves a gap, and the panel says so", async ({
   await expect.poll(() => table(page)).toEqual(CURVE.slice(0, 5).map((v, i) => [i === 2 ? NaN : v]));
   expect((await lines(page).getAttribute("d")).match(/M/g)).toHaveLength(2);
 });
+
+test("an image that is replaced: the curve has its new value, and nothing of the old one", async ({ page }, testInfo) => {
+  const { timeScan, CURVE } = await kit();
+  await open(page, testInfo, timeScan());
+  await inPane(page, (c) => {
+    const ask = c.source.wsRequest.bind(c.source);
+    const [replaced, other] = [c.time.scan.image(2, 0).sop, c.time.scan.image(4, 0).sop];
+    window.isReplaced = false;
+    window.replaced = replaced;
+    c.source.contentVersion = (_study, _series, sop) => (window.isReplaced && sop === replaced ? "2" : "");
+    c.source.wsRequest = (type, payload, ...rest) =>
+      ask(type, window.isReplaced && type === "studies.imageTexture" && payload.sopInstanceUID === replaced ? { ...payload, sopInstanceUID: other } : payload, ...rest);
+  });
+  await bar(page).locator(".time-curve-toggle").click();
+  await addRegion(page, [[9, 9], [15, 15]]);
+  await expect.poll(() => table(page)).toEqual(CURVE.slice(0, 5).map((v) => [v]));
+  const left = await inPane(page, (c) => {
+    window.isReplaced = true;
+    DV.studyViews.list().find((v) => v.name === "the curves over time").replaced({ studyUid: c.studyEntry.studyInstanceUID, sops: new Set([window.replaced]), grid: DV.viewportGrid });
+    return c.time.el.querySelector(".time-curve-table").rows.length;
+  });
+  expect(left).toBe(0);
+  await expect.poll(() => table(page)).toEqual(CURVE.slice(0, 5).map((v, i) => [i === 2 ? CURVE[4] : v]));
+});
