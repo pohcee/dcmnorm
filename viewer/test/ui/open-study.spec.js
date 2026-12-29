@@ -796,7 +796,8 @@ test("a save that is still on its way when the study is left ends for that study
     await new Promise((resolve) => setTimeout(resolve, 900));
     return { stored: result.stored.length, sent: s.stored.length, status: DV.byId("status-text").textContent === status, dirty: DVStudySave.state().dirty.measurements, records: DVMeasurementSave.studyRecords().map((r) => r.studyUid === s.uids.B), added: s.objects.B.length, b: JSON.stringify(s.drafts[s.uids.B]).includes(s.uids.A), a: JSON.stringify(s.drafts[s.uids.A] || null).includes(s.uids.B) };
   });
-  expect(said).toEqual({ stored: 1, sent: 1, status: true, dirty: 1, records: [true], added: 9, b: false, a: false });
+  // The presentation state of the measurement, and the measurement report.
+  expect(said).toEqual({ stored: 2, sent: 2, status: true, dirty: 1, records: [true], added: 9, b: false, a: false });
 });
 
 test("extensions stay; a panel is unmounted with its study and mounted with the next, and what was asked of it has an answer", async ({ page, context }) => {
