@@ -180,6 +180,18 @@ export interface FindMatchesOptions {
   caseInsensitivePersonNames?: boolean;
   /** Other text keys (LO, SH, LT, ST, UT, UC) match case-insensitively too (default false). */
   caseInsensitiveText?: boolean;
+  /**
+   * Match a StudyDate and a StudyTime range (and the like) as one range of date-times, for where that was negotiated
+   * (PS3.4 C.2.2.2.5.4). Default false: separately. A worklist's ScheduledProcedureStepStartDate and Time are combined
+   * either way.
+   */
+  combinedDateTime?: boolean;
+  /** A key of two quotation marks matches what has no value, for where that was negotiated (default false). */
+  emptyValue?: boolean;
+  /** Each value of a list must match, for where that was negotiated (default false: any of them). */
+  multipleValue?: boolean;
+  /** A candidate without a value for a key matches it, as PS3.4 C.2.2.1.2 has it for Required keys (default false). */
+  matchMissingValues?: boolean;
 }
 
 export interface EditTagsOptions {
@@ -617,6 +629,10 @@ struct ReadJsonOptionsInput {
 struct FindMatchesOptionsInput {
     case_insensitive_person_names: Option<bool>,
     case_insensitive_text: Option<bool>,
+    combined_date_time: Option<bool>,
+    empty_value: Option<bool>,
+    multiple_value: Option<bool>,
+    match_missing_values: Option<bool>,
 }
 
 #[derive(Default, Deserialize)]
@@ -1995,6 +2011,14 @@ pub fn find_matches(
         case_insensitive_text: opts
             .case_insensitive_text
             .unwrap_or(defaults.case_insensitive_text),
+        combined_date_time: opts
+            .combined_date_time
+            .unwrap_or(defaults.combined_date_time),
+        empty_value: opts.empty_value.unwrap_or(defaults.empty_value),
+        multiple_value: opts.multiple_value.unwrap_or(defaults.multiple_value),
+        match_missing_values: opts
+            .match_missing_values
+            .unwrap_or(defaults.match_missing_values),
     };
     find_matches_json(identifier_json, &candidates_json, &options).map_err(to_js_err)
 }

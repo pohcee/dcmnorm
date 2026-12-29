@@ -19,8 +19,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use dcmnorm_core::dictionary::{DataDictionary, DataDictionaryEntry};
+use dcmnorm_core::header::Header;
 use dcmnorm_core::{dicom_value, DataElement, VR};
-use dcmnorm_dictionary::{tags, uids};
+use dcmnorm_dictionary::{tags, uids, StandardDataDictionary};
 use dcmnorm_dimse::{
     association::server::ServerAssociationOptions,
     pdu::{PDataValue, PDataValueType, Pdu, PresentationContextResultReason},
@@ -31,6 +33,9 @@ use dcmnorm_encoding::TransferSyntax;
 use dcmnorm_object::{FileMetaTableBuilder, InMemDicomObject, OpenFileOptions, ReadPreamble};
 
 use super::dimse::{implicit_vr_le, log_event, transfer_syntax, DimseLogger, NormalizedCommand};
+use super::find_keys::{
+    find_keys, find_keys_value, is_context_key, key_value, FindKey, FindKeyMatch, FindNegotiation,
+};
 use super::io::normalize_transfer_syntax_uid;
 use super::streaming_transcode::receive_and_transcode_stream_to_file;
 
@@ -41,12 +46,18 @@ static SCP_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// file to disk. Implementations must be safe to call concurrently from multiple connection
 /// threads at once.
 pub trait ScpHandlers: Send + Sync {
-    /// A C-FIND request's Identifier, reduced to whichever of StudyInstanceUID/StudyDate/
-    /// PatientName/PatientID were actually present (DICOM keyword keys). Returns matched
-    /// studies, each a keyword-keyed field map for whichever of StudyInstanceUID/
-    /// AccessionNumber/PatientID/PatientName/PatientBirthDate/StudyDate/StudyTime/
-    /// StudyDescription/ModalitiesInStudy/NumberOfStudyRelatedSeries/
-    /// NumberOfStudyRelatedInstances it has values for.
+    /// A study-level C-FIND. `filter` has every key of the request's Identifier that has a value, by its DICOM keyword
+    /// (`(gggg,eeee)` for a private or unknown tag), the value as it was sent: `StudyDate` may be `20261201-`,
+    /// `PatientName` `SMI*` and `ModalitiesInStudy` `CT\PT` (see [`super::find_keys`], and [`Self::on_find_page`],
+    /// which gets the keys taken apart). A key that the implementation doesn't know should not be ignored in silence:
+    /// the answer then has more than was asked for. Not in `filter`: sequences, and what is no key (Query/Retrieve
+    /// Level, Specific Character Set, Timezone Offset From UTC).
+    ///
+    /// Returns the matched studies, each a map from DICOM keyword to value with whatever attributes it has. Of these
+    /// StudyInstanceUID, AccessionNumber, PatientID, IssuerOfPatientID, PatientName, PatientBirthDate, StudyDate,
+    /// StudyTime, StudyDescription, ModalitiesInStudy, NumberOfStudyRelatedSeries and NumberOfStudyRelatedInstances are
+    /// always sent, and any other one (StudyID, PatientSex, ...) if the request asks for it. The SCP adds the
+    /// Query/Retrieve Level and its Retrieve AE Title if the map has none.
     fn on_find(
         &self,
         filter: &HashMap<String, String>,
@@ -118,6 +129,9 @@ pub trait ScpHandlers: Send + Sync {
     /// or leaving is noticed between matches, and no further page is asked for. An `Err` is answered 0xC000 and logged,
     /// also after earlier pages were sent.
     ///
+    /// [`FindPageRequest::keys`] says for each key which type of matching it asks for, and
+    /// [`FindPage::unsupported_keys`] tells the requestor which ones were not matched.
+    ///
     /// The default answers with everything [`Self::on_find_from`] returns as one page, so an implementation that
     /// doesn't know pages keeps working unchanged.
     fn on_find_page(&self, request: &FindPageRequest<'_>) -> Result<FindPage, String> {
@@ -177,6 +191,14 @@ pub struct FindPageRequest<'a> {
     pub level: &'a str,
     /// The request's Identifier, as [`ScpHandlers::on_find`] gets it. The same for every page.
     pub filter: &'a HashMap<String, String>,
+    /// Every key of the request's Identifier taken apart (see [`find_keys`]), also the ones without a value, which ask
+    /// for the attribute, and sequences.
+    pub keys: &'a [FindKey],
+    /// What was agreed on in association negotiation, of [`ScpOptions::find_negotiation`].
+    pub negotiated: FindNegotiation,
+    /// The Identifier's Timezone Offset From UTC (0008,0201), such as `-0600`, if it has one. The times in the request
+    /// are in it if `negotiated.timezone`.
+    pub timezone_offset: Option<&'a str>,
     /// `None` for the first page, then the previous page's [`FindPage::next`].
     pub cursor: Option<&'a str>,
 }
@@ -200,6 +222,107 @@ pub struct FindPage {
     /// patient and which attributes a response has. Such a match should say its level itself, with a
     /// `QueryRetrieveLevel` of `PATIENT`.
     pub as_given: bool,
+    /// The keys that this page's matches were not matched on, or that the handler doesn't have at all: DICOM keywords
+    /// ([`FindKey::keyword`]) or tags (`(0009,1001)`, `00091001`), and `Sequence>Keyword` for one in a sequence. If the
+    /// request has any of them its matches are sent with status 0xFF01 rather than 0xFF00, which tells the requestor
+    /// that they may be more than it asked for (PS3.4 C.4.1.1.4); the ones it doesn't have are of no account. `None`:
+    /// the handler doesn't say, and the log names the keys that it may have missed.
+    pub unsupported_keys: Option<Vec<String>>,
+    /// End the C-FIND with this failure. The page's matches are not sent, the ones of earlier pages were.
+    pub failure: Option<FindFailure>,
+}
+
+/// A failure that [`ScpHandlers::on_find_page`] ends a C-FIND with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FindFailure {
+    /// 0xA700 out of resources, 0xA900 identifier does not match SOP class (such as a key that is
+    /// [`FindKeyMatch::Invalid`]), 0xC000 to 0xCFFF unable to process. A success or pending status is sent as 0xC000.
+    pub status: u16,
+    /// Error Comment (0000,0902), cut to 64 characters.
+    pub error_comment: Option<String>,
+}
+
+/// A [`FindPageRequest`] as a JSON object for a binding's callback: `level`, `filter`, `keys` ([`find_keys_value`]),
+/// `negotiated`, `timezoneOffset`, `cursor`, the SOP class and the association. In camelCase `filter` also has the SOP
+/// class, as `AffectedSOPClassUID`, which the Node `onFind` has always got there.
+pub fn find_page_request_json(request: &FindPageRequest<'_>, naming: FindJsonNaming) -> String {
+    let snake_case = naming == FindJsonNaming::SnakeCase;
+    let mut filter = request.filter.clone();
+    let [sop_class, calling, called, timezone] = if snake_case {
+        [
+            "sop_class_uid",
+            "calling_ae_title",
+            "called_ae_title",
+            "timezone_offset",
+        ]
+    } else {
+        filter.insert(
+            "AffectedSOPClassUID".to_owned(),
+            request.sop_class_uid.to_owned(),
+        );
+        [
+            "sopClassUid",
+            "callingAeTitle",
+            "calledAeTitle",
+            "timezoneOffset",
+        ]
+    };
+    serde_json::json!({
+        sop_class: request.sop_class_uid,
+        calling: request.association.calling_ae_title,
+        called: request.association.called_ae_title,
+        "peer": request.association.peer,
+        "level": request.level,
+        "filter": filter,
+        "keys": find_keys_value(request.keys),
+        "negotiated": request.negotiated.to_json(snake_case),
+        timezone: request.timezone_offset,
+        "cursor": request.cursor,
+    })
+    .to_string()
+}
+
+/// Parses a binding callback's answer to a [`FindPageRequest`]: `{"matches":[{...}],"next"?:"...","asGiven"?:true,
+/// "unsupportedKeys"?:["..."]}` or, for a failure, `{"status":43264,"errorComment"?:"..."}` (status 0 or none is no
+/// failure). The snake_case names are read too. Error messages start with `callback_name`.
+pub fn find_page_from_json(response: &str, callback_name: &str) -> Result<FindPage, String> {
+    fn field<T: serde::de::DeserializeOwned>(
+        page: &serde_json::Map<String, serde_json::Value>,
+        camel: &str,
+        snake: &str,
+        callback_name: &str,
+    ) -> Result<Option<T>, String> {
+        page.get(camel)
+            .or_else(|| page.get(snake))
+            .filter(|value| !value.is_null())
+            .map(|value| {
+                T::deserialize(value).map_err(|e| format!("{callback_name}: {camel}: {e}"))
+            })
+            .transpose()
+    }
+    let page = super::json::parse_json(response)
+        .map_err(|e| format!("{callback_name} must resolve to a JSON object string: {e}"))?;
+    let page = page
+        .as_object()
+        .ok_or_else(|| format!("{callback_name} must resolve to a JSON object string"))?;
+    let status: Option<u16> = field(page, "status", "status", callback_name)?;
+    if let Some(status) = status.filter(|status| *status != 0) {
+        return Ok(FindPage {
+            failure: Some(FindFailure {
+                status,
+                error_comment: field(page, "errorComment", "error_comment", callback_name)?,
+            }),
+            ..FindPage::default()
+        });
+    }
+    Ok(FindPage {
+        matches: field(page, "matches", "matches", callback_name)?
+            .ok_or_else(|| format!("{callback_name}: the page must have a matches array"))?,
+        next: field(page, "next", "next", callback_name)?,
+        as_given: field(page, "asGiven", "as_given", callback_name)?.unwrap_or(false),
+        unsupported_keys: field(page, "unsupportedKeys", "unsupported_keys", callback_name)?,
+        failure: None,
+    })
 }
 
 /// An [`AssociationInfo`] as a JSON object for a binding's callback: `{"callingAeTitle","calledAeTitle","peer"}`
@@ -248,6 +371,8 @@ pub struct FindRequest<'a> {
     pub peer: &'a str,
     /// The whole Identifier as received: matching keys with values, return keys empty, sequences included.
     pub identifier: &'a InMemDicomObject,
+    /// What was agreed on in association negotiation, of [`ScpOptions::find_negotiation`].
+    pub negotiated: FindNegotiation,
     /// Set once the C-FIND has ended without waiting for this call's answer (see [`FindRequestEnded`]).
     pub ended: &'a FindRequestEnded,
 }
@@ -282,7 +407,7 @@ pub enum FindJsonNaming {
 }
 
 /// A [`FindRequest`] as a JSON object for a binding's callback: the SOP class, both AE titles, the peer and
-/// `identifier`, the request's Identifier as standard DICOM JSON (hex keys, sequences included).
+/// `identifier`, the request's Identifier as standard DICOM JSON (hex keys, sequences included), and `negotiated`.
 pub fn find_request_json(
     request: &FindRequest<'_>,
     naming: FindJsonNaming,
@@ -299,6 +424,12 @@ pub fn find_request_json(
     object.insert(called.to_owned(), request.called_ae_title.into());
     object.insert("peer".to_owned(), request.peer.into());
     object.insert("identifier".to_owned(), identifier);
+    object.insert(
+        "negotiated".to_owned(),
+        request
+            .negotiated
+            .to_json(naming == FindJsonNaming::SnakeCase),
+    );
     serde_json::to_string(&serde_json::Value::Object(object)).map_err(|e| e.to_string())
 }
 
@@ -561,6 +692,11 @@ pub struct ScpOptions {
     /// don't fit the flat study search, such as Modality Worklist (`1.2.840.10008.5.1.4.31`). Takes precedence over
     /// [`Self::find_sop_classes`] for a UID in both. Default: empty.
     pub dataset_find_sop_classes: Vec<String>,
+    /// What the handler does of the options that a requestor can propose for a Study Root or Patient Root C-FIND (SOP
+    /// Class Extended Negotiation, PS3.4 C.5.1.1), such as combined date and time ranges. The ones that are both
+    /// proposed and set here are agreed on, and the handler is told ([`FindPageRequest::negotiated`],
+    /// [`FindRequest::negotiated`]). Default: none, and a proposal is left unanswered.
+    pub find_negotiation: FindNegotiation,
     /// SOP classes whose N-CREATE, N-SET, N-ACTION and N-EVENT-REPORT requests are answered through
     /// [`ScpHandlers::on_normalized`], for example Modality Performed Procedure Step (`1.2.840.10008.3.1.2.3.3`) or
     /// Storage Commitment Push Model (`1.2.840.10008.1.20.1`). For any other SOP class an N-CREATE/N-SET is answered
@@ -600,6 +736,7 @@ impl Default for ScpOptions {
                 uids::PATIENT_ROOT_QUERY_RETRIEVE_INFORMATION_MODEL_FIND.to_owned(),
             ],
             dataset_find_sop_classes: Vec::new(),
+            find_negotiation: FindNegotiation::default(),
             normalized_sop_classes: Vec::new(),
             max_normalized_data_set_bytes: DEFAULT_MAX_NORMALIZED_DATA_SET_BYTES,
             storage_transfer_syntax: None,
@@ -744,6 +881,15 @@ fn handle_association(
     for sop_class in &options.normalized_sop_classes {
         association_options = association_options.accept_role_selection(sop_class);
     }
+    if options.find_negotiation != FindNegotiation::default() {
+        for sop_class in [
+            uids::STUDY_ROOT_QUERY_RETRIEVE_INFORMATION_MODEL_FIND,
+            uids::PATIENT_ROOT_QUERY_RETRIEVE_INFORMATION_MODEL_FIND,
+        ] {
+            association_options = association_options
+                .accept_extended_negotiation(sop_class, options.find_negotiation.to_bytes());
+        }
+    }
     for sop_class in MPPS_SOP_CLASSES
         .iter()
         .chain(&[uids::STORAGE_COMMITMENT_PUSH_MODEL])
@@ -800,6 +946,17 @@ fn handle_association(
                         role.sop_class_uid,
                         u8::from(role.scu_role),
                         u8::from(role.scp_role)
+                    )
+                });
+            }
+            for answer in association.extended_negotiations() {
+                log_event(logger, || {
+                    format!(
+                        "association with {peer}: extended negotiation for {}: accepted [{}]",
+                        answer.sop_class_uid,
+                        FindNegotiation::from_bytes(&answer.application_info)
+                            .names(false)
+                            .join(", ")
                     )
                 });
             }
@@ -1543,13 +1700,15 @@ fn receive_and_store_dataset(
     Ok(0x0000)
 }
 
-const FIND_IDENTIFIER_KEYS: &[(&str, dcmnorm_core::Tag)] = &[
-    ("StudyInstanceUID", tags::STUDY_INSTANCE_UID),
-    ("StudyDate", tags::STUDY_DATE),
-    ("PatientName", tags::PATIENT_NAME),
-    ("PatientID", tags::PATIENT_ID),
+/// The keys that every handler has always got. One that doesn't say which keys it matched may know no others.
+const FIND_BASIC_KEYS: &[dcmnorm_core::Tag] = &[
+    tags::STUDY_INSTANCE_UID,
+    tags::STUDY_DATE,
+    tags::PATIENT_NAME,
+    tags::PATIENT_ID,
 ];
 
+/// The attributes of a match that are sent also when the request didn't ask for them.
 const FIND_RESPONSE_FIELDS: &[(&str, dcmnorm_core::Tag, VR)] = &[
     ("QueryRetrieveLevel", tags::QUERY_RETRIEVE_LEVEL, VR::CS),
     ("StudyInstanceUID", tags::STUDY_INSTANCE_UID, VR::UI),
@@ -1745,6 +1904,13 @@ fn handle_find(
         InMemDicomObject::read_dataset_with_ts(identifier_bytes.as_slice(), negotiated_ts)
             .map_err(|_| ())?;
 
+    let negotiated = association
+        .extended_negotiations()
+        .iter()
+        .find(|answer| answer.sop_class_uid == affected_sop_class_uid)
+        .map(|answer| FindNegotiation::from_bytes(&answer.application_info))
+        .unwrap_or_default();
+
     if options
         .dataset_find_sop_classes
         .iter()
@@ -1753,6 +1919,7 @@ fn handle_find(
         let calling_ae_title = association.peer_ae_title().trim().to_owned();
         let ended = FindRequestEnded::default();
         let request = FindRequest {
+            negotiated,
             sop_class_uid: &affected_sop_class_uid,
             calling_ae_title: &calling_ae_title,
             called_ae_title: &options.ae_title,
@@ -1800,20 +1967,27 @@ fn handle_find(
         );
     }
 
-    let mut filter = HashMap::new();
-    for (keyword, tag) in FIND_IDENTIFIER_KEYS {
-        if let Some(value) = element_str(&identifier, *tag) {
-            if !value.is_empty() {
-                filter.insert((*keyword).to_owned(), value);
-            }
-        }
-    }
+    let filter: HashMap<String, String> = identifier
+        .iter()
+        .filter(|element| !is_context_key(element))
+        .filter_map(|element| {
+            key_value(element)
+                .filter(|value| !value.is_empty())
+                .map(|value| (super::find_matching::tag_keyword(element.tag()), value))
+        })
+        .collect();
+    let keys = find_keys(&identifier, &negotiated);
+    let timezone_offset = element_str(&identifier, tags::TIMEZONE_OFFSET_FROM_UTC);
 
     // Logs query key names only, not values - an Identifier commonly carries PHI (PatientName,
     // PatientID) that a debug log shouldn't echo even at the debug tier. Mirrors `find_scu`'s own
     // logging of the same request shape on the SCU side.
     log_event(logger, || {
-        let mut keys: Vec<&str> = filter.keys().map(String::as_str).collect();
+        let mut keys: Vec<&str> = keys
+            .iter()
+            .filter(|key| key.matching != FindKeyMatch::Universal)
+            .map(|key| key.keyword.as_str())
+            .collect();
         keys.sort_unstable();
         format!(
             "received C-FIND-RQ (message id {message_id}); query key(s): [{}]; SOP class {affected_sop_class_uid}",
@@ -1827,8 +2001,16 @@ fn handle_find(
     let mut patients = (level == "PATIENT"
         && affected_sop_class_uid == uids::PATIENT_ROOT_QUERY_RETRIEVE_INFORMATION_MODEL_FIND)
         .then(HashSet::new);
+    let answer = FindAnswer::new(
+        &identifier,
+        &level,
+        association_info.called_ae_title,
+        logger,
+    );
+    let mut told_unsaid = false;
     let mut match_count = 0usize;
     let mut cursor: Option<String> = None;
+    let mut error_comment = None;
     let final_status = 'pages: loop {
         let page = handlers
             .on_find_page(&FindPageRequest {
@@ -1836,6 +2018,9 @@ fn handle_find(
                 sop_class_uid: &affected_sop_class_uid,
                 level: &level,
                 filter: &filter,
+                keys: &keys,
+                negotiated,
+                timezone_offset: timezone_offset.as_deref(),
                 cursor: cursor.as_deref(),
             })
             .and_then(|page| {
@@ -1854,6 +2039,36 @@ fn handle_find(
                 eprintln!("[dicom-scp] C-FIND on_find handler failed: {error}");
                 break 0xC000u16;
             }
+        };
+        if let Some(failure) = page.failure {
+            error_comment = failure.error_comment.as_deref().map(error_comment_lo);
+            break match failure.status {
+                0x0000 => 0xC000,
+                status if is_find_pending(status) => 0xC000,
+                status => status,
+            };
+        }
+        let unsupported = match &page.unsupported_keys {
+            Some(names) => requested_keys(&identifier, names),
+            None => {
+                if !told_unsaid {
+                    told_unsaid = true;
+                    log_unsaid_keys(&keys, message_id, logger);
+                }
+                Vec::new()
+            }
+        };
+        let pending_status = if unsupported.is_empty() {
+            0xFF00
+        } else {
+            log_event(logger, || {
+                format!(
+                    "C-FIND (message id {message_id}): the handler does not support key(s) [{}]; matches are sent \
+                     with status 0xFF01",
+                    unsupported.join(", ")
+                )
+            });
+            0xFF01
         };
         let by_patient = patients.is_some() && !page.as_given;
         for study in &page.matches {
@@ -1876,13 +2091,13 @@ fn handle_find(
             )? {
                 break 'pages 0xFE00u16;
             }
-            let match_bytes = find_match_bytes(study, by_patient, negotiated_ts)?;
-            // 0xFF00: Pending, matches follow (PS3.7 C.4.1) - the standard "another match
-            // is coming next" status for a C-FIND-RSP.
+            let match_bytes =
+                answer.match_bytes(study, by_patient, &unsupported, negotiated_ts, logger)?;
+            // Pending: another match follows, all keys supported (0xFF00) or not (0xFF01), PS3.4 C.4.1.1.4.
             send_command(
                 association,
                 pc_id,
-                &find_response_command(&affected_sop_class_uid, message_id, 0xFF00, None),
+                &find_response_command(&affected_sop_class_uid, message_id, pending_status, None),
             )
             .and_then(|()| send_data(association, pc_id, match_bytes))
             .map_err(|()| *close_reason = Some(find_connection_lost(match_count)))?;
@@ -1913,7 +2128,12 @@ fn handle_find(
     send_command(
         association,
         pc_id,
-        &find_response_command(&affected_sop_class_uid, message_id, final_status, None),
+        &find_response_command(
+            &affected_sop_class_uid,
+            message_id,
+            final_status,
+            error_comment,
+        ),
     )
     .map_err(|()| *close_reason = Some(find_connection_lost(match_count)))
 }
@@ -1951,12 +2171,57 @@ fn find_interrupted(
     Ok(cancelled)
 }
 
-/// The attributes of a match that are the patient's: a PATIENT level response has no others.
+/// The keys in `names` (as in [`FindPage::unsupported_keys`]) that `identifier` has.
+fn requested_keys(identifier: &InMemDicomObject, names: &[String]) -> Vec<String> {
+    let paths = super::find_matching::find_query_key_paths(identifier);
+    let tags: Vec<dcmnorm_core::Tag> = identifier.iter().map(|element| element.tag()).collect();
+    names
+        .iter()
+        .filter(|name| {
+            paths.contains(name)
+                || StandardDataDictionary
+                    .parse_tag(name)
+                    .is_some_and(|tag| tags.contains(&tag))
+        })
+        .cloned()
+        .collect()
+}
+
+/// Names the matching keys that a handler which doesn't say what it supports may have ignored: all but the ones every
+/// handler has always got.
+fn log_unsaid_keys(keys: &[FindKey], message_id: u16, logger: Option<&dyn DimseLogger>) {
+    let unsaid: Vec<&str> = keys
+        .iter()
+        .filter(|key| {
+            key.matching != FindKeyMatch::Universal && !FIND_BASIC_KEYS.contains(&key.tag)
+        })
+        .map(|key| key.keyword.as_str())
+        .collect();
+    if !unsaid.is_empty() {
+        log_event(logger, || {
+            format!(
+                "C-FIND (message id {message_id}): the handler does not say whether it matches key(s) [{}]; if it \
+                 ignores them, the answer has more than was asked for",
+                unsaid.join(", ")
+            )
+        });
+    }
+}
+
+/// The attributes of a match that are the patient's (PS3.4 Table C.6-1): a PATIENT level response has no others.
 const FIND_PATIENT_FIELDS: &[&str] = &[
     "PatientID",
     "IssuerOfPatientID",
     "PatientName",
     "PatientBirthDate",
+    "PatientBirthTime",
+    "PatientSex",
+    "OtherPatientNames",
+    "EthnicGroup",
+    "PatientComments",
+    "NumberOfPatientRelatedStudies",
+    "NumberOfPatientRelatedSeries",
+    "NumberOfPatientRelatedInstances",
 ];
 
 /// Whether the patient of `study` is not in `sent` yet; adds them. The Patient ID is what identifies a patient (the
@@ -1972,48 +2237,161 @@ fn is_new_patient(study: &HashMap<String, String>, sent: &mut HashSet<[String; 2
     key[0].is_empty() || sent.insert(key)
 }
 
-/// The Identifier of one Pending C-FIND-RSP: `study`'s fields (`patient_level`: only its patient's, and the level),
-/// encoded in the negotiated transfer syntax.
-fn find_match_bytes(
-    study: &HashMap<String, String>,
-    patient_level: bool,
-    negotiated_ts: &TransferSyntax,
-) -> Result<Vec<u8>, ()> {
-    // SpecificCharacterSet is declared unconditionally (not just when a value
-    // actually needs it) - PS3.5 6.1.2.3's default repertoire (used when this is
-    // absent) is 7-bit ASCII, and `on_find` results come from customer data
-    // (patient/study text) that isn't guaranteed to be ASCII-only. Without this,
-    // dicom-rs's writer hard-fails on encountering the first non-ASCII byte in any
-    // LO/SH/PN/etc. value below - aborting the whole C-FIND response (and, since
-    // that error propagates out of this association's handling loop, the connection
-    // itself) rather than just garbling that one field.
-    let mut elements = vec![DataElement::new(
-        tags::SPECIFIC_CHARACTER_SET,
-        VR::CS,
-        dicom_value!(Str, "ISO_IR 192"),
-    )];
-    if patient_level {
-        elements.push(DataElement::new(
-            tags::QUERY_RETRIEVE_LEVEL,
-            VR::CS,
-            dicom_value!(Str, "PATIENT"),
-        ));
+/// What the matches of one C-FIND are sent with.
+struct FindAnswer<'a> {
+    /// The request's Query/Retrieve Level, which each response repeats.
+    level: &'a str,
+    retrieve_ae_title: &'a str,
+    /// The attributes to send besides [`FIND_RESPONSE_FIELDS`], if a match has them: the ones the request asks for, and
+    /// the unique keys of a series or image.
+    others: Vec<(String, dcmnorm_core::Tag, VR)>,
+    /// The Required keys (PS3.4 C.6) of the level that the request asks for: present in a response also without a value.
+    required: Vec<(String, dcmnorm_core::Tag, VR)>,
+}
+
+impl<'a> FindAnswer<'a> {
+    fn new(
+        identifier: &InMemDicomObject,
+        level: &'a str,
+        retrieve_ae_title: &'a str,
+        logger: Option<&dyn DimseLogger>,
+    ) -> Self {
+        let required_tags: &[dcmnorm_core::Tag] = match level {
+            "PATIENT" => &[tags::PATIENT_NAME, tags::PATIENT_ID],
+            "SERIES" => &[tags::MODALITY, tags::SERIES_NUMBER],
+            "IMAGE" => &[tags::INSTANCE_NUMBER],
+            _ => &[
+                tags::STUDY_DATE,
+                tags::STUDY_TIME,
+                tags::ACCESSION_NUMBER,
+                tags::STUDY_ID,
+                tags::PATIENT_NAME,
+                tags::PATIENT_ID,
+            ],
+        };
+        let mut others: Vec<(String, dcmnorm_core::Tag, VR)> = Vec::new();
+        if matches!(level, "SERIES" | "IMAGE") {
+            others.push((
+                "SeriesInstanceUID".to_owned(),
+                tags::SERIES_INSTANCE_UID,
+                VR::UI,
+            ));
+        }
+        if level == "IMAGE" {
+            others.push(("SOPInstanceUID".to_owned(), tags::SOP_INSTANCE_UID, VR::UI));
+        }
+        let mut required = Vec::new();
+        let mut sequences = Vec::new();
+        for element in identifier.iter() {
+            let tag = element.tag();
+            if is_context_key(element) || tag == tags::RETRIEVE_AE_TITLE {
+                continue;
+            }
+            let keyword = super::find_matching::tag_keyword(tag);
+            let vr = StandardDataDictionary
+                .by_tag(tag)
+                .map_or(element.vr(), |entry| entry.vr().relaxed());
+            if vr == VR::SQ {
+                sequences.push(keyword);
+                continue;
+            }
+            if required_tags.contains(&tag) {
+                required.push((keyword.clone(), tag, vr));
+            }
+            if !FIND_RESPONSE_FIELDS
+                .iter()
+                .any(|(_, fixed, _)| *fixed == tag)
+                && !others.iter().any(|(_, other, _)| *other == tag)
+            {
+                others.push((keyword, tag, vr));
+            }
+        }
+        if !sequences.is_empty() {
+            log_event(logger, || {
+                format!(
+                    "C-FIND asks for sequence(s) [{}], which a study search doesn't return",
+                    sequences.join(", ")
+                )
+            });
+        }
+        Self {
+            level,
+            retrieve_ae_title,
+            others,
+            required,
+        }
     }
-    elements.extend(
-        FIND_RESPONSE_FIELDS
-            .iter()
-            .filter(|(keyword, ..)| !patient_level || FIND_PATIENT_FIELDS.contains(keyword))
-            .filter_map(|(keyword, tag, vr)| {
+
+    /// The Identifier of one Pending C-FIND-RSP: `study`'s fields (`patient_level`: only its patient's, and the level),
+    /// encoded in the negotiated transfer syntax. `unsupported` keys are left out if they have no value.
+    fn match_bytes(
+        &self,
+        study: &HashMap<String, String>,
+        patient_level: bool,
+        unsupported: &[String],
+        negotiated_ts: &TransferSyntax,
+        logger: Option<&dyn DimseLogger>,
+    ) -> Result<Vec<u8>, ()> {
+        let text = |tag, vr, value: &str| DataElement::new(tag, vr, dicom_value!(Str, value));
+        // SpecificCharacterSet is declared unconditionally (not just when a value
+        // actually needs it) - PS3.5 6.1.2.3's default repertoire (used when this is
+        // absent) is 7-bit ASCII, and `on_find` results come from customer data
+        // (patient/study text) that isn't guaranteed to be ASCII-only. Without this,
+        // dicom-rs's writer hard-fails on encountering the first non-ASCII byte in any
+        // LO/SH/PN/etc. value below - aborting the whole C-FIND response (and, since
+        // that error propagates out of this association's handling loop, the connection
+        // itself) rather than just garbling that one field.
+        let mut found = InMemDicomObject::from_element_iter([
+            text(tags::SPECIFIC_CHARACTER_SET, VR::CS, "ISO_IR 192"),
+            text(
+                tags::RETRIEVE_AE_TITLE,
+                VR::AE,
                 study
-                    .get(*keyword)
-                    .map(|value| DataElement::new(*tag, *vr, dicom_value!(Str, value.clone())))
-            }),
-    );
-    let mut match_bytes = Vec::new();
-    InMemDicomObject::from_element_iter(elements)
-        .write_dataset_with_ts(&mut match_bytes, negotiated_ts)
-        .map_err(|_| ())?;
-    Ok(match_bytes)
+                    .get("RetrieveAETitle")
+                    .map_or(self.retrieve_ae_title, String::as_str),
+            ),
+        ]);
+        if !self.level.is_empty() {
+            found.put(text(tags::QUERY_RETRIEVE_LEVEL, VR::CS, self.level));
+        }
+        let sent = |keyword: &str| !patient_level || FIND_PATIENT_FIELDS.contains(&keyword);
+        for (keyword, tag, vr) in &self.required {
+            if sent(keyword) && !unsupported.contains(keyword) {
+                found.put(DataElement::new(
+                    *tag,
+                    *vr,
+                    dcmnorm_core::PrimitiveValue::Empty,
+                ));
+            }
+        }
+        for (keyword, tag, vr) in FIND_RESPONSE_FIELDS {
+            if let Some(value) = study.get(*keyword).filter(|_| sent(keyword)) {
+                found.put(text(*tag, *vr, value));
+            }
+        }
+        for (keyword, tag, vr) in &self.others {
+            let Some(value) = study.get(keyword).filter(|_| sent(keyword)) else {
+                continue;
+            };
+            match super::find_matching::query_value(*vr, value) {
+                Ok(value) => {
+                    found.put(DataElement::new(*tag, *vr, value));
+                }
+                // Text of an attribute whose VR nobody knows.
+                Err(_) if *vr == VR::UN => {
+                    found.put(text(*tag, *vr, value));
+                }
+                Err(_) => log_event(logger, || {
+                    format!("the {keyword} of a C-FIND match is no valid {vr}; left out")
+                }),
+            }
+        }
+        let mut match_bytes = Vec::new();
+        found
+            .write_dataset_with_ts(&mut match_bytes, negotiated_ts)
+            .map_err(|_| ())?;
+        Ok(match_bytes)
+    }
 }
 
 /// How long [`wait_for_find_dataset`] waits between checks for a C-CANCEL-RQ.
@@ -2120,6 +2498,7 @@ fn wait_for_find_dataset(
     let peer = request.peer.to_owned();
     let identifier = request.identifier.clone();
     let ended = request.ended.clone();
+    let negotiated = request.negotiated;
     let spawned = std::thread::Builder::new()
         .name("dicom-scp-find".to_owned())
         .spawn(move || {
@@ -2129,6 +2508,7 @@ fn wait_for_find_dataset(
                 called_ae_title: &called_ae_title,
                 peer: &peer,
                 identifier: &identifier,
+                negotiated,
                 ended: &ended,
             };
             let answer = worker_handlers.on_find_dataset(&request);

@@ -2,6 +2,9 @@ package com.pohcee.dcmnorm;
 
 import com.pohcee.dcmnorm.internal.Json;
 
+import java.util.Arrays;
+import java.util.List;
+
 /** Optional arguments for {@link Dcmnorm#findScu}. */
 public final class FindScuOptions {
     private String callingAeTitle;
@@ -11,6 +14,7 @@ public final class FindScuOptions {
     private DimseLogger onLog;
     private String informationModel;
     private String identifierJson;
+    private List<String> negotiation;
 
     /** Defaults to {@code "DCMNORM"}. */
     public FindScuOptions callingAeTitle(String callingAeTitle) {
@@ -58,6 +62,15 @@ public final class FindScuOptions {
         return this;
     }
 
+    /** Options to propose to the peer (SOP Class Extended Negotiation, PS3.4 C.5.1.1), for {@code "study"} and
+     * {@code "patient"}: {@code "relational"}, {@code "combinedDateTime"}, {@code "fuzzyNames"}, {@code "timezone"},
+     * {@code "enhancedMultiFrame"}, {@code "emptyValue"}, {@code "multipleValue"}. {@link #onLog} is told which ones
+     * the peer didn't agree to; the query is then matched without. */
+    public FindScuOptions negotiation(String... negotiation) {
+        this.negotiation = Arrays.asList(negotiation);
+        return this;
+    }
+
     DimseLogger getOnLog() {
         return onLog;
     }
@@ -65,6 +78,7 @@ public final class FindScuOptions {
     String toJson() {
         return Json.object().put("callingAeTitle", callingAeTitle).put("calledAeTitle", calledAeTitle)
             .put("maxPduLength", maxPduLength).put("timeoutMs", timeoutMs)
-            .put("informationModel", informationModel).put("identifierJson", identifierJson).build();
+            .put("informationModel", informationModel).put("identifierJson", identifierJson)
+            .putStrings("negotiation", negotiation).build();
     }
 }

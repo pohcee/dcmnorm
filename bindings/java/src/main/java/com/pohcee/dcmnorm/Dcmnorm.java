@@ -537,7 +537,8 @@ public final class Dcmnorm {
      * C-FIND matching for an SCP that keeps its own records (PS3.4 C.2.2.2): returns each of
      * {@code candidates} that matches {@code identifierJson}, pruned to the keys the Identifier
      * asked for, as standard DICOM JSON (hex keys). Handles single values, UID lists, {@code *}/
-     * {@code ?} wildcards, date/time ranges (a DA and TM key pair is one date-time range), and
+     * {@code ?} wildcards, date/time ranges (a StudyDate and a StudyTime range separately, see {@link
+     * FindMatchesOptions#combinedDateTime}), and
      * sequence matching. The Identifier and each candidate are standard DICOM JSON. Throws on JSON
      * that isn't DICOM JSON, or on an invalid key (the message names it, e.g. {@code
      * ScheduledProcedureStepSequence>ScheduledProcedureStepStartDate}) - answer that {@code 0xA900}.
@@ -547,9 +548,14 @@ public final class Dcmnorm {
      */
     public static List<String> findMatches(String identifierJson, List<String> candidates,
         boolean caseInsensitivePersonNames, boolean caseInsensitiveText) throws DcmnormException {
-        String options = Json.object().put("caseInsensitivePersonNames", caseInsensitivePersonNames)
-            .put("caseInsensitiveText", caseInsensitiveText).build();
-        String json = nativeFindMatches(identifierJson, Json.encodeStringArray(candidates), options);
+        return findMatches(identifierJson, candidates, new FindMatchesOptions()
+            .caseInsensitivePersonNames(caseInsensitivePersonNames).caseInsensitiveText(caseInsensitiveText));
+    }
+
+    /** {@link #findMatches(String, List, boolean, boolean)} with every option there is. */
+    public static List<String> findMatches(String identifierJson, List<String> candidates,
+        FindMatchesOptions options) throws DcmnormException {
+        String json = nativeFindMatches(identifierJson, Json.encodeStringArray(candidates), options.toJson());
         return Json.asStringList(Json.parse(json));
     }
 

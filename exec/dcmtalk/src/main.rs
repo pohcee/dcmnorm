@@ -8,9 +8,9 @@ use clap::{ArgAction, Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use dcmnorm::dicom_io::{
     dataset_from_standard_json, echo_scu, find_scu, find_scu_dataset, identifier_from_query_keys,
     move_scu, normalized_scu, normalized_scu_response_json, start_scp, store_scu, DimseLogger,
-    EchoScuOptions, FindInformationModel, FindScuOptions, MoveScuOptions, MoveScuResult,
-    NormalizedCommand, NormalizedScuOptions, NormalizedScuRequest, QueryRetrieveLevel, ScpHandlers,
-    ScpOptions, StoreScuOptions, StoreScuResult,
+    EchoScuOptions, FindInformationModel, FindNegotiation, FindScuOptions, MoveScuOptions,
+    MoveScuResult, NormalizedCommand, NormalizedScuOptions, NormalizedScuRequest,
+    QueryRetrieveLevel, ScpHandlers, ScpOptions, StoreScuOptions, StoreScuResult,
 };
 use sha2::{Digest, Sha256};
 
@@ -137,7 +137,9 @@ struct FindscuArgs {
     #[command(flatten)]
     common: ScuCommonArgs,
 
-    /// Query key as KEY=VALUE (match) or bare KEY (return key, universal match). Repeatable.
+    /// Query key as KEY=VALUE (match) or bare KEY (return key, universal match). Repeatable. A value can have
+    /// wildcards (PatientName=SMI*), be a list (ModalitiesInStudy=CT\\PT) or a date or time range
+    /// (StudyDate=20261201-20261203, 20261201-, -20261203).
     /// With --worklist a key can reach into a sequence: ScheduledProcedureStepSequence>Modality=CT,
     /// or dcmtk's (0040,0100)[0].(0008,0060)=CT.
     #[arg(short = 'k', long = "key", action = ArgAction::Append, value_name = "KEY[=VALUE]")]
@@ -145,8 +147,23 @@ struct FindscuArgs {
 
     /// Query a Modality Worklist (1.2.840.10008.5.1.4.31) instead of Study Root; each match prints as
     /// standard DICOM JSON, sequences included
-    #[arg(short = 'W', long = "worklist")]
+    #[arg(short = 'W', long = "worklist", conflicts_with = "model")]
     worklist: bool,
+
+    /// Information model to query: study (Study Root), patient (Patient Root; also has the PATIENT level) or worklist
+    /// (as -W). Other levels: -k QueryRetrieveLevel=SERIES. patient and worklist print standard DICOM JSON
+    #[arg(
+        long = "model",
+        value_name = "study|patient|worklist",
+        default_value = "study"
+    )]
+    model: FindInformationModel,
+
+    /// Propose an option of the query to the peer, with a warning if it doesn't agree (repeatable):
+    /// combined-date-time (StudyDate and StudyTime ranges are one range), relational, fuzzy-names, timezone,
+    /// enhanced-multi-frame, empty-value, multiple-value
+    #[arg(long = "negotiate", value_name = "OPTION", action = ArgAction::Append)]
+    negotiate: Vec<String>,
 
     /// Our advertised max PDU length
     #[arg(long = "max-pdu", default_value_t = DEFAULT_SCU_MAX_PDU)]
@@ -223,6 +240,15 @@ struct StderrLogger;
 impl DimseLogger for StderrLogger {
     fn log(&self, message: String) {
         eprintln!("[dcmtalk] {message}");
+    }
+}
+
+/// What may make a result other than what was asked for: shown without `--verbose` too.
+struct WarningLogger;
+
+impl DimseLogger for WarningLogger {
+    fn log(&self, message: String) {
+        eprintln!("warning: {message}");
     }
 }
 
@@ -428,16 +454,27 @@ fn run_findscu(args: FindscuArgs) -> Result<(), Box<dyn std::error::Error>> {
         timeout: common.timeout.map(Duration::from_secs),
         on_log: logger_box(common.verbose),
         cancel: None,
+        negotiation: FindNegotiation::from_names(&args.negotiate).map_err(other_error)?,
+        on_warning: Some(Box::new(WarningLogger)),
     };
 
-    let matches = if args.worklist {
-        let identifier = identifier_from_query_keys(&args.keys)?;
-        find_scu_dataset(
-            &common.destination,
-            &identifier,
-            FindInformationModel::ModalityWorklist,
-            options,
-        )?
+    let model = if args.worklist {
+        FindInformationModel::ModalityWorklist
+    } else {
+        args.model
+    };
+    let matches = if model != FindInformationModel::StudyRoot {
+        let mut keys = args.keys;
+        let has_level = keys.iter().any(|key| {
+            let name = key.split('=').next().unwrap_or_default();
+            let name = name.replace(['(', ')', ',', ' '], "");
+            name == "QueryRetrieveLevel" || name == "00080052"
+        });
+        if model == FindInformationModel::PatientRoot && !has_level {
+            keys.push("QueryRetrieveLevel=STUDY".to_owned());
+        }
+        let identifier = identifier_from_query_keys(&keys)?;
+        find_scu_dataset(&common.destination, &identifier, model, options)?
     } else {
         find_scu(&common.destination, &parse_query_keys(&args.keys), options)?
     };

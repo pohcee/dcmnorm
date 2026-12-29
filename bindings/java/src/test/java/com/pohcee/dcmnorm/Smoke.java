@@ -618,6 +618,14 @@ public final class Smoke {
                     "the error should name identifierJson, got: " + expected.getMessage());
             }
 
+            try {
+                Dcmnorm.findScu(destination, Map.of("PatientName", ""), new FindScuOptions().negotiation("nonsense"));
+                throw new AssertionError("an unknown negotiation option should raise");
+            } catch (DcmnormException expected) {
+                check(expected.getMessage().contains("nonsense"),
+                    "the error should name the option, got: " + expected.getMessage());
+            }
+
             // A connection a peer actively refuses (nothing listening) should raise, not hang or
             // silently report success - exercises the association-failure error path without
             // needing a second server.
@@ -662,6 +670,13 @@ public final class Smoke {
             check(expected.getMessage().contains("ScheduledProcedureStepStartDate"),
                 "the error should name the key, got: " + expected.getMessage());
         }
+
+        String when = "{\"00080020\":{\"vr\":\"DA\",\"Value\":[\"%s\"]},\"00080030\":{\"vr\":\"TM\",\"Value\":[\"%s\"]}}";
+        String between = String.format(when, "20261201-20261203", "1000-1800");
+        List<String> study = List.of(String.format(when, "20261202", "0900"));
+        check(Dcmnorm.findMatches(between, study).isEmpty(), "date and time ranges match separately by default");
+        check(Dcmnorm.findMatches(between, study, new FindMatchesOptions().combinedDateTime(true)).size() == 1,
+            "and as one range when asked");
 
         System.out.println("findMatches: OK");
     }

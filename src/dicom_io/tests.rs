@@ -3905,6 +3905,7 @@ fn find_scu_collects_pending_matches_until_success_status() {
             timeout: None,
             on_log: None,
             cancel: None,
+            ..Default::default()
         },
     )
     .unwrap();
@@ -4718,6 +4719,7 @@ fn find_scu_aborts_on_absolute_timeout_when_peer_never_responds() {
             timeout: Some(std::time::Duration::from_millis(200)),
             on_log: None,
             cancel: None,
+            ..Default::default()
         },
     );
 
@@ -4769,6 +4771,7 @@ fn find_scu_returns_cancelled_error_when_signalled_mid_wait() {
             timeout: None,
             on_log: None,
             cancel: Some(cancel),
+            ..Default::default()
         },
     );
 
@@ -4834,6 +4837,7 @@ fn find_scu_dataset_cancel_releases_or_aborts_as_requested() {
                 timeout: Some(std::time::Duration::from_secs(10)),
                 on_log: None,
                 cancel: Some(cancel),
+                ..Default::default()
             },
         );
         assert!(
@@ -4927,6 +4931,7 @@ fn find_scu_dataset_deadline_covers_an_unanswered_release() {
             timeout: Some(std::time::Duration::from_millis(800)),
             on_log: None,
             cancel: None,
+            ..Default::default()
         },
     );
     let elapsed = started.elapsed();
@@ -4969,6 +4974,7 @@ fn find_scu_dataset_deadline_covers_a_trickled_release_reply() {
             timeout: Some(std::time::Duration::from_millis(800)),
             on_log: None,
             cancel: None,
+            ..Default::default()
         },
     );
     let elapsed = started.elapsed();
@@ -5010,6 +5016,7 @@ fn find_scu_dataset_keeps_its_result_when_the_release_ends_before_the_deadline()
                 timeout: Some(std::time::Duration::from_secs(5)),
                 on_log: None,
                 cancel: None,
+                ..Default::default()
             },
         );
         assert_eq!(
@@ -5298,6 +5305,7 @@ fn scp_round_trips_echo_store_find_move_against_the_scu_functions() {
             timeout: None,
             on_log: None,
             cancel: None,
+            ..Default::default()
         },
     )
     .unwrap();
@@ -5443,6 +5451,7 @@ fn scp_handlers_are_told_which_association_each_request_came_on() {
             timeout: None,
             on_log: None,
             cancel: None,
+            ..Default::default()
         },
     )
     .unwrap();
@@ -5856,6 +5865,7 @@ fn scp_find_response_with_non_ascii_text_does_not_close_the_connection() {
             timeout: None,
             on_log: None,
             cancel: None,
+            ..Default::default()
         },
     )
     .unwrap();
@@ -7121,6 +7131,7 @@ fn find_scu_reads_pending_match_and_final_response_packed_into_one_pdu() {
             timeout: Some(std::time::Duration::from_secs(10)),
             on_log: None,
             cancel: None,
+            ..Default::default()
         },
     )
     .unwrap();
@@ -12104,6 +12115,7 @@ fn worklist_scu_options(calling_ae: &str) -> FindScuOptions {
         timeout: Some(std::time::Duration::from_secs(10)),
         on_log: None,
         cancel: None,
+        ..Default::default()
     }
 }
 
@@ -12748,7 +12760,7 @@ impl ScpHandlers for PagedFindHandlers {
         Ok(super::FindPage {
             matches: vec![study_match(&format!("1.2.{}", page + 1))],
             next: (page + 1 < self.pages).then(|| (page + 1).to_string()),
-            as_given: false,
+            ..Default::default()
         })
     }
 
@@ -13027,6 +13039,7 @@ impl ScpHandlers for PatientFindHandlers {
             },
             next: first.then(|| "1".to_owned()),
             as_given: self.as_given,
+            ..Default::default()
         })
     }
 
@@ -13164,5 +13177,509 @@ fn scp_sends_a_page_as_given_when_the_handler_says_so() {
     for found in &matches {
         let level = found.element(tags::QUERY_RETRIEVE_LEVEL).unwrap();
         assert_eq!(level.to_str().unwrap().trim(), "STUDY");
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Study C-FIND: every key, each type of matching, unsupported keys, and what a match is sent with
+// ---------------------------------------------------------------------------------------------
+
+type FindFields = std::collections::HashMap<String, String>;
+
+fn find_fields(fields: &[(&str, &str)]) -> FindFields {
+    fields
+        .iter()
+        .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+        .collect()
+}
+
+/// What a [`KeyFindHandlers`] was asked.
+#[derive(Debug, Clone, Default)]
+struct SeenFind {
+    level: String,
+    filter: FindFields,
+    keys: Vec<super::FindKey>,
+    negotiated: super::FindNegotiation,
+    timezone_offset: Option<String>,
+}
+
+/// Answers every C-FIND with `page`.
+struct KeyFindHandlers {
+    page: super::FindPage,
+    seen: std::sync::Mutex<Option<SeenFind>>,
+}
+
+impl ScpHandlers for KeyFindHandlers {
+    fn on_find(&self, _filter: &FindFields) -> Result<Vec<FindFields>, String> {
+        panic!("the SCP calls on_find_page");
+    }
+
+    fn on_find_page(
+        &self,
+        request: &super::FindPageRequest<'_>,
+    ) -> Result<super::FindPage, String> {
+        *self.seen.lock().unwrap() = Some(SeenFind {
+            level: request.level.to_owned(),
+            filter: request.filter.clone(),
+            keys: request.keys.to_vec(),
+            negotiated: request.negotiated,
+            timezone_offset: request.timezone_offset.map(str::to_owned),
+        });
+        Ok(self.page.clone())
+    }
+
+    fn on_move(&self, _study: &str, _destination: &str) -> Result<bool, String> {
+        Ok(false)
+    }
+
+    fn on_association_complete(&self, _stored: &std::collections::HashMap<String, Vec<String>>) {}
+}
+
+/// An application written before a handler got more than four keys: gives its studies whatever was asked for.
+struct OldFindHandlers;
+
+impl ScpHandlers for OldFindHandlers {
+    fn on_find(&self, filter: &FindFields) -> Result<Vec<FindFields>, String> {
+        let id = filter.get("PatientID").map_or("P1", String::as_str);
+        Ok(vec![find_fields(&[
+            ("StudyInstanceUID", "1.2.1"),
+            ("PatientID", id),
+            ("_id", "internal"),
+        ])])
+    }
+
+    fn on_move(&self, _study: &str, _destination: &str) -> Result<bool, String> {
+        Ok(false)
+    }
+
+    fn on_association_complete(&self, _stored: &std::collections::HashMap<String, Vec<String>>) {}
+}
+
+struct KeyFind {
+    /// The matches as flat DICOM JSON, or the error.
+    result: Result<Vec<serde_json::Value>, String>,
+    warnings: Vec<String>,
+    log: Vec<String>,
+}
+
+/// Sends `query` with `find_scu`, proposing `propose`, to an SCP over `handlers` that does `supported`.
+fn key_find(
+    handlers: std::sync::Arc<dyn ScpHandlers>,
+    query: &[(&str, &str)],
+    propose: super::FindNegotiation,
+    supported: super::FindNegotiation,
+) -> KeyFind {
+    let cache_dir = std::env::temp_dir().join(format!(
+        "dcmnorm-scp-key-find-test-{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir_all(&cache_dir).unwrap();
+    let logger = std::sync::Arc::new(MockLogger {
+        lines: std::sync::Mutex::new(Vec::new()),
+    });
+    let warnings = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let scp = start_scp(
+        0,
+        cache_dir.clone(),
+        handlers,
+        ScpOptions {
+            ae_title: "KEY-SCP".to_owned(),
+            on_log: Some(logger.clone()),
+            find_negotiation: supported,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    struct Warnings(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+    impl super::DimseLogger for Warnings {
+        fn log(&self, message: String) {
+            self.0.lock().unwrap().push(message);
+        }
+    }
+    let result = find_scu(
+        &format!("127.0.0.1:{}", scp.local_port()),
+        &find_fields(query),
+        FindScuOptions {
+            timeout: Some(std::time::Duration::from_secs(10)),
+            negotiation: propose,
+            on_warning: Some(Box::new(Warnings(warnings.clone()))),
+            ..Default::default()
+        },
+    )
+    .map(|matches| {
+        matches
+            .iter()
+            .map(|json| serde_json::from_str(json).unwrap())
+            .collect()
+    })
+    .map_err(|error| error.to_string());
+    scp.stop();
+    fs::remove_dir_all(&cache_dir).unwrap();
+    let warnings = warnings.lock().unwrap().clone();
+    let log = logger.lines.lock().unwrap().clone();
+    KeyFind {
+        result,
+        warnings,
+        log,
+    }
+}
+
+/// What the handler gets for `query`.
+fn seen_find(query: &[(&str, &str)]) -> SeenFind {
+    let handlers = std::sync::Arc::new(KeyFindHandlers {
+        page: super::FindPage::default(),
+        seen: std::sync::Mutex::new(None),
+    });
+    let none = super::FindNegotiation::default();
+    let found = key_find(handlers.clone(), query, none, none);
+    assert_eq!(found.result.unwrap().len(), 0);
+    let seen = handlers.seen.lock().unwrap().clone();
+    seen.expect("the handler was called")
+}
+
+/// Answers `query` with `page`.
+fn answered_find(query: &[(&str, &str)], page: super::FindPage) -> KeyFind {
+    let handlers = std::sync::Arc::new(KeyFindHandlers {
+        page,
+        seen: std::sync::Mutex::new(None),
+    });
+    let none = super::FindNegotiation::default();
+    key_find(handlers, query, none, none)
+}
+
+/// The value of an attribute in a flat match; `Some(null)` for an empty one, `None` for a missing one.
+fn sent<'a>(found: &'a serde_json::Value, tag: &str) -> Option<&'a serde_json::Value> {
+    found.get(tag)
+}
+
+#[test]
+fn scp_gives_a_study_find_handler_every_key() {
+    // Each on its own: what used to be dropped, and so matched every study.
+    for (keyword, value) in [
+        ("StudyInstanceUID", "1.2\\1.3"),
+        ("StudyDate", "20261201-"),
+        ("StudyTime", "1000-1200"),
+        ("AccessionNumber", "A123"),
+        ("StudyID", "7"),
+        ("PatientName", "SMI*"),
+        ("PatientID", "P1"),
+        ("PatientBirthDate", "19700101"),
+        ("PatientSex", "F"),
+        ("ModalitiesInStudy", "CT\\PT"),
+        ("Modality", "CT"),
+        ("StudyDescription", "*HEAD*"),
+        ("ReferringPhysicianName", "DOE^*"),
+        ("NumberOfStudyRelatedInstances", "12"),
+    ] {
+        let seen = seen_find(&[(keyword, value)]);
+        assert_eq!(seen.level, "STUDY");
+        assert_eq!(seen.filter, find_fields(&[(keyword, value)]));
+        assert_eq!(seen.keys.len(), 1);
+        assert_eq!(seen.keys[0].keyword, keyword);
+        assert_eq!(seen.keys[0].value, value);
+    }
+}
+
+#[test]
+fn scp_tells_the_types_of_matching_apart_at_every_level() {
+    use super::FindKeyMatch::*;
+    for level in ["PATIENT", "STUDY", "SERIES", "IMAGE"] {
+        let seen = seen_find(&[
+            ("QueryRetrieveLevel", level),
+            ("SpecificCharacterSet", "ISO_IR 192"),
+            ("TimezoneOffsetFromUTC", "-0600"),
+            ("RetrieveAETitle", ""),
+            ("StudyInstanceUID", "1.2\\1.3"),
+            ("StudyDate", "20261201-20261203"),
+            ("StudyTime", "1130"),
+            ("PatientName", "M\u{fc}l*"),
+            ("SeriesNumber", "2"),
+            ("StudyDescription", ""),
+            ("StudyID", "*"),
+        ]);
+        assert_eq!(seen.level, level);
+        assert_eq!(seen.timezone_offset.as_deref(), Some("-0600"));
+        assert!(!seen.negotiated.timezone);
+        let keys: Vec<_> = seen
+            .keys
+            .iter()
+            .map(|key| (key.keyword.as_str(), key.matching, key.value.as_str()))
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                ("StudyDate", Range, "20261201-20261203"),
+                ("StudyTime", Single, "1130"),
+                ("StudyDescription", Universal, ""),
+                ("PatientName", Wildcard, "M\u{fc}l*"),
+                ("StudyInstanceUID", List, "1.2\\1.3"),
+                ("StudyID", Universal, ""),
+                ("SeriesNumber", Single, "2"),
+            ]
+        );
+        assert_eq!(seen.keys[0].from.as_deref(), Some("20261201"));
+        assert_eq!(seen.keys[0].to.as_deref(), Some("20261203"));
+        assert_eq!(seen.filter["PatientName"], "M\u{fc}l*");
+        assert!(!seen.filter.contains_key("TimezoneOffsetFromUTC"));
+    }
+}
+
+#[test]
+fn scp_leaves_an_invalid_key_to_the_handler() {
+    let mut page = super::FindPage {
+        matches: vec![find_fields(&[("StudyInstanceUID", "1.2.1")])],
+        ..Default::default()
+    };
+    let query = [("StudyTime", "2200-0600")];
+    let seen = seen_find(&query);
+    assert_eq!(seen.keys[0].matching, super::FindKeyMatch::Invalid);
+    assert!(seen.keys[0].problem.is_some());
+    assert_eq!(answered_find(&query, page.clone()).result.unwrap().len(), 1);
+
+    page.failure = Some(super::FindFailure {
+        status: 0xA900,
+        error_comment: Some("StudyTime ends before it starts".to_owned()),
+    });
+    let found = answered_find(&query, page.clone());
+    assert!(
+        found.result.unwrap_err().contains("0xA900"),
+        "{:?}",
+        found.log
+    );
+    assert!(found
+        .log
+        .iter()
+        .any(|line| line.contains("0 match(es), final status=0xA900")));
+
+    // A failure can't be a success, which would say that there are no matches.
+    for status in [0x0000, 0xFF00, 0xFF01] {
+        page.failure.as_mut().unwrap().status = status;
+        let found = answered_find(&query, page.clone());
+        assert!(found.result.unwrap_err().to_uppercase().contains("0XC000"));
+    }
+}
+
+#[test]
+fn scp_tells_the_requestor_which_answers_ignore_a_key() {
+    let page = |unsupported: Option<&[&str]>| super::FindPage {
+        matches: vec![find_fields(&[("StudyInstanceUID", "1.2.1")])],
+        unsupported_keys: unsupported.map(|names| names.iter().map(|&n| n.to_owned()).collect()),
+        ..Default::default()
+    };
+    let query = [
+        ("AccessionNumber", "A123"),
+        ("PatientSex", "F"),
+        ("PatientID", "P1"),
+    ];
+    for names in [
+        &["PatientSex"][..],
+        &["00100040"],
+        &["(0010,0040)"],
+        &["StudyID", "PatientSex"],
+    ] {
+        let found = answered_find(&query, page(Some(names)));
+        assert_eq!(found.result.unwrap().len(), 1);
+        assert_eq!(found.warnings.len(), 1, "{names:?}");
+        assert!(found.warnings[0].contains("0xFF01"));
+    }
+    // All supported, or only what wasn't asked for is not: an ordinary answer.
+    for names in [&[][..], &["StudyID"], &["NoSuchKeyword"]] {
+        let found = answered_find(&query, page(Some(names)));
+        assert_eq!(found.result.unwrap().len(), 1);
+        assert_eq!(found.warnings, [""; 0], "{names:?}");
+        assert!(!found.log.iter().any(|line| line.contains("does not say")));
+    }
+    // A handler that doesn't say: the log names what it may have missed, but not the keys it has always got.
+    let found = answered_find(&query, page(None));
+    assert_eq!(found.warnings, [""; 0]);
+    let line = found
+        .log
+        .iter()
+        .find(|line| line.contains("does not say"))
+        .unwrap();
+    assert!(line.contains("[AccessionNumber, PatientSex]"), "{line}");
+    assert!(!found.log.iter().any(|line| line.contains("A123")));
+}
+
+#[test]
+fn scp_keeps_answering_through_a_handler_that_knows_four_keys() {
+    let none = super::FindNegotiation::default();
+    let found = key_find(
+        std::sync::Arc::new(OldFindHandlers),
+        &[("PatientID", "P7"), ("AccessionNumber", "A123")],
+        none,
+        none,
+    );
+    let matches = found.result.unwrap();
+    assert_eq!(matches.len(), 1);
+    assert_eq!(matches[0]["00100020"], "P7");
+    assert_eq!(found.warnings, [""; 0]);
+    assert!(found
+        .log
+        .iter()
+        .any(|line| line.contains("does not say whether it matches key(s) [AccessionNumber]")));
+}
+
+#[test]
+fn scp_sends_the_attributes_that_the_request_asks_for() {
+    let study = find_fields(&[
+        ("StudyInstanceUID", "1.2.1"),
+        ("StudyDescription", "HEAD"),
+        ("StudyID", "7"),
+        ("PatientSex", "F"),
+        ("PatientAge", "050Y"),
+        ("_id", "internal"),
+    ]);
+    let page = super::FindPage {
+        matches: vec![study],
+        unsupported_keys: Some(vec!["AccessionNumber".to_owned()]),
+        ..Default::default()
+    };
+    let found = answered_find(
+        &[
+            ("StudyID", ""),
+            ("PatientSex", ""),
+            ("StudyTime", ""),
+            ("AccessionNumber", "A*"),
+            ("ReferringPhysicianName", ""),
+        ],
+        page,
+    );
+    let matches = found.result.unwrap();
+    let found = &matches[0];
+    assert_eq!(found["00080052"], "STUDY");
+    assert_eq!(found["00080054"], "KEY-SCP");
+    assert_eq!(found["0020000D"], "1.2.1");
+    assert_eq!(found["00081030"], "HEAD", "sent unasked, as ever");
+    assert_eq!(found["00200010"], "7");
+    assert_eq!(found["00100040"], "F");
+    // A Required key without a value is there and empty; an Optional one, and one the handler hasn't got, is not.
+    assert!(sent(found, "00080030").is_some());
+    assert!(sent(found, "00080050").is_none());
+    assert!(sent(found, "00080090").is_none());
+    assert!(sent(found, "00101010").is_none(), "not asked for");
+}
+
+#[test]
+fn scp_answers_series_and_image_level_with_their_unique_keys() {
+    let page = |fields| super::FindPage {
+        matches: vec![find_fields(fields)],
+        ..Default::default()
+    };
+    let found = answered_find(
+        &[
+            ("QueryRetrieveLevel", "SERIES"),
+            ("StudyInstanceUID", "1.2.1"),
+            ("Modality", "CT"),
+            ("SeriesNumber", ""),
+        ],
+        page(&[
+            ("StudyInstanceUID", "1.2.1"),
+            ("SeriesInstanceUID", "1.2.1.1"),
+            ("Modality", "CT"),
+            ("SeriesDescription", "AXIAL"),
+        ]),
+    );
+    let matches = found.result.unwrap();
+    assert_eq!(matches[0]["00080052"], "SERIES");
+    assert_eq!(matches[0]["0020000E"], "1.2.1.1");
+    assert_eq!(matches[0]["00080060"], "CT");
+    assert!(sent(&matches[0], "00200011").is_some());
+    assert!(sent(&matches[0], "0008103E").is_none());
+
+    let found = answered_find(
+        &[
+            ("QueryRetrieveLevel", "IMAGE"),
+            ("StudyInstanceUID", "1.2.1"),
+            ("SeriesInstanceUID", "1.2.1.1"),
+            ("Rows", ""),
+        ],
+        page(&[
+            ("SeriesInstanceUID", "1.2.1.1"),
+            ("SOPInstanceUID", "1.2.1.1.1"),
+            ("Rows", "512"),
+        ]),
+    );
+    let matches = found.result.unwrap();
+    assert_eq!(matches[0]["00080018"], "1.2.1.1.1");
+    assert_eq!(matches[0]["00280010"].to_string().trim_matches('"'), "512");
+}
+
+#[test]
+fn scp_and_scu_agree_on_what_both_do() {
+    let names = |names: &[&str]| super::FindNegotiation::from_names(names).unwrap();
+    let query = [
+        ("StudyDate", "20261201-20261202"),
+        ("StudyTime", "2200-0600"),
+    ];
+    for (propose, supported, agreed) in [
+        (
+            &["combinedDateTime"][..],
+            &["combinedDateTime"][..],
+            &["combinedDateTime"][..],
+        ),
+        (
+            &["combinedDateTime", "fuzzyNames"],
+            &["combinedDateTime"],
+            &["combinedDateTime"],
+        ),
+        (&["combinedDateTime"], &[], &[]),
+        (&[], &["combinedDateTime"], &[]),
+    ] {
+        let handlers = std::sync::Arc::new(KeyFindHandlers {
+            page: super::FindPage::default(),
+            seen: std::sync::Mutex::new(None),
+        });
+        let found = key_find(handlers.clone(), &query, names(propose), names(supported));
+        assert!(found.result.is_ok());
+        let seen = handlers.seen.lock().unwrap().clone().unwrap();
+        assert_eq!(seen.negotiated, names(agreed), "{propose:?} {supported:?}");
+        let expected = if agreed.is_empty() {
+            super::FindKeyMatch::Invalid
+        } else {
+            super::FindKeyMatch::Range
+        };
+        assert_eq!(seen.keys[1].matching, expected);
+        assert_eq!(
+            found.warnings.len(),
+            usize::from(propose.len() > agreed.len()),
+            "{:?}",
+            found.warnings
+        );
+    }
+}
+
+#[test]
+fn find_page_json_is_read_strictly() {
+    let page = super::find_page_from_json(
+        r#"{"matches":[{"PatientID":"1"}],"next":"2","unsupportedKeys":["StudyID"]}"#,
+        "onFindPage",
+    )
+    .unwrap();
+    assert_eq!(page.matches[0]["PatientID"], "1");
+    assert_eq!(page.next.as_deref(), Some("2"));
+    assert_eq!(page.unsupported_keys.unwrap(), ["StudyID"]);
+    let page = super::find_page_from_json(
+        r#"{"status":43264,"error_comment":"bad date"}"#,
+        "on_find_page",
+    )
+    .unwrap();
+    assert_eq!(page.failure.unwrap().status, 0xA900);
+    for wrong in [
+        "[]",
+        "{}",
+        r#"{"status":0}"#,
+        r#"{"matches":[{"PatientID":1}]}"#,
+        r#"{"matches":[],"unsupportedKeys":"StudyID"}"#,
+        r#"{"matches":[],"asGiven":7}"#,
+        r#"{"status":"A900"}"#,
+        r#"{"status":70000}"#,
+    ] {
+        let error = super::find_page_from_json(wrong, "onFindPage").unwrap_err();
+        assert!(error.starts_with("onFindPage"), "{error}");
     }
 }

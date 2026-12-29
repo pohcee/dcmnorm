@@ -11,13 +11,16 @@
 //!   text only when [`FindMatchOptions::case_insensitive_text`] is set. AE titles and UIDs are
 //!   always case-sensitive.
 //! - **List of UIDs** (C.2.2.2.2) and, for other single-valued text keys, a `\`-separated list
-//!   meaning "any of" (multiple value matching, C.2.2.2.8).
+//!   meaning "any of", or "all of" with [`FindMatchOptions::multiple_value`] (C.2.2.2.8).
+//! - **Empty value** (C.2.2.2.7), a key of `""`, only with [`FindMatchOptions::empty_value`].
 //! - **Wildcard** (C.2.2.2.4): `*` (any run, including none) and `?` (one character) in every
 //!   text VR except UI, DA, TM and DT; the whole value is matched (no component-wise PN matching).
 //! - **Range** (C.2.2.2.5) for DA, TM and DT: `A-B`, `A-`, `-B` and a single value, inclusive;
 //!   a TM range compares as far as the shorter value goes (`10-11` includes `1130`).
-//!   A DA key and its TM partner (StudyDate/StudyTime, ScheduledProcedureStepStartDate/Time, ...)
-//!   that are **both** ranges match as one date-time range (C.2.2.2.5.1).
+//!   A worklist's ScheduledProcedureStepStartDate/Time (and EndDate/Time) that are **both** ranges
+//!   match as one date-time range (K.6.1.2.2). StudyDate/StudyTime and the like match separately,
+//!   unless [`FindMatchOptions::combined_date_time`] says that combining was negotiated
+//!   (C.2.2.2.5.4).
 //! - **Sequence** (C.2.2.2.6): a sequence key with no items, or whose item has only universal
 //!   keys, is universal; otherwise at least one item of the candidate's sequence must match every
 //!   key of the Identifier's (first) item.
@@ -52,6 +55,21 @@ pub struct FindMatchOptions {
     /// Compare other text (LO, SH, CS, LT, ST, UC, UT, ...) case-insensitively. AE and UI stay
     /// case-sensitive. Default `false` (the standard's literal matching).
     pub case_insensitive_text: bool,
+    /// Match a date range and a time range of the same thing (StudyDate/StudyTime, ...) as one range of
+    /// date-times: `20261201-20261203` with `1000-1800` is from the 1st at 10:00 to the 3rd at 18:00.
+    /// The standard has it only where it was negotiated (PS3.4 C.2.2.2.5.4); otherwise the two match
+    /// separately, 10:00 to 18:00 on each of the three days. Default `false`. A worklist's
+    /// ScheduledProcedureStepStartDate/Time are combined either way (K.6.1.2.2).
+    pub combined_date_time: bool,
+    /// Empty Value Matching (C.2.2.2.7) was negotiated: a key of exactly two quotation marks matches
+    /// what has no value. Default `false`.
+    pub empty_value: bool,
+    /// Multiple Value Matching (C.2.2.2.8) was negotiated: of a key with several values (`CT\PT`), not
+    /// a UID list, each must match. Default `false`: any of them.
+    pub multiple_value: bool,
+    /// A candidate that has no value for a key matches it, whatever is asked for: how C.2.2.1.2 has it
+    /// for Required keys, the value being unknown. Default `false`: it never matches.
+    pub match_missing_values: bool,
 }
 
 impl Default for FindMatchOptions {
@@ -59,6 +77,10 @@ impl Default for FindMatchOptions {
         Self {
             case_insensitive_person_names: true,
             case_insensitive_text: false,
+            combined_date_time: false,
+            empty_value: false,
+            multiple_value: false,
+            match_missing_values: false,
         }
     }
 }
@@ -83,12 +105,21 @@ impl fmt::Display for FindMatchError {
 
 impl std::error::Error for FindMatchError {}
 
-/// DA/TM pairs that combine into one date-time range when both keys are ranges (C.2.2.2.5.1).
+/// DA/TM pairs that combine into one date-time range when both keys are ranges and combined matching was negotiated
+/// (C.2.2.2.5.4).
 const DATE_TIME_PAIRS: &[(Tag, Tag)] = &[
     (tags::STUDY_DATE, tags::STUDY_TIME),
     (tags::SERIES_DATE, tags::SERIES_TIME),
     (tags::ACQUISITION_DATE, tags::ACQUISITION_TIME),
     (tags::CONTENT_DATE, tags::CONTENT_TIME),
+    (
+        tags::PERFORMED_PROCEDURE_STEP_START_DATE,
+        tags::PERFORMED_PROCEDURE_STEP_START_TIME,
+    ),
+];
+
+/// The pairs of the Modality Worklist, which always combine (K.6.1.2.2).
+const WORKLIST_DATE_TIME_PAIRS: &[(Tag, Tag)] = &[
     (
         tags::SCHEDULED_PROCEDURE_STEP_START_DATE,
         tags::SCHEDULED_PROCEDURE_STEP_START_TIME,
@@ -97,14 +128,48 @@ const DATE_TIME_PAIRS: &[(Tag, Tag)] = &[
         tags::SCHEDULED_PROCEDURE_STEP_END_DATE,
         tags::SCHEDULED_PROCEDURE_STEP_END_TIME,
     ),
-    (
-        tags::PERFORMED_PROCEDURE_STEP_START_DATE,
-        tags::PERFORMED_PROCEDURE_STEP_START_TIME,
-    ),
 ];
 
+/// The pairs of `query` that are matched as one date-time range: both keys are ranges, and combining applies to them.
+pub(super) fn combined_pairs(
+    query: &InMemDicomObject,
+    combined_date_time: bool,
+) -> Vec<(Tag, Tag, String, String)> {
+    WORKLIST_DATE_TIME_PAIRS
+        .iter()
+        .chain(DATE_TIME_PAIRS.iter().filter(|_| combined_date_time))
+        .filter_map(|(date_tag, time_tag)| {
+            let date = key_text(query, *date_tag).filter(|value| value.contains('-'))?;
+            let time = key_text(query, *time_tag).filter(|value| value.contains('-'))?;
+            Some((*date_tag, *time_tag, date, time))
+        })
+        .collect()
+}
+
+/// A key that asks for what has no value (C.2.2.2.7).
+pub(super) const EMPTY_VALUE_KEY: &str = "\"\"";
+
+pub(super) fn has_empty_value_matching(vr: VR) -> bool {
+    matches!(
+        vr,
+        VR::AE
+            | VR::CS
+            | VR::DA
+            | VR::DT
+            | VR::LO
+            | VR::LT
+            | VR::PN
+            | VR::SH
+            | VR::ST
+            | VR::TM
+            | VR::UC
+            | VR::UR
+            | VR::UT
+    )
+}
+
 /// Whether `tag` in an Identifier is never a matching key nor a return key that is pruned.
-fn is_control_key(tag: Tag) -> bool {
+pub(super) fn is_control_key(tag: Tag) -> bool {
     tag.group() == 0x0000
         || tag.group() == 0x0002
         || tag == tags::SPECIFIC_CHARACTER_SET
@@ -150,18 +215,19 @@ pub fn identifier_matches(
     candidate: &InMemDicomObject,
     options: &FindMatchOptions,
 ) -> Result<bool, FindMatchError> {
-    validate_identifier(identifier)?;
+    validate_object(identifier, options, "")?;
     object_matches(identifier, candidate, options, "")
 }
 
 /// Checks every non-universal DA, TM and DT key of `identifier`, sequence items included, and
 /// every combined date-time range, without looking at a candidate: a malformed Identifier is an
 /// error even when no candidate has the attribute (or there are no candidates at all).
-pub fn validate_identifier(identifier: &InMemDicomObject) -> Result<(), FindMatchError> {
-    validate_object(identifier, "")
-}
-
-fn validate_object(query: &InMemDicomObject, prefix: &str) -> Result<(), FindMatchError> {
+fn validate_object(
+    query: &InMemDicomObject,
+    options: &FindMatchOptions,
+    prefix: &str,
+) -> Result<(), FindMatchError> {
+    let combined = combined_pairs(query, options.combined_date_time);
     for element in query.iter() {
         let tag = element.tag();
         if is_control_key(tag) {
@@ -170,7 +236,7 @@ fn validate_object(query: &InMemDicomObject, prefix: &str) -> Result<(), FindMat
         let key = || format!("{prefix}{}", tag_keyword(tag));
         if element.vr() == VR::SQ || matches!(element.value(), Value::Sequence(_)) {
             if let Some(item) = element.items().and_then(|items| items.first()) {
-                validate_object(item, &format!("{}>", key()))?;
+                validate_object(item, options, &format!("{}>", key()))?;
             }
             continue;
         }
@@ -180,11 +246,11 @@ fn validate_object(query: &InMemDicomObject, prefix: &str) -> Result<(), FindMat
         if value.is_empty() || value == "*" {
             continue;
         }
-        let half_of_combined_range = DATE_TIME_PAIRS.iter().any(|(date_tag, time_tag)| {
-            *time_tag == tag
-                && value.contains('-')
-                && key_text(query, *date_tag).is_some_and(|date| date.contains('-'))
-        });
+        if options.empty_value && value == EMPTY_VALUE_KEY && has_empty_value_matching(element.vr())
+        {
+            continue;
+        }
+        let half_of_combined_range = combined.iter().any(|(_, time_tag, ..)| *time_tag == tag);
         let checked = match element.vr() {
             VR::DA => date_range(&value).map(drop),
             VR::TM if half_of_combined_range => time_range(&value).map(drop),
@@ -197,15 +263,8 @@ fn validate_object(query: &InMemDicomObject, prefix: &str) -> Result<(), FindMat
             message,
         })?;
     }
-    for (date_tag, time_tag) in DATE_TIME_PAIRS {
-        let (Some(date_value), Some(time_value)) =
-            (key_text(query, *date_tag), key_text(query, *time_tag))
-        else {
-            continue;
-        };
-        if date_value.contains('-') && time_value.contains('-') {
-            combined_range_for(&date_value, &time_value, *date_tag, *time_tag, prefix)?;
-        }
+    for (date_tag, time_tag, date_value, time_value) in &combined {
+        combined_range_for(date_value, time_value, *date_tag, *time_tag, prefix)?;
     }
     Ok(())
 }
@@ -238,21 +297,22 @@ fn object_matches(
 ) -> Result<bool, FindMatchError> {
     // Combined date-time ranges first; their two keys are then skipped below.
     let mut combined: Vec<Tag> = Vec::new();
-    for (date_tag, time_tag) in DATE_TIME_PAIRS {
-        let (Some(date_value), Some(time_value)) =
-            (key_text(query, *date_tag), key_text(query, *time_tag))
-        else {
-            continue;
-        };
-        if !(date_value.contains('-') && time_value.contains('-')) {
-            continue;
-        }
+    for (date_tag, time_tag, date_value, time_value) in
+        &combined_pairs(query, options.combined_date_time)
+    {
         combined.push(*date_tag);
         combined.push(*time_tag);
-        let range = combined_range_for(&date_value, &time_value, *date_tag, *time_tag, prefix)?;
+        let range = combined_range_for(date_value, time_value, *date_tag, *time_tag, prefix)?;
         // Both halves of the candidate's date-time are needed: an absent or empty TM is not
-        // midnight (an empty attribute never matches a non-universal key), and a malformed one
-        // is no point in time at all.
+        // midnight (an empty attribute never matches a non-universal key, unless
+        // `match_missing_values`), and a malformed one is no point in time at all.
+        if options.match_missing_values
+            && [*date_tag, *time_tag]
+                .iter()
+                .any(|tag| candidate_text(candidate, *tag).is_none_or(|text| text.is_empty()))
+        {
+            continue;
+        }
         let candidate_date = candidate_text(candidate, *date_tag)
             .map(|value| normalize_date(&value))
             .filter(|value| is_calendar_date(value));
@@ -286,11 +346,23 @@ fn object_matches(
         if value.is_empty() || value == "*" {
             continue; // universal
         }
-        let candidate_values = match candidate.get(tag).and_then(element_text) {
-            Some(text) if !text.is_empty() => text,
-            _ => return Ok(false),
-        };
         let vr = element.vr();
+        let candidate_values = candidate
+            .get(tag)
+            .and_then(element_text)
+            .filter(|text| !text.is_empty());
+        if options.empty_value && value == EMPTY_VALUE_KEY && has_empty_value_matching(vr) {
+            if candidate_values.is_some() {
+                return Ok(false);
+            }
+            continue;
+        }
+        let Some(candidate_values) = candidate_values else {
+            if options.match_missing_values {
+                continue;
+            }
+            return Ok(false);
+        };
         if !value_matches(vr, &value, &candidate_values, options).map_err(|message| {
             FindMatchError {
                 key: key(),
@@ -340,7 +412,7 @@ fn is_universal_object(object: &InMemDicomObject) -> bool {
     })
 }
 
-fn element_text(element: &InMemElement) -> Option<String> {
+pub(super) fn element_text(element: &InMemElement) -> Option<String> {
     match element.value() {
         Value::Primitive(_) => {}
         _ => return None,
@@ -368,7 +440,7 @@ fn candidate_text(object: &InMemDicomObject, tag: Tag) -> Option<String> {
     object.get(tag).and_then(element_text)
 }
 
-fn trim_padding(text: &str) -> &str {
+pub(super) fn trim_padding(text: &str) -> &str {
     text.trim_matches(|c: char| c == ' ' || c == '\0')
 }
 
@@ -411,20 +483,27 @@ fn value_matches(
                 VR::AE => false,
                 _ => options.case_insensitive_text,
             };
-            // PN components may legitimately contain no '\', but a PN key is one name: no list.
-            let alternatives: Vec<&str> = if vr == VR::PN {
+            // PN components may legitimately contain no '\', but a PN key is one name: no list, unless multiple value
+            // matching was negotiated.
+            let alternatives: Vec<&str> = if vr == VR::PN && !options.multiple_value {
                 vec![key]
             } else {
                 key.split('\\').map(trim_padding).collect()
             };
+            let all = options.multiple_value && alternatives.len() > 1;
             for alternative in &alternatives {
+                let mut found = false;
                 for value in &candidates {
                     if text_matches(alternative, value, fold)? {
-                        return Ok(true);
+                        found = true;
+                        break;
                     }
                 }
+                if found != all {
+                    return Ok(found);
+                }
             }
-            Ok(false)
+            Ok(all)
         }
     }
 }
@@ -507,7 +586,7 @@ fn normalize_datetime(value: &str) -> String {
 }
 
 /// Pads a (normalized) time to `HHMMSS.FFFFFF` so it can be concatenated to a date.
-fn pad_time(time: &str) -> String {
+pub(super) fn pad_time(time: &str) -> String {
     let mut padded = time.to_owned();
     let template = "000000.000000";
     if padded.len() < template.len() {
@@ -522,6 +601,22 @@ fn pad_time(time: &str) -> String {
     padded
 }
 
+/// Fills a (normalized) time out to the latest `HHMMSS.FFFFFF` it covers (`11` -> `115959.999999`).
+pub(super) fn fill_time(time: &str) -> String {
+    let template = "995959.999999";
+    let mut filled = time.to_owned();
+    if filled.len() < 6 {
+        filled.push_str(&template[filled.len()..6]);
+    }
+    if filled.len() == 6 {
+        filled.push('.');
+    }
+    if filled.len() < template.len() {
+        filled.push_str(&template[filled.len()..]);
+    }
+    filled
+}
+
 fn check_digits(value: &str, what: &str, lengths: &[usize]) -> Result<(), String> {
     let digits_only = value
         .chars()
@@ -534,7 +629,7 @@ fn check_digits(value: &str, what: &str, lengths: &[usize]) -> Result<(), String
 }
 
 /// Whether `date` (normalized `YYYYMMDD`) is a real calendar date.
-fn is_calendar_date(date: &str) -> bool {
+pub(super) fn is_calendar_date(date: &str) -> bool {
     if date.len() != 8 || !date.bytes().all(|b| b.is_ascii_digit()) {
         return false;
     }
@@ -608,9 +703,9 @@ fn is_reversed(range: &TextRange) -> bool {
 
 /// An inclusive range on comparable strings; `None` bounds are open.
 #[derive(Debug)]
-struct TextRange {
-    low: Option<String>,
-    high: Option<String>,
+pub(super) struct TextRange {
+    pub(super) low: Option<String>,
+    pub(super) high: Option<String>,
 }
 
 impl TextRange {
@@ -657,7 +752,7 @@ fn split_range(key: &str) -> Result<(Option<&str>, Option<&str>), String> {
     }
 }
 
-fn date_range(key: &str) -> Result<TextRange, String> {
+pub(super) fn date_range(key: &str) -> Result<TextRange, String> {
     let (low, high) = split_range(key)?;
     let bound = |value: Option<&str>| -> Result<Option<String>, String> {
         value
@@ -683,7 +778,7 @@ fn date_range(key: &str) -> Result<TextRange, String> {
     Ok(range)
 }
 
-fn time_range(key: &str) -> Result<TextRange, String> {
+pub(super) fn time_range(key: &str) -> Result<TextRange, String> {
     let (low, high) = split_range(key)?;
     let bound = |value: Option<&str>| -> Result<Option<String>, String> {
         value
@@ -705,7 +800,7 @@ fn time_range(key: &str) -> Result<TextRange, String> {
 
 /// [`time_range`] for a TM key that is not half of a combined date-time range: its own bounds must be in order.
 /// (In a combined range only the full timestamps are ordered, so an overnight `2200-0600` stays valid there.)
-fn standalone_time_range(key: &str) -> Result<TextRange, String> {
+pub(super) fn standalone_time_range(key: &str) -> Result<TextRange, String> {
     let range = time_range(key)?;
     if is_reversed(&range) {
         return Err(format!("{key:?} is a reversed range (end before start)"));
@@ -716,7 +811,7 @@ fn standalone_time_range(key: &str) -> Result<TextRange, String> {
 const DT_OFFSET_UNSUPPORTED: &str =
     "UTC offsets are not supported in date-time keys; give the date-time without one";
 
-fn datetime_range(key: &str) -> Result<TextRange, String> {
+pub(super) fn datetime_range(key: &str) -> Result<TextRange, String> {
     // A DT range is split on the '-' between two values, so a `-ZZXX` offset can't be told apart from a range's
     // end: offsets are refused in keys, never dropped or read as a bound (they are ignored on candidates).
     if key.contains('+') {
@@ -750,7 +845,7 @@ fn datetime_range(key: &str) -> Result<TextRange, String> {
     Ok(range)
 }
 
-/// C.2.2.2.5.1: `D1-D2` with `T1-T2` is the range from D1T1 to D2T2 (an open end stays open; a
+/// C.2.2.2.5.4: `D1-D2` with `T1-T2` is the range from D1T1 to D2T2 (an open end stays open; a
 /// missing time is the start of the day for the low bound and the end of the day for the high one).
 /// The order is checked on the full timestamps, so an overnight range (`D-D+1` with `2200-0600`)
 /// is valid and `D-D` with `1000-0900` is not.
@@ -763,19 +858,7 @@ fn combined_date_time_range(dates: TextRange, times: TextRange) -> Result<TextRa
     });
     let high = dates.high.map(|date| {
         let time = times.high.as_deref().unwrap_or("235959.999999");
-        // Fill a short high time with the latest value it covers (`11` -> `115959.999999`).
-        let template = "995959.999999";
-        let mut filled = time.to_owned();
-        if filled.len() < 6 {
-            filled.push_str(&template[filled.len()..6]);
-        }
-        if filled.len() == 6 {
-            filled.push('.');
-        }
-        if filled.len() < template.len() {
-            filled.push_str(&template[filled.len()..]);
-        }
-        format!("{date}{filled}")
+        format!("{date}{}", fill_time(time))
     });
     if let (Some(low), Some(high)) = (&low, &high) {
         if low > high {
@@ -841,7 +924,7 @@ pub fn prune_to_requested_keys(
 
 /// The candidates that match `identifier`, each reduced with [`prune_to_requested_keys`], in
 /// their original order. The Identifier is validated once, before any candidate is looked at
-/// ([`validate_identifier`]).
+/// (`validate_object`).
 ///
 /// When the Identifier has a ScheduledProcedureStepSequence key (a Modality Worklist query), a
 /// candidate with several Scheduled Procedure Steps is matched step by step: each matching step
@@ -853,7 +936,7 @@ pub fn find_matches(
     candidates: &[InMemDicomObject],
     options: &FindMatchOptions,
 ) -> Result<Vec<InMemDicomObject>, FindMatchError> {
-    validate_identifier(identifier)?;
+    validate_object(identifier, options, "")?;
     let split_steps = identifier
         .get(tags::SCHEDULED_PROCEDURE_STEP_SEQUENCE)
         .is_some();
@@ -2057,5 +2140,108 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    fn keys_match(keys: &[&str], candidate: &[&str], options: FindMatchOptions) -> bool {
+        let object = |keys: &[&str]| {
+            identifier_from_query_keys(&keys.iter().map(|k| (*k).to_owned()).collect::<Vec<_>>())
+                .unwrap()
+        };
+        identifier_matches(&object(keys), &object(candidate), &options).unwrap()
+    }
+
+    #[test]
+    fn study_date_and_time_ranges_match_separately_unless_combined() {
+        let keys = ["StudyDate=20060705-20060707", "StudyTime=1000-1800"];
+        let combined = FindMatchOptions {
+            combined_date_time: true,
+            ..Default::default()
+        };
+        // The standard's own example (C.2.2.2.5.4): 9:00 on the second of the three days.
+        let early = ["StudyDate=20060706", "StudyTime=0900"];
+        assert!(!keys_match(&keys, &early, FindMatchOptions::default()));
+        assert!(keys_match(&keys, &early, combined));
+        let within = ["StudyDate=20060706", "StudyTime=1100"];
+        assert!(keys_match(&keys, &within, FindMatchOptions::default()));
+        assert!(keys_match(&keys, &within, combined));
+        // A worklist's are combined either way (K.6.1.2.2).
+        let worklist = [
+            "ScheduledProcedureStepStartDate=20060705-20060707",
+            "ScheduledProcedureStepStartTime=1000-1800",
+        ];
+        let step = [
+            "ScheduledProcedureStepStartDate=20060706",
+            "ScheduledProcedureStepStartTime=0900",
+        ];
+        assert!(keys_match(&worklist, &step, FindMatchOptions::default()));
+    }
+
+    #[test]
+    fn negotiated_empty_and_multiple_values() {
+        let options = FindMatchOptions {
+            empty_value: true,
+            multiple_value: true,
+            ..Default::default()
+        };
+        let default = FindMatchOptions::default();
+        for (key, candidate, negotiated, otherwise) in [
+            ("AccessionNumber=\"\"", "AccessionNumber", true, false),
+            ("AccessionNumber=\"\"", "PatientID=1", true, false),
+            ("AccessionNumber=\"\"", "AccessionNumber=A1", false, false),
+            (
+                "ModalitiesInStudy=CT\\PT",
+                "ModalitiesInStudy=PT\\CT\\SR",
+                true,
+                true,
+            ),
+            (
+                "ModalitiesInStudy=CT\\PT",
+                "ModalitiesInStudy=CT",
+                false,
+                true,
+            ),
+            (
+                "ModalitiesInStudy=CT\\PT",
+                "ModalitiesInStudy=MR",
+                false,
+                false,
+            ),
+            // A UID list is any of them, whatever was negotiated.
+            (
+                "StudyInstanceUID=1.2\\1.3",
+                "StudyInstanceUID=1.3",
+                true,
+                true,
+            ),
+        ] {
+            assert_eq!(
+                keys_match(&[key], &[candidate], options),
+                negotiated,
+                "{key} {candidate}"
+            );
+            assert_eq!(
+                keys_match(&[key], &[candidate], default),
+                otherwise,
+                "{key} {candidate}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_missing_value_matches_only_when_asked_to() {
+        let options = FindMatchOptions {
+            match_missing_values: true,
+            combined_date_time: true,
+            ..Default::default()
+        };
+        let keys = [
+            "AccessionNumber=A1",
+            "StudyDate=20060705-20060707",
+            "StudyTime=1000-1800",
+        ];
+        let unknown = ["AccessionNumber", "StudyDate=20060706"];
+        assert!(keys_match(&keys, &unknown, options));
+        assert!(!keys_match(&keys, &unknown, FindMatchOptions::default()));
+        assert!(!keys_match(&keys, &["AccessionNumber=B2"], options));
     }
 }
