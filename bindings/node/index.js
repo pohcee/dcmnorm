@@ -901,6 +901,7 @@ module.exports.startEchoScu = nativeBinding.startEchoScu
 module.exports.startFindScu = nativeBinding.startFindScu
 module.exports.startStoreScu = nativeBinding.startStoreScu
 module.exports.storeScu = nativeBinding.storeScu
+module.exports.supportsFindPages = nativeBinding.supportsFindPages
 module.exports.supportsNormalizedServices = nativeBinding.supportsNormalizedServices
 module.exports.supportsStorageCommitment = nativeBinding.supportsStorageCommitment
 module.exports.tagForKeyword = nativeBinding.tagForKeyword

@@ -295,9 +295,35 @@ const server = dcmnorm.startDicomServer(104, cacheDir, "MY-SCP", null, null,
   });
 ```
 
+### Searches with a great many matches
+
+`onFind` resolves every match at once, so nothing is sent until the last one has been found, and a
+requestor may give up before that. Give `startDicomServer` an `onFindPage` (its last argument, used
+instead of `onFind`) to answer a page at a time, each sent as soon as it is there:
+
+```js
+const server = dcmnorm.startDicomServer(104, cacheDir, "MY-SCP", null, null,
+  onFind, onMove, onAssociationComplete, onLog, null, null, null, null,
+  async (err, pageJson, associationJson) => {
+    const { filter, level, cursor } = JSON.parse(pageJson); // cursor: null for the first page
+    const { studies, more, last } = await searchStudies(filter, { after: cursor, limit: 500 });
+    return JSON.stringify({ matches: studies, next: more ? last : null });
+  });
+```
+
+`next` is any string (an offset, a key). It isn't called again once the requestor has cancelled the
+search or gone away; `onLog` then says how many matches had been sent. `supportsFindPages()` tells
+whether the installed version has it.
+
+Matches are sent in the order given. `level` is the request's Query/Retrieve Level. The callbacks
+may always give studies: a Patient Root search at `PATIENT` level is answered with one response per
+patient (PS3.4 C.4.1.3.1), known by Patient ID, within `IssuerOfPatientID` if the matches have one. To
+decide that yourself, add `asGiven: true` to the page and its matches are sent as they are; give each a
+`QueryRetrieveLevel: "PATIENT"` then.
+
 ### Modality Worklist
 
-`startDicomServer` answers Modality Worklist C-FIND when given its two trailing arguments,
+`startDicomServer` answers Modality Worklist C-FIND when given its two arguments
 `onFindDataset` and `datasetFindSopClasses` (default: Modality Worklist only). `onFindDataset`
 gets the request with its whole Identifier as standard DICOM JSON, sequences included, and
 resolves the matches. `findMatches` does the PS3.4 C.2.2.2 matching and pruning for you over
