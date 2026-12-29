@@ -107,7 +107,7 @@
    *   imageActive, mprActive, vrAvailable, vrActive (3D), keyImage: null (key images off) | { shown, marked }, paneCount, maximized,
    *   registration: null | { items: [{ id, label, disabled, checkable?, checked? } | { separator: true }] },
    *   fusion: null | { items: [same shape] } (fusion.js PaneFusion.menuState)
-   *   pdf: null | { how }: a PDF is shown, zoomed as PdfView.how says
+   *   pdf: null | { how, page, pages }: a PDF is shown, zoomed as PdfView.how says, at that page (from 0)
    *   fusionLayer: null | { items: [same shape, `items` = a submenu] } (PaneFusion.layerMenuState: the fusion line's menu)
    *   cad: null | { items: [same shape] } (cad-marks.js menuState)
    * }
@@ -158,7 +158,10 @@
 
     const transformDisabled = !usable(control("transform"));
     const resetItem = { type: "item", id: "reset-view", label: t("Reset view"), key: "", icon: "fullscreen", checkable: false, checked: false, disabled: !(s.imageActive || s.mprActive || s.pdf), action: { run: "resetView" } };
-    const view = s.pdf ? [resetItem] : [
+    const view = s.pdf ? [
+      { type: "submenu", id: "transform", label: t("Transform"), icon: "repeat", disabled: transformDisabled, items: transformItems(transformDisabled).filter((x) => !/^flip-/.test(x.id)) },
+      resetItem,
+    ] : [
       {
         type: "submenu", id: "transform", label: t("Transform"), icon: "repeat", disabled: transformDisabled,
         items: transformItems(transformDisabled),
@@ -177,7 +180,7 @@
       view.push({ type: "submenu", id: "zoom-options", label: t("Zoom"), icon: "zoom-in", disabled: false, items: trimSeparators(zoomItems(s, { tools: false, reset: false, linked: false, transform: false })) });
     }
     const nav = imageNavigationItems(s);
-    if (nav.length) view.push({ type: "submenu", id: "navigation", label: t("Image"), icon: "film", disabled: false, items: nav });
+    if (nav.length) view.push({ type: "submenu", id: "navigation", label: s.pdf ? t("Page") : t("Image"), icon: "film", disabled: false, items: nav });
     view.push(...tilesSubmenu(s));
     const slides = slideTrayItems(s);
     if (slides.length) view.push({ type: "submenu", id: "slides", label: t("Slides"), icon: "th-list", disabled: false, items: slides });
@@ -390,6 +393,12 @@
   // MPR / 3D pane (its plane has a depth, not an image index) or a single image.
   function imageNavigationItems(state, { always = false } = {}) {
     const s = state || {};
+    if (s.pdf) {
+      return s.pdf.pages > 1 ? [
+        item("nav-first", t("First page"), { key: "Home", icon: "step-backward", disabled: s.pdf.page === 0, action: { imageEdge: "first" } }),
+        item("nav-last", t("Last page"), { key: "End", icon: "step-forward", disabled: s.pdf.page === s.pdf.pages - 1, action: { imageEdge: "last" } }),
+      ] : [];
+    }
     const n = s.navigation || {};
     const stack = !!n.stack && !s.mprActive;
     if (!stack && !always) return [];
@@ -843,7 +852,7 @@
       mpr: readMpr(controller),
       windowLevel: readWindowLevel(controller),
       zoom: readZoom(controller),
-      pdf: call(controller, "_isPdfShown") ? { how: controller._pdfView.how } : null,
+      pdf: call(controller, "_isPdfShown") ? { how: controller._pdfView.how, page: controller._pdfView.pageIndex, pages: controller._pdfView.pageCount() } : null,
       navigation: readNavigation(controller),
       slide: readSlide(controller),
       count: slidePane && controller.measureOverlay && typeof controller.measureOverlay.countState === "function" ? controller.measureOverlay.countState() : null,

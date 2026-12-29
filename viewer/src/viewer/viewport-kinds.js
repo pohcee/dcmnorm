@@ -21,7 +21,7 @@
  *   IMAGE_NAV, IMAGE_NAV_BUTTONS  "image-nav" (in every kind's set but the slide's) and the four steppers that follow it
  *   viewportKindOf(controller) the kind of a ViewportController; no controller (no active pane) is "document", so the
  *                              shortcuts only a viewer pane can use do nothing
- *   PDF_TOOLS                  what a document that is a PDF has more than the others (the option `pdf`): its pages zoom and pan
+ *   PDF_TOOLS                  what a document that is a PDF has more than the others (the option `pdf`): its pages zoom, pan and turn
  *   controlAllowed(kind, id, {monochrome, pdf})  whether a control applies: in the kind's set (or PDF_TOOLS), not NEVER_USABLE,
  *                              and not the W/L group of a colour slide (monochrome false)
  *   shortcutAllowed(kind, key, {monochrome})  false only for a key that stands for a control the kind can't use
@@ -124,7 +124,7 @@
     document: new Set([...GLOBAL, "btn-tool-scroll", "btn-link-select", IMAGE_NAV]),
   });
 
-  const PDF_TOOLS = Object.freeze(["btn-tool-zoom-group", "btn-tool-pan"]);
+  const PDF_TOOLS = Object.freeze(["btn-tool-zoom-group", "btn-tool-pan", "btn-transform-select"]);
 
   const NEVER_USABLE = Object.freeze({ mpr: new Set(), "3d": new Set() });
 
