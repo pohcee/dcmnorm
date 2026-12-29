@@ -413,6 +413,7 @@ version = "0.55.0"
 dependencies = [
  "j2k",
  "rayon",
+ "tracing",
 ]
 
 [[package]]

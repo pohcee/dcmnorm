@@ -282,6 +282,7 @@ pub struct FrameDecoder {
     /// Native 8-bit samples swapped within 16-bit words ([`PixelFacts::byte_swapped`]).
     byte_swapped: bool,
     scratch: Vec<u8>,
+    warning: Option<&'static str>,
 }
 
 /// Masking to BitsStored and sign extension from it, as `render.rs decode_grayscale_values`
@@ -390,7 +391,14 @@ impl FrameDecoder {
                 photometric_interpretation: Some(facts.photometric_interpretation.clone()),
             },
             scratch: Vec::new(),
+            warning: None,
         })
+    }
+
+    /// What was wrong with the last frame given to [`Self::decode_into`] that didn't keep it from being decoded in
+    /// full: `"end_marker_missing"` for a JPEG 2000 codestream that lacks only its end marker (EOC).
+    pub fn warning(&self) -> Option<&'static str> {
+        self.warning
     }
 
     pub fn sample_format(&self) -> FrameSampleFormat {
@@ -412,6 +420,7 @@ impl FrameDecoder {
     /// Decode one frame's `span` (as `index_frames` gives it: native bytes, or whole items from
     /// the frame's first item tag) into `out`.
     pub fn decode_into(&mut self, span: &[u8], out: &mut [u8]) -> Result<(), FrameDecodeError> {
+        self.warning = None;
         if out.len() != self.frame_bytes() {
             return Err(FrameDecodeError::OutputSize {
                 expected: self.frame_bytes(),
@@ -508,6 +517,9 @@ impl FrameDecoder {
                     }
                 }
                 uses_mct = j2k_codestream::uses_mct(located.codestream);
+                if j2k_codestream::missing_end_marker(located.codestream).is_some() {
+                    self.warning = Some("end_marker_missing");
+                }
             }
         }
 

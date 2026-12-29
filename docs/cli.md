@@ -351,6 +351,9 @@ labeled JPEG 2000 whose fragment doesn't start with a JPEG 2000 marker), malform
 mismatched UIDs, and (checked but non-fatal by default) suspect geometry/window/CT-rescale
 metadata. No pixel codec ever runs, so it stays cheap enough for a full-archive batch scan.
 
+JPEG 2000 frames that are whole but for their end marker (EOC) are a warning
+(`pixel/jpeg2000-end-marker-missing`): dcmnorm decodes them, other software may not.
+
 For video it also compares `NumberOfFrames` with the pictures in the stream (an error), and the
 length of `FrameTimeVector` and `PerFrameFunctionalGroupsSequence` (a warning). It doesn't decode
 them, so it doesn't look for damaged frames. A stream that can't be read at all (not the codec its transfer

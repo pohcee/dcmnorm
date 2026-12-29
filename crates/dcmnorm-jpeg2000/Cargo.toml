@@ -12,6 +12,7 @@ include = ["/src/**", "/README.md"]
 
 [dependencies]
 j2k = "0.15"
+tracing = "0.1.34"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 rayon = "1.10"

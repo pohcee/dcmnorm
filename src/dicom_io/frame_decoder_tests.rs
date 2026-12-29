@@ -624,6 +624,34 @@ fn htj2k_layout_mismatch_falls_back_to_the_registry() {
 }
 
 #[test]
+fn a_jpeg2000_frame_without_its_end_marker_is_decoded_with_a_warning() {
+    for uid in [J2K, HTJ2K] {
+        let bytes = transcode_dicom_bytes(std::fs::read(fixture("mr.dcm")).unwrap(), uid).unwrap();
+        let index = index_of(&bytes);
+        let mut decoder = FrameDecoder::new(index.pixel.as_ref().unwrap()).unwrap();
+        let mut span = span_bytes(&bytes, &index, 0);
+        let mut whole = vec![0u8; decoder.frame_bytes()];
+        decoder.decode_into(&span, &mut whole).unwrap();
+        assert_eq!(decoder.warning(), None, "{uid}");
+
+        let end = span
+            .windows(2)
+            .rposition(|pair| pair == [0xFF, 0xD9])
+            .unwrap();
+        span[end..end + 2].fill(0);
+        let mut out = vec![0u8; decoder.frame_bytes()];
+        decoder.decode_into(&span, &mut out).unwrap();
+        assert_eq!(decoder.warning(), Some("end_marker_missing"), "{uid}");
+        assert!(out == whole, "{uid}");
+
+        // The next frame's warning is its own.
+        span[end..end + 2].copy_from_slice(&[0xFF, 0xD9]);
+        decoder.decode_into(&span, &mut out).unwrap();
+        assert_eq!(decoder.warning(), None, "{uid}");
+    }
+}
+
+#[test]
 fn bad_span_rejected() {
     let bytes = std::fs::read(fixture("sc_jpeg_baseline.dcm")).unwrap();
     let index = index_of(&bytes);
