@@ -25,8 +25,9 @@
  *
  * Usage: const view = new DVPdfDocument.PdfView({ container, doc, win }); await view.open(bytes); view.relayout;
  * view.close - and open again for the next PDF. view.zoom (of the page in the middle), .bounds, .setZoom(how, at),
- * .zoomBy(factor, at), .panBy(dx, dy); `at` is a point of the window that stays where it is. Options: wheelZooms() ->
- * whether the plain wheel zooms too, onZoom() after the zoom changed. Pure helpers (pageZoom, pageCssSize, renderScale,
+ * .zoomBy(factor, at), .panBy(dx, dy); `at` is a point of the window that stays where it is. view.pageIndex, .goToPage(index);
+ * view.rotation, .setRotation(degrees), of every page and beside its own. Options: wheelZooms() -> whether the plain wheel zooms
+ * too, onZoom() after the zoom changed, onPage() after another page is the one that is read. Pure helpers (pageZoom, pageCssSize, renderScale,
  * wheelFactor) are exported for tests.
  */
 (function (root) {
@@ -147,7 +148,11 @@
     this.layoutWidth = 0;
     this.layoutHeight = 0;
     this.how = "auto";
+    this.rotation = 0;
+    this.wentTo = null; // {index, top}: the page gone to and where the box was then, until it is scrolled
+    this.shownPage = -1; // the page onPage() was last called for
     this.redrawTimer = null;
+    this.onPage = options.onPage || null;
     this.wheelZooms = options.wheelZooms || null;
     this.onZoom = options.onZoom || null;
     this.toldZoom = null; // the zoom at the last onZoom()
@@ -161,6 +166,7 @@
     var self = this;
     this.close();
     this.how = "auto";
+    this.rotation = 0;
     var generation = this.generation;
     return loadLibrary().then(function (lib) {
       if (generation !== self.generation) return null;
@@ -199,13 +205,13 @@
       self.layoutWidth = self.container.clientWidth;
       self.layoutHeight = self.container.clientHeight;
       self.slots = pages.map(function (page, index) {
-        var natural = page.getViewport({ scale: 1 });
         var frame = self.doc.createElement("div");
         frame.className = "viewer-pdf-page";
         frame.setAttribute("aria-label", t("Page {page} of {count}", { page: index + 1, count: pages.length }));
         frame.dataset.page = String(index);
         self.container.appendChild(frame);
-        var slot = { page: page, width: natural.width, height: natural.height, frame: frame, canvas: null, task: null, drawnWidth: 0, near: false };
+        var slot = { page: page, width: 0, height: 0, frame: frame, canvas: null, task: null, drawnWidth: 0, near: false };
+        self._measure(slot);
         self._sizeFrame(slot);
         return slot;
       });
@@ -219,9 +225,21 @@
         });
       }, { root: self.container, rootMargin: KEEP_MARGIN });
       self.slots.forEach(function (slot) { self.observer.observe(slot.frame); });
+      self._pageMayHaveChanged();
       self._zoomChanged();
       return pages.length;
     });
+  };
+
+  // How a page is drawn at `scale`: turned as it says itself, and as the reader turned them all.
+  PdfView.prototype._viewport = function (slot, scale) {
+    return slot.page.getViewport({ scale: scale, rotation: (slot.page.rotate + this.rotation) % 360 });
+  };
+
+  PdfView.prototype._measure = function (slot) {
+    var natural = this._viewport(slot, 1);
+    slot.width = natural.width;
+    slot.height = natural.height;
   };
 
   PdfView.prototype._sizeFrame = function (slot) {
@@ -235,7 +253,7 @@
   PdfView.prototype._draw = function (slot) {
     if (!this.pdf || slot.task || (slot.canvas && slot.drawnWidth === slot.cssWidth)) return;
     var dpr = this.win.devicePixelRatio || 1;
-    var viewport = slot.page.getViewport({ scale: renderScale(slot.width, slot.height, slot.cssWidth, dpr) });
+    var viewport = this._viewport(slot, renderScale(slot.width, slot.height, slot.cssWidth, dpr));
     var canvas = this.doc.createElement("canvas");
     canvas.width = Math.floor(viewport.width);
     canvas.height = Math.floor(viewport.height);
@@ -405,6 +423,51 @@
     this.container.scrollTop -= dy;
   };
 
+  // ---- Pages ----
+
+  // The page that is read: the one gone to, until the box is scrolled, then the one in the middle. -1 without pages.
+  Object.defineProperty(PdfView.prototype, "pageIndex", {
+    get: function () {
+      if (!this.slots.length) return -1;
+      if (this.wentTo && this.wentTo.top === this.container.scrollTop) return this.wentTo.index;
+      return this.slots.indexOf(this._slotAt(this.layoutHeight / 2));
+    },
+  });
+
+  // Puts the page at the top of the box. -> whether there is such a page.
+  PdfView.prototype.goToPage = function (index) {
+    var slot = this.slots[index];
+    if (!slot) return false;
+    this.container.scrollTop = this._frameBox(slot).top - PAGE_GAP;
+    this.wentTo = { index: index, top: this.container.scrollTop };
+    this._pageMayHaveChanged();
+    return true;
+  };
+
+  PdfView.prototype._pageMayHaveChanged = function () {
+    var index = this.pageIndex;
+    if (index === this.shownPage) return;
+    this.shownPage = index;
+    if (this.onPage) this.onPage();
+  };
+
+  // Turns every page to `degrees` clockwise from how the PDF has it, a multiple of 90. The page that is read stays.
+  PdfView.prototype.setRotation = function (degrees) {
+    var self = this;
+    var rotation = ((degrees % 360) + 360) % 360;
+    if (!this.slots.length || rotation === this.rotation) return;
+    var index = this.pageIndex;
+    this.rotation = rotation;
+    this.slots.forEach(function (slot) {
+      self._release(slot); // the drawing is turned the other way
+      self._measure(slot);
+      self._sizeFrame(slot);
+    });
+    this.goToPage(index);
+    this._zoomChanged();
+    this._redraw();
+  };
+
   PdfView.prototype._listen = function () {
     var self = this;
     var fingers = null; // the last {clientX, clientY, distance} of two fingers
@@ -440,6 +503,7 @@
     });
     // Fitted pages of other sizes have other zooms: the one in the middle is the one that is told.
     on("scroll", function () { if (self.slots.length && self.zoom !== self.toldZoom) self._zoomChanged(); });
+    on("scroll", function () { self._pageMayHaveChanged(); });
     var end = function () { fingers = null; };
     on("touchend", end);
     on("touchcancel", end);
@@ -465,6 +529,8 @@
       this.loadingTask = null;
     }
     this.pdf = null;
+    this.wentTo = null;
+    this.shownPage = -1;
     this.layoutWidth = 0;
     this.layoutHeight = 0;
     if (this.container) {

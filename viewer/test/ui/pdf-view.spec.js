@@ -188,8 +188,8 @@ test("the pane's menu has a PDF's tools and none of an image's; an image has its
   await box(page).click({ button: "right", position: { x: 300, y: 400 } });
   const menu = page.locator(".vp-ctx-menu").first();
   await expect(menu).toBeVisible();
-  for (const there of ["Pan", "Reset view", "Metadata"]) await expect(menu.getByText(there, { exact: true })).toBeVisible();
-  for (const gone of ["Window/Level", "Transform", "Auto window/level", "Save image", "Mark key image", "Fusion & colour"]) await expect(menu.getByText(gone, { exact: true })).toHaveCount(0);
+  for (const there of ["Pan", "Transform", "Reset view", "Metadata"]) await expect(menu.getByText(there, { exact: true })).toBeVisible();
+  for (const gone of ["Window/Level", "Auto window/level", "Save image", "Mark key image", "Fusion & colour"]) await expect(menu.getByText(gone, { exact: true })).toHaveCount(0);
   await page.keyboard.press("Escape");
   await readout(page).click();
   await page.getByText("200% of real size").click();
@@ -200,4 +200,59 @@ test("the pane's menu has a PDF's tools and none of an image's; an image has its
   await page.locator("#btn-tool-zoom-toggle").click();
   await expect(page.locator("#viewer-zoom-image-row")).toBeVisible();
   await expect(page.locator("#viewer-zoom-pdf-row")).toBeHidden();
+});
+
+const subtitle = (page) => page.locator(".hud-subtitle").first();
+
+test("pages: the steppers, Page Up/Down, Home/End, the arrows scroll, and the corner says which page is read", async ({ page }) => {
+  // Three cards fit in the pane together: a step still goes to the next one.
+  await openPdf(page, [LETTER, LETTER, CARD, CARD, CARD]);
+  await expect(subtitle(page)).toHaveText("PDF · Page 1 of 5");
+  const [prev, next] = [page.locator("#btn-nav-frame-prev"), page.locator("#btn-nav-frame-next")];
+  await expect(prev).toBeDisabled();
+  await expect(next).toHaveAttribute("title", "Next page (Page Down)");
+  await next.click();
+  await expect(subtitle(page)).toHaveText("PDF · Page 2 of 5");
+  expect(await page.locator(".viewer-pdf-page").nth(1).evaluate((f) => f.offsetTop - f.parentElement.scrollTop)).toBe(8);
+  for (const n of [3, 4, 5]) {
+    await page.keyboard.press("PageDown");
+    await expect(subtitle(page)).toHaveText(`PDF · Page ${n} of 5`);
+  }
+  await expect(next).toBeDisabled();
+  await page.keyboard.press("PageDown"); // no other document
+  await expect(subtitle(page)).toHaveText("PDF · Page 5 of 5");
+  await page.keyboard.press("PageUp");
+  await expect(subtitle(page)).toHaveText("PDF · Page 4 of 5");
+  await page.keyboard.press("Home");
+  await expect(subtitle(page)).toHaveText("PDF · Page 1 of 5");
+  await page.keyboard.press("ArrowDown");
+  expect((await scroll(page))[1]).toBe(60);
+  await page.keyboard.press("ArrowUp");
+  expect((await scroll(page))[1]).toBe(0);
+  // Scrolled by hand.
+  await box(page).evaluate((el) => { el.scrollTop = 1300; });
+  await expect(subtitle(page)).toHaveText("PDF · Page 2 of 5");
+  await page.keyboard.press("End");
+  await expect(subtitle(page)).toHaveText("PDF · Page 5 of 5");
+});
+
+test("Transform turns the pages without flips, the read page stays, and Reset turns them back", async ({ page }) => {
+  await openPdf(page, [LETTER, CARD, LETTER], { withImages: true });
+  await page.keyboard.press("PageDown");
+  await page.locator("#btn-transform-select > .dropdown-toggle").click();
+  await expect(page.locator("#btn-transform-flip-h")).toBeHidden();
+  await expect(page.locator("#btn-transform-flip-v")).toBeHidden();
+  await page.locator("#btn-transform-rotate-cw").click();
+  const { width } = await inner(page);
+  await expect.poll(async () => (await frames(page)).slice(0, 2)).toEqual([[width, Math.round((width * 612) / 792)], [256, 407]]);
+  await expect(subtitle(page)).toHaveText("PDF · Page 2 of 3");
+  // Drawn turned: the canvas has the frame's proportions.
+  await expect.poll(() => page.locator(".viewer-pdf-page").nth(1).evaluate((f) => { const c = f.querySelector("canvas"); return c ? [c.width, c.height] : null; })).toEqual([256, 407]);
+  await page.locator(".btn-reset-view").first().click();
+  await expect.poll(async () => (await frames(page))[1]).toEqual([408, 256]);
+  await page.locator(".thumb-item", { has: page.locator(".thumb-title", { hasText: /^Series 6$/ }) }).click();
+  await expect(page.locator(".viewport-pane").first()).toHaveAttribute("data-picture", /./, { timeout: 30000 });
+  await expect(page.locator("#btn-nav-frame-next")).toHaveAttribute("title", "Next frame");
+  await page.locator("#btn-transform-select > .dropdown-toggle").click();
+  await expect(page.locator("#btn-transform-flip-h")).toBeVisible();
 });

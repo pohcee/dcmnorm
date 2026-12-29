@@ -610,6 +610,8 @@ function gpuSlotHoldsFrame(slotMeta, loaded) {
 // single mouse-wheel notch rather than 1:1 with pixels, which would blow through an entire
 // stack on a short drag.
 const SCROLL_DRAG_PIXELS_PER_STEP = 15;
+// How far the arrow keys scroll a PDF.
+const PDF_SCROLL_PX = 60;
 
 // ---- ViewportController ----
 
@@ -900,10 +902,14 @@ class ViewportController {
     $("#btn-nav-instance-prev").prop("disabled", instanceIndex <= 0);
     $("#btn-nav-instance-next").prop("disabled", instanceIndex < 0 || instanceIndex >= instanceLast);
 
-    const frameCount = this.getSelectedImageFrameCount();
+    // A PDF's pages are its frames.
+    const pdf = this.isPdfSelected();
+    const pages = this._isPdfShown() ? this._pdfView.pageCount() : 0;
+    const frameCount = pdf ? pages : this.getSelectedImageFrameCount();
+    const frameIndex = pdf ? (pages ? this._pdfView.pageIndex : 0) : this.selectedFrameIndex;
     const frameLast = this._tileGridLists("frames") ? lastFirst(frameCount) : frameCount - 1;
-    $("#btn-nav-frame-prev").prop("disabled", frameCount <= 1 || this.selectedFrameIndex <= 0);
-    $("#btn-nav-frame-next").prop("disabled", frameCount <= 1 || this.selectedFrameIndex >= frameLast);
+    $("#btn-nav-frame-prev").prop("disabled", frameCount <= 1 || frameIndex <= 0).attr("title", pdf ? t("Previous page (Page Up)") : t("Previous frame"));
+    $("#btn-nav-frame-next").prop("disabled", frameCount <= 1 || frameIndex >= frameLast).attr("title", pdf ? t("Next page (Page Down)") : t("Next frame"));
     // A slide (also while it loads, before its kind hides them): no frame or instance to step to.
     if (this._slideOwnsPane()) $("#btn-nav-instance-prev, #btn-nav-instance-next, #btn-nav-frame-prev, #btn-nav-frame-next").prop("disabled", true);
     this._paintSlideToolbar();
@@ -2824,6 +2830,7 @@ class ViewportController {
   }
 
   rotateViewerImage(degrees) {
+    if (this._isPdfShown()) return void this._pdfView.setRotation(this._pdfView.rotation + degrees);
     const slide = this._openSlideViewport();
     if (slide) return void slide.rotate(degrees);
     if (this._slideOwnsPane()) return;
@@ -2853,6 +2860,7 @@ class ViewportController {
   // With a display rule "reset" means back to the hanging: the rule's orientation, and with it its alignment
   // and size (they depend on the orientation), not an unflipped image.
   resetViewerTransform() {
+    if (this._isPdfShown()) return void this._pdfView.setRotation(0);
     const slide = this._openSlideViewport();
     if (slide) return void slide.applySlideView({ ...slide.getSlideView(), rotation: 0, flipH: false, flipV: false });
     if (this._slideOwnsPane()) return;
@@ -2947,6 +2955,28 @@ class ViewportController {
   // A PDF's zoom: "auto" (as it opened), "page", "width", or a multiple of its real size.
   setPdfZoom(how) {
     if (this._isPdfShown()) this._pdfView.setZoom(how);
+  }
+
+  // The arrow keys on a PDF: a few lines down (1) or up (-1).
+  scrollPdf(direction) {
+    if (this._isPdfShown()) this._pdfView.panBy(0, -direction * PDF_SCROLL_PX);
+  }
+
+  // Another page of the PDF. -> whether there is one.
+  navigatePdfPages(delta) {
+    return this._isPdfShown() && this._pdfView.goToPage(this._pdfView.pageIndex + delta);
+  }
+
+  // The pane's corner and the page buttons say which page is read.
+  _pdfPageChanged() {
+    const pages = this._pdfView.pageCount();
+    const info = this._containerInstanceKindAndList();
+    const count = info ? info.instances.length : 1;
+    this.$root.find(".hud-subtitle").text([
+      count > 1 ? `PDF ${this.activeContainerInstanceIndex + 1}/${count}` : "PDF",
+      ...(pages > 1 ? [t("Page {page} of {count}", { page: this._pdfView.pageIndex + 1, count: pages })] : []),
+    ].join(" · "));
+    this.updateNavToolbar();
   }
 
   setZoomToNativeMultiple(multiple) {
@@ -3067,7 +3097,7 @@ class ViewportController {
     // A slide: its own camera, level pin, window and invert (SlideViewport.resetView's defaults).
     const slide = this._openSlideViewport();
     if (slide) return !slide.isDefaultView;
-    if (this._isPdfShown()) return this._pdfView.how !== "auto";
+    if (this._isPdfShown()) return this._pdfView.how !== "auto" || this._pdfView.rotation !== 0;
     const base = (this.displayRule && this._displayView) || { zoom: 1, panX: 0, panY: 0, rotation: 0, flipH: false, flipV: false };
     const state = this.viewerImageState;
     const zoomIsDefault = Math.abs(state.zoom - base.zoom) < 0.005;
@@ -3097,7 +3127,10 @@ class ViewportController {
       this.mprController.resetVolumeView();
       return;
     }
-    if (this._isPdfShown()) return void this.setPdfZoom("auto");
+    if (this._isPdfShown()) {
+      this._pdfView.setRotation(0);
+      return void this.setPdfZoom("auto");
+    }
     // A slide: fitted, auto level, no rotation, flips or invert, and its first tile's window again.
     const slide = this._openSlideViewport();
     if (slide) {
@@ -3764,7 +3797,8 @@ class ViewportController {
     $("#btn-tool-mpr-rotate").hide();
     $("#btn-tool-zoom-group").toggle(this.isPdfSelected());
     $("#btn-tool-pan").toggle(this.isPdfSelected());
-    $("#btn-transform-select").hide();
+    $("#btn-transform-select").toggle(this.isPdfSelected());
+    this._showFlips(false);
     $("#btn-mpr-select").hide();
     $("#btn-tool-mpr").removeClass("active mpr-3d");
     $("#btn-tool-window-group").hide();
@@ -3775,8 +3809,15 @@ class ViewportController {
     $("#btn-save-movie").hide();
   }
 
+  // The flips of the Transform menu and the line over them: not on a PDF, whose text would be mirrored.
+  _showFlips(shown) {
+    const flip = $("#btn-transform-flip-h").parent();
+    flip.add(flip.prev()).add($("#btn-transform-flip-v").parent()).toggle(shown);
+  }
+
   showFullImageToolbar() {
     if (!this.isActivePane) return;
+    this._showFlips(true);
     $("#btn-show-metadata").show();
     $("#btn-tool-histogram").show();
     $("#btn-tool-scroll").prop("disabled", !this.isScrollToolAvailable());
@@ -6226,6 +6267,7 @@ class ViewportController {
         // A wheel that the host's config gives something to do still scrolls the pages: they have no other scroll.
         wheelZooms: () => this.viewerToolMode === "zoom" && !(DV.viewerConfig && DV.viewerConfig.wheel()),
         onZoom: () => this.updateViewerToolControls(),
+        onPage: () => this._pdfPageChanged(),
       });
     }
     box.removeClass("viewer-pdf-failed").show();
@@ -6324,6 +6366,7 @@ class ViewportController {
     this.$root.find(".viewer-sr").hide().empty();
     this.$root.find(".viewer-placeholder").hide();
     const pdfSeriesLabel = DV.getSeriesDisplayLabel(seriesInfo);
+    // Its pages are added once they are known (_pdfPageChanged).
     const pdfSubtitle = pdfInstances.length > 1 ? `PDF ${pdfIndex + 1}/${pdfInstances.length}` : "PDF";
     this._setHud(pdfSeriesLabel, pdfSubtitle);
     this.stopMultiframePlayback();
@@ -6839,6 +6882,7 @@ class ViewportController {
   // instances.
   navigateSelectedImageFrames(delta) {
     if (this._slideOwnsPane()) return false; // a slide's frames are its tiles: nothing to step through
+    if (this.isPdfSelected()) return this.navigatePdfPages(delta);
     const frameCount = this.getSelectedImageFrameCount();
     if (frameCount <= 1) return false;
     // A grid of frames: the first tile moves, and stops at the last full page (setFirst says whether it moved).
@@ -6952,6 +6996,7 @@ class ViewportController {
   // First or last image of the series (the frames of a single multi-frame image), from the HUD image menu and
   // Home/End. Links like a scroll. -> whether it moved.
   goToImageEdge(edge) {
+    if (this._isPdfShown()) return this._pdfView.goToPage(edge === "last" ? this._pdfView.pageCount() - 1 : 0);
     if (!this.isImageSelectionActive() || this._slideOwnsPane() || (this.mprController && this.mprController.active)) return false;
     const images = DV.getSeriesImageInstances(this.selectedSeries);
     const last = edge === "last";
@@ -6979,6 +7024,8 @@ class ViewportController {
       this._notifyLinkInteraction("scroll");
       return true;
     }
+    // A PDF's pages, then the series' next document (below).
+    if (this.navigatePdfPages(direction)) return true;
     if (this.isImageSelectionActive()) {
       if (this.navigateSelectedImageFrames(direction)) {
         // A stack of frames (an enhanced tomosynthesis) links like a stack of images.
