@@ -38,7 +38,7 @@ fn object(z: f64, frames: &[Vec<u8>]) -> DefaultDicomObject {
         env!("CARGO_MANIFEST_DIR"),
         "/test/files/mr_jpeg2000_lossless.dcm"
     );
-    let mut object = read_dicom_bytes(&std::fs::read(fixture).unwrap()).unwrap();
+    let mut object = read_dicom_bytes(std::fs::read(fixture).unwrap()).unwrap();
     for (tag, value) in [
         (tags::IMAGE_POSITION_PATIENT, format!("0\\0\\{z}")),
         (

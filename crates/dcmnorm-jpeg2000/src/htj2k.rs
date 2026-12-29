@@ -691,15 +691,8 @@ mod tests {
         for progression in [Progression::Lrcp, Progression::Rpcl] {
             for (width, height) in [(1, 1), (64, 64), (257, 130)] {
                 let plane = pattern(width, height, 12, false);
-                let encoded = encode_lossless(
-                    &[&plane],
-                    width as u32,
-                    height as u32,
-                    12,
-                    false,
-                    progression,
-                )
-                .unwrap();
+                let encoded =
+                    encode_lossless(&[&plane], width, height, 12, false, progression).unwrap();
                 assert_eq!(defect(&encoded), None, "{width}x{height} {progression:?}");
             }
         }
