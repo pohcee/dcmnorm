@@ -379,6 +379,7 @@ impl ServerAssociationOptions {
             role_selections,
             extended_negotiations,
             peer_ae_title: rq.calling_ae_title,
+            called_ae_title: rq.called_ae_title,
         })
     }
 }
@@ -397,6 +398,7 @@ pub struct ServerAssociation<S> {
     role_selections: Vec<RoleSelection>,
     extended_negotiations: Vec<ExtendedNegotiation>,
     peer_ae_title: String,
+    called_ae_title: String,
 }
 
 impl<S: std::io::Read + std::io::Write> ServerAssociation<S> {
@@ -418,6 +420,11 @@ impl<S: std::io::Read + std::io::Write> ServerAssociation<S> {
 
     pub fn peer_ae_title(&self) -> &str {
         &self.peer_ae_title
+    }
+
+    /// The AE title that the requestor called, which this side accepts whatever its own is.
+    pub fn called_ae_title(&self) -> &str {
+        &self.called_ae_title
     }
 
     pub fn send(&mut self, pdu: &Pdu) -> Result<()> {

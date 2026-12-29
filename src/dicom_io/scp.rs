@@ -172,7 +172,8 @@ pub trait ScpHandlers: Send + Sync {
 pub struct AssociationInfo<'a> {
     /// The requestor's AE title, from its A-ASSOCIATE-RQ (trimmed).
     pub calling_ae_title: &'a str,
-    /// This SCP's AE title ([`ScpOptions::ae_title`]).
+    /// The AE title that the requestor called, from its A-ASSOCIATE-RQ (trimmed). This SCP accepts any, so it can differ
+    /// from [`ScpOptions::ae_title`], which this is if the requestor left it blank.
     pub called_ae_title: &'a str,
     /// The requestor's address, `ip:port`.
     pub peer: &'a str,
@@ -365,7 +366,8 @@ pub struct FindRequest<'a> {
     pub sop_class_uid: &'a str,
     /// The requestor's AE title, from its A-ASSOCIATE-RQ.
     pub calling_ae_title: &'a str,
-    /// This SCP's AE title ([`ScpOptions::ae_title`]).
+    /// The AE title that the requestor called, from its A-ASSOCIATE-RQ (trimmed). This SCP accepts any, so it can differ
+    /// from [`ScpOptions::ae_title`], which this is if the requestor left it blank.
     pub called_ae_title: &'a str,
     /// The requestor's address, `ip:port`.
     pub peer: &'a str,
@@ -525,7 +527,8 @@ pub struct NormalizedRequest<'a> {
     pub sop_instance_uid_generated: bool,
     /// The requestor's AE title, from its A-ASSOCIATE-RQ.
     pub calling_ae_title: &'a str,
-    /// This SCP's AE title ([`ScpOptions::ae_title`]).
+    /// The AE title that the requestor called, from its A-ASSOCIATE-RQ (trimmed). This SCP accepts any, so it can differ
+    /// from [`ScpOptions::ae_title`], which this is if the requestor left it blank.
     pub called_ae_title: &'a str,
     /// The requestor's address, `ip:port`.
     pub peer: &'a str,
@@ -853,6 +856,14 @@ pub fn start_scp(
     })
 }
 
+/// The AE title that the requestor called, or the SCP's own if it left it blank.
+fn called_ae_title(association: &ServerAssociation<TcpStream>, options: &ScpOptions) -> String {
+    match association.called_ae_title().trim() {
+        "" => options.ae_title.clone(),
+        called => called.to_owned(),
+    }
+}
+
 fn handle_association(
     stream: TcpStream,
     cache_path: &Path,
@@ -971,9 +982,10 @@ fn handle_association(
     };
 
     let calling_ae_title = association.peer_ae_title().trim().to_owned();
+    let called_ae_title = called_ae_title(&association, options);
     let association_info = AssociationInfo {
         calling_ae_title: &calling_ae_title,
-        called_ae_title: &options.ae_title,
+        called_ae_title: &called_ae_title,
         peer: &peer,
     };
 
@@ -1922,7 +1934,7 @@ fn handle_find(
             negotiated,
             sop_class_uid: &affected_sop_class_uid,
             calling_ae_title: &calling_ae_title,
-            called_ae_title: &options.ae_title,
+            called_ae_title: association_info.called_ae_title,
             peer,
             identifier: &identifier,
             ended: &ended,
@@ -2001,12 +2013,7 @@ fn handle_find(
     let mut patients = (level == "PATIENT"
         && affected_sop_class_uid == uids::PATIENT_ROOT_QUERY_RETRIEVE_INFORMATION_MODEL_FIND)
         .then(HashSet::new);
-    let answer = FindAnswer::new(
-        &identifier,
-        &level,
-        association_info.called_ae_title,
-        logger,
-    );
+    let answer = FindAnswer::new(&identifier, &level, &options.ae_title, logger);
     let mut told_unsaid = false;
     let mut match_count = 0usize;
     let mut cursor: Option<String> = None;
@@ -3209,7 +3216,7 @@ fn handle_normalized(
         sop_instance_uid: &sop_instance_uid,
         sop_instance_uid_generated,
         calling_ae_title: &calling_ae_title,
-        called_ae_title: &options.ae_title,
+        called_ae_title: &called_ae_title(association, options),
         peer,
         dataset: &dataset,
         ended: &ended,
