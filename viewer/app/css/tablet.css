@@ -225,6 +225,12 @@ body.dv-touch .study-panel-header-link {
   min-height: 44px;
 }
 
+body.dv-touch .study-panel-warning {
+  min-height: 44px;
+  padding-top: 0;
+  padding-bottom: 0;
+}
+
 /* ---- The panes ---- */
 
 body.dv-touch .viewport-hud-top-right .btn-reset-view,

@@ -781,14 +781,17 @@ that fits is hung in its place, and its pane says so beside the date: "PRIOR 202
 with the host's words in the tooltip; with no other to hang, the pane says them itself. A prior that has nothing stored yet keeps its pane, black with its line, until its
 first series comes, and says so once it has waited 10 s; one that has no images says so at once. The host decides who is the same patient: only the open study and what `related()` named for it
 are shown. Where a prior's Patient ID, its issuer, the birth date or the name isn't the open study's, the prior's own
-stand in its pane (also where it is overlaid, and on another screen), in the list of studies and in the documents
-window, with what differs ("Not as in the open study: Patient ID, name"). A name that differs only in case, spaces or
+stand in its pane (also where it is overlaid, and on another screen) and in the documents window, with what differs
+("Not as in the open study: Patient ID, name"). The list of studies has a short warning in the same cases, "Patient
+details differ", or "Check patient details" while no header of the open study is here. A mouse on it, the keyboard or a
+tap opens a box with each of these details as the open study and this one have it; a click or tap keeps the box until the
+next one, one elsewhere or Escape. A name that differs only in case, spaces or
 carets at its end is the same. A Patient ID, birth date or name that the prior has and the open study lacks stands there
 too, at once, as nothing else on the screen would say it: it is called different once a header of the open study is
 here, and before that (or where its headers can't be had) the prior's own details are there without those words. One
 that the prior lacks and the open study has is said in other words and in no warning colour, in the same places: "Not
 said in this study: birth date", once a header of the prior is here. It never has the open study's value, and is the
-only line where nothing else differs. An issuer that only one of them has is neither. In a pane too low for every line
+only line where nothing else differs. In the list of studies it is a line only then, and else a row of the box. An issuer that only one of them has is neither. In a pane too low for every line
 these come first: a row for the patient, whole in its tooltip, one for what differs and one for what isn't said, which
 wrap where the pane is narrow.
 
