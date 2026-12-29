@@ -3019,6 +3019,10 @@
 .dv-viewer:not(#_) .measure-list-text { font-variant-numeric: tabular-nums; }
 .dv-viewer:not(#_) .measure-list-delete { background: none; border: none; color: var(--text-muted); font-size: 16px; line-height: 1; padding: 0 6px; }
 .dv-viewer:not(#_) .measure-list-delete:hover, .dv-viewer:not(#_) .measure-list-delete:focus { color: #ff6b6b; }
+.dv-viewer:not(#_) .measure-list-frames { background: none; border: none; color: var(--text-muted); line-height: 1; padding: 0 4px; opacity: 0.6; }
+.dv-viewer:not(#_) .measure-list-frames:hover, .dv-viewer:not(#_) .measure-list-frames:focus, .dv-viewer:not(#_) .measure-list-frames.active { color: #ffe066; opacity: 1; }
+.dv-viewer:not(#_) .measure-all-frames { margin-top: 8px; }
+.dv-viewer:not(#_) .measure-all-frames[hidden] { display: none; }
 .dv-viewer:not(#_) .measure-list-empty { color: var(--text-muted); padding: 3px 0; }
 .dv-viewer:not(#_) .measure-panel-actions { margin-top: 6px; }
 .dv-viewer:not(#_) .measure-help { margin-top: 8px; font-size: 13px; color: var(--text-muted); line-height: 1.4; }

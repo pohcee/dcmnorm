@@ -55,7 +55,8 @@
     const inst = num(record.instanceNumber);
     if (inst != null) parts.push(`#${inst}`);
     const frame = Number.isInteger(record.frameIndex) ? record.frameIndex : null;
-    if (frame != null && (Number(record.frameCount) > 1 || frame > 0)) parts.push(`f${frame + 1}`);
+    if (record.allFrames) parts.push(t("all frames"));
+    else if (frame != null && (Number(record.frameCount) > 1 || frame > 0)) parts.push(`f${frame + 1}`);
     return parts.join(" ") || t("Image");
   }
 
@@ -227,7 +228,7 @@
   function signature(list) {
     const c = ctx.grid.activeController;
     const sel = c && c.measureOverlay ? c.measureOverlay.selectedId : "";
-    return `${tab}|${canInsert()}|${sel}|${list.map((r) => `${r.id}:${r.geom || 0}:${r.statsState || ""}:${r.text || ""}:${r.readOnly ? 1 : 0}`).join(",")}`;
+    return `${tab}|${canInsert()}|${sel}|${list.map((r) => `${r.id}:${r.geom || 0}:${r.statsState || ""}:${r.text || ""}:${r.readOnly ? 1 : 0}:${r.allFrames ? 1 : 0}`).join(",")}`;
   }
 
   const canMeasure = () => !DV.viewerConfig || !DV.viewerConfig.toolOff("measure");
