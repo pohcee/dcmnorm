@@ -1,6 +1,6 @@
 // The viewer's name, logo, help link and notice. A classic script; Node tests load it through the module.exports guard
 // below. applyBranding(root, overrides, isHosted) fills every [data-dv-brand=name|logo|help|home|notice|subtitle] element
-// under `root`, the start screen's [data-dv-start=title|lead|folder|files|drop|footer], and shows or hides the
+// under `root`, the start screen's [data-dv-start=title|lead|folder|files|others|drop|footer], and shows or hides the
 // [data-dv-brand=links] (the project's) and [data-dv-brand=local] ones (what is only true of files the person opens here):
 // DcmnormViewer.start (src/start.js) does, with the host's `branding`. The page's title is the page's own.
 (function (root) {
@@ -46,11 +46,11 @@
   // The texts of the start screen: one that is given replaces the markup's, "" is none. A button always says something.
   var ownTexts = new WeakMap(); // element -> the markup's text, where another replaced it
   function applyStart(root, texts, isHosted) {
-    ["title", "lead", "folder", "files", "drop", "footer"].forEach(function (name) {
+    ["title", "lead", "folder", "files", "others", "drop", "footer"].forEach(function (name) {
       var el = root.querySelector("[data-dv-start=" + name + "]");
       if (!el) return;
       var text = texts[name];
-      var isGiven = typeof text === "string" && (!!text || (name !== "folder" && name !== "files"));
+      var isGiven = typeof text === "string" && (!!text || (name !== "folder" && name !== "files" && name !== "others"));
       if (!isGiven && !ownTexts.has(el)) return;
       var at = el.lastElementChild || el; // after an icon
       if (!ownTexts.has(el)) ownTexts.set(el, at.textContent);

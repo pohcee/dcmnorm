@@ -1,5 +1,6 @@
 // What the start screen offers (mount's `startScreen.sources`, docs/viewer.md "The start screen's sources"): the viewer's own "folder", "files" and "drop", and
-// sources of the page, each a button that opens the source's panel. open-shell.js has the screen itself. A classic script; Node tests load it through the
+// sources of the page, each a button that opens the source's panel. Several of the page's beside a button of the viewer's own are in one menu, where the first
+// of them is listed. open-shell.js has the screen itself. A classic script; Node tests load it through the
 // module.exports guard below.
 //
 //   DVStartSources.open({ sources, onOpen(pick) -> Promise<session>, onPanel(isOpen), onError(error) })
@@ -46,11 +47,19 @@
     let panel = null; // { stop, off, button }
 
     const ids = sources.map((source) => (typeof source === "string" ? source : source.id));
-    const buttons = sources.filter((source) => source !== "drop").map((source) => (typeof source === "string" ? byId(BUILT_IN[source]) : buttonOf(source)));
+    const others = byId("local-start-others");
+    const menu = others.querySelector("ul");
+    const theirs = sources.filter((source) => typeof source !== "string");
+    const hasMenu = theirs.length > 1 && (ids.includes("folder") || ids.includes("files"));
+    const buttons = sources.filter((source) => source !== "drop" && !(hasMenu && theirs.indexOf(source) > 0))
+      .map((source) => (typeof source === "string" ? byId(BUILT_IN[source]) : hasMenu ? byId("local-btn-others") : buttonOf(source)));
+    if (hasMenu) menu.append(...theirs.map(itemOf));
+    others.hidden = !hasMenu;
+    actions.classList.toggle("has-menu", hasMenu);
     buttons.forEach((button, i) => {
       button.classList.toggle("btn-primary", i === 0);
       button.classList.toggle("btn-default", i > 0);
-      actions.append(button);
+      actions.append(button.parentElement === others ? others : button);
     });
     // Only what isn't offered: the page's branding may have hidden one that is (an empty text).
     const notOffered = Object.keys(BUILT_IN).filter((id) => !ids.includes(id)).map((id) => byId(BUILT_IN[id])).filter((element) => !element.hidden);
@@ -62,14 +71,41 @@
       button.type = "button";
       button.className = "btn btn-lg";
       button.dataset.source = source.id;
-      const icon = doc.createElement("span");
-      icon.className = `glyphicon glyphicon-${/^[a-z-]+$/.test(source.icon || "") ? source.icon : "cloud"}`;
-      const label = doc.createElement("span");
-      label.textContent = source.label;
-      button.append(icon, " ", label);
+      button.append(iconOf(source), " ", textOf(source.label));
       button.addEventListener("click", () => openPanel(source, button));
       made.push(button);
       return button;
+    }
+
+    function iconOf({ icon }) {
+      const element = doc.createElement("span");
+      element.className = `glyphicon glyphicon-${/^[a-z-]+$/.test(icon || "") ? icon : "cloud"}`;
+      return element;
+    }
+    function textOf(text, className = "") {
+      const element = doc.createElement("span");
+      element.className = className;
+      element.textContent = text;
+      return element;
+    }
+
+    // A line of the menu: a link, as the viewer's other menus have them.
+    function itemOf(source) {
+      const item = doc.createElement("li");
+      item.setAttribute("role", "presentation");
+      const link = doc.createElement("a");
+      link.href = "#";
+      link.setAttribute("role", "menuitem");
+      link.dataset.source = source.id;
+      const text = textOf("");
+      text.append(textOf(source.label, "local-start-other"), ...(source.about ? [textOf(source.about, "local-start-about")] : []));
+      link.append(iconOf(source), text);
+      link.addEventListener("click", (event) => {
+        event.preventDefault();
+        openPanel(source, byId("local-btn-others"));
+      });
+      item.append(link);
+      return item;
     }
 
     const show = (on) => {
@@ -145,6 +181,8 @@
         byId("local-source-panel").hidden = true;
         byId("local-start").classList.remove("has-source");
         for (const button of made.splice(0)) button.remove();
+        menu.replaceChildren();
+        others.hidden = true;
         for (const element of notOffered) element.hidden = false;
       },
     };

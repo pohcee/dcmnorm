@@ -229,7 +229,9 @@ await mount(element, {
 
 - `"folder"`, `"files"` and `"drop"` are the viewer's own, and what there is without the option. What isn't listed isn't there: without `"drop"` files
   that are dropped on it do nothing. `branding.start` has their texts.
-- Anything else is an object of the page's: `{ id, label, title?, icon?, render(panel, ctx) }`. Its button opens a panel, which `render` fills. `title` is
+- Anything else is an object of the page's: `{ id, label, about?, title?, icon?, render(panel, ctx) }`. Its button opens a panel, which `render` fills. Several of them
+  beside a button of the viewer's own are in one menu, "Open from the web" (`branding.start.others`), at the place of the first; `label` is the name there and
+  `about` a few words under it. `title` is
   the panel's (default: the label), `icon` the name of a Glyphicon. What `render` returns is called when the panel goes.
 - `ctx.open({ storage, studyUid })` opens a study of a [`StudyStorage`](viewer-host-contract.md), `ctx.open({ provider })` one of files. It resolves with
   the session once the study is open. When it can't be opened the reader is told, the panel is there again as it was, and the promise rejects with the
