@@ -249,6 +249,14 @@
     render();
   }
 
+  /** The reader's settings were taken from a file: its tab is shown, whatever was picked before. */
+  function settingsTaken() {
+    const wanted = normalizeTab(rememberedTab());
+    if (!ctx || !offeredTabs().includes(wanted)) return;
+    showTab(wanted, { remember: false });
+    chosen = true;
+  }
+
   // evenHidden: what was said there must not be found when the tab is opened either.
   function render(evenHidden = false) {
     if (!ctx) return;
@@ -452,6 +460,7 @@
     refresh: () => render(true), // at once: the values shown are no longer the records'
     open: openMeasurement,
     configChanged,
+    settingsTaken,
     isActive: () => !!ctx,
   });
 });

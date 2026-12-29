@@ -1090,6 +1090,14 @@
       this._tell();
     }
 
+    /** The host's preferences came, or the reader's settings were taken from a file. */
+    settingsChanged() {
+      const next = { ...DEFAULT_STYLE, ...this._readStyle() };
+      if (["mode", "width", "opacity"].every((name) => next[name] === this.style[name])) return;
+      this.style = next;
+      this._tell();
+    }
+
     _readStyle() {
       try {
         const kept = this.storage && JSON.parse(this.storage().getItem(STYLE_KEY) || "null");

@@ -862,7 +862,7 @@ and how much of each series can be shown at once. In a viewer narrower than 900 
 size, not the window's) it takes the place of the series panel instead, and the panes keep their room; with no series
 panel it is a low row that scrolls. It is off until the reader turns it on, and off again in the next
 session. There is no option for a host to open it: a host has the [events](#events), with their `ms`. Where `tools.hide`
-has both `metadata` and `histogram` there is no Info menu, and so no Diagnostics.
+has both `metadata` and `histogram` there is no Info menu, and so no Diagnostics and no settings to export or import.
 
 The prior studies are those that `related()` names, whenever it answers. A call that failed is made again, and so is
 opening a prior that failed (not one that the host refuses): until then the pane that waits for the prior says what
@@ -1288,7 +1288,8 @@ config: {
   `measure-count`; `segment` (all that draws segments) or one of `segment-brush`, `segment-eraser`, `segment-freehand`,
   `segment-polygon`, `segment-grow`, `segment-shape` (shapes on a slide), `segment-range` (the brush within a range of values), `segment-interpolate` (fill between slices),
   `segment-cleanup` (largest piece, holes, smooth), `segment-copy` (to the next image), `segment-undo`; `navigate`, `cine`, `time` (the bar of a [scan over time](#scans-over-time); the images then go in the series' order), `sets` ([b-values and echoes as their own series](#sets-of-one-series)),
-  `transform`, `mpr`, `link`, `fusion`, `cad`, `overlay`, `tiles`, `metadata`, `histogram`, `save-image`, `save-image-dicom`,
+  `transform`, `mpr`, `link`, `fusion`, `cad`, `overlay`, `tiles`, `metadata`, `histogram`,
+  `settings` ([export and import](#settings-that-travel)), `save-image`, `save-image-dicom`,
   `save-movie`, `layout`, `protocol`. The keys that move through the images stay.
 - **`tools.mouse`**: `left` is the tool a pane starts with and goes back to (a drag tool, `measure`, `segment`, or a tool of either);
   `middle` and `right` are a drag tool (`scroll`, `window`, `zoom`, `pan`, `rotate`, `crosshair`); `wheel` is `scroll` or
@@ -1439,7 +1440,7 @@ stores: {
   protocols?:     { list(): Promise<Protocol[]>; create(p); update(id, p, version); remove(id); reorder(scope, ids); onChange?(listener) },
   states?:        { list(studyUids: string[]): Promise<SavedState[]>; save(state); remove(id) },
   registrations?: { list(studyUids: string[]); put(r); remove(id, version); storeToStudy?(id) },
-  preferences?:   { load(): Promise<object>; save(partial): Promise<void> },
+  preferences?:   { load(): Promise<object>; save(partial): Promise<void>; onChange?(listener) },
   identity?:      { current(): { name: string; id?: string } | null },
 }
 ```
@@ -1467,8 +1468,17 @@ stores: {
   `put` as a new record. When the host has one of the pair, nothing is sent: the host's is shown, and the reader is told that
   theirs was not saved. Resetting it removes the host's of that pair too. While the store isn't allowed, the host is asked
   nothing, so a reset then only counts on the page.
-- **`preferences`**: the reader's own settings, `sidebarTab` and, without `identity`, `readerName`. `save` gets only what
-  changed. Without this store they are in the browser's localStorage. Never patient data.
+- **`preferences`**: the reader's own settings, so that they are the same on every workstation: `sidebarTab`, `segmentLook`
+  (how segments are drawn: `mode`, `width`, `opacity`), `brush` (`size`, `ball`, `spread`, `through`) and, without `identity`,
+  `readerName`. Never patient data. Without this store they are in the browser's localStorage, on that computer alone. Later
+  versions have more, so **keep every member, also ones you don't know**, and give all of them back.
+  - `save` gets the members that changed. Each replaces the stored one **whole**, also an object: merge the top level only.
+    The next call comes when this one was answered. With two windows open the last save of a member stands.
+  - `screen` is for what depends on the monitors (a panel's width, say); every other member is the reader's on any
+    workstation. A host may keep `screen` for each set of monitors and give the one for those of now. No setting is in it yet.
+  - When `save` rejects or doesn't answer, the reader is told once, and the next save has what is missing too.
+  - An answer of `load` that comes late is applied to what is on the screen. What the reader set meanwhile stands.
+  - `onChange(listener)`, if there is one: call `listener` when the settings were changed elsewhere, and they are loaded again.
 - **`identity`**: who reads and saves. When it gives no name, fails or doesn't answer, the viewer asks for one, and says
   that the page didn't give it. That name counts until the viewer closes. It isn't kept, and one that this browser or the
   host's `preferences` have from before is never used.
@@ -1523,6 +1533,21 @@ study with any one of its modalities. It rejects when there is nothing on the sc
 `session.hanging.exportDicom(id)` resolves with the bytes of a DICOM Hanging Protocol file, and
 `session.hanging.importDicom(bytes, { scope })` stores the protocol of one and resolves with `{ protocol, notes }`
 ([As DICOM files](#protocols-as-dicom-files)).
+
+### Settings that travel
+
+**Info > Export my settings** downloads `viewer-settings.json`: the reader's settings (above) and own hanging protocols. **Import
+my settings** takes such a file over on another computer. The settings of the file replace those there. Its protocols are added: one with the
+same rules isn't added again, and one with a name that is taken gets a number. What can't be used is said, and the rest
+is used. The file never has the reader's name (a colleague's work would be signed with it), what depends on the monitors (`screen`), saved states, drafts or
+anything else of a patient.
+
+`session.settings.export()` resolves with the same content (`SettingsFile` in the types), and `session.settings.import(file)`
+takes it, or its text, and resolves with `{ settings, protocols, skipped }`. It rejects with the code `"not-settings"` or
+`"newer-settings"`, and then nothing has changed. `tools.hide: ["settings"]` takes both lines out of the menu. Feature
+`settings-file`.
+
+A host with a login doesn't need the file: with `stores.preferences` and `stores.protocols` a reader finds everything there.
 
 ## Extensions
 

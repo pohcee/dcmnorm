@@ -1,0 +1,90 @@
+// The reader's own settings: what they are called for the host (stores.preferences) and in the file of "Export my settings",
+// where the viewer's parts keep them (a key of Storage), and what of a value can be used. Never patient data.
+const isObject = (value) => !!value && typeof value === "object" && !Array.isArray(value);
+const isBetween = (value, low, high) => typeof value === "number" && value >= low && value <= high;
+const text = (value) => (typeof value === "string" ? value : null);
+// The members that are right, or null when none is.
+const members = (checks) => (value) => {
+  if (!isObject(value)) return null;
+  const right = Object.entries(checks).filter(([name, isRight]) => Object.hasOwn(value, name) && isRight(value[name]));
+  return right.length ? Object.fromEntries(right.map(([name]) => [name, value[name]])) : null;
+};
+const isFlag = (value) => typeof value === "boolean";
+
+/** name -> { key, read(value) -> what of it can be used, or null; isObject; travels: it is in the file of the reader's settings }. */
+export const SETTINGS = Object.freeze({
+  sidebarTab: { key: "dv-viewer-sidebar-tab", read: text, travels: true },
+  // Whose work is saved: a file that a colleague takes over must not sign theirs with another's name.
+  readerName: { key: "dv-identity-name", read: text, travels: false },
+  segmentLook: {
+    key: "dv-viewer-segments",
+    isObject: true,
+    travels: true,
+    read: members({
+      mode: (value) => ["both", "outline", "fill"].includes(value),
+      width: (value) => isBetween(value, 1, 6),
+      opacity: (value) => isBetween(value, 0, 1),
+    }),
+  },
+  brush: {
+    key: "dv-viewer-segment-tool",
+    isObject: true,
+    travels: true,
+    read: members({
+      size: (value) => isBetween(value, 0.0005, 1),
+      ball: isFlag,
+      spread: (value) => isBetween(value, 0, 1),
+      through: isFlag,
+    }),
+  },
+  // What suits the screens it was set on, and not the reader wherever they are (a panel's width, say): a member of this
+  // one, so that a host can keep it for each set of monitors. Whoever sets a member writes the others back.
+  screen: { key: "dv-viewer-screen", isObject: true, travels: false, read: members({}) },
+});
+
+/** The setting that Storage's `key` is -> [name, setting], or null. */
+export function settingOf(key) {
+  return Object.entries(SETTINGS).find(([, setting]) => setting.key === key) || null;
+}
+
+// As Storage has it: a text.
+const parse = (setting, kept) => {
+  if (kept === null || kept === undefined) return null;
+  if (!setting.isObject) return setting.read(kept);
+  try {
+    return setting.read(JSON.parse(kept));
+  } catch {
+    return null;
+  }
+};
+export const written = (setting, value) => (setting.isObject ? JSON.stringify(value) : value);
+
+/** What of the reader's settings travels, of those that `storage` has. */
+export function takeSettings(storage) {
+  const taken = {};
+  for (const [name, setting] of Object.entries(SETTINGS)) {
+    if (!setting.travels) continue;
+    const value = parse(setting, storage.getItem(setting.key));
+    if (value !== null) taken[name] = value;
+  }
+  return taken;
+}
+
+/** Puts `given` in `storage` -> { used, unused }: names; of a member that can't be used "brush.size". An object's members that `given` lacks stay as they are. */
+export function putSettings(storage, given) {
+  const used = [];
+  const unused = [];
+  for (const [name, value] of Object.entries(isObject(given) ? given : {})) {
+    const setting = Object.hasOwn(SETTINGS, name) && SETTINGS[name].travels ? SETTINGS[name] : null;
+    const right = setting ? setting.read(value) : null;
+    if (right === null) {
+      unused.push(name);
+      continue;
+    }
+    const next = setting.isObject ? { ...parse(setting, storage.getItem(setting.key)), ...right } : right;
+    storage.setItem(setting.key, written(setting, next));
+    if (setting.isObject) unused.push(...Object.keys(value).filter((member) => !Object.hasOwn(right, member)).map((member) => `${name}.${member}`));
+    used.push(name);
+  }
+  return { used, unused };
+}
