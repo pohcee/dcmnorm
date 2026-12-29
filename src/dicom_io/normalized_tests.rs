@@ -1434,6 +1434,35 @@ fn a_failure_status_of_a_commitment_is_a_result() {
     scp.stop();
 }
 
+/// The limit on a request's data set holds for what a deflated one inflates to: here some kilobytes on the wire for 64 MB.
+#[test]
+fn a_deflated_data_set_over_the_limit_once_inflated_is_refused() {
+    let peer = Arc::new(CommitmentPeer::default());
+    let log = Lines::default();
+    let scp = start_commitment(peer.clone(), &[COMMITMENT], &log);
+    let destination = format!("127.0.0.1:{}", scp.local_port());
+    let options = || NormalizedScuOptions {
+        transfer_syntaxes: vec![uids::DEFLATED_EXPLICIT_VR_LITTLE_ENDIAN.to_owned()],
+        ..scu_options()
+    };
+    let mut large = commitment(NormalizedCommand::Action, 1);
+    large.dataset.as_mut().unwrap().put(DataElement::new(
+        tags::ENCAPSULATED_DOCUMENT,
+        VR::OB,
+        dcmnorm_core::PrimitiveValue::from(vec![0u8; 64 << 20]),
+    ));
+    let response = normalized_scu(&destination, &large, options()).unwrap();
+    assert_eq!(response.status, 0x0213);
+    assert!(log.has("N-ACTION-RQ data set is larger than 4194304 bytes; dropped"));
+    assert!(peer.calls.lock().unwrap().is_empty());
+
+    let small = commitment(NormalizedCommand::Action, 1);
+    let response = normalized_scu(&destination, &small, options()).unwrap();
+    assert_eq!(response.status, 0);
+    assert_eq!(peer.calls.lock().unwrap()[0].3, TRANSACTION);
+    scp.stop();
+}
+
 #[test]
 fn storage_commitment_is_refused_at_negotiation_unless_listed() {
     let peer = Arc::new(CommitmentPeer::default());

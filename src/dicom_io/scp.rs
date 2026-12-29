@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::fs::{File, OpenOptions};
-use std::io::{BufWriter, Write};
+use std::io::{BufWriter, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -517,7 +517,8 @@ pub struct ScpOptions {
     /// them. For a listed SOP class the SCP accepts the SCP/SCU roles a requestor proposes (PS3.7 D.3.3.4): a storage
     /// commitment provider that reports its result on an association of its own proposes the SCP role. Default: empty.
     pub normalized_sop_classes: Vec<String>,
-    /// The largest request data set held in memory for [`ScpHandlers::on_normalized`]; a larger one is read and
+    /// The largest request data set held in memory for [`ScpHandlers::on_normalized`]; a larger one (also
+    /// one that is larger only once inflated, in a deflated transfer syntax) is read and
     /// dropped and the request answered 0x0213 (resource limitation), the association staying usable. Data sets of
     /// requests the handler won't get (an unlisted SOP class, N-GET, N-DELETE) are always dropped as they arrive. Default: [`DEFAULT_MAX_NORMALIZED_DATA_SET_BYTES`] (4 MiB).
     pub max_normalized_data_set_bytes: usize,
@@ -2412,17 +2413,48 @@ fn discard_data(
         })
 }
 
-/// Decodes a request's data set, never panicking on malformed input.
+/// Why a request's data set gives no object.
+enum RequestDatasetError {
+    /// More than the limit once inflated (a deflated transfer syntax).
+    TooLarge,
+    Invalid(String),
+}
+
+/// Decodes a request's data set, never panicking on malformed input. `limit` holds for what a deflated one inflates
+/// to as well: a few megabytes on the wire can be gigabytes of data set.
 fn decode_request_dataset(
     bytes: &[u8],
     negotiated_ts: &TransferSyntax,
-) -> Result<InMemDicomObject, String> {
+    limit: usize,
+) -> Result<InMemDicomObject, RequestDatasetError> {
+    let inflated;
+    let (bytes, ts) = match negotiated_ts.codec() {
+        Codec::Dataset(Some(adapter)) => {
+            let mut data = Vec::new();
+            adapter
+                .adapt_reader(Box::new(bytes))
+                .take(limit as u64 + 1)
+                .read_to_end(&mut data)
+                .map_err(|error| RequestDatasetError::Invalid(error.to_string()))?;
+            if data.len() > limit {
+                return Err(RequestDatasetError::TooLarge);
+            }
+            inflated = data;
+            // Every transfer syntax that deflates the data set has it in Explicit VR Little Endian (PS3.5 A.5).
+            let explicit = transfer_syntax(uids::EXPLICIT_VR_LITTLE_ENDIAN)
+                .map_err(|error| RequestDatasetError::Invalid(error.to_string()))?;
+            (inflated.as_slice(), explicit)
+        }
+        _ => (bytes, negotiated_ts),
+    };
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        InMemDicomObject::read_dataset_with_ts(bytes, negotiated_ts)
+        InMemDicomObject::read_dataset_with_ts(bytes, ts)
     })) {
         Ok(Ok(dataset)) => Ok(dataset),
-        Ok(Err(error)) => Err(error.to_string()),
-        Err(_) => Err("the data set decoder panicked".to_owned()),
+        Ok(Err(error)) => Err(RequestDatasetError::Invalid(error.to_string())),
+        Err(_) => Err(RequestDatasetError::Invalid(
+            "the data set decoder panicked".to_owned(),
+        )),
     }
 }
 
@@ -2567,29 +2599,28 @@ fn handle_normalized(
             Some(comment),
         );
     }
-    if too_large {
-        log_event(logger, || {
-            format!(
-                "{name}-RQ data set is larger than {} bytes; dropped",
-                options.max_normalized_data_set_bytes
-            )
-        });
-        // 0x0213: "Resource limitation" (PS3.7 C.5 general status for DIMSE-N).
-        return respond(
-            association,
-            given_instance_uid.as_deref(),
-            0x0213,
-            None,
-            Some("the data set is too large".to_owned()),
-        );
-    }
-    let dataset = match dataset_bytes
-        .as_deref()
-        .map(|bytes| decode_request_dataset(bytes, negotiated_ts))
-    {
-        None => InMemDicomObject::new_empty(),
-        Some(Ok(dataset)) => dataset,
-        Some(Err(error)) => {
+    let max_bytes = options.max_normalized_data_set_bytes;
+    let decoded = match dataset_bytes.as_deref() {
+        None => Ok(InMemDicomObject::new_empty()),
+        Some(_) if too_large => Err(RequestDatasetError::TooLarge),
+        Some(bytes) => decode_request_dataset(bytes, negotiated_ts, max_bytes),
+    };
+    let dataset = match decoded {
+        Ok(dataset) => dataset,
+        Err(RequestDatasetError::TooLarge) => {
+            log_event(logger, || {
+                format!("{name}-RQ data set is larger than {max_bytes} bytes; dropped")
+            });
+            // 0x0213: "Resource limitation" (PS3.7 C.5 general status for DIMSE-N).
+            return respond(
+                association,
+                given_instance_uid.as_deref(),
+                0x0213,
+                None,
+                Some("the data set is too large".to_owned()),
+            );
+        }
+        Err(RequestDatasetError::Invalid(error)) => {
             log_event(logger, || {
                 format!("{name}-RQ data set could not be decoded: {error}")
             });
