@@ -143,7 +143,9 @@
     if (record.sopClass) out.sopClass = record.sopClass;
     const frameCount = int(record.frameCount);
     const frameIndex = int(record.frameIndex) || 0;
-    if ((frameCount && frameCount > 1) || frameIndex > 0) out.frame = frameIndex + 1;
+    // On all frames: a reference to the whole image, without a frame.
+    if (record.allFrames) out.allFrames = true;
+    else if ((frameCount && frameCount > 1) || frameIndex > 0) out.frame = frameIndex + 1;
     if (frameCount && frameCount >= 1) out.frameCount = frameCount;
     out.points = (record.points || []).map((p) => [r3(p[0]), r3(p[1])]);
     if (record.type !== "text" && record.type !== "arrow" && record.type !== "count" && Measurements) {
@@ -195,7 +197,7 @@
 
   // What a measurement is stored with that this viewer knows. Anything else (a later viewer's) it keeps as it is, as long as it
   // writes the measurement and its text as they were (record.told.more).
-  const KNOWN = new Set(["id", "type", "series", "sop", "sopClass", "points", "frame", "frameCount", "instanceNumber", "seriesNumber", "modality",
+  const KNOWN = new Set(["id", "type", "series", "sop", "sopClass", "points", "frame", "allFrames", "frameCount", "instanceNumber", "seriesNumber", "modality",
     "label", "text", "cal", "versionOf", "made", "more", "view", "createdAt", "image", "space", "plane", "uid", "cls"]);
 
   // What a mean was made from, as it was stored, or undefined: {factor, unit, content?} (unitOf, contentOf).
@@ -235,6 +237,7 @@
       instanceNumber: m.instanceNumber,
       gsps: gsps || null,
     };
+    if (m.allFrames === true) record.allFrames = true;
     record.told = toldOf(m);
     if (m.space === "slide") {
       if (typeof m.uid === "string" && m.uid) record.uid = m.uid;
@@ -510,7 +513,7 @@
   function isCertain(record, md) {
     const { studyArrival } = DV;
     if (!isHeader(md) || record.outdated || (studyArrival && studyArrival.isBehind(record.studyUid, record.sopUid))) return false;
-    if (!Measurements.isRoi(record.type)) return true;
+    if (!Measurements.isRoi(record.type) || record.allFrames) return true; // on all frames it has no mean
     return !!record.stats && Number.isFinite(record.stats.mean) && !record.stats.approximate;
   }
 

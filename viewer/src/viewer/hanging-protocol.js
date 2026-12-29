@@ -1562,18 +1562,20 @@ function studyRefusal(source, open, other) {
 }
 
 // What of `other`, which the source says is of the open study's patient, isn't as in the open study: {differs, unsaid,
-// isNews, isOtherIssuer}, the first two for a person to read ("Patient ID, name"; "" for none). Where `differs` or `isNews` is there,
+// isNews, isOtherIssuer, items}, the first two for a person to read ("Patient ID, name"; "" for none). Where `differs` or `isNews` is there,
 // the study's own details stand wherever it is shown: the window, which names the open study's patient, says nothing of
 // them.
 //   differs  other details, or ones that the open study doesn't have
 //   unsaid   ones that the open study has and `other` doesn't
 //   isNews   `other` has one that the open study has not said yet
 //   isOtherIssuer  `differs` names the issuer of the Patient ID
+//   items    each of these details, as the headers have it: [{name (the attribute), kind: "differs" | "unsaid" | "news",
+//            open, other}], "" for one that isn't there
 // That a study doesn't have a detail is known once a header of it is here (source.headed; a source without that has
 // them all). An issuer that only one of them has is neither. Names are compared without case, repeated spaces and empty
 // components at the end ("DOE^JANE^").
 function otherDetails(source, open, other) {
-  const out = { differs: "", unsaid: "", isNews: false, isOtherIssuer: false };
+  const out = { differs: "", unsaid: "", isNews: false, isOtherIssuer: false, items: [] };
   if (!open || !other || open.studyInstanceUID === other.studyInstanceUID || !source || typeof source.samePatient !== "function") return out;
   const value = (study, name) => String([].concat((study.metadata || {})[name] ?? "")[0] ?? "").trim();
   const plain = (name) => name.toUpperCase().replace(/\s*([\^=])\s*/g, "$1").replace(/\s+/g, " ").replace(/\^+(?==|$)/g, "").replace(/=+$/, "");
@@ -1581,16 +1583,27 @@ function otherDetails(source, open, other) {
   const [openSaysAll, otherSaysAll] = [isHeaded(open), isHeaded(other)];
   const differs = [];
   const unsaid = [];
+  const add = (name, kind) => out.items.push({ name, kind, open: value(open, name), other: value(other, name) });
   for (const [name, said, as] of [["PatientID", t("Patient ID")], ["PatientBirthDate", t("birth date")], ["PatientName", t("name"), plain]]) {
     const [one, two] = [value(open, name), value(other, name)].map(as || String);
     const [issuer, its] = name === "PatientID" ? [value(open, "IssuerOfPatientID"), value(other, "IssuerOfPatientID")] : [];
-    if (one && two ? one !== two : two && openSaysAll) differs.push(said);
+    if (one && two ? one !== two : two && openSaysAll) {
+      differs.push(said);
+      add(name, "differs");
+    }
     else if (issuer && its && issuer !== its) {
       out.isOtherIssuer = true;
       differs.push(t("issuer of the Patient ID"));
+      add("IssuerOfPatientID", "differs");
     }
-    else if (two && !one) out.isNews = true;
-    if (one && !two && otherSaysAll) unsaid.push(said);
+    else if (two && !one) {
+      out.isNews = true;
+      add(name, "news");
+    }
+    if (one && !two && otherSaysAll) {
+      unsaid.push(said);
+      add(name, "unsaid");
+    }
   }
   return Object.assign(out, { differs: differs.join(", "), unsaid: unsaid.join(", ") });
 }

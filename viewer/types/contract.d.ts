@@ -1057,7 +1057,10 @@ export interface AnnotationSummary {
   study: string;
   series: string;
   sop?: string;
+  /** From 1, of an image with several; absent of one that is on all of them (`allFrames`). */
   frame?: number;
+  /** A mark of a whole clip, on every frame of its image (feature `all-frame-marks`): an arrow, a text or a region without statistics. */
+  allFrames?: true;
   text?: string;
   /** The viewer's text for it, "3.2 cm", whatever `state` is. For numbers see `values`. */
   value: string;
@@ -1346,4 +1349,4 @@ export type Feature =
   | "save" | "document-titles" | "layout-4x4" | "persistence" | "playback" | "mpr-volumes"
   | "compact-chrome" | "status-slot" | "linked-windows" | "quiet-open" | "touch-input" | "phone-layout" | "tablet-layout"
   | "languages" | "ranged-reads" | "paired-protocols" | "saved-states" | "protocol-files" | "protocol-changes"
-  | "own-annotations" | "image-renders" | "labeling" | "model-runs" | "label-reviews" | "segmentations" | "slide-regions" | "parametric-maps" | "page-view" | "slide-levels" | "start-sources";
+  | "own-annotations" | "image-renders" | "labeling" | "model-runs" | "label-reviews" | "segmentations" | "slide-regions" | "parametric-maps" | "page-view" | "slide-levels" | "all-frame-marks" | "colour-marks" | "start-sources";

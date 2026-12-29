@@ -1149,6 +1149,94 @@ body {
   white-space: nowrap;
 }
 
+/* A study in the list whose patient's details aren't the open study's, and the box of what differs
+   (src/viewer/study-patient-box.js). */
+.study-panel-warning {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: fit-content;
+  max-width: 100%;
+  margin: 0;
+  padding: 1px 8px 6px;
+  border: 0;
+  background: none;
+  color: #ffb547;
+  font-size: 12px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.study-panel-warning[hidden] {
+  display: none;
+}
+
+.study-panel-warning:hover .study-panel-warning-text,
+.study-panel-warning[aria-expanded="true"] .study-panel-warning-text {
+  text-decoration: underline;
+}
+
+.study-panel-warning:focus-visible {
+  outline: 2px solid var(--primary-color);
+  outline-offset: -2px;
+}
+
+.study-patient-box {
+  position: fixed;
+  z-index: 2050;
+  width: max-content;
+  max-width: min(420px, calc(100% - 8px));
+  max-height: calc(100% - 8px);
+  overflow-y: auto;
+  padding: 8px 12px;
+  background: var(--card-bg, #21262d);
+  border: 1px solid var(--border-color, #30363d);
+  border-radius: 4px;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.5);
+  color: var(--text-light, #e6edf3);
+  font-size: 13px;
+}
+
+.study-patient-box th,
+.study-patient-box td {
+  padding: 3px 12px 3px 0;
+  text-align: left;
+  vertical-align: top;
+}
+
+.study-patient-box :is(th, td):last-child {
+  padding-right: 0;
+}
+
+.study-patient-box th {
+  color: var(--text-muted);
+  font-weight: 400;
+}
+
+.study-patient-box th::first-letter {
+  text-transform: uppercase;
+}
+
+/* An ID may differ in its spaces only. */
+.study-patient-box td {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.study-patient-box tbody th {
+  min-width: 75px;
+}
+
+.study-patient-box tbody td {
+  min-width: 110px;
+}
+
+.study-patient-box .is-missing {
+  color: var(--text-muted);
+  font-style: italic;
+}
+
 /* What of a study is missing or failed (study-arrival.js): on its header, on a series, on a pane and in the status bar. */
 .study-panel-arrival,
 .study-panel-patient {
@@ -2749,6 +2837,30 @@ body.dv-opening .thumb-progress {
 .measure-list-delete:hover,
 .measure-list-delete:focus {
   color: #ff6b6b;
+}
+
+.measure-list-frames {
+  background: none;
+  border: none;
+  color: var(--text-muted);
+  line-height: 1;
+  padding: 0 4px;
+  opacity: 0.6;
+}
+
+.measure-list-frames:hover,
+.measure-list-frames:focus,
+.measure-list-frames.active {
+  color: #ffe066;
+  opacity: 1;
+}
+
+.measure-all-frames {
+  margin-top: 8px;
+}
+
+.measure-all-frames[hidden] {
+  display: none;
 }
 
 .measure-list-empty {

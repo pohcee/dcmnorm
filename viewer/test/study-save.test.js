@@ -70,8 +70,8 @@ test("planSeriesSave: unsaved -> in plan; saved with the same ids -> empty; a st
   const mpr = v.addMpr("p");
   const us = v.add({ id: "u", sop: sop.us, series: ser.us });
   out = MS.planSeriesSave([mpr, us], [], { metadataFor });
-  assert.deepEqual(out.plan, {});
-  assert.deepEqual(out.unsavable, [{ id: "p", reason: "mpr" }, { id: "u", reason: "colour_image" }]);
+  assert.deepEqual(out.plan[ser.us].measurements.map((m) => m.id), ["u"], "a colour image's too");
+  assert.deepEqual(out.unsavable, [{ id: "p", reason: "mpr" }]);
   v.close();
 });
 
@@ -693,10 +693,8 @@ test("two saves at once make one set", async () => {
 
 test("skipped stay in the draft and don't loop", async () => {
   const v = await viewer();
-  const ser = SER();
-  const sop = SOP();
   v.addMpr("p");
-  v.add({ id: "u", sop: sop.us, series: ser.us });
+  v.addMpr("u");
   const [one, two] = await Promise.all([v.SS.save(), v.SS.save()]);
   assert.equal(v.sink.calls.length, 0);
   assert.equal(one.skipped.length, 2);

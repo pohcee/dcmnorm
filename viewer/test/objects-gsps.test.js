@@ -172,24 +172,93 @@ test("round trip: built, encoded, added, read back as the same records", async (
   s.source.close();
 });
 
-test("skips: colour, MPR, no SOP class, no image size; nothing is built for them", async () => {
+test("skips: MPR, no SOP class, no image size; nothing is built for them", async () => {
   const s = await open();
   const ser = SER();
   const sop = SOP();
-  const us = rec(s, { id: "k-us", type: "length", sop: sop.us, series: ser.us, points: [[1, 1], [5, 5]] });
   const mpr = { id: "k-mpr", type: "length", points: [[1, 1], [5, 5]] }; // a patient-space record has no source image
   const noClass = rec(s, { id: "k-class", type: "length", sop: sop.ct1, series: ser.ct, points: [[1, 1], [5, 5]], sopClass: "" });
   const noSize = rec(s, { id: "k-size", type: "length", sop: sop.ct2, series: ser.ct, points: [[1, 1], [5, 5]] });
   delete noSize.image.rows;
-  const plan = { [ser.us]: entry([us]), mpr: entry([mpr]), [ser.ct]: entry([noClass, noSize]) };
+  const plan = { mpr: entry([mpr]), [ser.ct]: entry([noClass, noSize]) };
   const { objects, skipped } = G.planMeasurementGsps({ facts: factsOf(s), metadata: s.md, saveId: "save-2", plan, by: "Ana", user: "ana", now: NOW });
   assert.equal(objects.length, 0);
   assert.deepEqual(
     skipped.map((x) => `${x.id}:${x.reason}`).sort(),
-    ["k-class:sop_class_unknown", "k-mpr:mpr", "k-size:image_size_unknown", "k-us:colour_image"],
+    ["k-class:sop_class_unknown", "k-mpr:mpr", "k-size:image_size_unknown"],
   );
   assert.equal(G.measurementGspsSkip({ ...rec(s, { id: "t", type: "text", sop: sop.ct1, series: ser.ct, points: [[1, 1]] }) }), "not_drawable");
   s.source.close();
+});
+
+const one = (v) => [].concat(v)[0];
+
+test("colour images: a Color Softcopy Presentation State, without LUTs and with sRGB's profile, read back as the same records", async () => {
+  const s = await open();
+  const ser = SER();
+  const sop = SOP();
+  const us = rec(s, { id: "c-len", type: "length", sop: sop.us, series: ser.us, points: [[1, 1], [5, 5]] });
+  const arrow = rec(s, { id: "c-arrow", type: "arrow", sop: sop.us, series: ser.us, points: [[2, 2], [9, 9]], text: "here" });
+  us.image.window = { center: 100, width: 200 };
+  Object.assign(us.image, { rescaleSlope: 1, rescaleIntercept: 0 });
+  const save = (plan, saveId) => G.planMeasurementGsps({ facts: factsOf(s), metadata: s.md, saveId, plan, by: "Ana", user: "ana", now: NOW });
+  const { objects, skipped } = save({ [ser.us]: entry([us, arrow]) }, "save-c1");
+  assert.deepEqual([skipped, objects.length, objects[0].kind], [[], 1, "gsps"]);
+  await store(s, objects);
+  assert.deepEqual(MS.recordsFromMetadata(s.md, F.STUDY_A1).map((r) => [r.id, r.points, r.gsps]).sort(), [
+    ["c-arrow", arrow.points, objects[0].sopInstanceUid],
+    ["c-len", us.points, objects[0].sopInstanceUid],
+  ]);
+  const j = JSON.parse(wasm.readJson(E.encodeObject(objects[0]).bytes));
+  assert.deepEqual([one(j.SOPClassUID), one(j.Modality), one(j.ColorSpace)], [C.SOP_CLASS.COLOR_PS, "PR", "SRGB"]);
+  for (const keyword of ["PresentationLUTShape", "SoftcopyVOILUTSequence", "RescaleSlope", "RescaleIntercept", "RescaleType"]) assert.equal(j[keyword], undefined, keyword);
+  assert.ok(j.ICCProfile, "the profile is required");
+  assert.equal(items(j.GraphicAnnotationSequence).flatMap((a) => items(a.GraphicObjectSequence)).length, 3);
+
+  // Emptied: a colour one again, over the same image.
+  const gone = save({ [ser.us]: entry([], [objects[0].sopInstanceUid], [{ sop: us.sop, sopClass: us.sopClass, image: us.image }]) }, "save-c2");
+  await store(s, gone.objects);
+  assert.equal(gone.objects[0].dataset["00080016"].Value[0], C.SOP_CLASS.COLOR_PS);
+  assert.deepEqual(MS.recordsFromMetadata(s.md, F.STUDY_A1), []);
+  s.source.close();
+});
+
+test("a series with grayscale and colour images: an object of each kind; palette images are in colour", async () => {
+  const s = await open();
+  const ser = SER();
+  const sop = SOP();
+  const make = (id, photometric, at) => {
+    const m = rec(s, { id, type: "length", sop: at, series: ser.ct, points: [[1, 1], [5, 5]] });
+    m.image = { ...m.image, photometric };
+    return m;
+  };
+  const list = [make("a", "MONOCHROME2", sop.ct1), make("b", "YBR_FULL_422", sop.ct2), make("c", "PALETTE COLOR", sop.ct2)];
+  const { objects } = G.planMeasurementGsps({ facts: factsOf(s), metadata: s.md, saveId: "save-m", plan: { [ser.ct]: entry(list) }, by: "Ana", user: "ana", now: NOW });
+  assert.deepEqual(objects.map((o) => o.dataset["00080016"].Value[0]), [C.SOP_CLASS.GSPS, C.SOP_CLASS.COLOR_PS]);
+  assert.deepEqual(objects.map((o) => o.dataset["00700081"].Value[0]), ["Measurements (1)", "Measurements (2)"]);
+  assert.equal(objects[0].seriesInstanceUid, objects[1].seriesInstanceUid);
+  s.source.close();
+});
+
+test("the sRGB profile is an input profile that leaves the colours as they are", async () => {
+  const { srgbInputProfile } = await import("../src/core/objects/srgb-profile.js");
+  const profile = srgbInputProfile();
+  const chars = (from, n) => String.fromCharCode(...profile.subarray(from, from + n));
+  assert.deepEqual([chars(12, 4), chars(16, 4), chars(20, 4), chars(36, 4)], ["scnr", "RGB ", "XYZ ", "acsp"]);
+  assert.equal(new DataView(profile.buffer).getUint32(0), profile.length);
+  const picture = (own) => wasm.renderFrame(F.colourClip(wasm, { frames: 1, profile: own }).bytes, { format: "png", frameIndex: 0, applyIccProfile: true }).data;
+  const { inflateSync } = require("node:zlib");
+  const rowsOf = (png) => {
+    const b = Buffer.from(png);
+    const parts = [];
+    for (let at = 8; at < b.length; at += 12 + b.readUInt32BE(at)) if (b.toString("latin1", at + 4, at + 8) === "IDAT") parts.push(b.subarray(at + 8, at + 8 + b.readUInt32BE(at)));
+    return { raw: inflateSync(Buffer.concat(parts)), type: b[25] };
+  };
+  const [plain, managed] = [rowsOf(picture(null)), rowsOf(picture(profile))];
+  assert.deepEqual([managed.type, managed.raw.length], [plain.type, plain.raw.length]);
+  let most = 0;
+  plain.raw.forEach((v, i) => (most = Math.max(most, Math.min(Math.abs(v - managed.raw[i]), 256 - Math.abs(v - managed.raw[i])))));
+  assert.ok(most <= 2, `a colour is off by ${most}`);
 });
 
 test("tombstone: an emptied series supersedes its old GSPS, both hidden", async () => {

@@ -158,6 +158,16 @@ test("of a frame its own place, and its number from 1", async () => {
   assert.deepEqual(made.patient.points[0], [0, 0, 9]);
 });
 
+test("on all frames: it says so instead of a frame, and has no statistics and no one place in the patient", async () => {
+  const of = await viewer();
+  const stats = { mean: 1, sd: 0, min: 1, max: 1, n: 4 };
+  const made = of({ type: "rect", points: [[0, 0], [2, 2]], allFrames: true, frameIndex: 3, frameCount: 9, stats, statsState: "ok" });
+  assert.deepEqual([made.allFrames, "frame" in made, made.statistics, "patient" in made], [true, false, { state: "unavailable" }, false]);
+  assert.equal(made.values[0].name, "area");
+  assert.doesNotMatch(made.value, /mean/);
+  assert.equal("allFrames" in of({ frameIndex: 3, frameCount: 9 }), false);
+});
+
 test("in a plane: no image, its points where they are in the patient", async () => {
   const of = await viewer();
   const plane = { origin: [7, 0, 0], rowDir: [0, 1, 0], colDir: [0, 0, -1] };

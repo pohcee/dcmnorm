@@ -61,7 +61,7 @@ export function createAnnotations({ DV, measurements = () => globalThis.DVMeasur
 
   function statisticsOf(record, metadata) {
     const found = measurements().statisticsOf(record, metadata);
-    if (!found) return { state: record.statsState === "unavailable" || record.space === "slide" ? "unavailable" : "waiting" };
+    if (!found) return { state: record.statsState === "unavailable" || record.space === "slide" || record.allFrames ? "unavailable" : "waiting" };
     const { mean, sd, min, max, n, ucum, approximate, clipped } = found;
     const shown = measurements().shownStatistics(found);
     return { state: "ready", mean, sd, min, max, count: n, unit: ucum, shown, ...(approximate ? { approximate } : {}), ...(clipped ? { clipped } : {}) };
@@ -81,6 +81,7 @@ export function createAnnotations({ DV, measurements = () => globalThis.DVMeasur
       const square = { colMm: 1, rowMm: 1 };
       return given(outlinePoints(record.type, planeCoords(record.points, at), square).map(back));
     }
+    if (record.allFrames) return null; // each frame may be another place
     const { iop, ipp, spacing } = DV.plgFrameGeometry(metadata, record.frameIndex || 0);
     const numbers = [iop.slice(0, 6), ipp.slice(0, 3), spacing.slice(0, 2)].map((list) => list.map(Number));
     const isPlaced = numbers.every((list, i) => list.length === [6, 3, 2][i] && list.every(Number.isFinite));
@@ -148,7 +149,7 @@ export function createAnnotations({ DV, measurements = () => globalThis.DVMeasur
       study: record.studyUid,
       series: record.seriesUid,
       ...(isImage ? { sop: record.sopUid } : {}),
-      ...(isImage && record.frameCount > 1 ? { frame: record.frameIndex + 1 } : {}),
+      ...(isImage && record.allFrames ? { allFrames: true } : isImage && record.frameCount > 1 ? { frame: record.frameIndex + 1 } : {}),
       ...(record.text ? { text: record.text } : {}),
       ...(record.extension ? { extension: record.extension, ...(record.label ? { label: record.label } : {}) } : {}),
       ...(record.extension && isImage ? { made: record.points } : {}),

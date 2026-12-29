@@ -683,9 +683,9 @@ export function clipColour(k, r, c, { rows, cols }) {
 /**
  * A multi-frame that is no video and has no volume geometry (patient SYN-A, study STUDY_CLIP): 8-bit RGB frames of
  * clipColour, or with `overlay` grey ones (the mean of the three) with one graphic overlay plane over the top left
- * quarter. No frame rate. Written native, then transcoded to `ts`. {path, bytes, kind, sop, study, series, patient}.
+ * quarter. No frame rate. `profile`: its ICC profile. Written native, then transcoded to `ts`. {path, bytes, kind, sop, study, series, patient}.
  */
-export function colourClip(wasm, { frames = 30, rows = 96, cols = 128, ts = "1.2.840.10008.1.2.1", overlay = false, instance = 1 } = {}) {
+export function colourClip(wasm, { frames = 30, rows = 96, cols = 128, ts = "1.2.840.10008.1.2.1", overlay = false, instance = 1, profile = null } = {}) {
   const series = `${STUDY_CLIP}.1`;
   const sop = `${series}.${instance}`;
   const samples = overlay ? 1 : 3;
@@ -714,6 +714,7 @@ export function colourClip(wasm, { frames = 30, rows = 96, cols = 128, ts = "1.2
     el(0x00280101, "US", 8),
     el(0x00280102, "US", 7),
     el(0x00280103, "US", 0),
+    ...(profile ? [el(0x00282000, "OB", profile)] : []),
     ...plane,
     el(0x7fe00010, "OB", px),
   ]);

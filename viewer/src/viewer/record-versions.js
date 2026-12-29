@@ -54,7 +54,7 @@
     const cal =
       isObj(m.cal) && m.cal.calibrated && m.cal.colMm > 0 && m.cal.rowMm > 0 ? [m.cal.colMm, m.cal.rowMm] : null;
     const points = (Array.isArray(m.points) ? m.points : []).map((p) => Array.from(p || [], r3));
-    const where = [m.sop || "", m.series || "", m.frame || 1, m.space === "patient" ? "patient" : "image"];
+    const where = [m.sop || "", m.series || "", m.allFrames ? "all" : m.frame || 1, m.space === "patient" ? "patient" : "image"];
     return hashOf(JSON.stringify([m.type, points, (typeof m.text === "string" ? m.text : "").slice(0, 256), ...where, cal]));
   }
 
