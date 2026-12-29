@@ -31,6 +31,7 @@ test("a right config is taken whole, without a word", async () => {
     overlay: [{ corner: "tl", fields: ["series"] }],
     dateFormat: "MM/DD/YYYY",
     theme: { primary: "#123456" },
+    measurementReport: false,
     notice: null,
     allow: { save: false },
   };
@@ -52,6 +53,13 @@ test("a config that throws or isn't one is named, the rest of it is used", async
   assert.match(problems.join("\n"), /config\.tools: can't be read \(boom\)/);
   assert.match(problems.join("\n"), /config\.constructor: is not known/);
   for (const wrong of [5, "x", [], () => {}]) assert.equal(readConfig(wrong).problems.length, 1);
+});
+
+test("whether a measurement report is written is true, false or the viewer's own choice", async () => {
+  const { readConfig, mergeConfig } = await schema();
+  assert.deepEqual(readConfig({ measurementReport: true }), { config: { measurementReport: true }, problems: [] });
+  assert.match(readConfig({ measurementReport: "yes" }).problems.join(), /measurementReport: must be true or false/);
+  assert.deepEqual(mergeConfig({ measurementReport: true }, readConfig({ measurementReport: null }).config), {});
 });
 
 test("a change merges section by section, a list replaces a list", async () => {

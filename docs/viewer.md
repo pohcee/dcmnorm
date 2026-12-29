@@ -544,7 +544,7 @@ which adds `https:` to the page's `connect-src`, as the reader types a server's 
   damaged; so is one whose `modalities`, `bodyParts` or `descriptions` isn't a list. A damaged protocol is never chosen
   and isn't in the Protocol menu. "Manage my protocols" shows those the store lists, so that they can be deleted.
 - `reporting` is the host's own reporting. It replaces the built-in Report tab: with it, the Report tab is not shown and
-  the viewer saves no report SR or PDF. A window of the host's own on another screen is the host's to open and fill: the
+  the viewer saves no report SR or PDF, and no [measurement report](#measurement-report) of its own. A window of the host's own on another screen is the host's to open and fill: the
   `station` names it with a role other than "viewer" ([More than one screen](#more-than-one-screen)).
 - `registrationStore` replaces the in-memory registration store. It also turns on "Save registration to study".
   Without it, a sink with `reg` turns that on too: the registration is written as a DICOM Spatial Registration (REG)
@@ -1328,6 +1328,7 @@ config: {
   [Languages](#languages).
 - **`theme`**: the colours `primary`, `background`, `backgroundDeep`, `text`, `textMuted`, `border`, `card` and `bar`, and
   `font`, each a CSS value. A `text` or `textMuted` that can't be seen on `bar`, `background` or `card` is refused.
+- **`measurementReport`**: `true` writes a [measurement report](#measurement-report) with the measurements, `false` never does. Without it, one is written unless the host has its own `reporting`.
 - **`segmentation`**, how the reader [draws segments](#drawing-segments):
   - `labels`: the segments that they can make, `[{ id, name, color, type?, category?, anatomicRegion?, laterality? }]`, with colors as `"#rrggbb"`
     and codes as `{ value, scheme, meaning }`. They pick one and can't rename or recolor it. Without a list the names are free. Segments that are
@@ -1647,7 +1648,30 @@ and `value`, the viewer's own text for it, and (feature `all-frame-marks`) `allF
 | `view` | Of one in a plane: the [view](#extensions-keep-a-view) it was drawn in, or last moved in. `view.open({ view })` shows that plane again. Absent on an image, which has `sop` and `frame`, and without numbers. |
 | `presentationState` | The SOP Instance UID of the presentation state it is saved in now (on a slide: of the slide measurement SR). Absent while it is unsaved: before the first save, after a change until the next one, and always in a plane, which isn't saved in one. It is there as soon as the sink took the object (`stored` or `queued`), and goes if that fails later. |
 
+| `trackingUid` | (Feature `measurement-reports`.) The Tracking Unique Identifier that the measurement has in every report made of it. It stays when the measurement is changed and saved again. Absent of a count point. |
+
 Write down `shown` and the report says what the reader saw; calculate with `value`.
+
+<a id="measurements-for-a-report"></a>**Measurements for a report of your own.** An application that writes its own structured report can take the measurements into it as they
+are, instead of building their content again. (Feature `measurement-reports`.)
+
+```js
+const { groups, images, codingSchemes, included, skipped } = session.annotations.toDicom();
+```
+
+- `groups` are Measurement Group containers (DCM 125007, TID 1501) in the DICOM JSON Model, one for each measurement, with its tracking identifiers, its
+  numbers with UCUM units, a region's statistics and the place on the image (SCOORD). Append them to the Content Sequence of the report's Imaging
+  Measurements container (DCM 126010). The report's root says who observed it: the groups don't.
+- `images` are the ones they refer to, `{ study, series, sop, sopClass }`, for the report's Current Requested Procedure Evidence Sequence.
+  `codingSchemes` are items for its Coding Scheme Identification Sequence, when a group has a code that isn't a standard one.
+- Without `ids` they are the reader's own measurements of the open study. Another reader's, and those of an extension, only come by their ids:
+  `toDicom({ ids })`.
+- `skipped` says what isn't there and why, `[{ id, reason }]`: `"no-value"` (an arrow or a text), `"not-here"`, `"image-type-unknown"`, or the
+  annotation's `state` when it has no numbers now.
+- One drawn in a plane has no image, so only its values are there. With `coordinates3d: true` it has its points in the patient too
+  (SCOORD3D), which a Comprehensive SR may not have: only for a Comprehensive 3D SR.
+- **The same measurement in two reports** has the same Tracking Unique Identifier in both, so that a reader of both can tell. A host with `reporting` gets no measurement report from the viewer, unless
+  its config asks for it.
 
 The numbers are always those of the image that is here. When a storage replaces, corrects or withdraws it they are gone at
 once; `value` stays, as text. An image that is replaced is `"replaced"` until the new one is here, then `"waiting"` until the
@@ -2207,6 +2231,9 @@ re-opens it as editable work.
 | What | Object | Series (number, description) |
 | --- | --- | --- |
 | Measurements | Grayscale Softcopy Presentation State, ContentLabel `DV_MEASURE`; one per image series per save | 9907 "Measurements" |
+| The same measurements as numbers, for reports ([below](#measurement-report)) | Comprehensive SR (TID 1500 Imaging Measurement Report); one per study | 9915 "Measurement Report" |
+| A pane's colour map ([below](#colour-states)) | Pseudo-Color Softcopy Presentation State; one per image series | 9916 "Colour Presentation States" |
+| A fusion | Blending Softcopy Presentation State; one per pair of series | 9916 "Colour Presentation States" |
 | Measurements on a slide | Comprehensive SR (TID 1500 Imaging Measurement Report); one per slide series per save | 9909 "Slide Measurements" |
 | Key images | Key Object Selection (TID 2010) | the series of a key image object this viewer saved before (one carrying its marker), else a new 9903 "Key Images"; never another key image series of the study |
 | Save as DICOM (the shown image) | Secondary Capture, RGB | 9904 "Saved Images" |
@@ -2457,6 +2484,30 @@ have something. (See [Drawing segments](#drawing-segments).)
   goes: a stroke of that last half second can be lost, and the page asks before it is left. What comes back then is the segmentation before that stroke. Pixels
   that are damaged or gone aren't shown, and the status line says so.
 - What code made with `readOnly: true` or `keep: false` is no unsaved work, and no save has it.
+
+<a id="measurement-report"></a>**The measurement report.** A presentation state says how measurements are drawn, not in a form that a reporting system can read numbers from. So a
+save of measurements also writes one Comprehensive SR of all of yours in the study: lengths, angles, areas and region statistics, each with its unit, its image and its place on it.
+- The presentation states stay what the viewer opens again. The report is made from them, and is written only when what it says has changed. It replaces your
+  one before, and is empty when you have deleted the last measurement.
+- Arrows and texts aren't in it, nor what other readers measured. Slides have their own SR.
+- It is written when the sink takes `"sr"`, and not when the host has its own `reporting`: such a host takes the measurements into its own report
+  ([Measurements for a report of your own](#measurements-for-a-report)). `config.measurementReport`, `true` or `false`, decides otherwise.
+- The [report tab's](#saving) SR has the measurements too. They have the same Tracking Unique Identifier in both, so they can be told to be the same ones.
+
+<a id="colour-states"></a>**Colours and fusions.** "Save colours to study" and "Save fusion to study", at the end of a pane's Fusion & colour menu and of the fusion line's
+menu, save what the pane shows as a presentation state that any viewer with the same standard can show: which images, their windows, the colour map as a table,
+and, of a fusion, both series with the opacity.
+- It is of the whole series, not of the slice. Saving the same series, or the same pair, again replaces the one you saved before; another reader's stays.
+- Two series in different frames of reference need a registration that is saved in the study ("Save registration to study"): the state names it. An
+  unconfirmed one, or "Use scanner coordinates", is refused, and the menu says why.
+- What the standard has no place for isn't in it: a colour map of the series underneath a fusion, an inverted picture, zoom, an MPR plane. That a PET leaves the
+  series underneath as it is where it has no uptake is kept for this viewer; another one may darken it there.
+- A state opens from its series in the panel, like any presentation state, also one that another program made, with that program's own colours. A fusion
+  opens when both series are here. Where the colours can't be drawn (a series that isn't a volume, a browser without WebGL2, the other series missing or
+  not registered), the images are shown with the state's window, and a line on the pane says "Shown without its colours" and the reason. Of a series whose
+  colours show in MPR only (several images at one position, uneven spacing, a tilted gantry), the pane says "only on planes", and MPR has them.
+- They are saved where the sink takes `"gsps"`. A storage that takes objects by their SOP class has to take `1.2.840.10008.5.1.4.1.1.11.3` and
+  `1.2.840.10008.5.1.4.1.1.11.4`. (Feature `colour-states`.)
 
 **What can't be saved.** Measurements on an MPR or 3D view (no source image), on an image of unknown SOP class, and on an image whose size (Rows, Columns) is unknown stay in the draft.
 So do a slide's when the sink takes no SR (its capabilities have no `"sr"`): "on a slide: this storage takes no SR".

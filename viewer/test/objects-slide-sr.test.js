@@ -193,9 +193,9 @@ test("tracking UIDs: a record's own, kept from save to save; a class's the same 
   assert.deepEqual(a, b);
   assert.equal(a[0], "2.25.42");
   assert.match(a[1], /^2\.25\.\d+$/);
-  assert.equal(SR.derivedUid("x"), SR.derivedUid("x"));
-  assert.notEqual(SR.derivedUid("x"), SR.derivedUid("y"));
-  assert.ok(SR.derivedUid("x").length <= 64);
+  assert.equal(C.derivedUid("x"), C.derivedUid("x"));
+  assert.notEqual(C.derivedUid("x"), C.derivedUid("y"));
+  assert.ok(C.derivedUid("x").length <= 64);
   s.source.close();
 });
 

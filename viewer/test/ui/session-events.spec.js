@@ -118,9 +118,10 @@ test("an annotation names the presentation state it is saved in: none while unsa
     const [{ annotations }] = of(await heard(page), "annotations-changed").slice(-1);
     return annotations.map((a) => a.presentationState);
   };
+  // Each save stores the presentation state and the measurement report.
   const save = async (n) => {
     await page.locator("#dv-btn-save").click();
-    await expect.poll(() => page.evaluate(() => window.__s.stored.length)).toBe(n);
+    await expect.poll(() => page.evaluate(() => window.__s.stored.length)).toBe(2 * n);
   };
   const id = await region(page);
   expect(await savedIn()).toEqual([undefined]);
@@ -149,9 +150,9 @@ test("session.save() stores the open study's work, once however often it is call
   expect(await save({ study: b })).toMatchObject({ saved: false, reason: "not-open", cancelled: true });
   expect(await page.evaluate(() => window.__s.stored)).toEqual([]);
   const [one, two] = await page.evaluate(() => Promise.all([window.__s.session.save(), window.__s.session.save()]));
-  expect(one).toMatchObject({ saved: true, stored: [expect.any(String)], failed: [], skipped: [] });
+  expect(one).toMatchObject({ saved: true, stored: [expect.any(String), expect.any(String)], failed: [], skipped: [] }); // with the measurement report
   expect(two).toEqual(one);
-  expect(await page.evaluate(() => window.__s.stored)).toEqual([a]);
+  expect(await page.evaluate(() => window.__s.stored)).toEqual([a, a]);
 
   // Asked for in the turn in which the next study is asked for, or of a study that was left: that one isn't saved in its place.
   await region(page);
@@ -188,10 +189,11 @@ test("session.save() with a sink that only queues: what it queued is in the answ
   await shown(page);
   await region(page);
   const first = await page.evaluate(() => window.__s.session.save());
-  expect(first).toMatchObject({ saved: true, stored: [], queued: [expect.stringMatching(/^[0-9.]+$/)], failed: [], skipped: [] });
+  const uid = expect.stringMatching(/^[0-9.]+$/);
+  expect(first).toMatchObject({ saved: true, stored: [], queued: [uid, uid], failed: [], skipped: [] }); // with the measurement report
   expect(await page.evaluate(() => window.__s.session.unsaved())).toBe(false);
   expect(await page.evaluate(() => window.__s.session.save())).toEqual({ saved: true, stored: [], queued: [], failed: [], skipped: [] });
-  expect(await page.evaluate(() => window.__s.stored.length)).toBe(1);
+  expect(await page.evaluate(() => window.__s.stored.length)).toBe(2);
 });
 
 test("session.save() while allow.save is off: \"unavailable\", and the sink is given nothing", async ({ page }) => {

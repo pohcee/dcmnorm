@@ -112,9 +112,11 @@ function fakeSink({ kind = "directory", fail, draft = null, saveDraft } = {}) {
  * The viewer around the controller: a measurement store, a study store over the real source (reloadStudyMetadata
  * re-reads it and fires dv:study-metadata-changed on `doc`), DVMeasurementSave and DVStudySave initialised. opts:
  * {sink, identity, identityApi, objects, patch(metadata), studies: the patient's studies as the series panel lists them,
- * init: false}
+ * init: false, measurementReport: true: a save writes the measurement report too, null: as without a config}
  */
 async function viewer(opts = {}) {
+  // The tests that aren't about the measurement report count the other objects of a save.
+  if (!globalThis.DV.viewerConfig || globalThis.DV.viewerConfig.ofKit) globalThis.DV.viewerConfig = { ofKit: true, allowed: () => true, measurementReport: () => (opts.measurementReport === null ? undefined : !!opts.measurementReport) };
   const { MS, SS } = fresh();
   const source = await openSource();
   if (opts.preload) await source.addObjects(opts.preload); // objects already in the study when it opens

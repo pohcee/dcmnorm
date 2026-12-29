@@ -373,6 +373,12 @@ function fsnPlaneName(plane) {
   }
 }
 
+// The menus' entry that saves the pane's colours as a presentation state, where they can be (colour-state.js).
+function fsnSaveItems(controller) {
+  const item = DV.colourStates && DV.colourStates.menuItem(controller);
+  return item ? [{ separator: true }, item] : [];
+}
+
 // ---- PaneFusion (browser) ----
 
 class PaneFusion {
@@ -382,15 +388,15 @@ class PaneFusion {
   }
 
   // -> null when this pane can take a colour map / an overlay, else why not. `overlay` also needs the shared context.
-  // `geometry: false` leaves out the base's drop rules.
-  static unavailableReason(controller, { overlay = false, geometry = true } = {}) {
+  // `geometry: false` leaves out the base's drop rules; `stack: true` takes them also where they show on the planes only.
+  static unavailableReason(controller, { overlay = false, geometry = true, stack = false } = {}) {
     if (!controller || !controller.selectedSeries) return t("No series in this pane");
     if (!(typeof DV.resolveGpuRenderMode === "function" && DV.resolveGpuRenderMode())) return t("Fusion and colour maps need GPU rendering (WebGL2), which this browser or device does not offer");
     const find = (series, sop) => controller.findInstanceMetadataBySop(series, sop);
     if (!DV.MprController.isMprAvailable(controller.selectedSeries, find)) return t("Fusion and colour maps need a volume (a CT, MR or PET slice stack)");
     if (controller.mprController && controller.mprController.isVolumeRendering && controller.mprController.isVolumeRendering()) return t("Not in 3D: switch the pane to a plane or the stack");
     if (overlay && !(typeof DV.gpuSharedContextEnabled === "function" && DV.gpuSharedContextEnabled())) return t("Fusion needs the shared GPU context (?gpuShared=0 is set)");
-    if (fsnNeedsPlane(controller)) return t("Fusion and colour maps of this series are shown on planes: choose MPR first");
+    if (!stack && fsnNeedsPlane(controller)) return t("Fusion and colour maps of this series are shown on planes: choose MPR first");
     // The drop rules for the pane's own series: an overlay needs the base's geometry too (a colour map does not).
     if (overlay && geometry) {
       const reason = PaneFusion._baseGeometryReason(controller);
@@ -524,10 +530,11 @@ class PaneFusion {
     return this.removeOverlay();
   }
 
-  // look: { colormap, opacity, window, hidden } of an overlay that was kept (kept()); each left out: the modality's own.
+  // look: { colormap, opacity, window, hidden, transparentBelow } of an overlay that was kept (kept()) or saved (colour-state.js); each left out: the modality's own.
+  // stack: true starts it also over a stack that shows it on its planes only.
   async startOverlay(studyEntry, seriesInfo, look = {}) {
     const c = this.controller;
-    const why = PaneFusion.unavailableReason(c, { overlay: true });
+    const why = PaneFusion.unavailableReason(c, { overlay: true, stack: look.stack });
     if (why) return this._refuse(why);
     const refusal = PaneFusion.overlayRefusal(c, studyEntry, seriesInfo);
     if (refusal) return this._refuse(t("Cannot fuse {series}: {reason}", { series: DV.getSeriesDisplayLabel(seriesInfo), reason: refusal }));
@@ -549,7 +556,7 @@ class PaneFusion {
       studyEntry, seriesInfo, modality, label: DV.getSeriesDisplayLabel(seriesInfo),
       suv, // for the window it starts with; what its values are is read from the header of now
       colormap, lut: DV.cmBuildLookupTable(colormap), opacity: look.opacity ?? (FSN_DEFAULT_OPACITY[modality] || 0.5),
-      transparentBelow: DV.cmTransparentBelowDefault(modality), window: look.window ? { ...look.window } : null,
+      transparentBelow: look.transparentBelow ?? DV.cmTransparentBelowDefault(modality), window: look.window ? { ...look.window } : null,
       transform, renderer: null, state: "loading", message: "", downsampled: false, hidden: !!look.hidden,
     };
     // Said by the toast above already: the status bar / toast for a message is once per change (_announce).
@@ -905,6 +912,24 @@ class PaneFusion {
     return relation.mode === "position" && relation.matrix ? { matrix: relation.matrix, inverse: DV.frInvert(relation.matrix), reason: relation.reason, sources: [], provisional: false, unconfirmed: false, unconfirmedKind: null } : null;
   }
 
+  // The same, with `objects`: for each step on the way the DICOM REG in the study that it is from, or null ([]: one frame).
+  transformOf(entry, seriesInfo) {
+    const transform = this._transformFor(entry, seriesInfo);
+    return transform && { objects: [], ...transform };
+  }
+
+  // The window that the base is drawn with: {center, width, isExact: not by the linear formula (gpuWindowWidth)}, or null.
+  baseWindow() {
+    const c = this.controller;
+    const mpr = c.mprController;
+    const inPlane = mpr && mpr.active && mpr.windowCenter != null && mpr.windowWidth != null;
+    const center = inPlane ? mpr.windowCenter : c.currentWindowCenter;
+    const width = inPlane ? mpr.windowWidth : c.currentWindowWidth;
+    if (center == null || !(width > 0)) return null;
+    const meta = mpr && mpr.gpuRenderer && mpr.gpuRenderer.volumeMeta;
+    return { center, width, isExact: width < 1 && !!(meta && meta.defaultWindowFromRange) };
+  }
+
   // The registration can change under an overlay (the reader aligns an unconfirmed pair, accepts a rigid preview,
   // a stored record or DICOM REG arrives): draw again, once a frame, so the overlay appears / follows without re-fusing.
   _watchRegistry() {
@@ -975,7 +1000,7 @@ class PaneFusion {
     items.push({ separator: true });
     items.push({ id: "colour", label: fusion.baseColormap ? t("Colour this series: on") : t("Colour this series"), checkable: true, checked: !!fusion.baseColormap });
     if (fusion.overlay) items.push({ id: "remove", label: t("Remove fusion") });
-    return { items };
+    return { items: [...items, ...fsnSaveItems(controller)] };
   }
 
   // The fusion line's (and colour bar's) own menu (ViewportContextMenu only: "fusion"): the layer's controls the
@@ -992,6 +1017,7 @@ class PaneFusion {
         { id: "colourmap", label: t("Colour map: {colormap}", { colormap: mapLabel }), items: maps },
         { separator: true },
         { id: "colour", label: t("Remove colour") },
+        ...fsnSaveItems(controller),
       ] };
     }
     const pct = Math.round(ov.opacity * 100);
@@ -1015,6 +1041,7 @@ class PaneFusion {
       { separator: true },
       { id: "toggle-hidden", label: ov.hidden ? t("Show overlay") : t("Hide overlay"), key: "H" },
       { id: "remove", label: t("Remove fusion") },
+      ...fsnSaveItems(controller),
     ] };
   }
 
@@ -1045,6 +1072,7 @@ class PaneFusion {
     if (id === "reset-window") return fusion.resetOverlayWindow();
     if (id === "toggle-hidden") return fusion.toggleHidden();
     if (id === "remove") return fusion.removeForReader();
+    if (id === "save-colours") return DV.colourStates.save(controller);
     if (id === "colour") {
       if (fusion.baseColormap) return fusion.setBaseColormap(null);
       return fusion.setBaseColormap(fsnModality(controller.selectedSeries && controller.selectedSeries.modality) === "PT" ? "hot-iron" : "jet");
@@ -1186,10 +1214,9 @@ class PaneFusion {
   // The base layer's window as the colour bar shows it: { low, high, scale, reason } or null.
   _baseScale() {
     const c = this.controller;
-    const mpr = c.mprController;
-    const center = mpr && mpr.active && mpr.windowCenter != null ? mpr.windowCenter : c.currentWindowCenter;
-    const width = mpr && mpr.active && mpr.windowWidth != null ? mpr.windowWidth : c.currentWindowWidth;
-    if (center == null || !(width > 0)) return null;
+    const window = this.baseWindow();
+    if (!window) return null;
+    const { center, width } = window;
     const md = c.getSelectedInstanceMetadata ? c.getSelectedInstanceMetadata() : null;
     const modality = c.selectedSeries && c.selectedSeries.modality;
     const suv = fsnModality(modality) === "PT" ? DV.suvBodyWeightFactor(md) : { factor: null };

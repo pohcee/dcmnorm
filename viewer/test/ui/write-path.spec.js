@@ -68,11 +68,11 @@ test.describe("write path: Save", () => {
     await expect(badge(page)).toHaveText("1");
     const before = await prThumbs(page).count();
     await saveButton(page).click();
-    await expect(page.locator("#status-text")).toContainText("Saved 1 object");
+    await expect(page.locator("#status-text")).toContainText("Saved 2 objects");
     await expect(badge(page)).toHaveText("");
     const files = await opfsFiles(page, FOLDER);
-    expect(files).toHaveLength(1);
-    expect(files[0]).toMatch(/^dcmnorm-viewer\/[0-9.]+\/[0-9.]+\.dcm$/);
+    expect(files).toHaveLength(2); // the presentation state and the measurement report
+    for (const file of files) expect(file).toMatch(/^dcmnorm-viewer\/[0-9.]+\/[0-9.]+\.dcm$/);
     await expect(prThumbs(page)).toHaveCount(before + 1); // without a reload
 
     await reload(page);
@@ -91,11 +91,11 @@ test.describe("write path: Save", () => {
     await startOnOpfs(page, FOLDER);
     const { id } = await addLength(page);
     await saveButton(page).click();
-    await expect(page.locator("#status-text")).toContainText("Saved 1 object");
+    await expect(page.locator("#status-text")).toContainText("Saved 2 objects");
     await page.evaluate((rid) => DV.studyStore.getMeasurementStore().update(rid, { points: [[6, 6], [30, 30]] }), id); // eslint-disable-line no-undef
     await expect(badge(page)).toHaveText("1");
     await saveButton(page).click();
-    await expect.poll(() => opfsFiles(page, FOLDER).then((f) => f.length)).toBe(2);
+    await expect.poll(() => opfsFiles(page, FOLDER).then((f) => f.length)).toBe(4);
     await expect(badge(page)).toHaveText("");
 
     await reload(page);
@@ -131,20 +131,22 @@ test.describe("write path: Save", () => {
     await startOnOpfs(page, FOLDER);
     const one = await addLength(page);
     await saveButton(page).click();
-    await expect(page.locator("#status-text")).toContainText("Saved 1 object");
+    await expect(page.locator("#status-text")).toContainText("Saved 2 objects");
     await closeAsksNothing(page);
-    const [first] = await opfsFiles(page, FOLDER);
+    const first = await opfsFiles(page, FOLDER);
+    expect(first).toHaveLength(2);
     await page.evaluate(() => window.__session.close());
-    const bytes = await takeAway(first);
+    const bytes = [];
+    for (const file of first) bytes.push(await takeAway(file));
     await reload(page);
     await startOnOpfs(page, FOLDER);
     const two = await addLength(page, { points: [[6, 6], [30, 30]] });
     expect(await shown()).toEqual([[two.id, false]]);
     await saveButton(page).click();
-    await expect(page.locator("#status-text")).toContainText("Saved 1 object");
+    await expect(page.locator("#status-text")).toContainText("Saved 2 objects");
     await closeAsksNothing(page);
     await page.evaluate(() => window.__session.close());
-    await putBack(first, bytes);
+    for (const [i, file] of first.entries()) await putBack(file, bytes[i]);
 
     await reload(page);
     await startOnOpfs(page, FOLDER);
@@ -152,11 +154,11 @@ test.describe("write path: Save", () => {
     await expect(page.locator("#status-text")).toContainText("Measurements of two saves are shown together");
     await expect.poll(shown).toEqual(both);
     await expect(badge(page)).toHaveText("1");
-    expect(await opfsFiles(page, FOLDER)).toHaveLength(2); // opening saves nothing
+    expect(await opfsFiles(page, FOLDER)).toHaveLength(4); // opening saves nothing
     await saveButton(page).click();
-    await expect(page.locator("#status-text")).toContainText("Saved 1 object");
+    await expect(page.locator("#status-text")).toContainText("Saved 2 objects");
     await expect(badge(page)).toHaveText("");
-    expect(await opfsFiles(page, FOLDER)).toHaveLength(3);
+    expect(await opfsFiles(page, FOLDER)).toHaveLength(6);
 
     await reload(page);
     await startOnOpfs(page, FOLDER);
@@ -198,11 +200,13 @@ test.describe("write path: Save", () => {
     await expect(page.locator("#dv-identity-name")).toBeFocused();
     await page.locator("#dv-identity-name").fill("Bo");
     await page.locator("#dv-identity-name").press("Enter"); // Enter saves the name
-    await expect(page.locator("#status-text")).toContainText("Saved 1 object");
+    await expect(page.locator("#status-text")).toContainText("Saved 2 objects");
     const files = await opfsFiles(page, FOLDER);
-    expect(files).toHaveLength(1);
-    const json = await readStored(page, FOLDER, files[0]);
-    expect(json["00700084"].Value[0].Alphabetic).toBe("Bo");
+    expect(files).toHaveLength(2);
+    const saved = await Promise.all(files.map((file) => readStored(page, FOLDER, file)));
+    const [state, report] = ["PR", "SR"].map((modality) => saved.find((json) => json["00080060"].Value[0] === modality));
+    expect(state["00700084"].Value[0].Alphabetic).toBe("Bo");
+    expect(JSON.stringify(report["0040A730"])).toContain('"Alphabetic":"Bo"');
     expect(await page.evaluate(() => localStorage.getItem("dv-identity-name"))).toBe("Bo");
   });
 
@@ -274,7 +278,7 @@ test.describe("write path: Save", () => {
     await startOnOpfs(page, FOLDER);
     await addLength(page);
     await saveButton(page).click();
-    await expect(page.locator("#status-text")).toContainText("Saved 1 object");
+    await expect(page.locator("#status-text")).toContainText("Saved 2 objects");
     await page.locator("#dv-save-toggle").click();
     await expect(page.locator("#dv-save-name")).toHaveText("Saving as Ana · Change…");
     await expect(page.locator("#dv-save-download")).toBeHidden();
@@ -289,7 +293,7 @@ test.describe("write path: Save", () => {
     await expect(badge(page)).toHaveText("");
     await saveButton(page).click(); // nothing of Bo's yet
     await expect(page.locator("#status-text")).toContainText("Nothing to save");
-    expect(await opfsFiles(page, FOLDER)).toHaveLength(1);
+    expect(await opfsFiles(page, FOLDER)).toHaveLength(2);
     await page.locator("#dv-save-toggle").click();
     await expect(page.locator("#dv-save-name")).toHaveText("Saving as Bo · Change…");
   });
@@ -312,7 +316,7 @@ test.describe("write path: Save", () => {
     const markedBefore = await highlighted();
     await addLength(page, { seriesUid: before, index: 3 });
     await saveButton(page).click();
-    await expect(page.locator("#status-text")).toContainText("Saved 1 object");
+    await expect(page.locator("#status-text")).toContainText("Saved 2 objects");
     await expect(prThumbs(page)).toHaveCount(1);
     expect(await selected()).toBe(before);
     expect(await highlighted()).toEqual(markedBefore);
@@ -921,10 +925,10 @@ test.describe("write path: DownloadSink", () => {
     const zipPath = path.join(tmp, "saved.zip");
     await download.saveAs(zipPath);
     const names = zipEntryNames(fs.readFileSync(zipPath));
-    expect(names).toHaveLength(2);
+    expect(names).toHaveLength(3); // the measurements as a presentation state and a report, the key images
     for (const name of names) expect(name).toMatch(/^dcmnorm-viewer\/[0-9.]+\/[0-9.]+\.dcm$/);
 
-    await expect(page.locator("#status-text")).toContainText("Downloaded 2 objects");
+    await expect(page.locator("#status-text")).toContainText("Downloaded 3 objects");
     await expect(prThumbs(page)).toHaveCount(prBefore + 1); // without a reload
     await expect(koThumbs(page)).toHaveCount(koBefore + 1);
     expect(await page.evaluate(() => DVStudySave.state().downloaded)).toBe(true);
@@ -969,6 +973,7 @@ test.describe("write path: what is on its way to the server", () => {
   const given = (page) => page.evaluate(() => window.__sink.given.map((o) => o.sopInstanceUid));
   const say = (page, sop, state, error) => page.evaluate(([sopInstanceUid, s, e]) => window.__sink.say({ sopInstanceUid, state: s, ...(e ? { error: e } : {}) }), [sop, state, error]);
 
+  // Without the measurement report: one object for a measurement.
   async function openQueued(page, { onStatus = true, screens = null } = {}) {
     await storagePage(page);
     if (screens) await addStation(page, { screens });
@@ -990,7 +995,7 @@ test.describe("write path: what is on its way to the server", () => {
       if (says) sink.host.onStatus = (fn) => (sink.listeners.add(fn), () => sink.listeners.delete(fn));
       await s.arrive(s.made.objects.map((o) => o.sop));
       const identity = { current: () => ({ name: "Ana" }) };
-      s.begin = () => s.open({ sink: sink.host, stores: { identity }, ...(stationed ? { station: window.__station.host } : {}) });
+      s.begin = () => s.open({ sink: sink.host, stores: { identity }, config: { measurementReport: false }, ...(stationed ? { station: window.__station.host } : {}) });
       await s.begin();
     }, [ALL, onStatus, !!screens]);
     await expect.poll(() => page.evaluate(() => window.__s.level(0))).not.toBeNull();

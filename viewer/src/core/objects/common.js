@@ -10,6 +10,8 @@ export const SOP_CLASS = Object.freeze({
   SECONDARY_CAPTURE: "1.2.840.10008.5.1.4.1.1.7",
   GSPS: "1.2.840.10008.5.1.4.1.1.11.1",
   COLOR_PS: "1.2.840.10008.5.1.4.1.1.11.2",
+  PSEUDO_COLOR_PS: "1.2.840.10008.5.1.4.1.1.11.3",
+  BLENDING_PS: "1.2.840.10008.5.1.4.1.1.11.4",
   ENCAPSULATED_PDF: "1.2.840.10008.5.1.4.1.1.104.1",
   REG: "1.2.840.10008.5.1.4.1.1.66.1",
   SEG: "1.2.840.10008.5.1.4.1.1.66.4",
@@ -34,6 +36,8 @@ export const SERIES = Object.freeze({
   surface: Object.freeze({ number: 9912, description: "Surface Segmentations", modality: "SEG" }),
   ann: Object.freeze({ number: 9913, description: "Slide Annotations", modality: "ANN" }),
   pm: Object.freeze({ number: 9914, description: "Parametric Maps", modality: "OT" }),
+  measurementSr: Object.freeze({ number: 9915, description: "Measurement Report", modality: "SR" }),
+  colours: Object.freeze({ number: 9916, description: "Colour Presentation States", modality: "PR" }),
 });
 
 // The private block: creator at (0099,0020), so records at (0099,2010) and the supersede marker at (0099,2011).
@@ -46,6 +50,31 @@ export function randomUid() {
   let n = 0n;
   for (const x of b) n = (n << 8n) | BigInt(x);
   return `2.25.${n.toString()}`;
+}
+
+/** A UID made from `text`: 2.25. and a 128-bit hash of it, the same wherever it is made. */
+export function derivedUid(text) {
+  const s = String(text);
+  const fnv = (seed) => {
+    let h = seed;
+    for (let i = 0; i < s.length; i += 1) {
+      h ^= BigInt(s.charCodeAt(i));
+      h = (h * 0x100000001b3n) & 0xffffffffffffffffn;
+    }
+    return h;
+  };
+  const n = (fnv(0xcbf29ce484222325n) << 64n) | fnv(0x84222325cbf29ce4n);
+  return `2.25.${n.toString()}`;
+}
+
+/**
+ * A measurement's Tracking Unique Identifier: the one it was given (a slide's), else one made from where it is and its id, so that
+ * it is the same in every save, on every computer, and for measurements that were saved before there was one. Two versions of a
+ * measurement (record-versions.js versionId) are the same measurement and have the same.
+ */
+export function trackingUidOf({ study, series, id, uid }) {
+  if (isUid(uid)) return uid;
+  return derivedUid(["measurement", study || "", series || "", String(id).replace(/(~v[0-9a-z]+)+$/, "")].join("\n"));
 }
 
 // Standard DICOM JSON: a PN value is {Alphabetic: "Family^Given"}.
@@ -257,7 +286,7 @@ export function privateRecords(ds, json) {
 
 /**
  * (0099,2011): whose object this is and which earlier objects of that user it replaces. JSON {v: 1, user, set: "kos" |
- * "gsps:<image series>" | "slide:<slide series>" | ..., supersedes: [SOP Instance UIDs], savedAt, empty?: true (a tombstone: nothing is left),
+ * "gsps:<image series>" | "slide:<slide series>" | "measurement-report" | ..., supersedes: [SOP Instance UIDs], savedAt, empty?: true (a tombstone: nothing is left),
  * sum?: which version of a segmentation it is (segmentation-part.js)}.
  */
 export function privateMarker(ds, { user, set, supersedes, savedAt, empty: isEmpty, sum }) {

@@ -198,11 +198,12 @@ export function measurementGspsSkip(m) {
 
 /**
  * What the private JSON keeps of a measurement (the viewer's record, minus derived values and the image facts), and what it
- * had that this viewer doesn't know (`more`). made: what the mean in its label was made from, {factor, unit, content?}.
+ * had that this viewer doesn't know (`more`). made: what the mean in its label was made from, {factor, unit, content?}; stats: that
+ * mean and its fellows, not rounded, for a report that is made when the image isn't shown.
  */
 export function storedRecord(m) {
   const out = { ...(isObj(m.more) ? m.more : {}), id: m.id, type: m.type, series: m.series, sop: m.sop, sopClass: m.sopClass, points: m.points };
-  for (const k of ["frame", "allFrames", "frameCount", "instanceNumber", "seriesNumber", "modality", "label", "text", "cal", "versionOf", "made", "space", "uid", "cls"]) {
+  for (const k of ["frame", "allFrames", "frameCount", "instanceNumber", "seriesNumber", "modality", "label", "text", "cal", "versionOf", "made", "stats", "space", "uid", "cls"]) {
     if (m[k] !== undefined && m[k] !== null && m[k] !== "") out[k] = m[k];
   }
   return out;

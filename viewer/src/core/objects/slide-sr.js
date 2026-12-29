@@ -38,7 +38,7 @@
 // {set: "slide:<image series>"}.
 import {
   SOP_CLASS, SERIES, el, empty, seq, code, codeSeq, baseDataset, privateRecords, privateMarker, sopRefItem, evidenceSequence,
-  daOf, tmOf, lo, sh, pn, isUid, randomUid,
+  daOf, tmOf, lo, sh, pn, isUid, randomUid, derivedUid,
 } from "./common.js";
 import { referencedRequest } from "./kos.js";
 import { measurementShapes, storedRecord } from "./gsps.js";
@@ -211,21 +211,6 @@ const classNameOf = (points, cls) => {
   return named ? String(named.text).trim() : `Class ${cls + 1}`;
 };
 
-// A UID made from `text`: 2.25. and a 128-bit hash of it, the same wherever it is made (a count class's tracking UID).
-export function derivedUid(text) {
-  const s = String(text);
-  const fnv = (seed) => {
-    let h = seed;
-    for (let i = 0; i < s.length; i += 1) {
-      h ^= BigInt(s.charCodeAt(i));
-      h = (h * 0x100000001b3n) & 0xffffffffffffffffn;
-    }
-    return h;
-  };
-  const n = (fnv(0xcbf29ce484222325n) << 64n) | fnv(0x84222325cbf29ce4n);
-  return `2.25.${n.toString()}`;
-}
-
 // DS: at most 16 characters.
 function dsValue(v) {
   let x = Number(Number(v).toPrecision(10));
@@ -276,7 +261,7 @@ function trackingItems(label, uid) {
 }
 
 // The groups of one base image's measurements: one per measurement, then one per count class.
-function groupsOf(list, image, owner) {
+export function slideGroupsOf(list, image, owner) {
   const out = [];
   const points = list.filter((m) => m.type === "count");
   for (const m of list) {
@@ -359,7 +344,7 @@ export function buildSlideSr({
   const images = new Map();
   for (const i of list.length ? list : empties) if (!images.has(i.sop)) images.set(i.sop, { sop: i.sop, sopClass: i.sopClass });
   const groups = [];
-  for (const image of images.values()) groups.push(...groupsOf(list.filter((m) => m.sop === image.sop), image, owner));
+  for (const image of images.values()) groups.push(...slideGroupsOf(list.filter((m) => m.sop === image.sop), image, owner));
 
   const name = pn(by) || pn(user) || "Unknown";
   const content = [

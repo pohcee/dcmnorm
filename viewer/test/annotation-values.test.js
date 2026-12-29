@@ -49,7 +49,10 @@ async function viewer({ headers = [CT], states = null, behind = [] } = {}) {
 
 test("a length, an angle and a mark: numbers with UCUM units, and where they are in the patient", async () => {
   const of = await viewer();
-  assert.deepEqual(of(), {
+  const { trackingUid, ...length } = of();
+  assert.match(trackingUid, /^2\.25\.\d+$/);
+  assert.equal(of({ points: [[1, 1], [2, 2]] }).trackingUid, trackingUid, "the same after an edit");
+  assert.deepEqual(length, {
     id: "m1", type: "length", kind: "measurement", study: "1", series: "1.1", sop: "1.1.1", value: measurements.describe(record()).short,
     state: "ready", values: [{ name: "length", value: 6, unit: "mm", shown: { text: "6.0 mm", value: 6, unit: "mm" } }],
     points: [[0.5, 0.5], [3.5, 0.5]], patient: { frameOfReference: "1.9", points: [[10, 20, 30], [16, 20, 30]] },

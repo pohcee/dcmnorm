@@ -9,7 +9,7 @@
 //
 //   createRegistry({ view, viewerKey, warn, onFail, onLate, onChange, onRemove, onHear, beforeMs,
 //                  now }) -> registry
-//     view       { state, open, capture, annotations, keyImages, segmentations, showSegment, goToSegment, segments, parametricMaps, maps, annotate, change, remove,
+//     view       { state, open, capture, annotations, annotationContent, keyImages, segmentations, showSegment, goToSegment, segments, parametricMaps, maps, annotate, change, remove,
 //                use, tool, images, render }: what ctx.session asks the viewer; the ids of an extension go with what it changes;
 //                open(reference, signal, onMissing): the signal says that the one who asked is gone; onMissing(parts):
 //                what of a saved view couldn't be restored
@@ -358,6 +358,12 @@ export function createRegistry({
       },
       annotations: {
         list: () => listed("annotations"),
+        toDicom: (options) => {
+          const { ids, coordinates3d = false } = copy(options) || {};
+          need(ids === undefined || (Array.isArray(ids) && ids.every(isText)), "annotations.toDicom: ids must be a list of annotations' ids");
+          need(typeof coordinates3d === "boolean", "annotations.toDicom: coordinates3d must be true or false");
+          return told(null, () => view.annotationContent({ ids, coordinates3d }));
+        },
         // What is wrong with the annotation is the extension's mistake; that its image isn't here is not: null, or false.
         add: (given) => (isOn(owner) ? told(null, ((read) => () => view.annotate(owner.id, read))(readAnnotation(copy(given)))) : null),
         update: (id, given) => (isOn(owner) ? told(false, ((read) => () => view.change(owner.id, id, read))(readChange(copy(given)))) : false),

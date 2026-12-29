@@ -511,6 +511,9 @@ const api = {
   /** A key as it is shown: "↑" for "ArrowUp". */
   keyText: (key) => shownKey(key),
 
+  /** Whether a save of measurements writes a measurement report too; undefined: unless the host has its own reporting. */
+  measurementReport: () => config.measurementReport,
+
   /** What the host says of segments: { labels, overlap, encoding }. */
   segmentation: () => config.segmentation || {},
 

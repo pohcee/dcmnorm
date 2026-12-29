@@ -241,7 +241,7 @@ export async function show(element: Element, storage: StudyStorage, files: File[
     stores,
     extensions: [extension],
   });
-  session.configure({ dateFormat: "MM/DD/YYYY", overlay: null, tools: { mouse: null } });
+  session.configure({ measurementReport: false, dateFormat: "MM/DD/YYYY", overlay: null, tools: { mouse: null } });
   if (!session.hanging.edit("p1")) await session.hanging.saveCurrentAs({ name: "Mine", match: { modalities: ["CT"] } });
     await session.hanging.saveCurrentAs({ name: "With the baseline", studies: [{ modalities: ["MG"] }, { prior: 1 }, { prior: "oldest" }] });
     await session.hanging.saveCurrentAs({ name: "A pair", studies: [{ modalities: ["CT", "PT"] }, { modalities: ["SM"] }] });
@@ -384,6 +384,8 @@ export const part = async (session: ExtensionSession) => {
 export function own(session: ExtensionSession) {
   const id = session.annotations.add({ type: "rect", sop: "1.2", points: [[0, 0], [4, 4]], label: { name: "A", color: "#ff0000" } });
   if (id) session.annotations.update(id, { points: [[1, 1], [4, 4]] });
+  const content = session.annotations.toDicom({ ids: id ? [id] : undefined, coordinates3d: true });
+  for (const { sop, sopClass } of content?.images ?? []) console.log(sop, sopClass, content?.groups[0]?.["0040A730"]?.Value, content?.skipped[0]?.reason);
   session.on("tool-changed", () => session.tools.current()?.label?.name);
   return session.tools.use("ellipse", { label: { name: "A" } });
 }

@@ -62,7 +62,15 @@ const cmDicomPalette = (name) => (Object.hasOwn(CM_DICOM_PALETTES, name || "") ?
 const CM_IDS = Object.freeze(CM_COLORMAPS.map((c) => c.id));
 
 function cmFindColormap(id) {
-  return CM_COLORMAPS.find((c) => c.id === id) || null;
+  return CM_COLORMAPS.find((c) => c.id === id) || cmGiven.get(id) || null;
+}
+
+// The colour maps that presentation states brought with them (colour-state.js): found by their id, and not in the menus' list.
+const cmGiven = new Map();
+function cmAddColormap(id, rgba) {
+  const size = rgba.length / 4;
+  const points = Array.from({ length: size }, (_, i) => [(i + 0.5) / size, ...[0, 1, 2].map((c) => rgba[i * 4 + c] / 255)]);
+  cmGiven.set(id, Object.freeze({ id, get label() { return t("The state's own"); }, points }));
 }
 
 function cmNormalizeModality(modality) {
@@ -129,11 +137,11 @@ function cmCssGradient(colormap, steps = 16) {
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     CM_LUT_SIZE, CM_COLORMAPS, CM_IDS, cmFindColormap, cmDefaultColormap, cmTransparentBelowDefault, cmEvaluate, cmBuildLookupTable, cmCssGradient,
-    cmDicomPalette,
+    cmDicomPalette, cmAddColormap,
   };
 }
 
 // What other files use.
 Object.assign(DV, { CM_COLORMAPS, cmFindColormap, cmDefaultColormap, cmTransparentBelowDefault, cmBuildLookupTable,
-  cmCssGradient, cmDicomPalette });
+  cmCssGradient, cmDicomPalette, cmAddColormap });
 })((globalThis.DV = globalThis.DV || {}));

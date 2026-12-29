@@ -6538,8 +6538,12 @@ class ViewportController {
   // Draws them. Where a measurement of the viewer's own is among them, its value is the one that was saved: said in a line.
   _drawStatedAnnotations(sop, columns, rows) {
     const { drawn } = this._statedAnnotations(sop);
+    const { colours } = this.activePresentationStatePlan || {};
     this.renderPresentationStateAnnotations(drawn, columns, rows);
-    this.renderKosCaption("", drawn.some((a) => a.of) ? [{ value: t("Values as saved. The measurement list has the values of now.") }] : []);
+    this.renderKosCaption("", [
+      ...(drawn.some((a) => a.of) ? [{ value: t("Values as saved. The measurement list has the values of now.") }] : []),
+      ...(colours && colours.missing ? [{ value: colours.missing }] : []),
+    ]);
   }
 
   // What was saved has been read back since the pane was drawn.
@@ -6747,6 +6751,7 @@ class ViewportController {
     });
     resolvedImages.sort((a, b) => DV.instanceOrderValue(a, 0) - DV.instanceOrderValue(b, 0));
 
+    if (this._fusion) this._fusion.onBaseSeriesChanged(); // another state's colours, or this one's before it was drawn again
     this.stopMultiframePlayback();
     this._hidePdfDocument();
     this.$root.find(".viewer-sr").hide().empty();
@@ -6763,8 +6768,11 @@ class ViewportController {
       return;
     }
 
+    // Colours are drawn over the volume of the series that the images are of: the pane then has that one's own entry.
+    const { colours } = this.activePresentationStatePlan;
+    const [home, ...others] = new Set(colours ? resolvedImages.map((image) => this._resolveGpuTierSeriesInfo(image)) : []);
     this.selectedSeries = {
-      ...prSeriesInfo,
+      ...(home && !others.length ? { ...home, id: prSeriesInfo.id } : prSeriesInfo),
       seriesDescription: displayLabel,
       // displayLabel is already the full name - no part suffix on top of it (getSeriesDisplayLabel).
       virtual: null,
@@ -6775,6 +6783,24 @@ class ViewportController {
     this.selectedFrameIndex = 0;
     this.applyDefaultFrameRateForSelection();
     await this.renderCurrentSeriesImage();
+    if (colours) await this._showStateColours(colours);
+  }
+
+  // The colours of the presentation state that is shown, once its images are. What keeps them from being shown is in the caption.
+  async _showStateColours(colours) {
+    const plan = this.activePresentationStatePlan;
+    const isStill = () => !this.destroyed && !!plan && this.activePresentationStatePlan === plan && plan.colours === colours && !!this.selectedSeries && !!this.selectedSeries.isPresentationStateReference;
+    if (!isStill()) return;
+    let why;
+    try {
+      why = await DV.colourStates.show(this, colours, isStill);
+    } catch (error) {
+      console.warn("[viewer] the colours of a presentation state could not be shown", error);
+      why = (error && error.message) || t("failed to load");
+    }
+    if (!isStill()) return;
+    colours.missing = why ? t("Shown without its colours: {reason}", { reason: why }) : "";
+    this.redrawPresentationStateAnnotations();
   }
 
   renderFirstSeriesMetadataOnly() {
