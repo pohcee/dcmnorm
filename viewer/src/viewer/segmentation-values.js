@@ -115,6 +115,11 @@
       return this.coming.get(key);
     }
 
+    /** One image's own samples, {samples, slope, intercept, width, height}: a promise, or what is held under the caller's `key`. */
+    imageOf(entry, { sop, frame }, key) {
+      return this._load(entry, { sop, frame }, key);
+    }
+
     // ---- the volume of an MPR pane ----
 
     _ofVolume(grid, { renderer, meta }) {

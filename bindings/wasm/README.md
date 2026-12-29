@@ -338,7 +338,7 @@ All functions operate synchronously on in-memory `Uint8Array` buffers after `awa
 
 ```ts
 // In a worker of its own: both calls are synchronous.
-const plan = planVolume(headers);
+const plan = planVolume(headers); // planVolume(headers, [[file, frame], ...]): of those frames alone, as of one time point
 const samples = new Int16Array(plan.width * plan.height * plan.depth);
 // In the order of plan.slices, not of the files: plan.positions are in that order.
 // stored(file, frame): that frame's decoded samples.

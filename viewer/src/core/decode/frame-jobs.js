@@ -94,11 +94,14 @@ export function renderOptions({ format, width, height, windowCenter, windowWidth
   return { format, outputWidth: width, outputHeight: height, ...window };
 }
 
-/** The `files` of a volumePlan or wsiLayout job: a record's header bytes end at its Pixel Data (null: read whole). */
-export function headerFiles(records) {
-  return records.map((r) => {
+/**
+ * The `files` of a volumePlan or wsiLayout job: a record's header bytes end at its Pixel Data (null: read whole).
+ * frames: for each record the frames that a volume is made of, null for all.
+ */
+export function headerFiles(records, frames = null) {
+  return records.map((r, i) => {
     const offset = r.frameIndex && Number(r.frameIndex.pixelDataOffset);
-    return { id: r.id, readable: r.readable, pixelDataOffset: offset > 0 ? offset : null };
+    return { id: r.id, readable: r.readable, pixelDataOffset: offset > 0 ? offset : null, ...(frames && frames[i] ? { frames: frames[i] } : {}) };
   });
 }
 

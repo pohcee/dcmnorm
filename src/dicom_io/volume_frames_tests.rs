@@ -22,7 +22,8 @@ use super::texture_export::{
 use super::volume::{build_volume, build_volume_from_bytes, extract_file_header};
 use super::volume_frames::{
     finish_volume, finished_volume_size, pack_stored_layers, plan_volume_from_geometry,
-    plan_volume_from_headers_bytes, SliceStackGeometry, StoredLayers, VolumeFramePlan,
+    plan_volume_from_headers_bytes, plan_volume_of_frames_from_headers_bytes, SliceStackGeometry,
+    StoredLayers, VolumeFramePlan,
 };
 
 /// The message `PERMANENT_VOLUME_ERROR_RE` (decode-worker.js) maps to VOLUME_UNSUPPORTED.
@@ -553,6 +554,37 @@ fn plan_errors_keep_their_messages() {
         none.starts_with("no files given to build a volume"),
         "{none}"
     );
+}
+
+/// A time point of an object that holds several: its frames alone are the slices.
+#[test]
+fn a_plan_of_some_frames_is_of_those_alone() {
+    let files = read_all(&write_synthetic_stack(&stack(24, 20, 6, 0.0), phantom));
+    let headers = headers(&files);
+    let refs: Vec<&[u8]> = headers.iter().map(Vec::as_slice).collect();
+    let all = plan_volume_from_headers_bytes(&refs).unwrap();
+    let some = [
+        None,
+        Some(vec![0]),
+        None,
+        Some(vec![]),
+        Some(vec![]),
+        Some(vec![]),
+    ];
+    let part = plan_volume_of_frames_from_headers_bytes(&refs, &some).unwrap();
+    assert_eq!((all.depth, part.depth), (6, 3));
+    let kept: Vec<usize> = all
+        .slices
+        .iter()
+        .map(|&(file, _)| file)
+        .filter(|&file| file < 3)
+        .collect();
+    let files_of: Vec<usize> = part.slices.iter().map(|&(file, _)| file).collect();
+    assert_eq!(files_of, kept);
+    let past = plan_volume_of_frames_from_headers_bytes(&refs, &[Some(vec![0, 1])])
+        .unwrap_err()
+        .to_string();
+    assert!(past.contains("no frame 1"), "{past}");
 }
 
 /// A DS can spell NaN or infinity, and a spacing can be 0: refused by every way to a volume,

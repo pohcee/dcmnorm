@@ -288,7 +288,7 @@ export type SegmentToolId = "segment-brush" | "segment-eraser" | "segment-freeha
 export type DragToolId = "scroll" | "window" | "zoom" | "pan" | "rotate" | "crosshair";
 export type ToolId = DragToolId | MeasureToolId | SegmentToolId
   | "segment" | "segment-range" | "segment-interpolate" | "segment-cleanup" | "segment-copy" | "segment-undo"
-  | "measure" | "navigate" | "cine" | "transform" | "mpr" | "link" | "fusion" | "overlay" | "tiles" | "metadata"
+  | "measure" | "navigate" | "cine" | "time" | "transform" | "mpr" | "link" | "fusion" | "overlay" | "tiles" | "metadata"
   | "histogram" | "save-image" | "save-image-dicom" | "save-movie" | "layout" | "protocol";
 export type CommandId = MeasureToolId | SegmentToolId
   | "segment-interpolate" | "segment-islands" | "segment-holes" | "segment-smooth"
@@ -1011,6 +1011,8 @@ export interface SavedPlane {
   readonly projection: "mip" | "minip" | "average";
   /** The series it is made of. Absent when it isn't known. */
   readonly seriesUid?: string;
+  /** Of a series with several time points: an image of the one that is shown. `frame` (from 1) of an object of several frames. Feature "time-points". */
+  readonly timePoint?: { readonly sop: string; readonly frame?: number };
   /** Of "3d" only. */
   readonly vr?: {
     /** The viewer's name of it. */
@@ -1049,7 +1051,7 @@ export interface SavedSlide {
  */
 export type ViewPart =
   | "version" | "study" | "series" | "image" | "window" | "zoom" | "pan" | "rotation" | "invert" | "plane" | "slab"
-  | "camera" | "preset" | "crop" | "presentation" | "fusion" | "tiles" | "slide";
+  | "camera" | "preset" | "crop" | "presentation" | "fusion" | "tiles" | "slide" | "time";
 
 /** Any part of it: ViewPlace is one. Without `study` the one that was opened. `measurement` is an AnnotationSummary's id. */
 export interface ViewReference {
@@ -1382,4 +1384,4 @@ export type Feature =
   | "save" | "document-titles" | "layout-4x4" | "persistence" | "playback" | "mpr-volumes"
   | "compact-chrome" | "status-slot" | "linked-windows" | "quiet-open" | "touch-input" | "phone-layout" | "tablet-layout"
   | "languages" | "ranged-reads" | "paired-protocols" | "saved-states" | "protocol-files" | "protocol-changes"
-  | "own-annotations" | "image-renders" | "labeling" | "model-runs" | "label-reviews" | "segmentations" | "slide-regions" | "parametric-maps" | "page-view" | "slide-levels" | "all-frame-marks" | "colour-marks" | "start-sources" | "measurement-reports" | "colour-states";
+  | "own-annotations" | "image-renders" | "labeling" | "model-runs" | "label-reviews" | "segmentations" | "slide-regions" | "parametric-maps" | "page-view" | "slide-levels" | "all-frame-marks" | "colour-marks" | "start-sources" | "time-points" | "measurement-reports" | "colour-states";

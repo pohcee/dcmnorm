@@ -742,13 +742,15 @@
     if (!call(controller, "isImageSelectionActive")) return { stack: false };
     const images = typeof DV.getSeriesImageInstances === "function" ? DV.getSeriesImageInstances(controller.selectedSeries) : [];
     const frames = Number(call(controller, "getSelectedImageFrameCount")) || 1;
+    const time = controller.time && controller.time.steps ? controller.time : null;
+    const at = time ? time.place() : null;
     const lastImage = images.length - 1;
     const lastFrame = typeof DV.getFrameCountForInstance === "function" && images[lastImage] ? DV.getFrameCountForInstance(images[lastImage]) - 1 : 0;
     return {
       stack: images.length > 1 || frames > 1,
-      atFirst: controller.selectedSeriesImageIndex === 0 && !(controller.selectedFrameIndex > 0),
-      atLast: controller.selectedSeriesImageIndex === lastImage && (controller.selectedFrameIndex || 0) >= lastFrame,
-      multiframe: frames > 1,
+      atFirst: at ? at.k === 0 : controller.selectedSeriesImageIndex === 0 && !(controller.selectedFrameIndex > 0),
+      atLast: at ? at.k === time.scan.slices - 1 : controller.selectedSeriesImageIndex === lastImage && (controller.selectedFrameIndex || 0) >= lastFrame,
+      multiframe: frames > 1 || !!(time && time.plays),
       playing: !!controller.playbackTimer,
     };
   }

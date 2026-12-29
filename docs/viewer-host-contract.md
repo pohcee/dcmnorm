@@ -85,7 +85,7 @@ session.features             // FEATURES of the package: see Versions
 - `storage.contract` and `session.contract` are `major.minor`. A different major MUST fail with `DV_CONTRACT_MISMATCH` before
   anything is drawn. A minor only adds optional things. What each minor changed is under [Versions](#versions).
 - With `storage` the source's capabilities are: `textureFirst` (the stored image is drawn first and only, never a lossy stand-in),
-  `metadata`, `imageTexture`, `imageStackTexture`, `mprVolumeTexture`, `pdf`, `histogram`, `addObjects`, `wsi`, `segmentations`,
+  `metadata`, `imageTexture`, `imageStackTexture`, `mprVolumeTexture`, `mprVolumeSlices`, `pdf`, `histogram`, `addObjects`, `wsi`, `segmentations`,
   `parametricMaps`, `palettes` and `register` (§12). Never `server`, and not `movie` or `mprReformat`: the viewer does those itself. `register` reads all of both series'
   images first (while some aren't there, both series are in the demand, §4, as `visible`), and runs again on the series as they are when an image of them comes, goes or is
   replaced while it runs, or a header is corrected so that what it says of the side is another.

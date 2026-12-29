@@ -36,6 +36,7 @@ export const TOOL_IDS = frozen([
   "segment-undo",
   "navigate",
   "cine",
+  "time",
   "transform",
   "mpr",
   "link",
