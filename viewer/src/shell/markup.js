@@ -462,7 +462,7 @@ export const MARKUP = `
             <input type="range" id="viewer-zoom-range" min="25" max="300" value="100" />
             <span class="mono" id="viewer-zoom-value">100%</span>
           </div>
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <div id="viewer-zoom-image-row" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
             <span class="viewer-tool-muted">Native resolution:</span>
             <div class="btn-group" role="group">
               <button type="button" class="btn btn-default btn-xs" id="btn-zoom-native-050"
@@ -480,6 +480,18 @@ export const MARKUP = `
             <button type="button" class="btn btn-default btn-xs" id="btn-zoom-reset" title="Reset zoom, pan, rotation and window/level">Reset view</button>
             <span class="mono viewer-tool-muted" id="viewer-zoom-displayed-size"
               title="Current displayed image size in screen pixels">N/A</span>
+          </div>
+          <!-- instead of the row above on a PDF: its pages have a real size, no pixels. -->
+          <div id="viewer-zoom-pdf-row" style="display:none;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span class="viewer-tool-muted">Of real size:</span>
+            <div class="btn-group" role="group">
+              <button type="button" class="btn btn-default btn-xs" data-pdf-zoom="0.5"><span translate="no">50%</span></button>
+              <button type="button" class="btn btn-default btn-xs" data-pdf-zoom="1"><span translate="no">100%</span></button>
+              <button type="button" class="btn btn-default btn-xs" data-pdf-zoom="2"><span translate="no">200%</span></button>
+            </div>
+            <button type="button" class="btn btn-default btn-xs" data-pdf-zoom="page" title="Show the whole page">Fit page</button>
+            <button type="button" class="btn btn-default btn-xs" data-pdf-zoom="width" title="Make the page as wide as the pane">Fit width</button>
+            <button type="button" class="btn btn-default btn-xs" data-pdf-zoom="auto" title="The size the PDF opened at">Reset view</button>
           </div>
         </div>
         <div class="viewer-tool-panel" id="windowlevel-tool-panel">

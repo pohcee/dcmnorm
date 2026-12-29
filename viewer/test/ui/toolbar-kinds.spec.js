@@ -34,7 +34,8 @@ for (const kind of ["stack", "tiles", "mpr", "3d", "document", "slide"]) {
     const shown = await shownControls(page);
     const { allowed, dataDependent } = await page.evaluate((k) => ({
       // The synthetic slide is RGB: no W/L group on it (ViewportKinds.controlAllowed).
-      allowed: [...DV.ViewportKinds.TOOLS_BY_KIND[k]].filter((id) => DV.ViewportKinds.TOOLBAR_CONTROLS.includes(id) && DV.ViewportKinds.controlAllowed(k, id, { monochrome: k !== "slide" })),
+      // The document is a PDF: it zooms and pans.
+      allowed: [...DV.ViewportKinds.TOOLS_BY_KIND[k], ...(k === "document" ? DV.ViewportKinds.PDF_TOOLS : [])].filter((id) => DV.ViewportKinds.TOOLBAR_CONTROLS.includes(id) && DV.ViewportKinds.controlAllowed(k, id, { monochrome: k !== "slide", pdf: k === "document" })),
       dataDependent: [...(DV.ViewportKinds.DATA_DEPENDENT[k] || [])],
     }), kind);
     expect(shown.filter((id) => !allowed.includes(id)), "shown but not in the kind's set").toEqual([]);

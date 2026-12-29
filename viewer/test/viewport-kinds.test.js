@@ -35,6 +35,16 @@ test("every measuring key and every kind is covered; document and 3D have no mea
   assert.equal(K.shortcutAllowed("slide", "k"), true);
   assert.equal(K.shortcutAllowed("mpr", "k"), false);
 });
+test("of the documents only a PDF zooms and pans; it has no other tool of an image", () => {
+  const pdf = K.kindOptionsOf({ isPdfSelected: () => true });
+  for (const key of ["z", "p"]) {
+    assert.equal(K.shortcutAllowed("document", key), false);
+    assert.equal(K.shortcutAllowed("document", key, pdf), true);
+  }
+  for (const key of ["w", "m", "k", "a"]) assert.equal(K.shortcutAllowed("document", key, pdf), false);
+  assert.equal(K.toolFallback("document", "zoom", pdf), "zoom");
+  assert.equal(K.toolFallback("document", "zoom", K.kindOptionsOf({ isPdfSelected: () => false })), "scroll");
+});
 test("viewportKindOf reads the controller's modes", () => {
   const mpr = (active, vol) => ({ mprController: { active }, _isVolumeRendering: () => vol, isImageSelectionActive: () => true });
   assert.equal(K.viewportKindOf({ slideViewport: { active: true }, isImageSelectionActive: () => true }), "slide");
@@ -203,10 +213,10 @@ test("a control hidden by the kind and shown again by the page is hidden again; 
   assert.equal([...els.values()].filter((e) => e.hasAttribute("data-kind-hidden")).length, 0);
 });
 test("kindOptionsOf: monochrome is false only for a pane showing a colour slide", () => {
-  assert.deepEqual(K.kindOptionsOf(null), { monochrome: true });
-  assert.deepEqual(K.kindOptionsOf({ slideViewport: { active: true, monochrome: false } }), { monochrome: false });
-  assert.deepEqual(K.kindOptionsOf({ slideViewport: { active: true, monochrome: true } }), { monochrome: true });
-  assert.deepEqual(K.kindOptionsOf({ slideViewport: { active: false, monochrome: false } }), { monochrome: true });
+  assert.deepEqual(K.kindOptionsOf(null), { monochrome: true, pdf: false });
+  assert.deepEqual(K.kindOptionsOf({ slideViewport: { active: true, monochrome: false } }), { monochrome: false, pdf: false });
+  assert.deepEqual(K.kindOptionsOf({ slideViewport: { active: true, monochrome: true } }), { monochrome: true, pdf: false });
+  assert.deepEqual(K.kindOptionsOf({ slideViewport: { active: false, monochrome: false } }), { monochrome: true, pdf: false });
 });
 test("isKindControl: a toolbar control or a measure button, nothing else", () => {
   const el = (attrs) => ({ getAttribute: (k) => (k in attrs ? attrs[k] : null) });
