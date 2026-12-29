@@ -3275,20 +3275,25 @@
 .dv-viewer:not(#_) .dv-credit-held summary { color: #f0ad4e; cursor: pointer; }
 .dv-viewer:not(#_) .dv-credit-list { position: absolute; right: 0; bottom: calc(100% + 8px); z-index: 1; display: flex; flex-direction: column; gap: 6px; max-height: 50cqh; padding: 10px; border: 1px solid var(--border-color); border-radius: 6px; background: var(--card-bg); overflow: auto; }
 .dv-viewer:not(#_) .dv-credit-problem { color: #ff7b72; }
-.dv-viewer:not(#_) .dv-idc-line, .dv-viewer:not(#_) .dv-idc-filters { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; margin-bottom: 12px; }
-.dv-viewer:not(#_) .dv-idc-field { flex: 1 1 200px; min-width: 0; }
-.dv-viewer:not(#_) .dv-idc-field label { display: block; margin: 0 0 4px; color: var(--text-muted); font-size: 13px; font-weight: 400; }
-.dv-viewer:not(#_) .dv-idc-status { min-height: 20px; margin: 14px 0 8px; color: var(--text-muted); }
-.dv-viewer:not(#_) .dv-idc-results { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
-.dv-viewer:not(#_) .dv-idc-study { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 16px; width: 100%; padding: 10px 14px; border: 1px solid var(--border-color); border-radius: 6px; background: var(--card-bg); color: var(--text-light); text-align: left; }
-.dv-viewer:not(#_) .dv-idc-study:hover, .dv-viewer:not(#_) .dv-idc-study:focus { border-color: var(--primary-color); outline: none; }
-.dv-viewer:not(#_) .dv-idc-name { font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
-.dv-viewer:not(#_) .dv-idc-collection, .dv-viewer:not(#_) .dv-idc-facts, .dv-viewer:not(#_) .dv-idc-size { color: var(--text-muted); font-size: 13px; }
-.dv-viewer:not(#_) .dv-idc-collection, .dv-viewer:not(#_) .dv-idc-size { text-align: right; }
-.dv-viewer:not(#_) .dv-idc-note { margin: 14px 0 0; color: var(--text-muted); font-size: 13px; }
+.dv-viewer:not(#_) .dv-search-line, .dv-viewer:not(#_) .dv-search-filters { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; margin-bottom: 12px; }
+.dv-viewer:not(#_) .dv-search-field { flex: 1 1 200px; min-width: 0; }
+.dv-viewer:not(#_) .dv-search-field label { display: block; margin: 0 0 4px; color: var(--text-muted); font-size: 13px; font-weight: 400; }
+.dv-viewer:not(#_) .dv-search-field input[type="date"] { color-scheme: dark; }
+.dv-viewer:not(#_) .dv-search-sign-in { padding: 24px 0; }
+.dv-viewer:not(#_) .dv-search-sign-in[hidden] { display: none; }
+.dv-viewer:not(#_) .dv-search-status { min-height: 20px; margin: 14px 0 8px; color: var(--text-muted); }
+.dv-viewer:not(#_) .dv-search-results { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
+.dv-viewer:not(#_) .dv-search-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 16px; width: 100%; padding: 10px 14px; border: 1px solid var(--border-color); border-radius: 6px; background: var(--card-bg); color: var(--text-light); text-align: left; }
+.dv-viewer:not(#_) .dv-search-row:hover, .dv-viewer:not(#_) .dv-search-row:focus { border-color: var(--primary-color); outline: none; }
+.dv-viewer:not(#_) .dv-search-name { font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
+.dv-viewer:not(#_) .dv-search-corner, .dv-viewer:not(#_) .dv-search-facts, .dv-viewer:not(#_) .dv-search-size { color: var(--text-muted); font-size: 13px; }
+.dv-viewer:not(#_) .dv-search-corner, .dv-viewer:not(#_) .dv-search-size { text-align: right; }
+.dv-viewer:not(#_) .dv-search-note { margin: 14px 0 0; color: var(--text-muted); font-size: 13px; }
+.dv-viewer:not(#_) .dv-search-path { margin-top: 8px; }
+.dv-viewer:not(#_) .dv-search-path .btn-link { padding: 0 2px; }
 @container dv-viewer (max-width: 600px) {
-  .dv-viewer:not(#_) .dv-idc-study { grid-template-columns: minmax(0, 1fr); }
-  .dv-viewer:not(#_) .dv-idc-collection, .dv-viewer:not(#_) .dv-idc-size { text-align: left; }
+  .dv-viewer:not(#_) .dv-search-row { grid-template-columns: minmax(0, 1fr); }
+  .dv-viewer:not(#_) .dv-search-corner, .dv-viewer:not(#_) .dv-search-size { text-align: left; }
   .dv-viewer:not(#_) .viewer-statusbar .dv-credit > :not(:first-child):not(details):not(.dv-credit-problem) { display: none; }
 }
 /* app/css/panels.css */

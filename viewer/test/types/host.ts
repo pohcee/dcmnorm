@@ -10,7 +10,8 @@ import { canDecode, createPreparer, WORKERS_UNAVAILABLE } from "dcmnorm-viewer/p
 import { describe, planOpen, selectPrior, selectProtocol, validate } from "dcmnorm-viewer/hanging";
 import { conformanceReport, createFakeStorage, part10, runConformance, syntheticStudy, uid, withLevels } from "dcmnorm-viewer/testing";
 import type { ConformanceHost } from "dcmnorm-viewer/testing";
-import { idc, idcStudy } from "dcmnorm-viewer/sources";
+import { dicomweb, dicomwebStudy, gcs, googleSignIn, healthcare, idc, idcStudy } from "dcmnorm-viewer/sources";
+import type { SourceAuth } from "dcmnorm-viewer/sources";
 import type { StartSource } from "dcmnorm-viewer";
 
 const summary: StudySummary = { studyInstanceUID: "1.2.3", studyDate: "20260601", modalities: ["CT"] };
@@ -418,4 +419,15 @@ export async function startScreen(element: Element, storage: StudyStorage) {
   const session = await mount(element, { storage: own, studyUid });
   session.statusSlot().append(credit);
   return [bad, idc.connect];
+}
+
+// Servers with and without a sign-in.
+export async function cloudSources(element: Element, token: () => Promise<string>) {
+  const own: SourceAuth = { headers: async ({ renew }) => ({ Authorization: `Bearer ${renew ? "" : await token()}` }) };
+  const signIn = googleSignIn({ clientId: "client" });
+  const { storage, studyUid } = dicomwebStudy({ url: "https://pacs.example/dicom-web", auth: own, studyUid: "1.2.3" });
+  await mount(element, { storage, studyUid });
+  // @ts-expect-error a store needs Google's sign-in
+  healthcare({});
+  return mount(element, { startScreen: { sources: [dicomweb({ url: "https://pacs.example/dicom-web" }), healthcare({ signIn }), gcs(), gcs({ signIn, bucket: "b", prefix: "ct" })] } });
 }

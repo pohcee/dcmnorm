@@ -8,6 +8,8 @@
 //   reader loads them (load()).
 // - Whole slide images are read by the byte ranges that the viewer asks for (3.5), which are kept in files of the browser while the study is open
 //   (range-files.js): a level of a slide can be gigabytes.
+// - An archive that says itself what a file is (`known`: a DICOMweb server, whose list has the headers) has no first bytes read. One that gives files only as
+//   a whole (whole()) has no slides by ranges, and says how large a file is once it is here: until then its `estimate` stands for it.
 // - A list that could not be read to its end stays "partial": never a part of a study for all of it.
 import { uncovered } from "../core/storage/ranged-index.js";
 import { rangeFiles } from "./range-files.js";
@@ -44,9 +46,11 @@ function textOf(dicom, tag) {
 /**
  * archive: {
  *   find(studyUid, signal) -> Promise<null (it has no such study) | { summary: a StudySummary as far as it is known, series: [{ uid, modality, name,
- *     objects: how many, bytes: of all of them, files(signal) -> Promise<[{ size, content? }]> }] }>
- *   read(file, from, to, signal) -> Promise<Blob>, head(bytes, isWhole) -> what file-head.js's readHead gives }
- * text: {notFound, missing, failed, list}, for the reader. asked: a series that is never held back.
+ *     objects: how many, bytes: of all of them, files(signal) -> Promise<[{ name, size, content?, known?, estimate? }]> }] }>
+ *     known: {sop, sopClass, transferSyntax, dicom}, as head() gives it, and `blob`: the first bytes, where they were read for it.
+ *   read(file, from, to, signal) -> Promise<Blob>, head(bytes, isWhole) -> what file-head.js's readHead gives
+ *   or, in the place of both, whole(file, signal) -> Promise<Blob>, with every file `known` }
+ * text: {notFound, missing, failed, list, denied?}, for the reader. asked: a series that is never held back.
  * onState({found, held: [{series, name, modality, bytes}], problem}): each time what is to be said of the study changes. files(): range-files.js's.
  */
 export function fileStudies({ archive, text, asked = null, onState = () => {}, limits, files = rangeFiles }) {
@@ -81,6 +85,8 @@ class FileStudy {
     this.objects = new Map(); // SOP -> {state, revision, series, order, file, dicom, blob, parts, coming}
     this.bySeries = new Map(); // series -> [object], in the images' order
     this.held = new Map(); // series -> as the archive gave it
+    this.loaded = new Set(); // series that the reader has loaded all the same
+    this.derived = 0; // bytes of the derived objects that are not held
     this.lists = []; // the series whose files are still to be listed
     this.heads = []; // [{file, series}] whose first bytes are still to be read, those of `firsts` before
     this.firsts = new Set(); // series of which nothing is listed yet
@@ -97,7 +103,7 @@ class FileStudy {
     this.face = {
       studyUid: this.studyUid,
       prepared: null,
-      onDemand: { bytes: true, rest: false },
+      onDemand: this.archive.whole ? undefined : { bytes: true, rest: false },
       snapshot: async () => this.snapshot(),
       changes: async (since) => this.changes(since),
       subscribe: (listener) => {
@@ -131,6 +137,11 @@ class FileStudy {
       this.pump();
       // What a series is decides where it is hung: one object of each, or what became of it.
       await this.until(() => !this.firsts.size);
+      // With nothing but large ones they are listed all the same: there is nothing else to look at.
+      if (!this.objects.size && this.held.size) {
+        for (const series of [...this.held.keys()]) this.load(series);
+        await this.until(() => !this.firsts.size);
+      }
       if (!this.objects.size) throw this.lastError || coded("DV_STORAGE_FAILED", this.text.failed);
     } catch (error) {
       const wasOpen = !ended.aborted;
@@ -142,21 +153,24 @@ class FileStudy {
     }
   }
 
-  // Which series are listed, and which are held back. With nothing but large ones they are listed all the same: there is nothing else to look at.
+  // Which series are listed, and which are held back.
   choose(all) {
-    const { limits } = this;
-    let derived = 0;
     for (const series of all) {
       this.series.set(series.uid, series);
-      const each = series.objects ? series.bytes / series.objects : 0;
-      const isDerived = DERIVED.has(series.modality);
-      const isLarge = isDerived ? each > limits.derived || derived + series.bytes > limits.derivedAll : series.modality !== "SM" && each > limits.image;
-      if (isLarge && series.uid !== this.asked) this.held.set(series.uid, series);
-      else if (isDerived) derived += series.bytes;
+      if (this.isLarge(series, series.objects ? series.bytes / series.objects : 0, series.bytes || 0)) this.held.set(series.uid, series);
     }
-    if (this.held.size === all.length) this.held.clear();
     const rank = ({ uid, modality }) => (uid === this.asked ? 0 : DERIVED.has(modality) ? 2 : 1);
     for (const series of all.filter(({ uid }) => !this.held.has(uid)).sort((a, b) => rank(a) - rank(b))) this.list(series.uid);
+  }
+
+  // each: bytes of its largest object, as far as that is known. all: of the series. One that isn't too large counts from now on.
+  isLarge({ uid, modality }, each, all) {
+    if (uid === this.asked || this.loaded.has(uid)) return false;
+    const { limits } = this;
+    if (!DERIVED.has(modality)) return each > limits.image && (modality !== "SM" || !!this.archive.whole);
+    if (each > limits.derived || this.derived + all > limits.derivedAll) return true;
+    this.derived += all;
+    return false;
   }
 
   list(series) {
@@ -189,6 +203,7 @@ class FileStudy {
   load(series) {
     if (!this.held.has(series) || this.ended.signal.aborted) return;
     this.held.delete(series);
+    this.loaded.add(series);
     this.list(series);
     this.changed();
     this.say();
@@ -364,7 +379,20 @@ class FileStudy {
   listFiles(series) {
     this.run(`list ${series}`, (signal) => this.series.get(series).files(signal), (files) => {
       if (!files.length) this.firsts.delete(series);
-      for (const file of files) this.heads.push({ file, series });
+      const known = files.filter((file) => file.known);
+      const bytes = known.map((file) => file.size || file.estimate || 0);
+      const given = this.series.get(series);
+      // How large they are is known only now.
+      if (known.length && !given.bytes && this.isLarge(given, Math.max(...bytes), bytes.reduce((a, b) => a + b, 0))) {
+        this.held.set(series, Object.assign(given, { objects: files.length, bytes: bytes.reduce((a, b) => a + b, 0), files: async () => files }));
+        this.firsts.delete(series);
+        this.say();
+        return;
+      }
+      for (const file of files) {
+        if (file.known) this.add({ file, series }, file.known.blob || new Blob([]), file.known);
+        else this.heads.push({ file, series });
+      }
     }, (error) => this.broke(error, series, () => this.lists.push(series)));
   }
 
@@ -395,10 +423,10 @@ class FileStudy {
     this.firsts.delete(series);
     if (this.objects.has(sop)) return;
     const { modality } = this.series.get(series);
-    const isRanged = sopClass === SLIDE_IMAGE;
+    const isRanged = sopClass === SLIDE_IMAGE && !this.archive.whole;
     const isWhole = blob.size === file.size;
     const state = said({
-      sop, series, sopClass, transferSyntax, size: file.size, frames: dicom ? Number(textOf(dicom, "00280008")) || undefined : undefined, content: file.content || `s${file.size}`,
+      sop, series, sopClass, transferSyntax, size: file.size, frames: dicom ? Number(textOf(dicom, "00280008")) || undefined : undefined, content: file.content || (file.size ? `s${file.size}` : undefined),
       header: dicom ? "ready" : "none", bytes: isWhole ? "complete" : "none",
     });
     const number = dicom ? textOf(dicom, "00200013") : undefined;
@@ -451,10 +479,10 @@ class FileStudy {
       }, failed, () => object.coming.splice(object.coming.indexOf(span), 1));
       return;
     }
-    this.run(sop, async (signal) => new Blob([blob, await this.archive.read(file, blob.size, file.size, signal)]), (whole) => {
+    this.run(sop, async (signal) => (this.archive.whole ? this.archive.whole(file, signal) : new Blob([blob, await this.archive.read(file, blob.size, file.size, signal)])), (whole) => {
       this.done(sop);
       object.blob = whole;
-      this.set(object, { bytes: "complete", available: undefined, received: undefined });
+      this.set(object, { bytes: "complete", size: whole.size, available: undefined, received: undefined });
     }, failed);
   }
 
@@ -466,7 +494,8 @@ class FileStudy {
   errorOf(error) {
     if (error && typeof error.code === "string") return error;
     const { text } = this;
-    const what = error.status >= 400 && error.status < 500 && error.status !== 429 ? text.missing : text.failed;
+    const isDenied = text.denied && (error.status === 401 || error.status === 403);
+    const what = isDenied ? text.denied : error.status >= 400 && error.status < 500 && error.status !== 429 ? text.missing : text.failed;
     return coded("DV_STORAGE_FAILED", `${what} (${error.message})`, error);
   }
 
