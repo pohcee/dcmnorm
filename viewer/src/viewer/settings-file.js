@@ -38,6 +38,7 @@
 
   async function make(store) {
     const settings = await DV.viewerConfig.settings();
+    await store.refresh(); // the list may be on its way still; without it there is no file rather than one that lacks them
     return { type: TYPE, version: VERSION, settings, protocols: structuredClone(mineOf(store).map(contentOf)) };
   }
 
@@ -58,17 +59,41 @@
     return { settings: isObject(file.settings) ? file.settings : {}, protocols: Array.isArray(file.protocols) ? file.protocols : [] };
   }
 
-  async function take(given, store) {
+  // One file after the other: what the first brings is there when the second is compared with it.
+  const taking = new WeakMap(); // store -> the last one's end
+  function take(given, store) {
+    const run = (taking.get(store) || Promise.resolve()).then(() => takeNow(given, store));
+    taking.set(store, run.catch(() => {}));
+    return run;
+  }
+
+  // The new ones in the file's order before the reader's others: their order breaks ties, and a host puts a new one where it likes.
+  async function arrange(store, added) {
+    const now = mineOf(store).map((p) => p.id);
+    const first = added.map((p) => p.id).filter((id) => now.includes(id));
+    const wanted = [...first, ...now.filter((id) => !first.includes(id))];
+    if (wanted.some((id, i) => id !== now[i])) await store.reorder("personal", wanted);
+  }
+  function errorsOf(protocol) {
+    try {
+      return DV.viewerConfig.protocolErrors(protocol);
+    } catch (error) {
+      return [error && error.message ? error.message : String(error)];
+    }
+  }
+
+  async function takeNow(given, store) {
     const file = read(given);
     const skipped = [];
     const { used, unused } = await DV.viewerConfig.putSettings(file.settings);
+    if (used.includes("sidebarTab") && typeof DVFindingsPanel !== "undefined") DVFindingsPanel.settingsTaken(); // eslint-disable-line no-undef
     for (const name of unused) skipped.push(t("The setting {name} can't be used.", { name: name.slice(0, 100) }));
     const protocols = [];
-    // The last one first: a store puts a new one at the top, and their order breaks ties.
+    // The last one first: most stores put a new one at the top.
     for (const listed of file.protocols.slice().reverse()) {
       const protocol = isObject(listed) ? contentOf(listed) : {};
       const name = typeof protocol.name === "string" && protocol.name.trim() ? protocol.name.slice(0, 200) : t("without a name");
-      const errors = DV.viewerConfig.protocolErrors(protocol);
+      const errors = errorsOf(protocol);
       if (errors.length) {
         skipped.push(t("The protocol {name} can't be used: {why}", { name, why: errors.slice(0, 3).join("; ") }));
         continue;
@@ -79,6 +104,9 @@
       } catch (error) {
         skipped.push(t("The protocol {name} was not saved: {why}", { name, why: DVHangingProtocols.errorMessage(error) })); // eslint-disable-line no-undef
       }
+    }
+    if (protocols.length) {
+      await arrange(store, protocols).catch((error) => console.warn("[viewer] the imported protocols could not be put in their order:", error && error.message ? error.message : error));
     }
     return { settings: used, protocols, skipped };
   }

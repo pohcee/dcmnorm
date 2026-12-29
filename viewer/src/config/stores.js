@@ -464,7 +464,8 @@ function identityOf(host, deps, deadlines) {
 }
 
 // The reader's settings (settings.js) at the host. One save at a time, each with the newest of everything that isn't saved
-// yet: an older value never lands last. What a save failed with goes with the next one.
+// yet: an older value never lands last, also when the host is late: the next one waits for it, however long. What a save
+// failed with goes with the next one.
 function preferencesOf(host, deps, deadlines) {
   const held = {};
   const unsaved = new Map(); // name -> the value that the host has yet to take
@@ -490,6 +491,7 @@ function preferencesOf(host, deps, deadlines) {
       if (unsaved.has(name) || setAt[name] > before) continue; // set by the reader since: the stored value comes too late
       const value = setting.read(stored[name]);
       if (value !== null) held[name] = written(setting, value);
+      else if (stored[name] === null) delete held[name]; // taken back
     }
     deps.onPreferences();
   };
@@ -499,16 +501,20 @@ function preferencesOf(host, deps, deadlines) {
     isSaving = true;
     const sent = new Map(unsaved);
     let isFailed = false;
+    const failed = (error) => {
+      deps.warn(`stores.preferences.save() failed: ${why(error)}`);
+      if (isUnsaid && !closed && deps.onUnsaved) deps.onUnsaved();
+      isUnsaid = false;
+    };
     try {
-      const got = await within(deadlines.answer, () => host.save(Object.fromEntries(sent)));
-      if (got === LATE) throw new Error("it did not answer");
+      const saving = new Promise((resolve) => resolve(host.save(Object.fromEntries(sent))));
+      if ((await within(deadlines.answer, () => saving)) === LATE) failed("it has not answered yet");
+      await saving;
       isUnsaid = true;
       for (const [name, value] of sent) if (unsaved.get(name) === value) unsaved.delete(name);
     } catch (error) {
       isFailed = true;
-      deps.warn(`stores.preferences.save() failed: ${why(error)}`);
-      if (isUnsaid && !closed && deps.onUnsaved) deps.onUnsaved();
-      isUnsaid = false;
+      failed(error);
     }
     isSaving = false;
     // What came meanwhile. After a failure only that, not the same again.

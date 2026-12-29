@@ -84,8 +84,34 @@ test("what can't be used is said, the rest is used", async () => {
   assert.deepEqual(JSON.parse(one.storage.kept.get("dv-viewer-segment-tool")), { size: 0.2, ball: true, spread: 0.3 });
   assert.equal(one.storage.kept.has("dv-identity-name"), false);
   assert.deepEqual(done.protocols.map((p) => p.name), ["Good"]);
-  assert.equal(done.skipped.length, 6);
+  assert.equal(done.skipped.length, 7);
+  assert.match(done.skipped.join("\n"), /The setting brush\.size can't be used/);
   assert.match(done.skipped.join("\n"), /The protocol Bad can't be used: .*colour is not known/);
+});
+
+test("the protocols keep the file's order at a host that puts new ones last; the same file twice at once adds them once", async () => {
+  const one = await computer();
+  let list = [];
+  const { store } = one;
+  Object.assign(store, {
+    list: () => list,
+    save: async (p) => {
+      const saved = { ...p, id: `h${list.length}`, scope: "personal" };
+      await new Promise((resolve) => setTimeout(resolve, 2));
+      list = [...list, saved];
+      return saved;
+    },
+    reorder: async (scope, ids) => (list = ids.map((id) => list.find((p) => p.id === id))),
+  });
+  await store.save(P("Mine", { match: { modalities: ["US"] } }));
+  const strange = P("Strange", { panes: [{ study: "current", display: { orient: [{ toString: null }, "A"] } }] });
+  const file = (...names) => ({ type: "dcmnorm-viewer-settings", version: 1, settings: {}, protocols: [P(names[0]), P(names[1], { match: { modalities: ["MR"] } }), strange] });
+  const [first, second] = await Promise.all([one.take(file("First", "Second")), one.take(file("Other", "Names"))]);
+  assert.deepEqual(list.map((p) => p.name), ["First", "Second", "Mine"]);
+  assert.deepEqual([first.protocols.length, second.protocols.length, first.skipped.length], [2, 0, 1]);
+  // No list, no file.
+  store.refresh = async () => { throw new Error("offline"); };
+  await assert.rejects(one.make(), /offline/);
 });
 
 test("another file changes nothing", async () => {

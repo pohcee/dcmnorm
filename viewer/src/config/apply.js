@@ -456,10 +456,14 @@ const api = {
 
   /** The reader's settings that go to another computer (settings.js), once the host's are there. */
   async settings() {
-    if (stores && stores.preferences) await stores.preferences.ready();
-    const { overlays: kept, ...taken } = takeSettings(api.storage());
-    const rules = overlays && overlays.own("personal") ? overlays.own("personal") : stores && stores.overlays ? null : kept;
-    return rules ? { ...taken, overlays: structuredClone(rules) } : taken;
+    const [mine, storage, rules] = [stores, api.storage(), overlays];
+    if (mine && mine.preferences) await mine.preferences.ready();
+    if (rules && rules.whyNot("personal") === "not-loaded") await rules.reload();
+    if (stores !== mine) throw new Error("the viewer is closed"); // another reader's may be there now
+    if (rules && rules.whyNot("personal") === "not-loaded") throw new Error("the rules of the text on the images are not there yet");
+    const { overlays: _, ...taken } = takeSettings(storage);
+    const own = rules && rules.own("personal");
+    return own ? { ...taken, overlays: structuredClone(own) } : taken;
   },
   /** Takes them over, on the screen too -> Promise of { used, unused }: names. */
   async putSettings(given) {

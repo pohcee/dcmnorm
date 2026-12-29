@@ -34,6 +34,7 @@
   const MAX_STEPS = 100;
   const MAX_HISTORY_BYTES = 128 * 1024 * 1024;
   const TOOL_KEY = "dv-viewer-segment-tool";
+  const KEPT_TOOL = Object.freeze({ size: 0.04, ball: false, spread: 0.1, through: false }); // what is remembered of the brush
   const SAME_MM = 0.02;
   const MAX_FILL = 2 ** 27; // pixels of an outline's rectangle on a slide
   const FILL_ROWS = 1024; // of it at once
@@ -379,7 +380,7 @@
       this.ownOverlap = null; // the reader's own choice; null: the config's
       this.labelId = null; // of the config's list, for the next new segment
       // range: only pixels whose value is in it, {from, to} by unit; spread: how far a grown region's values are from the point's, in parts of the window's width
-      this.tool = { size: 0.04, ball: false, cut: false, soft: false, isByRange: false, ranges: {}, spread: 0.1, through: false, isHere: false, shape: "polygon", ...this._readTool() };
+      this.tool = { ...KEPT_TOOL, cut: false, soft: false, isByRange: false, ranges: {}, isHere: false, shape: "polygon", ...this._readTool() };
       this.values = values;
       this.ask = ask;
       this.slideLevels = new Map(); // key of a slide -> {columns, rows}
@@ -468,8 +469,8 @@
 
     /** As SegmentationStore.settingsChanged. */
     settingsChanged() {
-      const next = { ...this.tool, ...this._readTool() };
-      if (["size", "ball", "spread", "through"].every((name) => next[name] === this.tool[name])) return;
+      const next = { ...this.tool, ...KEPT_TOOL, ...this._readTool() };
+      if (Object.keys(KEPT_TOOL).every((name) => next[name] === this.tool[name])) return;
       this.tool = next;
       this._tell("tool");
     }
