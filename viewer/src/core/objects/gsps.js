@@ -1,4 +1,5 @@
-// Measurement Grayscale Softcopy Presentation States: the viewer's own 2D measurements as GSPS objects any viewer draws, with
+// Measurement presentation states: the viewer's own 2D measurements as Grayscale Softcopy Presentation States (GSPS), and on
+// colour images as Color Softcopy Presentation States (PS3.3 A.33.2), that any viewer draws, with
 // the records themselves kept in the private block so this viewer re-opens them as editable measurements
 // (src/viewer/measurement-save.js recordsFromMetadata).
 //
@@ -8,7 +9,8 @@
 // plan is the save plan (SeriesPlan): {[imageSeriesUid]: {measurements: RequestMeasurement[], supersedesSops: string[],
 // emptyImages: EmptyImage[], supersedesIds?: {oldSop: record ids}}} with EmptyImage = {sop, sopClass, image} (image: measurement-save.js imageFacts) and
 // RequestMeasurement = measurement-save.js toRequestMeasurement's output. One GSPS per image series per save, split further
-// only when the series' images need different Modality LUTs or presentation LUT shapes ("presentation groups"). A plan
+// only when the series' images need different Modality LUTs or presentation LUT shapes, or some are in colour ("presentation
+// groups"). A colour one has no Modality, VOI or Presentation LUT, but the ICC profile that it must have: sRGB's. A plan
 // entry with no drawable measurements (none, or every one skipped) but earlier objects to supersede becomes a tombstone: it
 // references `emptyImages` (a GSPS must reference images), has no graphic layer, an empty record list and a marker with
 // `empty: true`.
@@ -18,8 +20,8 @@
 // same convention, so they are written as they are) on the graphic layer "DV MEASUREMENTS": length/angle/arrow/rect/
 // freehand as POLYLINE (closed shapes repeat the first point), ellipse as ELLIPSE (major axis end points first), Cobb as
 // two POLYLINEs, plus a TEXT object with the value next to the shape; text annotations are TEXT only. The displayed area
-// is the whole image in 1-based pixel indices (C.10.4: 1\1 to Columns\Rows). Colour images (no grayscale pipeline) and
-// MPR measurements (no source image) get no GSPS: `skipped`, as is a measurement filed under
+// is the whole image in 1-based pixel indices (C.10.4: 1\1 to Columns\Rows).
+// MPR measurements (no source image) get no presentation state: `skipped`, as is a measurement filed under
 // another series' plan entry ("series_mismatch").
 //
 // A slide series' entry (`slide: true`, or measurements with space "slide") is no GSPS: its measurements and count points
@@ -30,6 +32,7 @@ import {
   randomUid, seriesUidFor, nextInstanceNumber, st,
 } from "./common.js";
 import { buildSlideSr, slideMeasurementSkip, SLIDE_SET } from "./slide-sr.js";
+import { srgbInputProfile } from "./srgb-profile.js";
 
 export const MEASUREMENT_LAYER = "DV MEASUREMENTS";
 export const MEASUREMENT_LABEL = "DV_MEASURE";
@@ -147,7 +150,11 @@ const aspectOf = (image) => {
   return a && a.length === 2 && a.every((n) => Number.isInteger(n) && n > 0) ? [a[0], a[1]] : [1, 1];
 };
 
+// An image that isn't known to be a grayscale one: a colour presentation state's (PALETTE COLOR too).
+const isColour = (image) => !!image.photometric && !/^MONOCHROME[12]$/.test(String(image.photometric));
+
 const rescaleKey = (image) => {
+  if (isColour(image)) return "colour";
   const slope = num(image.rescaleSlope);
   const intercept = num(image.rescaleIntercept);
   const mono1 = String(image.photometric || "") === "MONOCHROME1";
@@ -171,7 +178,7 @@ function windowOf(image) {
 
 /**
  * Why a measurement gets no GSPS, or null when it can have one: "mpr" | "sop_class_unknown" | "image_size_unknown" |
- * "colour_image" | "not_drawable".
+ * "not_drawable".
  * @param {object} m a request measurement: {id, type, series, sop, sopClass, frame?, points, image}
  */
 export function measurementGspsSkip(m) {
@@ -182,7 +189,6 @@ export function measurementGspsSkip(m) {
   if (!isUid(m.sopClass)) return "sop_class_unknown";
   const image = m.image;
   if (!isObj(image) || !(num(image.rows) > 0) || !(num(image.columns) > 0)) return "image_size_unknown";
-  if (image.photometric && !/^MONOCHROME[12]$/.test(String(image.photometric))) return "colour_image";
   if (!Array.isArray(m.points) || !m.points.every((p) => Array.isArray(p) && num(p[0]) !== null && num(p[1]) !== null)) return "not_drawable";
   const need = POINTS_BY_TYPE[m.type];
   if (need ? m.points.length < need : m.points.length < 3) return "not_drawable";
@@ -202,17 +208,20 @@ export function storedRecord(m) {
   return out;
 }
 
+const base64 = (bytes) => btoa(Array.from(bytes, (b) => String.fromCharCode(b)).join(""));
+
 function factsModality(facts) {
   const v = facts && (facts.modality || (facts.values && facts.values["00080060"]));
   return cs(v || "");
 }
 
 /**
- * One GSPS for the measurements of one image series (one presentation group of it) in one save, or a tombstone
+ * One presentation state for the measurements of one image series (one presentation group of it) in one save, or a tombstone
  * (`measurements: []`, `emptyImages` given).
  * @param {{facts, saveId: string, imageSeriesUid: string, seriesInstanceUid: string, measurements: object[],
  *          emptyImages?: object[], instanceNumber: number, now: Date, by?: string, user?: string, marker: object}} args
- *   measurements: drawable (measurementGspsSkip null), all in `imageSeriesUid`, sharing their rescale/photometric.
+ *   measurements: drawable (measurementGspsSkip null), all in `imageSeriesUid`, sharing their rescale/photometric. On colour
+ *   images it is a Color Softcopy Presentation State; its kind is "gsps" all the same.
  *   marker: {user, set, supersedes, savedAt, empty?} (common.js privateMarker).
  *   deleted: [{id, token}]: what the save deletes of the series' measurements, in every object of the save for it.
  */
@@ -224,7 +233,10 @@ export function buildMeasurementGsps({
   if (!Array.isArray(measurements) || (!measurements.length && !hasEmpty)) throw new Error("buildMeasurementGsps: no measurements");
   const when = now instanceof Date && !Number.isNaN(now.getTime()) ? now : new Date();
   const sopInstanceUid = randomUid();
-  const ds = baseDataset({ facts, sopClass: SOP_CLASS.GSPS, sopInstanceUid, seriesInstanceUid, series: SERIES.measurements, instanceNumber, now: when });
+  const first = measurements.length ? measurements[0] : null;
+  const firstImage = first ? first.image : emptyImages[0].image;
+  const colour = isColour(firstImage);
+  const ds = baseDataset({ facts, sopClass: colour ? SOP_CLASS.COLOR_PS : SOP_CLASS.GSPS, sopInstanceUid, seriesInstanceUid, series: SERIES.measurements, instanceNumber, now: when });
 
   // Presentation State Identification
   ds["00700080"] = el("CS", MEASUREMENT_LABEL); // ContentLabel
@@ -270,10 +282,8 @@ export function buildMeasurementGsps({
     })),
   );
 
-  // Modality LUT (the group shares it), Softcopy VOI LUT per window.
-  const first = measurements.length ? measurements[0] : null;
-  const firstImage = first ? first.image : emptyImages[0].image;
-  const rescale = rescaleOf(firstImage, cs((first && first.modality) || "") || factsModality(facts));
+  // Modality LUT (the group shares it), Softcopy VOI LUT per window: of grayscale images only.
+  const rescale = colour ? null : rescaleOf(firstImage, cs((first && first.modality) || "") || factsModality(facts));
   if (rescale) {
     ds["00281052"] = el("DS", rescale.intercept);
     ds["00281053"] = el("DS", rescale.slope);
@@ -281,7 +291,7 @@ export function buildMeasurementGsps({
   }
   const byWindow = new Map();
   for (const [sop, i] of images) {
-    if (!i.window) continue;
+    if (colour || !i.window) continue;
     const key = `${i.window.center}/${i.window.width}`;
     if (!byWindow.has(key)) byWindow.set(key, { ...i.window, sops: [] });
     byWindow.get(key).sops.push(sop);
@@ -324,8 +334,13 @@ export function buildMeasurementGsps({
     );
   }
 
+  // ICC Profile of colour images: what their stored colours are. sRGB, which an image without a profile of its own is taken for.
+  if (colour) {
+    ds["00282000"] = { vr: "OB", InlineBinary: base64(srgbInputProfile()) };
+    ds["00282002"] = el("CS", "SRGB"); // ColorSpace
+  }
   // Softcopy Presentation LUT
-  ds["20500020"] = el("CS", String(firstImage.photometric || "") === "MONOCHROME1" ? "INVERSE" : "IDENTITY");
+  else ds["20500020"] = el("CS", String(firstImage.photometric || "") === "MONOCHROME1" ? "INVERSE" : "IDENTITY");
 
   // The records, so the viewer can edit them again. `by` is the user key: the reader's owner (measurement-save.js), the
   // same string as the marker's user.
@@ -479,7 +494,8 @@ export function planMeasurementGsps({ facts, metadata, saveId, plan, by, user, n
       // Nothing drawable is left on the series (none at all, or every one skipped: those are reported in `skipped` and stay
       // the caller's unsaved work): a tombstone over the images of what it replaces, so the old GSPS no longer shows a state
       // the user has since changed (the product this descends from decided on the storable measurements only, too).
-      const emptyImages = (entry && Array.isArray(entry.emptyImages) ? entry.emptyImages : []).filter(usableImage);
+      const usable = (entry && Array.isArray(entry.emptyImages) ? entry.emptyImages : []).filter(usableImage);
+      const emptyImages = usable.filter((i) => isColour(i.image) === isColour(usable[0].image)); // of the one kind that it can be about
       if (!emptyImages.length) {
         skipped.push({ id: imageSeriesUid, reason: "image_size_unknown" });
         continue;
