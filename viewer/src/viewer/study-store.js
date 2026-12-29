@@ -429,6 +429,40 @@ function isParallelSliceStack(rawInstances, imageInstances) {
   return true;
 }
 
+// Which layer of the series' volume is which image, as Map(SOP Instance UID -> layer), where the volume's layers are the images,
+// one for one and untouched; else null. dcmnorm (volume.rs) makes other volumes: of several images at one position (the time points
+// of a perfusion scan, b-values, echoes) it takes one, uneven gaps are resampled to even ones (IRREGULAR_SPACING_TOLERANCE), and a
+// tilted stack is straightened (SHEAR_TOLERANCE_PX). No single image can be drawn from those. The limits here are its own, but for
+// the way gaps within the tolerance add up: a layer is never more than a twentieth of a gap from its image.
+function volumeLayersOfImages(rawInstances, imageInstances) {
+  if (imageInstances.length < 2) return null;
+  const bySop = new Map(rawInstances.map((inst) => [inst.SOPInstanceUID, inst]));
+  const records = imageInstances.map((image) => bySop.get(image.sopInstanceUID) || {});
+  const [first] = records;
+  const iop = splitDicomMultiValue(first.ImageOrientationPatient);
+  const spacing = splitDicomMultiValue(first.PixelSpacing);
+  if (iop.length < 6 || !(spacing[0] > 0) || !(spacing[1] > 0)) return null;
+  const isSame = (record) => String(record.Rows) === String(first.Rows) && String(record.Columns) === String(first.Columns)
+    && splitDicomMultiValue(record.PixelSpacing).every((v, i) => Math.abs(v - spacing[i]) <= 1e-4 * spacing[i]);
+  if (!records.every((record) => splitDicomMultiValue(record.ImagePositionPatient).length >= 3 && isSame(record))) return null;
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const [row, column] = [iop.slice(0, 3), iop.slice(3, 6)];
+  const normal = [0, 1, 2].map((i) => row[(i + 1) % 3] * column[(i + 2) % 3] - row[(i + 2) % 3] * column[(i + 1) % 3]);
+  const places = records.map((record, i) => {
+    const position = splitDicomMultiValue(record.ImagePositionPatient);
+    return { sop: imageInstances[i].sopInstanceUID, position, along: dot(position, normal) };
+  }).sort((a, b) => a.along - b.along);
+  const nominal = (places[places.length - 1].along - places[0].along) / (places.length - 1);
+  if (!(nominal > 1e-3)) return null;
+  for (const [k, { position, along }] of places.entries()) {
+    const from = position.map((v, i) => v - places[0].position[i]);
+    if (Math.abs(dot(from, row)) > 0.05 * spacing[1] || Math.abs(dot(from, column)) > 0.05 * spacing[0]) return null;
+    if (Math.abs(along - places[0].along - k * nominal) > 0.05 * nominal) return null;
+    if (k > 0 && Math.abs(along - places[k - 1].along - nominal) > 0.01 * nominal + 1e-4) return null;
+  }
+  return new Map(places.map(({ sop }, k) => [sop, k]));
+}
+
 // ---- Virtual series ----
 // A DICOM series holding several independently-viewed things - several cine clips (US), clips
 // mixed with stills, images plus encapsulated PDFs, several PDFs, several Key Object Selections or
@@ -818,6 +852,9 @@ function buildSeriesEntry(metadata, series, sIndex, partInstances, allImageCount
     // volume build requires (see isParallelSliceStack). MprController.isSeriesEligible gates the
     // volume/MPR path on it; set to false later if the server still rejects the volume.
     parallelStack,
+    // Which layer of its volume each image is, or null: then no image is drawn from the volume
+    // (MprController.drawsImagesFromVolume). Null later, too, if the volume that came is another one.
+    volumeLayers: parallelStack ? volumeLayersOfImages(series.instances || [], imageInstances) : null,
     // One shared frame-stack texture is possible (see isFrameStackEligible, incl. this
     // workstation's size limit, gpuMaxStackBytes); set false later if the server still refuses the stack
     // (STACK_UNSUPPORTED_CODES, GPU_VOLUME_TOO_LARGE).
@@ -2234,7 +2271,7 @@ class StudyStore {
       // <script>, but this only executes in response to a WS request completing, well after every
       // script has run) - same load-order assumption mpr-controller.js's own doc comment already
       // documents for its reverse reference into viewport-controller.js's globals.
-      const mprEligible = typeof DV.MprController !== "undefined" && DV.MprController.isSeriesEligible(seriesInfo);
+      const mprEligible = typeof DV.MprController !== "undefined" && DV.MprController.drawsImagesFromVolume(seriesInfo);
       const seriesEntry = {
         seriesIndex,
         studyInstanceUID: entry.studyInstanceUID,
@@ -2555,7 +2592,7 @@ class StudyStore {
   // is a server render.)
   _isLosslessCovered(seriesInfo, entry = null) {
     if (typeof DV.resolveGpuRenderMode !== "function" || !DV.resolveGpuRenderMode()) return false;
-    if (typeof DV.MprController !== "undefined" && DV.MprController.isSeriesEligible(seriesInfo)) return true;
+    if (typeof DV.MprController !== "undefined" && DV.MprController.drawsImagesFromVolume(seriesInfo)) return true;
     const images = getSeriesImageInstances(seriesInfo);
     if (images.length > 1) return seriesInfo.stackEligible !== false;
     if (images.length !== 1 || getFrameCountForInstance(images[0]) <= 1) return false;
@@ -2808,7 +2845,7 @@ class StudyStore {
 
     const pushTask = (type, imageIndex, extra) => this._pushLosslessTask(entry, seriesInfo, seriesIndex, type, imageIndex, extra);
 
-    if (typeof DV.MprController !== "undefined" && DV.MprController.isSeriesEligible(seriesInfo)) {
+    if (typeof DV.MprController !== "undefined" && DV.MprController.drawsImagesFromVolume(seriesInfo)) {
       pushTask("volume", 0, { cacheKey: getGpuVolumeCacheKey(entry.studyInstanceUID, seriesInfo.seriesInstanceUID) });
       return;
     }

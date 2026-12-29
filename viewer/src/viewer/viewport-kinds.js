@@ -21,14 +21,15 @@
  *   IMAGE_NAV, IMAGE_NAV_BUTTONS  "image-nav" (in every kind's set but the slide's) and the four steppers that follow it
  *   viewportKindOf(controller) the kind of a ViewportController; no controller (no active pane) is "document", so the
  *                              shortcuts only a viewer pane can use do nothing
- *   controlAllowed(kind, id, {monochrome})  whether a control applies: in the kind's set, not NEVER_USABLE, and not
- *                              the W/L group of a colour slide (monochrome false)
+ *   PDF_TOOLS                  what a document that is a PDF has more than the others (the option `pdf`): its pages zoom and pan
+ *   controlAllowed(kind, id, {monochrome, pdf})  whether a control applies: in the kind's set (or PDF_TOOLS), not NEVER_USABLE,
+ *                              and not the W/L group of a colour slide (monochrome false)
  *   shortcutAllowed(kind, key, {monochrome})  false only for a key that stands for a control the kind can't use
  *   applyToolbarKind(doc, kind, {monochrome})  hides (inline display: none, data-kind-hidden="1") the shown controls the
  *                              kind can't use and shows again only what it hid; the measure submenu's
  *                              [data-measure-tool=x] buttons follow "measure:x". ViewportController's toolbar paint calls
  *                              it, so ToolbarMirror (secondary screens) and the context menu (isHiddenInline) follow
- *   kindOptionsOf(controller)  { monochrome }: false only for a pane showing a colour slide
+ *   kindOptionsOf(controller)  { monochrome, pdf }: false only for a pane showing a colour slide; true only for one with a PDF
  *   isKindControl(el)          whether el is a control applyToolbarKind reads (a TOOLBAR_CONTROLS id or a measure button)
  *   clearToolbarKind(doc)      shows again everything applyToolbarKind hid (before a full repaint of the toolbar)
  *   toolFallback(kind, mode, {monochrome})  the tool mode to switch to when `mode`'s control is hidden in the kind
@@ -123,6 +124,8 @@
     document: new Set([...GLOBAL, "btn-tool-scroll", "btn-link-select", IMAGE_NAV]),
   });
 
+  const PDF_TOOLS = Object.freeze(["btn-tool-zoom-group", "btn-tool-pan"]);
+
   const NEVER_USABLE = Object.freeze({ mpr: new Set(), "3d": new Set() });
 
   const SHORTCUT_CONTROL = Object.freeze({
@@ -172,9 +175,10 @@
 
   // Whether control `id` can apply to `kind`: in the kind's set, not NEVER_USABLE there, and not the W/L group of a
   // colour slide (spec: "Window/level only for monochrome slides"). An unknown kind allows everything.
-  function controlAllowed(kind, id, { monochrome = true } = {}) {
+  function controlAllowed(kind, id, { monochrome = true, pdf = false } = {}) {
     const tools = TOOLS_BY_KIND[kind];
     if (!tools) return true;
+    if (kind === "document" && pdf && PDF_TOOLS.includes(id)) return true;
     if (!tools.has(id)) return false;
     if (NEVER_USABLE[kind] && NEVER_USABLE[kind].has(id)) return false;
     if (kind === "slide" && !monochrome && id === "btn-tool-window-group") return false;
@@ -223,10 +227,11 @@
   }
 
   // The options of controlAllowed / applyToolbarKind / toolFallback / shortcutAllowed for a ViewportController:
-  // monochrome is false only for a pane showing a colour slide.
+  // monochrome is false only for a pane showing a colour slide, pdf true only for one with a PDF.
   function kindOptionsOf(controller) {
     const slide = controller && controller.slideViewport;
-    return { monochrome: !(slide && slide.active && !slide.monochrome) };
+    const pdf = !!controller && typeof controller.isPdfSelected === "function" && controller.isPdfSelected();
+    return { monochrome: !(slide && slide.active && !slide.monochrome), pdf };
   }
 
   // Whether a style change on `el` can change what applyToolbarKind decides: only a control's own inline display is read.
@@ -264,7 +269,7 @@
   }
 
   return Object.freeze({
-    KINDS, TOOLBAR_CONTROLS, IMAGE_NAV, IMAGE_NAV_BUTTONS, TOOLS_BY_KIND, DATA_DEPENDENT, NEVER_USABLE, SHORTCUT_CONTROL,
+    KINDS, TOOLBAR_CONTROLS, IMAGE_NAV, IMAGE_NAV_BUTTONS, TOOLS_BY_KIND, PDF_TOOLS, DATA_DEPENDENT, NEVER_USABLE, SHORTCUT_CONTROL,
     viewportKindOf, kindOptionsOf, isKindControl, controlAllowed, shortcutAllowed, applyToolbarKind, clearToolbarKind, toolFallback,
   });
 });

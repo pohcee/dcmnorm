@@ -138,10 +138,10 @@ function fsnWindowText(low, high, scale) {
 // "" (drawn), "warn" (the overlay is not drawn because of the registration or an error), "muted" (hidden on purpose /
 // not in 3D), "info" (loading). The title (tooltip) holds every message the old panel showed.
 // state: { overlay: { modality, label, colormapLabel, opacity, hidden, state, transform, windowText, adjustOverlay,
-//          baseModality, message, notice } | null, base: { colormapLabel, windowText } | null, threeD, waits: what it
-//          waits for (PaneFusion.waitsFor), or "" }
+//          baseModality, message, notice } | null, base: { colormapLabel, windowText } | null, threeD, planesOnly:
+//          fsnNeedsPlane, waits: what it waits for (PaneFusion.waitsFor), or "" }
 // `plain`: the host's config hides the fusion tool: what the line says, without how to change it.
-function fsnHudLine({ overlay = null, base = null, threeD = false, waits = "", plain = false } = {}) {
+function fsnHudLine({ overlay = null, base = null, threeD = false, planesOnly = false, waits = "", plain = false } = {}) {
   const join = (parts) => parts.filter(Boolean).join(" · ");
   const keys = plain ? "" : t("Click: colour map, opacity, window, hide, remove · H hide/show · [ ] or the wheel here: opacity");
   // Not a word of a fused image over one that isn't: without its overlay it would read as no uptake.
@@ -155,6 +155,7 @@ function fsnHudLine({ overlay = null, base = null, threeD = false, waits = "", p
     let state = ""; // what hides the overlay, if anything
     let tone = "";
     if (threeD) { state = "3d"; tone = "muted"; }
+    else if (planesOnly) { state = "planes"; tone = "muted"; }
     else if (ov.state === "error") { state = "failed"; tone = "warn"; }
     else if (ov.state !== "ready") { state = "loading"; tone = "info"; }
     else if (!ov.transform) { state = "lost"; tone = "warn"; }
@@ -176,7 +177,7 @@ function fsnHudLine({ overlay = null, base = null, threeD = false, waits = "", p
   }
   if (base) {
     const key = t("Colour: {colormap}", { colormap: base.colormapLabel });
-    return { key, rest: base.windowText || "", title: [join([t("Colour map {colormap}", { colormap: base.colormapLabel }), base.windowText]), plain ? "" : t("Click: colour map, remove colour")].filter(Boolean).join("\n"), tone: "" };
+    return { key, rest: planesOnly ? fsnHudStateText("planes") : base.windowText || "", title: [join([t("Colour map {colormap}", { colormap: base.colormapLabel }), base.windowText]), plain ? "" : t("Click: colour map, remove colour")].filter(Boolean).join("\n"), tone: "" };
   }
   return null;
 }
@@ -185,6 +186,7 @@ function fsnHudLine({ overlay = null, base = null, threeD = false, waits = "", p
 function fsnHudStateText(state) {
   switch (state) {
     case "3d": return t("not in 3D");
+    case "planes": return t("only on planes");
     case "failed": return t("failed");
     case "loading": return t("loading…");
     case "lost": return t("registration lost");
@@ -193,6 +195,13 @@ function fsnHudStateText(state) {
     case "hidden": return t("hidden");
     default: return "";
   }
+}
+
+// The pane shows the stack of a series whose images aren't drawn from its volume (MprController.drawsImagesFromVolume), which
+// the layers are drawn over: they show on its planes only.
+function fsnNeedsPlane(controller) {
+  const { mprController: mpr, selectedSeries: series } = controller;
+  return !(mpr && mpr.active) && DV.MprController.isSeriesEligible(series) && !DV.MprController.drawsImagesFromVolume(series);
 }
 
 // The host's config hides the tool (src/config/apply.js): what is fused is still said.
@@ -381,6 +390,7 @@ class PaneFusion {
     if (!DV.MprController.isMprAvailable(controller.selectedSeries, find)) return t("Fusion and colour maps need a volume (a CT, MR or PET slice stack)");
     if (controller.mprController && controller.mprController.isVolumeRendering && controller.mprController.isVolumeRendering()) return t("Not in 3D: switch the pane to a plane or the stack");
     if (overlay && !(typeof DV.gpuSharedContextEnabled === "function" && DV.gpuSharedContextEnabled())) return t("Fusion needs the shared GPU context (?gpuShared=0 is set)");
+    if (fsnNeedsPlane(controller)) return t("Fusion and colour maps of this series are shown on planes: choose MPR first");
     // The drop rules for the pane's own series: an overlay needs the base's geometry too (a colour map does not).
     if (overlay && geometry) {
       const reason = PaneFusion._baseGeometryReason(controller);
@@ -778,7 +788,7 @@ class PaneFusion {
     const c = this.controller;
     const mpr = c.mprController;
     if (mpr.active || mpr.isResidentVolumeFor(c.selectedSeries) || typeof c._performVolumeUpgrade !== "function") return;
-    if (!DV.MprController.isSeriesEligible(c.selectedSeries)) return;
+    if (!DV.MprController.drawsImagesFromVolume(c.selectedSeries)) return;
     try {
       await c._performVolumeUpgrade(c.selectedSeries, c.currentWindowCenter, c.currentWindowWidth, false);
     } catch (error) {
@@ -1211,7 +1221,7 @@ class PaneFusion {
     if (ov) {
       const s = this._overlayScale();
       return fsnHudLine({
-        threeD, waits: this.waitsFor(),
+        threeD, planesOnly: fsnNeedsPlane(c), waits: this.waitsFor(),
         plain: fsnToolOff(),
         overlay: {
           modality: ov.modality, label: ov.label, colormapLabel: (DV.cmFindColormap(ov.colormap) || {}).label || ov.colormap,
@@ -1223,7 +1233,7 @@ class PaneFusion {
       });
     }
     const s = this._baseScale();
-    return fsnHudLine({ threeD, plain: fsnToolOff(), base: { colormapLabel: (DV.cmFindColormap(this.baseColormap) || {}).label || this.baseColormap, windowText: s ? this._windowText(s.low, s.high, s.scale) : "" } });
+    return fsnHudLine({ threeD, planesOnly: fsnNeedsPlane(c), plain: fsnToolOff(), base: { colormapLabel: (DV.cmFindColormap(this.baseColormap) || {}).label || this.baseColormap, windowText: s ? this._windowText(s.low, s.high, s.scale) : "" } });
   }
 
   // A message the old panel's status showed goes to the status bar once per change; a lost registration also toasts.
