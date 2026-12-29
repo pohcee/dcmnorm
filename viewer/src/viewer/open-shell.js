@@ -3,8 +3,8 @@
 // the source it resolves with.
 //
 //   DVLocalShell.open({ setStatus, provider? | source?, studyUid?, onOpenAgain?, offersOpen?, frameIndexCache?,
-//     wholeReadMaxBytes?, disc? })
-//       -> { opened: Promise<{ source, studyUid, provider }>, close() }   (provider: null for a host's source)
+//     wholeReadMaxBytes?, disc?, sources?, sourceOf? })
+//       -> { opened: Promise<{ source, studyUid, provider, pick }>, close() }   (provider: null for a host's source)
 //     source: DVStudySource.wasm over a StudyFileProvider (spec section 5.1, src/core/providers/, a module script the page
 //     loads first), with its patient chosen; studyUid: that patient's newest study (the others are its priors).
 //     provider: read it at once, without the pick screen (a host's own files); else the pickers below make one. A
@@ -19,6 +19,9 @@
 //     leaves the button out.
 //     frameIndexCache: passed to DVStudySource.wasm (a FrameIndexCache, or false: no frame-index cache).
 //     wholeReadMaxBytes: passed to DVStudySource.wasm (the largest file read whole; default 1 GiB).
+//     sources: what the start screen offers (start-sources.js), default the pickers and the drop field. What a source of the
+//     page opens is `pick` ({ storage, studyUid } or { provider }, credit?, done(session), failed(error)); sourceOf(pick)
+//     makes the StudySource of its storage. One that can't be opened shows its message over the source's panel.
 //     close(): removes every listener the shell added and closes a source it is still reading; `opened` then rejects
 //     with an AbortError if it had not resolved. The source it resolved with belongs to the caller.
 //   DVLocalShell.start(opts) -> open(opts).opened
@@ -448,6 +451,12 @@
     // After close() nothing here writes to the page any more: what still answers then (a picker, the files) finds
     // another session's screen, or none.
     var closed = false;
+    var sources = null; // of the start screen (DVStartSources)
+    // The buttons, or the panel of the source that is open.
+    function showChoice(on) {
+      if (sources) sources.show(on);
+      else show("local-start-choose", on);
+    }
     function setStatus(text) {
       clearTimeout(readingTimer);
       if (!closed && typeof opts.setStatus === "function") opts.setStatus(text);
@@ -483,9 +492,9 @@
     var openedProvider = null;
     var openedPromise = new Promise(function (resolve, reject) {
       rejectOpened = reject;
-      function opened(source, ready, patient) {
+      function opened(source, ready, patient, pick) {
         if (closed) return;
-        var studyUid = (opts.source && opts.studyUid) || "";
+        var studyUid = (pick ? pick.studyUid : opts.source && opts.studyUid) || "";
         if (!studyUid && typeof source.studies === "function") {
           var studies = source.studies();
           studyUid = studies.length ? studies[0].studyUid : "";
@@ -512,11 +521,12 @@
         api.patient = patient;
         current = null; // the caller's now
         settled = true;
+        if (sources) sources.close();
         setStatus("");
-        resolve({ source: source, studyUid: studyUid, provider: openedProvider });
+        resolve({ source: source, studyUid: studyUid, provider: openedProvider, pick: pick || null });
       }
 
-      function choosePatient(source, ready) {
+      function choosePatient(source, ready, pick) {
         var list = $id("local-patient-list");
         list.textContent = "";
         ready.patients.forEach(function (p) {
@@ -545,13 +555,13 @@
           button.addEventListener("click", function () {
             if (closed) return;
             source.selectPatient(p.patientKey);
-            opened(source, ready, p);
+            opened(source, ready, p, pick);
           });
           list.appendChild(button);
         });
         // The reader's choice: the start screen, a host's open or not (quiet-open is for what needs nobody).
         show("local-start", true);
-        show("local-start-choose", false);
+        showChoice(false);
         show("local-start-progress", false);
         show("local-patient-chooser", true);
         var summary = summaryText(ready);
@@ -565,14 +575,14 @@
         current = null;
         busy = false;
         show("local-start-progress", false);
-        show("local-start-choose", true);
+        showChoice(true);
         setMessage(t("That's not this disc. {prompt}.", { prompt: discPrompt(disc, discWhere, discOf.label) }), "error");
         setStatus(t("Ready"));
       }
 
       function begin(input) {
         if (busy || !input || closed) return;
-        if (!disc) return read(input, false);
+        if (!disc || input.pick) return read(input, false);
         busy = true;
         setMessage("");
         checkDiscChoice(input, disc, discOf.script).then(function (verdict) {
@@ -587,25 +597,26 @@
         busy = true;
         tried = input;
         setMessage("");
-        show("local-start-choose", false);
+        showChoice(false);
         if (hosted) show("local-start", false); // Try again: the viewer as it was, quiet, while it is opened again
         show("local-start-progress", true);
         var progress = $id("local-start-progress-text");
-        var reading = input.source ? t("Opening the study...") : t("Reading the files...");
+        var pick = input.pick || null;
+        var reading = input.source || pick ? t("Opening the study...") : t("Reading the files...");
         progress.textContent = reading;
         if (hosted) sayLater(reading);
         else setStatus(reading);
         var source;
         try {
-          if (input.source) {
-            source = hostSource(input.source);
+          if (input.source || (pick && pick.storage)) {
+            source = pick ? opts.sourceOf(pick) : hostSource(input.source);
             openedProvider = null;
           } else {
             openedProvider = providerOf(input);
             source = DVStudySource.wasm(wasmOptions(opts, { provider: openedProvider }));
           }
         } catch (error) {
-          fail(error);
+          fail(error, "", "", "", pick);
           return;
         }
         current = source;
@@ -627,18 +638,18 @@
         whenReady.then(function (ready) {
           if (closed) return;
           // A host's source with no patient list of its own: its study is the one asked for.
-          if (input.source && !(ready && Array.isArray(ready.patients))) return opened(source, ready, null);
+          if ((input.source || (pick && pick.storage)) && !(ready && Array.isArray(ready.patients))) return opened(source, ready, null, pick);
           if (!ready.patients.length) {
             closeSource(source);
             current = null;
             var summary = summaryText(ready);
-            fail(null, t("No DICOM studies were found there.") + (summary ? " " + summary.charAt(0).toUpperCase() + summary.slice(1) : ""), "DV_NO_STUDIES", "No DICOM studies were found there.");
+            fail(null, t("No DICOM studies were found there.") + (summary ? " " + summary.charAt(0).toUpperCase() + summary.slice(1) : ""), "DV_NO_STUDIES", "No DICOM studies were found there.", pick);
             return;
           }
           var go = function () {
             if (closed) return;
-            if (ready.patients.length === 1) opened(source, ready, ready.patients[0]);
-            else choosePatient(source, ready);
+            if (ready.patients.length === 1) opened(source, ready, ready.patients[0], pick);
+            else choosePatient(source, ready, pick);
           };
           if (!checkStudies) return go();
           return checkDiscStudies(ready, disc).then(function (ours) {
@@ -648,7 +659,7 @@
         }, function (error) {
           closeSource(source);
           current = null;
-          fail(error);
+          fail(error, "", "", "", pick);
         });
       }
 
@@ -666,14 +677,15 @@
 
       // The pickers' path: the message and the pickers again (`opened` waits for a successful pick). The provider
       // path: the message, and `opened` rejects (hostFailed).
-      function fail(error, text, code, english) {
+      function fail(error, text, code, english, pick) {
         if (closed) return;
         busy = false;
         // The viewer's own workers didn't start, or two of them failed: not the fault of what was opened, or of its
         // provider. What went wrong there is the error's cause.
         var noWorkers = !!error && error.code === "DV_WORKERS_UNAVAILABLE";
         var workerFailed = !text && !!error && error.code === "LOCAL_WORKER_FAILED";
-        var message = text || (opts.source
+        var isStorage = !!(pick && pick.storage);
+        var message = text || (opts.source || isStorage
           ? t("The study could not be opened: {error}", { error: errorText(error) })
           : t("The files could not be read: {error}", { error: errorText(error) }));
         if (noWorkers) {
@@ -683,16 +695,18 @@
         }
         if (noWorkers || workerFailed) console.warn("[viewer] " + diagnostic(error));
         show("local-start-progress", false);
-        show("local-start-choose", !hosted);
+        if (hosted) show("local-start-choose", false);
+        else showChoice(true);
         show("local-start", true);
         setMessage(message, "error");
         setStatus(hosted ? "" : t("Ready")); // the pickers are
         var ownFault = noWorkers || workerFailed;
         // Where the same may go well the next time. A storage that refuses the study, or hasn't got it, has said its
         // last word.
-        var mayPass = ownFault || (!!opts.keepsErrors && !!error && (!error.code || error.code === "DV_STORAGE_FAILED"));
+        var mayPass = ownFault || ((!!opts.keepsErrors || isStorage) && !!error && (!error.code || error.code === "DV_STORAGE_FAILED"));
         show("local-start-again", mayPass && (hosted ? typeof opts.onTryAgain === "function" : !!tried));
         hostFailed(code || (ownFault ? "DV_WORKERS_UNAVAILABLE" : "DV_PROVIDER_FAILED"), error, message, english);
+        if (pick) pick.failed(error || Object.assign(new Error(english || message), { code: code }));
       }
 
       // ---- pickers ---------------------------------------------------------------------------------------------------
@@ -751,10 +765,11 @@
 
       // ---- drop ------------------------------------------------------------------------------------------------------
 
+      var takesDrops = function () { return !!sources && sources.has("drop"); };
       var zone = $id("local-start");
       listen(zone, "dragover", function (event) {
         event.preventDefault();
-        if (!busy) $id("local-drop").classList.add("over");
+        if (!busy && takesDrops()) $id("local-drop").classList.add("over");
       });
       listen(zone, "dragleave", function (event) {
         if (event.target === zone || !zone.contains(event.relatedTarget)) $id("local-drop").classList.remove("over");
@@ -762,7 +777,7 @@
       listen(zone, "drop", function (event) {
         event.preventDefault();
         $id("local-drop").classList.remove("over");
-        if (busy) return;
+        if (busy || !takesDrops()) return;
         var dt = event.dataTransfer;
         var items = Array.prototype.slice.call((dt && dt.items) || []).filter(function (i) { return i.kind === "file"; });
         if (items.length && typeof items[0].getAsFileSystemHandle === "function") {
@@ -819,8 +834,22 @@
         return;
       }
       show("local-start", true);
-      show("local-start-choose", true);
-      setStatus(t("Open studies from this computer"));
+      sources = root.DVStartSources.open({
+        sources: opts.sources,
+        onOpen: function (given) {
+          if (busy || closed) return Promise.reject(abortError());
+          return new Promise(function (done, failed) {
+            begin({ provider: given.provider, pick: Object.assign({}, given, { done: done, failed: failed }) });
+          });
+        },
+        onPanel: function () { setMessage(""); },
+        onError: function (error) {
+          console.error("[viewer] a source of the start screen could not be shown:", error);
+          setMessage(errorText(error), "error");
+        },
+      });
+      showChoice(true);
+      setStatus(root.DVStartSources.hasOthers(opts.sources) ? t("Ready") : t("Open studies from this computer"));
       if (disc) {
         var choose = $id("local-start-choose");
         var holds = document.createElement("p");
@@ -862,6 +891,7 @@
         closed = true;
         listeners.forEach(function (l) { l[0].removeEventListener(l[1], l[2]); });
         listeners.length = 0;
+        if (sources) sources.close();
         closeSource(current);
         current = null;
         api.source = api.patient = debugSource = null;

@@ -1,0 +1,514 @@
+// Studies whose files lie on a server that lists them and takes byte ranges, as a StudyStorage (docs/viewer-host-contract.md 3 and 4). A source of the
+// start screen (docs/viewer.md "Sources of the start screen") says which files a study has, and how they are read.
+//
+// - The files' names don't say which object they are: the first bytes of each are read, one of every series first, and the object is listed as they come, with
+//   its header. That of a derived object may go on after them: the viewer reads it from the file.
+// - The rest of a file comes when the viewer is waiting for the object (demand), and is ended when it no longer is. Small derived objects (segmentations,
+//   contours, reports), which are shown over the images, come unasked, and once nothing is waited for so does the rest of the study. Large series (LIMITS) are held back: not listed until the
+//   reader loads them (load()).
+// - Whole slide images are read by the byte ranges that the viewer asks for (3.5), which are kept in files of the browser while the study is open
+//   (range-files.js): a level of a slide can be gigabytes.
+// - A list that could not be read to its end stays "partial": never a part of a study for all of it.
+import { uncovered } from "../core/storage/ranged-index.js";
+import { rangeFiles } from "./range-files.js";
+
+const CONTRACT = "1.4";
+const HEAD = 65536; // bytes read of each file to list it
+const SLIDE_HEAD = 4 * HEAD; // of a slide's: its colour profile is in the header
+const LONG_HEAD = 256 * HEAD; // at most, of an image whose header goes on: four times as much each time
+const REQUESTS = 16; // at a time
+const HEADS_BESIDE = 8; // of them for first bytes, while an object is waited for
+const REST = 4; // and for the rest of the study
+const RANGE_GAP = 65536; // ranges with less between them are read as one
+const RANGE_MOST = 4 * 1048576; // and no more than this at once
+const TELL_MS = 40; // changes are told together
+
+export const LIMITS = Object.freeze({
+  derived: 50e6, // bytes of a derived object that is loaded unasked
+  derivedAll: 100e6, // and of all of them
+  image: 300e6, // of an image that is loaded when it is shown
+});
+
+const SLIDE_IMAGE = "1.2.840.10008.5.1.4.1.1.77.1.6";
+const DERIVED = new Set(["SEG", "ANN", "RTSTRUCT", "RTPLAN", "SR", "PR", "KO", "REG", "RWV", "FID", "M3D"]);
+
+const coded = (code, message, cause) => Object.assign(new Error(message, cause ? { cause } : undefined), { code });
+const said = (object) => Object.fromEntries(Object.entries(object).filter(([, value]) => value !== undefined && value !== ""));
+
+function textOf(dicom, tag) {
+  const value = dicom[tag] && Array.isArray(dicom[tag].Value) ? dicom[tag].Value[0] : undefined;
+  if (value === undefined || value === null) return undefined;
+  return String(typeof value === "object" ? value.Alphabetic || "" : value);
+}
+
+/**
+ * archive: {
+ *   find(studyUid, signal) -> Promise<null (it has no such study) | { summary: a StudySummary as far as it is known, series: [{ uid, modality, name,
+ *     objects: how many, bytes: of all of them, files(signal) -> Promise<[{ size, content? }]> }] }>
+ *   read(file, from, to, signal) -> Promise<Blob>, head(bytes, isWhole) -> what file-head.js's readHead gives }
+ * text: {notFound, missing, failed, list}, for the reader. asked: a series that is never held back.
+ * onState({found, held: [{series, name, modality, bytes}], problem}): each time what is to be said of the study changes. files(): range-files.js's.
+ */
+export function fileStudies({ archive, text, asked = null, onState = () => {}, limits, files = rangeFiles }) {
+  let open = null; // the one opened last
+  return {
+    contract: CONTRACT,
+    async open(studyUid, { signal } = {}) {
+      const study = new FileStudy({ studyUid, archive, text, asked, onState, limits, files });
+      open = study;
+      await study.start(signal);
+      return study.face;
+    },
+    related: async () => [],
+    /** Whether the open study has this series, and it is one of images. */
+    hasImages: (series) => !!open && open.hasImages(series),
+    /** Loads a series that was held back. */
+    load: (series) => open && open.load(series),
+    /** Reads on where the list of the objects broke off. */
+    listAgain: () => open && open.listAgain(),
+  };
+}
+
+class FileStudy {
+  constructor(given) {
+    Object.assign(this, given);
+    this.limits = { ...LIMITS, ...given.limits };
+    this.revision = 1;
+    this.told = 0; // the last revision that the viewer has seen
+    this.summary = null;
+    this.found = null;
+    this.series = new Map(); // series -> as the archive gave it
+    this.objects = new Map(); // SOP -> {state, revision, series, order, file, dicom, blob, parts, coming}
+    this.bySeries = new Map(); // series -> [object], in the images' order
+    this.held = new Map(); // series -> as the archive gave it
+    this.lists = []; // the series whose files are still to be listed
+    this.heads = []; // [{file, series}] whose first bytes are still to be read, those of `firsts` before
+    this.firsts = new Set(); // series of which nothing is listed yet
+    this.lost = []; // what of the two failed, to be tried again: functions
+    this.problem = null;
+    this.wanted = []; // SOPs, by the viewer's need
+    this.ranges = new Map(); // SOP -> the byte ranges that the viewer waits for: a list for each of its priorities, the first before the others
+    this.own = new Set(); // SOPs fetched without a demand: derived objects, and what the reader tried again
+    this.running = new Map(); // SOP, or another name -> AbortController
+    this.listeners = new Set();
+    this.waiting = new Set(); // functions called at each change, until the opening is over
+    this.ended = new AbortController();
+    this.store = null; // of the ranges
+    this.face = {
+      studyUid: this.studyUid,
+      prepared: null,
+      onDemand: { bytes: true, rest: false },
+      snapshot: async () => this.snapshot(),
+      changes: async (since) => this.changes(since),
+      subscribe: (listener) => {
+        this.listeners.add(listener);
+        return () => this.listeners.delete(listener);
+      },
+      headers: (sops) => this.given(sops),
+      readable: async (sop) => this.readable(sop),
+      demand: (items) => this.demand(items),
+      close: () => this.close(),
+    };
+  }
+
+  // ---- opening ----------------------------------------------------------------------------------------------------------
+
+  async start(signal) {
+    const { signal: ended } = this.ended;
+    const stop = () => this.close();
+    if (signal) {
+      signal.throwIfAborted();
+      signal.addEventListener("abort", stop, { once: true });
+    }
+    try {
+      const found = await this.archive.find(this.studyUid, ended);
+      ended.throwIfAborted();
+      if (!found || !found.series.length) throw coded("DV_STUDY_NOT_FOUND", this.text.notFound);
+      this.found = found;
+      this.summary = said({ modalities: [...new Set(found.series.map((s) => s.modality).filter(Boolean))], ...found.summary, studyInstanceUID: this.studyUid });
+      this.choose(found.series);
+      this.say();
+      this.pump();
+      // What a series is decides where it is hung: one object of each, or what became of it.
+      await this.until(() => !this.firsts.size);
+      if (!this.objects.size) throw this.lastError || coded("DV_STORAGE_FAILED", this.text.failed);
+    } catch (error) {
+      const wasOpen = !ended.aborted;
+      this.close();
+      if (error.code || !wasOpen) throw error;
+      throw this.errorOf(error);
+    } finally {
+      if (signal) signal.removeEventListener("abort", stop);
+    }
+  }
+
+  // Which series are listed, and which are held back. With nothing but large ones they are listed all the same: there is nothing else to look at.
+  choose(all) {
+    const { limits } = this;
+    let derived = 0;
+    for (const series of all) {
+      this.series.set(series.uid, series);
+      const each = series.objects ? series.bytes / series.objects : 0;
+      const isDerived = DERIVED.has(series.modality);
+      const isLarge = isDerived ? each > limits.derived || derived + series.bytes > limits.derivedAll : series.modality !== "SM" && each > limits.image;
+      if (isLarge && series.uid !== this.asked) this.held.set(series.uid, series);
+      else if (isDerived) derived += series.bytes;
+    }
+    if (this.held.size === all.length) this.held.clear();
+    const rank = ({ uid, modality }) => (uid === this.asked ? 0 : DERIVED.has(modality) ? 2 : 1);
+    for (const series of all.filter(({ uid }) => !this.held.has(uid)).sort((a, b) => rank(a) - rank(b))) this.list(series.uid);
+  }
+
+  list(series) {
+    this.firsts.add(series);
+    this.lists.push(series);
+  }
+
+  until(is) {
+    return new Promise((resolve, reject) => {
+      const look = () => {
+        if (this.ended.signal.aborted) reject(this.ended.signal.reason);
+        else if (!is()) return;
+        else resolve();
+        this.waiting.delete(look);
+      };
+      this.waiting.add(look);
+      look();
+    });
+  }
+
+  get listing() {
+    return this.lists.length || this.heads.length || this.lost.length || [...this.running.keys()].some((key) => key.includes(" ")) ? "partial" : "complete";
+  }
+
+  hasImages(series) {
+    const given = this.series.get(series);
+    return !!given && !DERIVED.has(given.modality);
+  }
+
+  load(series) {
+    if (!this.held.has(series) || this.ended.signal.aborted) return;
+    this.held.delete(series);
+    this.list(series);
+    this.changed();
+    this.say();
+    this.pump();
+  }
+
+  listAgain() {
+    if (this.ended.signal.aborted) return;
+    this.problem = null;
+    for (const again of this.lost.splice(0)) again();
+    this.changed();
+    this.say();
+    this.pump();
+  }
+
+  // ---- what the viewer asks ---------------------------------------------------------------------------------------------
+
+  snapshot() {
+    this.told = this.revision;
+    const all = this.found.series.filter(({ uid }) => !this.held.has(uid));
+    const sum = (name) => all.reduce((n, series) => n + (series[name] || 0), 0);
+    return {
+      revision: this.revision, listing: this.listing, expected: { instances: sum("objects"), bytes: Math.round(sum("bytes")) }, summary: { ...this.summary },
+      instances: [...this.objects.values()].map(({ state }) => ({ ...state })),
+    };
+  }
+
+  changes(since) {
+    if (!(since >= 1 && since <= this.revision)) return { revision: this.revision, full: this.snapshot() };
+    this.told = this.revision;
+    const instances = [...this.objects.values()].filter((o) => o.revision > since).map(({ state }) => ({ ...state }));
+    return { revision: this.revision, listing: this.listing, summary: { ...this.summary }, instances };
+  }
+
+  async *given(sops) {
+    for (const sop of sops) {
+      const object = this.objects.get(sop);
+      if (object && object.dicom) yield { sop, dicom: object.dicom };
+    }
+  }
+
+  readable(sop) {
+    const object = this.objects.get(sop);
+    if (object && object.state.bytes === "complete") return { kind: "file", file: object.blob };
+    if (object && object.parts.length) return { kind: "parts", size: object.file.size, parts: [...object.parts] };
+    throw coded("DV_DATA_PENDING", "not here yet");
+  }
+
+  demand(items) {
+    const wanted = new Set();
+    this.ranges.clear();
+    for (const { sop, series, ranges } of items) {
+      const named = sop ? [this.objects.get(sop)] : this.bySeries.get(series) || [];
+      for (const object of named) {
+        if (!object) continue;
+        const { state } = object;
+        // Named although it failed, by a viewer that has been told so: the reader's "Try again".
+        if (state.bytes === "failed" && sop && object.revision <= this.told) {
+          if (!object.isRanged) this.own.add(sop);
+          this.set(object, { bytes: object.parts.length ? "partial" : "none", error: undefined });
+        }
+        if (object.state.bytes === "complete" || object.state.bytes === "failed") continue;
+        // A slide's levels only by the ranges that are asked for, but for one that the viewer says it needs whole.
+        if (object.isRanged && ranges) this.ranges.set(state.sop, [...(this.ranges.get(state.sop) || []), ranges]);
+        else if (object.isRanged && !sop) continue;
+        wanted.add(state.sop);
+      }
+    }
+    this.wanted = [...wanted];
+    for (const [key, request] of this.running) {
+      const [sop] = key.split("#");
+      if (this.objects.has(sop) && !wanted.has(sop) && !this.own.has(sop)) request.abort();
+    }
+    this.pump();
+  }
+
+  close() {
+    this.ended.abort(coded("LOCAL_SOURCE_CLOSED", "the study is closed"));
+    clearTimeout(this.telling);
+    this.listeners.clear();
+    this.objects.clear();
+    this.bySeries.clear();
+    this.lists = [];
+    this.heads = [];
+    this.wanted = [];
+    this.ranges.clear();
+    this.own.clear();
+    for (const look of [...this.waiting]) look();
+    if (this.store) this.store.then((store) => store.close(), () => {});
+    this.store = null;
+  }
+
+  // ---- fetching ---------------------------------------------------------------------------------------------------------
+
+  // In this order: a first object of each series, what the viewer waits for, the other objects of the list, what is fetched unasked, the rest.
+  pump() {
+    const { running } = this;
+    while (!this.ended.signal.aborted && running.size < REQUESTS) {
+      const first = this.heads.findIndex(({ series }) => this.firsts.has(series) && !running.has(`first ${series}`));
+      if (this.lists.length) this.listFiles(this.lists.shift());
+      else if (first >= 0) this.readHeadOf(this.heads.splice(first, 1)[0], true);
+      else {
+        const isFree = (sop) => !running.has(sop);
+        const wanted = this.wanted.find((sop) => this.isMissing(sop));
+        const beside = [...running.keys()].filter((key) => key.includes(" ")).length;
+        const next = this.heads.length && (!wanted || beside < HEADS_BESIDE) ? this.nextHead() : -1;
+        const own = wanted || (next < 0 && [...this.own].find(isFree));
+        if (next >= 0) this.readHeadOf(this.heads.splice(next, 1)[0]);
+        else if (own) this.fetchObject(own);
+        else {
+          const rest = running.size < REST && this.nextOfRest();
+          if (!rest) return;
+          this.own.add(rest);
+          this.fetchObject(rest);
+        }
+      }
+    }
+  }
+
+  // Of a series that is waited for, if there is one.
+  nextHead() {
+    const [sop] = this.wanted;
+    const series = sop && this.objects.get(sop).series;
+    return Math.max(0, this.heads.findIndex((head) => head.series === series));
+  }
+
+  // What nobody has waited for yet: a study is all of its images. Not of slides, whose levels are gigabytes.
+  nextOfRest() {
+    for (const [sop, { state, isRanged }] of this.objects) if (state.bytes === "none" && !isRanged && !this.running.has(sop)) return sop;
+    return null;
+  }
+
+  // Whether anything is still to be asked for of what the viewer waits for.
+  isMissing(sop) {
+    const object = this.objects.get(sop);
+    if (!object || this.running.has(sop) || object.state.bytes === "failed" || object.state.bytes === "complete") return false;
+    return !this.ranges.has(sop) || !!this.nextRange(sop);
+  }
+
+  // The first bytes that are neither here nor on their way -> [offset, length] or null.
+  nextRange(sop) {
+    const { parts, coming } = this.objects.get(sop);
+    const known = [...parts, ...coming].sort((a, b) => a.at - b.at);
+    for (const ranges of this.ranges.get(sop)) {
+      const missing = uncovered(known, ranges);
+      if (missing.length) return joined(missing, known);
+    }
+    return null;
+  }
+
+  // Runs one request; `took` with its answer, `failed` with its error, neither once it is no longer wanted.
+  async run(key, ask, took, failed, ended = () => {}) {
+    const request = new AbortController();
+    this.running.set(key, request);
+    let answer;
+    let error = null;
+    try {
+      answer = await ask(AbortSignal.any([request.signal, this.ended.signal]));
+    } catch (thrown) {
+      error = thrown;
+    }
+    this.running.delete(key);
+    ended();
+    if (this.ended.signal.aborted) return;
+    if (!request.signal.aborted) {
+      if (error) failed(error);
+      else took(answer);
+      this.changed();
+    }
+    this.pump();
+  }
+
+  listFiles(series) {
+    this.run(`list ${series}`, (signal) => this.series.get(series).files(signal), (files) => {
+      if (!files.length) this.firsts.delete(series);
+      for (const file of files) this.heads.push({ file, series });
+    }, (error) => this.broke(error, series, () => this.lists.push(series)));
+  }
+
+  readHeadOf(head, isFirst = false) {
+    const { file, series } = head;
+    const key = isFirst ? `first ${series}` : `head ${file.name}`;
+    this.run(key, async (signal) => {
+      const { modality } = this.series.get(series);
+      let blob = new Blob([]);
+      for (let length = modality === "SM" ? SLIDE_HEAD : HEAD; ; length *= 4) {
+        blob = new Blob([blob, await this.archive.read(file, blob.size, Math.min(length, file.size), signal)]);
+        const is = this.archive.head(new Uint8Array(await blob.arrayBuffer()), blob.size === file.size);
+        if (is.dicom || DERIVED.has(modality) || blob.size === file.size || length >= LONG_HEAD) return { blob, is };
+      }
+    }, ({ blob, is }) => this.add(head, blob, is), (error) => this.broke(error, series, () => this.heads.push(head)));
+  }
+
+  // A part of the list could not be read.
+  broke(error, series, again) {
+    this.lastError = this.errorOf(error);
+    this.firsts.delete(series);
+    this.lost.push(again);
+    this.problem = this.text.list;
+    this.say();
+  }
+
+  add({ file, series }, blob, { sop, sopClass, transferSyntax, dicom }) {
+    this.firsts.delete(series);
+    if (this.objects.has(sop)) return;
+    const { modality } = this.series.get(series);
+    const isRanged = sopClass === SLIDE_IMAGE;
+    const isWhole = blob.size === file.size;
+    const state = said({
+      sop, series, sopClass, transferSyntax, size: file.size, frames: dicom ? Number(textOf(dicom, "00280008")) || undefined : undefined, content: file.content || `s${file.size}`,
+      header: dicom ? "ready" : "none", bytes: isWhole ? "complete" : "none",
+    });
+    const number = dicom ? textOf(dicom, "00200013") : undefined;
+    const object = { state, series, order: number === undefined ? Infinity : Number(number), revision: 0, file, dicom, blob, parts: [], coming: [], isRanged };
+    this.objects.set(sop, object);
+    this.set(object, {});
+    const all = this.bySeries.get(series) || [];
+    const at = all.findIndex((other) => other.order > object.order);
+    all.splice(at < 0 ? all.length : at, 0, object);
+    this.bySeries.set(series, all);
+    if (dicom) this.summarize(dicom);
+    if (!isWhole && (DERIVED.has(modality) || !dicom)) this.own.add(sop);
+  }
+
+  // What the archive doesn't say of the study and its patient is in any header.
+  summarize(dicom) {
+    if (this.isSummarized) return;
+    this.isSummarized = true;
+    const tags = {
+      studyDate: "00080020", studyTime: "00080030", studyDescription: "00081030", accessionNumber: "00080050", patientName: "00100010", patientId: "00100020",
+      patientBirthDate: "00100030", patientSex: "00100040",
+    };
+    const given = Object.fromEntries(Object.entries(tags).map(([name, tag]) => [name, textOf(dicom, tag)]));
+    this.summary = said({ ...this.summary, ...said(given) });
+  }
+
+  fetchObject(sop) {
+    const object = this.objects.get(sop);
+    const { file, blob } = object;
+    const failed = (error) => {
+      this.done(sop);
+      const { code, message } = this.errorOf(error);
+      this.set(object, { bytes: "failed", error: { code, message, retrying: false } });
+    };
+    if (this.ranges.has(sop)) {
+      const [offset, length] = this.nextRange(sop);
+      const span = { at: offset, length };
+      object.coming.push(span);
+      this.run(`${sop}#${offset}`, async (signal) => {
+        if (!this.store) this.store = this.files();
+        const store = await this.store;
+        // What was read to list it isn't fetched again.
+        const bytes = offset + length <= blob.size ? blob.slice(offset, offset + length) : await this.archive.read(file, offset, offset + length, signal);
+        return { ...span, handle: await store.keep(bytes), offset: 0 };
+      }, (part) => {
+        object.parts = [...object.parts, part].sort((x, y) => x.at - y.at);
+        let available = 0;
+        for (const { at, length: more } of object.parts) if (at === available) available += more;
+        this.set(object, { bytes: "partial", available, received: object.parts.reduce((n, own) => n + own.length, 0) });
+      }, failed, () => object.coming.splice(object.coming.indexOf(span), 1));
+      return;
+    }
+    this.run(sop, async (signal) => new Blob([blob, await this.archive.read(file, blob.size, file.size, signal)]), (whole) => {
+      this.done(sop);
+      object.blob = whole;
+      this.set(object, { bytes: "complete", available: undefined, received: undefined });
+    }, failed);
+  }
+
+  done(sop) {
+    this.own.delete(sop);
+    this.wanted = this.wanted.filter((other) => other !== sop);
+  }
+
+  errorOf(error) {
+    if (error && typeof error.code === "string") return error;
+    const { text } = this;
+    const what = error.status >= 400 && error.status < 500 && error.status !== 429 ? text.missing : text.failed;
+    return coded("DV_STORAGE_FAILED", `${what} (${error.message})`, error);
+  }
+
+  // ---- telling ----------------------------------------------------------------------------------------------------------
+
+  set(object, change) {
+    object.state = said({ ...object.state, ...change });
+    this.revision += 1;
+    object.revision = this.revision;
+    this.tell();
+  }
+
+  // Something else than an object: the listing, the summary.
+  changed() {
+    this.revision += 1;
+    this.tell();
+    for (const look of [...this.waiting]) look();
+  }
+
+  tell() {
+    if (this.telling) return;
+    this.telling = setTimeout(() => {
+      this.telling = null;
+      const { revision } = this;
+      for (const listener of [...this.listeners]) listener({ type: "changed", revision });
+    }, TELL_MS);
+  }
+
+  say() {
+    const held = [...this.held.values()].map(({ uid, name, modality, bytes }) => ({ series: uid, name: name || modality, modality, bytes }));
+    this.onState({ found: this.found, held, problem: this.problem });
+  }
+}
+
+// The first of `ranges`, with those that follow it closely and no part between them (parts never overlap).
+function joined([[from, length], ...rest], known) {
+  let to = from + Math.min(length, RANGE_MOST);
+  if (length > RANGE_MOST) return [from, RANGE_MOST];
+  for (const [offset, more] of rest) {
+    const isApart = known.some(({ at }) => at >= to && at < offset);
+    if (isApart || offset - to > RANGE_GAP || offset + more - from > RANGE_MOST) break;
+    to = offset + more;
+  }
+  return [from, to - from];
+}

@@ -39,6 +39,7 @@ test("precache lists every app file", async () => {
     assert.deepEqual(JSON.parse(m[1].replace(/,\s*\]$/, "]")), ["index.html", "manifest.webmanifest", ...files]);
     assert.ok(files.some((f) => f.startsWith(`app-${hash}/src/`)), "src/ files are precached too");
     for (const f of ["index", "worker", "body", "slide", "write", "words"]) assert.ok(files.includes(`app-${hash}/app/samples/${f}.js`), `the samples' ${f}.js`);
+    for (const f of ["index", "file-study", "range-files", "idc/index", "idc/panel", "idc/study"]) assert.ok(files.includes(`app-${hash}/src/sources/${f}.js`), `the start screen's source ${f}.js`);
     for (const f of files) assert.ok(fs.statSync(path.join(out, f)).isFile(), f);
     assert.ok(fs.readFileSync(path.join(out, "index.html"), "utf8").includes('<meta name="dv-service-worker" content="sw.js"'));
   } finally {
@@ -61,6 +62,29 @@ test("no absolute URLs", async () => {
     for (const i of manifest.icons) assert.ok(fs.statSync(path.join(out, i.src)).isFile(), i.src);
   } finally {
     fs.rmSync(out, { recursive: true, force: true });
+  }
+});
+
+test("only a build with --idc asks another server: the Imaging Data Commons' API and the buckets", async () => {
+  const { buildSite, withIdc } = await import("../scripts/build-site.mjs");
+  const { idc: source } = await import("../src/sources/index.js");
+  const outs = [];
+  const page = (options) => {
+    const out = fs.mkdtempSync(path.join(os.tmpdir(), "dv-site-"));
+    outs.push(out);
+    const { hash } = buildSite({ out, ...options });
+    const html = fs.readFileSync(path.join(out, "index.html"), "utf8");
+    return { hash, html, asks: /connect-src ([^;]*);/.exec(html)[1].split(" "), meta: /<meta name="dv-idc" content="([^"]*)"/.exec(html)[1] };
+  };
+  try {
+    const plain = page({});
+    assert.deepEqual([plain.asks, plain.meta], [["'self'"], ""]);
+    const idc = page({ idc: true });
+    assert.deepEqual([idc.asks, idc.meta], [["'self'", ...source.connect], "on"]);
+    assert.notEqual(idc.hash, plain.hash, "an installed page is told of the change");
+    assert.throws(() => withIdc("<html></html>"), /dv-idc/);
+  } finally {
+    for (const out of outs) fs.rmSync(out, { recursive: true, force: true });
   }
 });
 

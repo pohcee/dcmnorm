@@ -281,6 +281,22 @@ test("a host without onDemand gets the whole series demanded, as before 1.2: no 
   }
 });
 
+test("a slide of a host that brings no more than is asked for is all there with its header; otherwise it is still coming", async () => {
+  for (const [onDemand, done] of [[{ bytes: true, rest: false }, true], [{ bytes: true }, false]]) {
+    const { source, objects, fetched } = rangedSlide({ onDemand, levels: [1, 4] });
+    try {
+      await source.ready;
+      await K.until(() => source.studyState(objects[0].study).total === objects.length, "both levels listed");
+      const state = source.studyState(objects[0].study);
+      assert.equal(state.done, done);
+      assert.equal(state.arriving, done ? 0 : objects.length);
+      assert.equal(fetched(), 0);
+    } finally {
+      source.close();
+    }
+  }
+});
+
 test("a slide pane of a host that brings ranges: its series' headers are demanded as ranges, never the series whole", async () => {
   const slide = rangedSlide({ levels: [1, 4] });
   const { source, objects, study } = slide;

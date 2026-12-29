@@ -43,6 +43,7 @@ test("package.json: the repository's version, an address for every entry point, 
     "./testing",
     "./labeling",
     "./model",
+    "./sources",
     "./surface",
     "./surface/index.html",
     "./package.json",
@@ -164,7 +165,7 @@ test("the types: a host's code compiles, and they name exactly what each entry p
   text += `const features: Same<Feature, ${FEATURES.map((f) => `"${f}"`).join(" | ")}> = true;\nvoid features;\n`;
   text += `import type { ViewerConfig } from "dcmnorm-viewer";\n`;
   text += `const keys: Same<keyof ViewerConfig, ${schema.CONFIG_KEYS.map((k) => `"${k}"`).join(" | ")}> = true;\nvoid keys;\n`;
-  const entries = [["", "src/index.js"], ["/prepare", "src/prepare/index.js"], ["/hanging", "src/hanging/index.js"], ["/testing", "src/testing/index.js"], ["/labeling", "src/labeling/index.js"], ["/model", "src/model/index.js"]];
+  const entries = [["", "src/index.js"], ["/prepare", "src/prepare/index.js"], ["/hanging", "src/hanging/index.js"], ["/testing", "src/testing/index.js"], ["/labeling", "src/labeling/index.js"], ["/model", "src/model/index.js"], ["/sources", "src/sources/index.js"]];
   for (const [i, [name, module]] of entries.entries()) {
     const names = await exportsOf(module);
     assert.ok(names.length > 2, module);

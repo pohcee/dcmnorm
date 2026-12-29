@@ -1434,6 +1434,7 @@ body {
 
 .thumb-item .thumb-title {
   display: block;
+  overflow-wrap: anywhere;
   margin-bottom: 2px;
   font-size: 13px;
   line-height: 1.2;

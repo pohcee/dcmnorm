@@ -45,6 +45,7 @@ not `viewer/app/`.
 
 `node scripts/build-site.mjs --out dist/site` builds the static site as it is published: the page, the manifest, a
 service worker and a content-hashed copy of every file the page loads. Serve `dist/site/` and open `index.html`.
+With `--idc` the page also searches and opens the studies of the [Imaging Data Commons](#the-start-screens-sources).
 `--page examples/labeling/index.html` builds the [labeling](#labeling) demo that way, into `dist/labeling/`.
 
 Tests:
@@ -210,6 +211,48 @@ header hasn't come. A pane that the hanging protocol leaves empty is plain black
 while the pointer is over it or a series is dragged onto it. The windows on other screens do the same, in the same
 frame. The page of the host is best dark from its first byte (`color-scheme: dark` and a dark background in the page
 itself).
+
+### The start screen's sources
+
+Without a `storage`, `provider` or `source`, `mount` shows the start screen. `startScreen.sources` says what it offers, and in which order; the first button
+is the prominent one:
+
+```js
+import { mount } from "dcmnorm-viewer";
+import { idc } from "dcmnorm-viewer/sources";
+
+await mount(element, {
+  startScreen: { sources: ["files", worklist, idc({ collections: ["nlst"] }), "drop"] },
+  branding: { name: "My viewer", start: { title: "Choose a study", files: "From this computer..." } },
+});
+```
+
+- `"folder"`, `"files"` and `"drop"` are the viewer's own, and what there is without the option. What isn't listed isn't there: without `"drop"` files
+  that are dropped on it do nothing. `branding.start` has their texts.
+- Anything else is an object of the page's: `{ id, label, title?, icon?, render(panel, ctx) }`. Its button opens a panel, which `render` fills. `title` is
+  the panel's (default: the label), `icon` the name of a Glyphicon. What `render` returns is called when the panel goes.
+- `ctx.open({ storage, studyUid })` opens a study of a [`StudyStorage`](viewer-host-contract.md), `ctx.open({ provider })` one of files. It resolves with
+  the session once the study is open. When it can't be opened the reader is told, the panel is there again as it was, and the promise rejects with the
+  storage's error. With `credit`, an element, the status bar says where the study is from. The viewer then says nothing of files of this computer, and work is
+  saved as a download, unless `mount` was given a `sink`.
+- `ctx.language` is the viewer's language, `ctx.signal` aborts when the panel goes, and `ctx.close()` goes back to the buttons.
+- A list that can't be used (a name that there isn't, the same one twice, a source without `label` or `render`) rejects `mount` with a `TypeError`.
+
+The feature is `start-sources`; a viewer without it ignores the option.
+
+**The Imaging Data Commons** (IDC) is a public archive of cancer images. `idc()` searches it, by words, collection, modality and body part, or takes a Study
+Instance UID or a link to a study in one of IDC's viewers. No account is needed. Options: `collections` and `modalities` keep it to those, `label` is the
+button's text, `api` another address of IDC's API. The page's policy needs its servers in `connect-src`: `idc.connect` lists them.
+
+- What is searched for is sent to [IDC's API](https://api.imaging.datacommons.cancer.gov/v3/docs), which is a beta. The files come from IDC's public buckets in
+  Google Cloud Storage, which have no limit on how much is read, unlike its DICOMweb service.
+- A study opens with the first bytes of its files. What the reader looks at comes first, then the rest. Slides are read by the
+  [byte ranges](viewer-host-contract.md#35-byte-ranges-on-demand-12) of what is on the screen; the browser keeps those in its private storage until the study is
+  closed.
+- A segmentation or another derived object over 50 MB (or past 100 MB of them together), and an image over 300 MB, wait for a "Load" button in the status
+  bar, which also names the collection, the license and the publication.
+- `idcStudy({ studyUid, series })` gives one study without the start screen: `mount(element, { storage, studyUid })` with its `storage`, and
+  `session.statusSlot().append(credit)`.
 
 ### The next study
 
@@ -450,6 +493,10 @@ shown on a slice, in two planes and in 3D; on a computer without a graphics card
 any study, and Save downloads what was drawn. The studies are made in the browser by `viewer/app/samples/`, so nothing but that code is loaded for them. They aren't offered with a `DV_BRANDING`, on a patient disc, or
 when the page is started by `DcmnormViewer.start(options)`, and aren't a part of the npm package.
 
+**The Imaging Data Commons** is on that page's start screen, in a build with `node scripts/build-site.mjs --idc`, which adds the archive's two servers to
+the page's `connect-src`; any other page asks no server but its own. `?idc=<StudyInstanceUID>` opens a study by its address, with
+`&series=<SeriesInstanceUID>` for one series on the whole screen. It is the [source `idc()`](#the-start-screens-sources), as any page can have it.
+
 **What to open.** Pass at most one of these:
 - `storage`: the host's studies by the [host contract](viewer-host-contract.md), also while they are still arriving; see
   [A study from the host's storage](#a-study-from-the-hosts-storage).
@@ -621,6 +668,7 @@ name may change in any release.
 | `dcmnorm-viewer/hanging` | `hanging.js` | [What to fetch first, without a viewer](#what-to-fetch-first-without-a-viewer); `dcmnorm-viewer/hanging/vectors.json` are its test vectors; `FEATURES` too |
 | `dcmnorm-viewer/testing` | `testing.js` | [Testing a host's storage](#testing-a-hosts-storage) |
 | `dcmnorm-viewer/labeling` | `labeling.js` | [Labeling](#labeling); `FEATURES` too |
+| `dcmnorm-viewer/sources` | `sources.js` | [The start screen's sources](#the-start-screens-sources): `idc`, `idcStudy`; `FEATURES` too |
 | `dcmnorm-viewer/model` | `model.js` | [Asking a model](#asking-a-model); `FEATURES` too |
 | `dcmnorm-viewer/surface` | `surface.js` | the page for a second screen ([More than one screen](#more-than-one-screen)), as a module; `dcmnorm-viewer/surface/index.html` is the page |
 | none | `classic/dcmnorm-viewer.js` | the viewer for a page opened from disk, below |
@@ -838,7 +886,8 @@ tiles it loads ahead, around the view and of the next slide in the tray (`next`)
 [[offset, length], ...], priority }`; a tile that leaves the view, or a request that was cancelled, is left out of the next
 list. The host writes what it brings as parts of the object with holes between them, sends `changed`, and may raise the
 instance's `received` so that the viewer sees the new bytes. In the viewer's tests a 16384 x 12288 px slide in 256 px JPEG
-tiles (4 levels, 5.5 MB) drew its first view after 155 KB, 2.8 % of it. Other objects, and every object of a host without
+tiles (4 levels, 5.5 MB) drew its first view after 155 KB, 2.8 % of it. With `rest: false` beside `bytes: true` the host says
+that it brings no more of a slide than is asked for, so the study counts as loaded once the slides' headers are there (feature `start-sources`). Other objects, and every object of a host without
 `onDemand`, are demanded as before. `createFakeStorage({ onDemand: { bytes: true } })` (`dcmnorm-viewer/testing`) is such a
 host, with the bytes it brought in `study.fetched`.
 

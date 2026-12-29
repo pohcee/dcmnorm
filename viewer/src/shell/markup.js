@@ -79,6 +79,14 @@ export const MARKUP = `
       <div id="local-start-message" class="local-start-message" role="status" hidden></div>
       <button type="button" class="btn btn-primary local-start-again" id="local-start-again" hidden>Try again</button>
       <div id="local-start-unsupported" class="local-start-message error" role="alert" hidden></div>
+      <!-- The panel of a source of the page (src/viewer/start-sources.js). -->
+      <section id="local-source-panel" class="local-source-panel" aria-labelledby="local-source-title" hidden>
+        <div class="local-source-head">
+          <button type="button" class="btn btn-default btn-sm" id="local-source-back"><span class="glyphicon glyphicon-chevron-left"></span> <span>Back</span></button>
+          <h2 id="local-source-title"></h2>
+        </div>
+        <div id="local-source-body"></div>
+      </section>
       <p class="local-start-footer" data-dv-brand="local" data-dv-start="footer" hidden><span class="glyphicon glyphicon-lock"></span> <span>Nothing is uploaded. The files are read in this browser and nothing of them is kept after you close the page.</span></p>
     </div>
   </div>
@@ -878,6 +886,8 @@ export const MARKUP = `
     </div>
     <div class="status-right">
       <span class="status-text" id="status-text" aria-live="polite"></span>
+      <!-- What the source that a study was opened from says of it (src/start.js). -->
+      <div class="study-credit" id="dv-study-credit" hidden></div>
       <!-- The host's own controls (session.statusSlot(), src/index.js): in this row, not in a bar of their own. -->
       <div class="status-slot" id="dv-status-slot"></div>
     </div>

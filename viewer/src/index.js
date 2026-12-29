@@ -48,6 +48,7 @@ import { leaveLanguage, translate, useLanguage } from "./shell/language.js";
 import { loadAll, preload } from "./shell/loading.js";
 import { bindPage, discard, empty } from "./shell/jquery-private.js";
 import { FEATURES } from "./features.js";
+import "./viewer/start-sources.js"; // DVStartSources: the options are checked before the scripts are loaded
 
 /** The contract version this viewer implements. */
 export const CONTRACT = "1.4";
@@ -79,9 +80,18 @@ function checkOptions(options) {
   const { windows } = options;
   if (windows !== undefined && (windows === null || typeof windows !== "object" || ("linked" in windows && typeof windows.linked !== "boolean")))
     throw new TypeError("windows is { linked: boolean }");
-  const { storage } = options;
+  const { startScreen, storage } = options;
+  if (startScreen !== undefined && (startScreen === null || typeof startScreen !== "object")) throw new TypeError("startScreen is { sources }");
+  const wrong = startScreen && globalThis.DVStartSources.problem(startScreen.sources);
+  if (wrong) throw new TypeError(wrong);
   if (!storage) return;
   if (options.provider || options.source) throw new TypeError("mount takes one of storage, provider and source");
+  checkStorage(storage);
+  if (!options.studyUid) throw new TypeError("mount with a storage needs the studyUid to open");
+}
+
+// Also of one that a source of the start screen opens.
+function checkStorage(storage) {
   const [, major] = /^(\d+)\.\d+$/.exec(storage.contract) || [];
   if (major !== CONTRACT.split(".")[0]) {
     throw coded(
@@ -89,7 +99,6 @@ function checkOptions(options) {
       `the storage is made for contract ${storage.contract}, this viewer for ${CONTRACT}`,
     );
   }
-  if (!options.studyUid) throw new TypeError("mount with a storage needs the studyUid to open");
   if (typeof FileSystemFileHandle === "undefined") {
     throw Object.assign(coded(UNSUPPORTED, "this browser can't read a storage's files (FileSystemFileHandle)"), {
       detail: "FileSystemFileHandle",
@@ -394,6 +403,7 @@ export async function mount(element, options = {}) {
     const session = await DV.DcmnormViewer.start({
       ...options,
       askedAt,
+      checkStorage,
       plugins: { ...options.plugins, ...plugins },
       onOpened: () => {
         if (open) open.failed = false; // after "Try again"

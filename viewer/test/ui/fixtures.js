@@ -1,6 +1,7 @@
 // Test fixtures shared by every spec. `consoleErrors` (automatic) fails a test on any console error or uncaught page
 // error that the test did not allow with consoleErrors.allow(/regex/), and on any request (page, worker, iframe) whose
-// origin is not the static server's (DV_UITEST_WEB): the viewer makes no network request of its own.
+// origin is not the static server's (DV_UITEST_WEB): the viewer makes no network request of its own. A test that answers the
+// requests to another origin itself (page.route) says so with consoleErrors.allowOrigin(origin).
 // `page` gets window.__dvTest before any page script runs: slideTileColour(level, column, row, path, plane), the
 // synthetic slide's tile colour rule (test/fixtures.mjs slideTileColour, the same function).
 // page.goto() and reload() of the viewer's own page wait until its start screen is there, or what it says instead: the
@@ -76,6 +77,7 @@ const test = base.extend({
       const errors = [];
       const allowed = browserName === "webkit" ? WEBKIT_SAYS.slice() : [];
       const outside = [];
+      const answered = new Set([origin]);
       const watch = (page) => {
         page.on("console", (msg) => {
           if (msg.type() !== "error") return;
@@ -89,10 +91,11 @@ const test = base.extend({
       context.on("request", (r) => {
         const url = r.url();
         if (/^(data|blob|about):/.test(url)) return;
-        if (new URL(url).origin !== origin) outside.push(url);
+        if (!answered.has(new URL(url).origin)) outside.push(url);
       });
       await use({
         allow: (re) => allowed.push(re),
+        allowOrigin: (other) => answered.add(other),
         get all() {
           return errors.slice();
         },

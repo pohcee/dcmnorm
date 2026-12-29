@@ -1063,7 +1063,7 @@ jobs:
           set -euo pipefail
           npm ci
           npm run sync-wasm
-          node scripts/build-site.mjs --out ../_site/viewer
+          node scripts/build-site.mjs --idc --out ../_site/viewer
           node scripts/build-site.mjs --page examples/labeling/index.html --out ../_site/labeling
 
       - name: Upload GitHub Pages artifact

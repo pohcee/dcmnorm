@@ -35,6 +35,8 @@
 //               study": list, save, remove, store, each resolving { status, body } (registration-controller.js).
 //               reporting is the host's own: no Report tab.
 //               mount() makes protocolStore, stateStore, registrationStore and identity of its option `stores` (src/config/stores.js).
+//     startScreen  { sources }: what the start screen offers (src/viewer/start-sources.js), without a storage, a provider
+//               and a source. checkStorage(storage) throws for a storage of one of them that can't be used (mount's).
 //     branding  a Partial<Branding> (src/viewer/branding.js) applied to the viewer's markup. With a storage, provider, source,
 //               sink, stores, plugins or extensions of a host the viewer says nothing of local files and uploads, and shows
 //               the project's version and links only for `links: true`.
@@ -196,9 +198,9 @@
   }
 
   // pool: the session's decode workers (DVWasmStudySource.createWorkers), or undefined: the source makes its own.
-  function storageSource(opts, studyUid, onRevoked, pool) {
+  function storageSource(opts, storage, studyUid, onRevoked, pool) {
     var source = root.DVStudySource.create("storage", {
-      storage: opts.storage,
+      storage: storage,
       studyUid: studyUid,
       wholeReadMaxBytes: opts.wholeReadMaxBytes,
       pool: pool,
@@ -232,8 +234,8 @@
       if (workers) workers.terminate();
       workers = null;
     };
-    var sourceOf = function (made, studyUid) {
-      return storageSource(opts, studyUid, function (reason) {
+    var sourceOf = function (made, studyUid, storage) {
+      return storageSource(opts, storage || opts.storage, studyUid, function (reason) {
         if (study !== made) return; // it was left for another one
         // Nothing of the study can be seen any more, in any window, before code of the host runs (an extension's
         // unmount).
@@ -273,8 +275,8 @@
     if (root.DVBranding && DV.root) root.DVBranding.applyBranding(DV.root, opts.branding, hosted);
 
     var events = new DV.SessionEvents();
-    var tellOpening = function (studyUid) {
-      var none = opts.storage ? { prepared: 0, source: 0, waited: 0 } : {};
+    var tellOpening = function (studyUid, isStorage) {
+      var none = isStorage ? { prepared: 0, source: 0, waited: 0 } : {};
       events.emit("study-opening", Object.assign({ study: studyUid }, none), { keep: true });
     };
     var closed = false;
@@ -410,8 +412,8 @@
     // was open before it in this session (kept in `made`, so that Try again waits as its first attempt did). -> its `opened`.
     function open(made, askedAt, isNext) {
       made.isNext = !!isNext;
-      if (opts.storage) tellOpening(made.uid);
-      made.unwire = DV.wirePage({ isLocal: !hosted });
+      if (opts.storage) tellOpening(made.uid, true);
+      made.unwire = DV.wirePage({ isLocal: !hosted && !(opts.startScreen && root.DVStartSources.hasOthers(opts.startScreen.sources)) });
       made.shell = root.DVLocalShell.open({
         setStatus: setStatus,
         provider: opts.provider,
@@ -421,6 +423,12 @@
         frameIndexCache: frameIndexCache,
         wholeReadMaxBytes: opts.wholeReadMaxBytes,
         disc: opts.disc,
+        sources: opts.startScreen ? opts.startScreen.sources : undefined,
+        // What a source of the start screen opens: checked as a storage given to mount is.
+        sourceOf: function (pick) {
+          if (typeof opts.checkStorage === "function") opts.checkStorage(pick.storage);
+          return sourceOf(made, pick.studyUid, pick.storage);
+        },
         // A host's source that it made itself has ended with the failure.
         onTryAgain: opts.storage || opts.provider ? function () { tryAgain(made); } : null,
         // Another study of a host's storage is the host's to open, and its page not the viewer's to load again.
@@ -465,27 +473,38 @@
           if (typeof got.source.close === "function") got.source.close();
           throw abortError();
         }
-        if (opts.sink === undefined && got.provider && root.DVSinks && current && current.session === session) {
+        var pick = got.pick;
+        var isStorage = !!opts.storage || !!(pick && pick.storage);
+        if (pick) ofSource(pick);
+        if (opts.sink === undefined && (got.provider || pick) && root.DVSinks && current && current.session === session) {
           current.sink = root.DVSinks.defaultSinkFor(got.provider, root, { persistence: opts.persistence });
         }
         if (!opts.storage) {
           // The study is known only now: what `ms` counts from is never before the event.
           askedAt = root.performance.now();
-          tellOpening(got.studyUid);
+          tellOpening(got.studyUid, isStorage);
         }
         made.teardown = DV.startViewer(got.source, got.studyUid, {
-          station: opts.station || null, events: events, askedAt: askedAt, left: left, isLocal: !hosted,
+          station: opts.station || null, events: events, askedAt: askedAt, left: left, isLocal: !hosted && !pick,
           persistence: opts.persistence === "none" ? "none" : "browser",
           linkedWindows: !!(opts.windows && opts.windows.linked),
         });
         left = null; // they are the viewer's
-        if (!opts.storage) return { studyUid: got.studyUid };
-        return made.teardown.laidOut.then(function () { return { studyUid: got.studyUid }; });
+        var is = { studyUid: got.studyUid };
+        if (!isStorage) return is;
+        return made.teardown.laidOut.then(function () { return is; });
       });
       // A study that is left while it is being opened waits for nothing any more.
       made.begun = new Promise(function (resolve, reject) {
         made.end = reject;
         opened.then(resolve, reject);
+      });
+      var picked = made.shell.opened.then(function (got) { return got.pick; });
+      picked.catch(function () {});
+      made.begun.then(function () {
+        return picked.then(function (pick) { if (pick) pick.done(session); });
+      }, function (error) {
+        return picked.then(function (pick) { if (pick) pick.failed(error); }, function () {});
       });
       made.begun.catch(function (error) {
         if (error && error.name === "AbortError") return;
@@ -504,6 +523,19 @@
       });
       told.catch(function () {}); // made.begun's handler has said it
       return told;
+    }
+
+    // The study is one of a source of the start screen: nothing is said of this computer's files any more, the project's
+    // links stay as they were, and what the source says of the study is in the status bar.
+    function ofSource(pick) {
+      if (root.DVBranding && DV.root) {
+        var given = opts.branding || {};
+        root.DVBranding.applyBranding(DV.root, Object.assign({}, given, { links: typeof given.links === "boolean" ? given.links : !hosted }), true);
+      }
+      var place = DV.byId("dv-study-credit");
+      if (!place || !pick.credit) return;
+      place.replaceChildren(pick.credit);
+      place.hidden = false;
     }
 
     // The reader's "Try again" after a failure that may pass: `made` is opened anew, and `opened` is that opening's. Of a

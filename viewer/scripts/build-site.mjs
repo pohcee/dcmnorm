@@ -1,4 +1,4 @@
-// Builds the viewer as a static site: node scripts/build-site.mjs [--out dist/site] [--page examples/labeling/index.html]
+// Builds the viewer as a static site: node scripts/build-site.mjs [--out dist/site] [--idc] [--page examples/labeling/index.html]
 //
 //   dist/site/index.html            the page (app/index.html) with its own refs pointed into app-<hash>/, and its
 //                                   <meta name="dv-service-worker"> set to sw.js
@@ -11,12 +11,17 @@
 // script itself: a change to any input of the build (the page's markup included, though it is not in the closure) is a
 // new hash, so a new sw.js, so the browser installs a new worker. The same sources give the same tree, byte for byte.
 //
+// With --idc, the page opens studies of the Imaging Data Commons (src/sources/idc): its <meta name="dv-idc"> is set, and its policy lets it ask
+// IDC's API and Google Cloud Storage, where IDC's public buckets are. Without it the page asks nobody but its own server.
+//
 // With --page, an example's page is built the same way (buildExample): index.html and its closure in app-<hash>/, without a
 // manifest and a service worker. The labeling demo is published like that, beside the viewer (docs/releasing.md).
 import { createHash } from "node:crypto";
 import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { API } from "../src/sources/idc/api.js";
+import { STORAGE } from "../src/sources/buckets.js";
 import { collectAppFiles, resolveRef } from "./closure.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -26,8 +31,9 @@ const SW = "app/sw.js";
 const SELF = fileURLToPath(import.meta.url);
 
 // The content hash of a build: its files, and [name, path] of what else it is made from.
-function hashOf(root, closure, also) {
+function hashOf(root, closure, also, options = "") {
   const h = createHash("sha256");
+  h.update(options);
   for (const [name, file] of [...closure.map((f) => [f, join(root, f)]), ...also, ["build:scripts/build-site.mjs", SELF]]) {
     h.update(name + "\0");
     h.update(readFileSync(file));
@@ -59,6 +65,14 @@ function movedPage(root, page, dir, closure) {
   });
 }
 
+/** The page with IDC's studies turned on. */
+export function withIdc(html) {
+  const origins = [API, STORAGE].map((url) => new URL(url).origin).join(" ");
+  const made = html.replace('<meta name="dv-idc" content="" />', '<meta name="dv-idc" content="on" />').replace("connect-src 'self';", `connect-src 'self' ${origins};`);
+  if (!made.includes('name="dv-idc" content="on"') || !made.includes(origins)) throw new Error(`build-site: ${PAGE} has no empty <meta name="dv-idc">, or no "connect-src 'self'"`);
+  return made;
+}
+
 // An example's page as a site of its own. -> { hash, files }, as buildSite.
 export function buildExample({ root = ROOT, page, out }) {
   const closure = collectAppFiles(root, page);
@@ -70,17 +84,17 @@ export function buildExample({ root = ROOT, page, out }) {
 }
 
 // -> { hash, files }: files are the site-relative paths of the copied closure ("app-<hash>/app/...", "app-<hash>/src/...").
-// root: the viewer folder to build from (tests build a modified copy).
-export function buildSite({ root = ROOT, out = join(root, "dist", "site") } = {}) {
+// root: the viewer folder to build from (tests build a modified copy). idc: with the Imaging Data Commons' studies.
+export function buildSite({ root = ROOT, out = join(root, "dist", "site"), idc = false } = {}) {
   const closure = collectAppFiles(root, PAGE);
-  const hash = hashOf(root, closure, [PAGE, MANIFEST, SW].map((f) => [`build:${f}`, join(root, f)]));
+  const hash = hashOf(root, closure, [PAGE, MANIFEST, SW].map((f) => [`build:${f}`, join(root, f)]), idc ? "idc" : "");
   const dir = `app-${hash}`;
   copyClosure(root, out, dir, closure);
 
   const html = movedPage(root, PAGE, dir, closure)
     .replace(/(<meta name="dv-service-worker" content=")(")/, "$1sw.js$2");
   if (!html.includes('content="sw.js"')) throw new Error(`build-site: ${PAGE} has no empty <meta name="dv-service-worker">`);
-  writeFileSync(join(out, "index.html"), html);
+  writeFileSync(join(out, "index.html"), idc ? withIdc(html) : html);
 
   const manifest = JSON.parse(readFileSync(join(root, MANIFEST), "utf8"));
   for (const icon of manifest.icons || []) icon.src = `${dir}/${resolveRef(MANIFEST, icon.src)}`;
@@ -104,6 +118,6 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   };
   const page = option("--page");
   const out = option("--out") ? resolve(option("--out")) : join(ROOT, "dist", page ? posix.basename(posix.dirname(page)) : "site");
-  const { hash, files } = page ? buildExample({ page, out }) : buildSite({ out });
+  const { hash, files } = page ? buildExample({ page, out }) : buildSite({ out, idc: process.argv.includes("--idc") });
   console.log(`build-site: ${files.length} files, build ${hash} -> ${out}`);
 }
