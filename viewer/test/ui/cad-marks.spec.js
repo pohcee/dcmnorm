@@ -107,14 +107,21 @@ test("a picture that is zoomed while it is put together has everything in one pl
   const zooms = await page.evaluate(async () => {
     const c = DV.viewportGrid.controllers[0];
     const svg = c.$root.find(".viewer-pr-annotations")[0];
-    svg.appendChild(document.createElementNS("http://www.w3.org/2000/svg", "g"));
-    svg.style.display = "block";
+    // The page empties and hides this overlay whenever it draws the image again, which it may still do meanwhile.
+    const annotate = () => {
+      svg.replaceChildren(document.createElementNS("http://www.w3.org/2000/svg", "g"));
+      svg.style.display = "block";
+    };
+    annotate();
     const drawn = [];
     const rasterize = c.rasterizeAnnotationsSvg;
     c.rasterizeAnnotationsSvg = async function (...args) {
       drawn.push(c.viewerImageState.zoom);
       const image = await rasterize.apply(this, args);
-      if (drawn.length === 1) c.viewerImageState.zoom = 2;
+      if (drawn.length === 1) {
+        c.viewerImageState.zoom = 2;
+        annotate();
+      }
       return image;
     };
     const draw = c.cadLayer.drawToCanvas;
