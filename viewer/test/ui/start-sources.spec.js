@@ -10,8 +10,7 @@ const mounted = (page, sources, more = {}) => page.evaluate(async ({ sources: na
   const { mount } = await import(host.module);
   if (host.session) await host.session.close();
   host.told = [];
-  const { syntheticStudy } = await import(new URL("./testing/index.js", new URL(host.module, location.href)).href);
-  const study = syntheticStudy(1);
+  const studyUid = "1.2.826.0.1.3680043.10.1512.90.1";
   const refusing = { contract: "1.4", related: async () => [], open: async () => { throw Object.assign(new Error("the archive is closed"), { code: "DV_STORAGE_FAILED" }); } };
   const worklist = {
     id: "worklist", label: "Open from the worklist...", icon: "list", title: "Worklist",
@@ -20,8 +19,8 @@ const mounted = (page, sources, more = {}) => page.evaluate(async ({ sources: na
       const credit = Object.assign(document.createElement("span"), { textContent: "From the worklist" });
       const does = {
         Provider: async () => ctx.open({ provider: await host.provider("A"), credit }),
-        Refusing: () => ctx.open({ storage: refusing, studyUid: study.studyUid }),
-        "Other contract": () => ctx.open({ storage: { ...refusing, contract: "9.0" }, studyUid: study.studyUid }),
+        Refusing: () => ctx.open({ storage: refusing, studyUid }),
+        "Other contract": () => ctx.open({ storage: { ...refusing, contract: "9.0" }, studyUid }),
         Nothing: () => ctx.open({}),
         Leave: () => ctx.close(),
       };
