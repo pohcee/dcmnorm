@@ -453,6 +453,7 @@ export async function mount(element, options = {}) {
     });
     session.segmentations = viewerExtensions.segmentations;
     session.parametricMaps = viewerExtensions.parametricMaps;
+    session.objects = viewerExtensions.objects;
     session.configure = (partial) => {
       if (!closing) viewerConfig.configure(partial);
     };

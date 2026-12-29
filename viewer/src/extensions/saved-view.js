@@ -9,6 +9,7 @@
 //     tiles,   the grid of tiles, "2x2", or null: it is said, not restored
 //     fusion,  { base: the series' colour map or null, overlay: { study, series, sop, colormap, opacity, window, hidden } or
 //              null }, PaneFusion.kept(); null without colours, and in 3D, where none are drawn. Absent: it isn't known
+//     segmentations,  the segmentations of the study that were shown, by their SOP Instance UIDs; absent: it isn't known, or there were none to show
 //     frameOfReference }  the image's, or null: a plane's and a camera's place is in it
 //
 // `version`, `study`, `series`, `sop` and `frame` mean the same in every version. What it is of is shown exactly or not at
@@ -18,7 +19,7 @@
 export const VERSION = 1;
 export const PARTS = Object.freeze([
   "version", "study", "series", "image", "window", "zoom", "pan", "rotation", "invert", "plane", "slab", "camera", "preset",
-  "crop", "presentation", "fusion", "tiles", "slide", "time",
+  "crop", "presentation", "fusion", "tiles", "slide", "time", "segmentations",
 ]);
 
 const PLANES = ["axial", "coronal", "sagittal", "oblique", "3d"];
@@ -29,6 +30,7 @@ const MAX_PIXELS = 1e7; // more than the widest slide has
 const MAX_PAN = 1e5; // image pixels
 const MAX_VALUE = 1e9; // of a window: pixel values are far below
 const MIN_WIDTH = 1e-6;
+const MAX_SEGMENTATIONS = 1000;
 const UID = /^[0-9]+(\.[0-9]+)*$/;
 
 const isObject = (v) => !!v && typeof v === "object" && !Array.isArray(v);
@@ -40,11 +42,11 @@ const areSwitches = (...all) => all.every((v) => typeof v === "boolean");
 const length = (v) => Math.hypot(...v);
 const dot = (a, b) => a.reduce((sum, x, i) => sum + x * b[i], 0);
 
-export function saveView({ study, series, sop = null, frame = null, view = null, slide = null, tiles = null, fusion, frameOfReference = null }) {
+export function saveView({ study, series, sop = null, frame = null, view = null, slide = null, tiles = null, fusion, frameOfReference = null, segmentations = [], hasSegmentations = false }) {
   const { layout, ...shown } = view || {};
   const colours = fusion === undefined ? {} : { fusion };
   const frameOf = isUid(frameOfReference) ? frameOfReference : null;
-  return { version: VERSION, study, series, sop, frame, view: view && !slide ? shown : null, slide, tiles, ...colours, frameOfReference: frameOf };
+  return { version: VERSION, study, series, sop, frame, view: view && !slide ? shown : null, slide, tiles, ...colours, ...(hasSegmentations ? { segmentations } : {}), frameOfReference: frameOf };
 }
 
 const isWithin = (v, most) => isNumber(v) && Math.abs(v) <= most;
@@ -166,12 +168,15 @@ export function readView(given) {
   if ((sop !== null && !place.sop) || (frame !== null && !place.frame)) lacks.add("image");
   if (saved.version !== VERSION) {
     lacks.add("version");
-    return { place, view: null, slide: null, frameOfReference: null, lacks };
+    return { place, view: null, slide: null, segmentations: null, frameOfReference: null, lacks };
   }
   if (saved.tiles !== null) lacks.add("tiles");
+  const { segmentations: listed } = saved;
+  const segmentations = Array.isArray(listed) && listed.length <= MAX_SEGMENTATIONS && listed.every(isUid) ? listed : null;
+  if (listed !== undefined && !segmentations) lacks.add("segmentations");
   if (saved.slide !== null) {
     if (!isSlide(saved.slide)) lacks.add("slide");
-    return { place, view: null, slide: isSlide(saved.slide) ? saved.slide : null, frameOfReference: null, lacks };
+    return { place, view: null, slide: isSlide(saved.slide) ? saved.slide : null, segmentations, frameOfReference: null, lacks };
   }
   const view = readShown(saved.view, lacks);
   const { frameOfReference = undefined, fusion: colours } = saved;
@@ -183,7 +188,7 @@ export function readView(given) {
     delete view.mpr.basis;
     delete view.mpr.origin;
   }
-  return { place, view, slide: null, fusion, frameOfReference: isUid(frameOfReference) ? frameOfReference : null, lacks };
+  return { place, view, slide: null, fusion, segmentations, frameOfReference: isUid(frameOfReference) ? frameOfReference : null, lacks };
 }
 
 const near = (a, b, by) => Math.abs(a - b) <= by;

@@ -33,6 +33,12 @@ async function open(page) {
 const line = (page) => page.locator(".hud-cad").first();
 const marks = (page) => page.locator(".viewer-cad-marks .measure-cad");
 const toImage = (page, n) => page.evaluate((i) => { const c = DV.viewportGrid.controllers[0]; c.selectedSeriesImageIndex = i; return c.renderCurrentSeriesImage(); }, n - 1);
+const icon = (page) => page.locator('.hud-objects [data-object-kind="cad"]').first();
+// The marks are turned on and off by the icon over the image, the rest is in their own line's menu.
+async function toggle(page) {
+  await icon(page).click();
+  await page.locator(".vp-ctx-menu [role=menuitemcheckbox]").first().click();
+}
 async function pick(page, text) {
   await line(page).click();
   await page.locator(".vp-ctx-menu [role^=menuitem]", { hasText: text }).click();
@@ -40,10 +46,13 @@ async function pick(page, text) {
 
 test("marks come when the reader turns them on, each at its place, and say where nothing was found", async ({ page }) => {
   await open(page);
-  await expect(line(page)).toHaveText("CAD results: off");
+  await expect(line(page)).toBeHidden();
+  await expect(icon(page)).toBeVisible();
+  await expect(icon(page)).not.toHaveClass(/is-on/);
   await expect(marks(page)).toHaveCount(0);
 
-  await pick(page, "Show CAD marks");
+  await toggle(page);
+  await expect(icon(page)).toHaveClass(/is-on/);
   await expect(line(page)).toHaveText("CAD: 2 marks · 1 optional mark hidden");
   await expect(marks(page)).toHaveCount(4); // with the two calcifications of the cluster
   await expect(page.locator(".viewer-cad-marks")).toContainText("Mammographic breast mass · 84%");
@@ -76,7 +85,8 @@ test("marks come when the reader turns them on, each at its place, and say where
 
   await toImage(page, 1);
   await pick(page, "Show CAD marks");
-  await expect(line(page)).toHaveText("CAD results: off");
+  await expect(line(page)).toBeHidden();
+  await expect(icon(page)).not.toHaveClass(/is-on/);
   await expect(marks(page)).toHaveCount(0);
 });
 
@@ -93,7 +103,7 @@ test("a tile has its own image's marks, and a saved picture has those that are o
     return n;
   });
   expect(await colours()).toBe(0);
-  await pick(page, "Show CAD marks");
+  await toggle(page);
   expect(await colours()).toBeGreaterThan(50);
 
   await page.evaluate(() => DV.viewportGrid.controllers[0].setTileGrid("2x2"));
@@ -134,7 +144,7 @@ test("a picture that is zoomed while it is put together has everything in one pl
 
 test("marks of a report or an image that is replaced go at once, and come with the study's new metadata", async ({ page }) => {
   await open(page);
-  await pick(page, "Show CAD marks");
+  await toggle(page);
   await expect(marks(page)).toHaveCount(4);
   const seen = await page.evaluate(() => {
     const c = DV.viewportGrid.controllers[0];

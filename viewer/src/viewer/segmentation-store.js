@@ -129,6 +129,11 @@
       return inst.kind === this.kind || (isPlain && DV.classifyInstanceKind({ SOPClassUID: inst.sopClassUID }) === this.kind);
     }
 
+    // Off, as anything that covers an image: the reader or the host turns it on (config.segmentation.shown: on from the start).
+    get startsShown() {
+      return !!(DV.viewerConfig && DV.viewerConfig.segmentation && DV.viewerConfig.segmentation().shown);
+    }
+
     get canRead() {
       return !!this.source && (typeof this.source.can !== "function" || this.source.can("segmentations"));
     }
@@ -282,7 +287,7 @@
       const state = isSeg && this.canRead ? "listed" : "unshown";
       return {
         id: inst.sopInstanceUID, studyUid, seriesUid: series.seriesInstanceUID, sop: inst.sopInstanceUID, sopClass: inst.sopClassUID,
-        seriesNumber: series.seriesNumber, title: series.seriesDescription || "", state, visible: true, model: null, isOwn: false,
+        seriesNumber: series.seriesNumber, title: series.seriesDescription || "", state, visible: this.startsShown, model: null, isOwn: false,
         problem: state === "listed" ? "" : isSeg ? t("This source can't show segmentations") : t("This kind of segmentation can't be shown yet"),
         loading: null, isStructures, isAnnotations, isSurfaces, seriesTitle: series.seriesDescription || "",
       };
@@ -341,7 +346,7 @@
     async readGiven(blob, { studyUid, extension = null }) {
       const id = `given-${++givenId}`;
       const record = this._newRecord(studyUid, { seriesInstanceUID: "", seriesNumber: null }, { sopInstanceUID: id, sopClassUID: [...SEG_CLASSES][0] });
-      Object.assign(record, { id, sop: null, isOwn: true, isGiven: true, given: { id, readable: { kind: "file", file: blob } }, savedVersion: null });
+      Object.assign(record, { id, sop: null, visible: true, isOwn: true, isGiven: true, given: { id, readable: { kind: "file", file: blob } }, savedVersion: null });
       if (record.state !== "listed") throw coded("DV_SEG_ENCODING", record.problem);
       let d;
       const annotations = await this.source.wsRequest("studies.annotations", this._idsOf(record)).catch(() => null); // refused for any other object
@@ -1052,6 +1057,19 @@
     /** Whether any segmentation of the study is of the image, shown or not. */
     isOnImage(record, studyUid, image) {
       return record.state === "ready" && this._isFor(record, studyUid, image.sop) && !!this.placeOn(record, image);
+    }
+
+    /**
+     * Whether it has something to show at an image, whether it is on or not. Of one whose header isn't read yet, or that can't be shown, what the study's metadata
+     * says it is of (`named`: the images). A header that isn't read is asked for.
+     */
+    isOf(record, studyUid, image, named) {
+      if (record.state === "listed" && record.studyUid === studyUid) this.describe(record);
+      if (record.state !== "ready") return named.has(image.sop);
+      if (record.slide) return record.slide.references.includes(image.sop);
+      if (!record.model.isSurfaces) return this.isOnImage(record, studyUid, image);
+      const cut = this._cutBy(record, studyUid, image);
+      return !!cut && cut.cuts.length > 0;
     }
 
     // ---- the reader's and the host's ----

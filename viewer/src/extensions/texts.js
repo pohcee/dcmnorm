@@ -22,7 +22,6 @@ const MARKS = [
   ".slide-hud-lines",
   ".slide-scalebar",
   ".slide-inset",
-  ".viewer-kos-caption",
   ".viewer-video-note",
 ].join(", ");
 

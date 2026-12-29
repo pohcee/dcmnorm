@@ -19,9 +19,12 @@ async function open(page, testInfo, kind, segs) {
   await page.goto(`${process.env.DV_UITEST_WEB}/${process.env.DV_UITEST_PAGE}`);
   await openFiles(page, files);
   await expect(pane(page)).toHaveAttribute("data-picture", /./, { timeout: 30000 });
+  await showStored(page);
   await read(page);
   return S;
 }
+// Those of the study are off when it is opened, until the reader or the host turns them on.
+const showStored = (page) => page.evaluate(() => { for (const { id } of DV.segmentations.records(DV.getStudyUid())) DV.segmentations.setVisible({ segmentation: id }, true); });
 // Every segmentation of the open study is read whole.
 const read = (page) => page.evaluate(async () => {
   const store = DV.segmentations;
@@ -48,6 +51,7 @@ async function openBall(page, testInfo, { pet = null, structures = null, surface
   if (before) await before(page);
   await openFiles(page, files);
   await expect(pane(page)).toHaveAttribute("data-picture", /./, { timeout: 30000 });
+  await showStored(page);
   return made ? { ...S, structures: made } : S;
 }
 
@@ -183,4 +187,4 @@ async function openFresh(page, files) {
   return there;
 }
 
-module.exports = { masks, openFresh, saveAs, PET, addBall, agrees, c, coverage, pixels, region, regionLines, open, openBall, pane, load, read, settle, view };
+module.exports = { showStored, masks, openFresh, saveAs, PET, addBall, agrees, c, coverage, pixels, region, regionLines, open, openBall, pane, load, read, settle, view };

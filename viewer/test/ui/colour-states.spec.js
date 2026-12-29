@@ -124,7 +124,7 @@ test("a PET over its CT is saved, and shown so again from the study", async ({ p
   expect(after.center).toBeCloseTo(before.center, 3);
   expect(after.width).toBeCloseTo(before.width, 3);
   await expect.poll(async () => farthest(await picture(page), shown), { timeout: 20000 }).toBeLessThanOrEqual(2);
-  await expect(page.locator(".viewer-kos-caption").first()).toBeHidden();
+  await expect(page.locator(".hud-objects .is-warning").first()).toBeHidden();
 });
 
 test("a state whose colours are its own is shown in them, and one that can't be shown in colour says why", async ({ page }, testInfo) => {
@@ -153,7 +153,9 @@ test("a state whose colours are its own is shown in them, and one that can't be 
   await page.evaluate(() => { DV.PaneFusion.unavailableReason = () => "no volume here"; });
   await start(page, "PT");
   await openState(page);
-  await expect(page.locator(".viewer-kos-caption").first()).toHaveText("Shown without its colours: no volume here");
+  await expect(page.locator(".hud-objects .is-warning").first()).toBeVisible();
+  await page.locator(".hud-objects").first().click();
+  await expect(page.locator(".vp-ctx-note", { hasText: "Shown without its colours: no volume here" })).toBeVisible();
   expect(await layers(page)).toBe(null);
 });
 

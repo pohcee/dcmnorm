@@ -14,6 +14,7 @@
 import { createAnnotations, createContent } from "./annotation-values.js";
 import { createParametricMaps } from "./parametric-maps.js";
 import { createSegmentations } from "./segmentations.js";
+import { createObjects } from "./objects.js";
 import { createOwnAnnotations } from "./own-annotations.js";
 import { createPictures } from "./pictures.js";
 import { cutToSlide } from "./slide-region.js";
@@ -80,7 +81,26 @@ export function createView({ DV, placeOf, live }) {
       tiles,
       fusion: controller._fusion ? controller._fusion.kept() : null,
       frameOfReference: header ? textOf(header.FrameOfReferenceUID) : null,
+      segmentations: storedSegmentations(place.study).filter(({ record }) => record.visible).map(({ sop }) => sop),
+      hasSegmentations: storedSegmentations(place.study).length > 0,
     });
+  }
+
+  // The segmentations of a study that are objects in it, also those that the reader has just saved: [{ record, sop }].
+  function storedSegmentations(study) {
+    const { segmentations: store } = DV;
+    if (!store) return [];
+    const saved = new Map([...store.mine].map(([sop, id]) => [id, sop]));
+    return store.records(study).map((record) => ({ record, sop: record.sop || saved.get(record.id) })).filter(({ sop }) => sop);
+  }
+
+  // Those of the kept view are on, the study's others off. What isn't in the study and saved stays as it is.
+  function showSegmentations(study, { segmentations: wanted }, lacks) {
+    if (!wanted) return;
+    const all = storedSegmentations(study);
+    for (const { record, sop } of all) DV.segmentations.setVisible({ segmentation: record.id }, wanted.includes(sop));
+    const isShown = (uid) => all.some(({ record, sop }) => sop === uid && record.state !== "failed" && record.state !== "unshown");
+    if (!wanted.every(isShown)) lacks.add("segmentations");
   }
 
   // Whether the kept plane, or the volume that the kept camera looked at, can't be seen in `series` of `entry` as it is now:
@@ -236,6 +256,7 @@ export function createView({ DV, placeOf, live }) {
     const shown = await controller.applyViewState(ref, { byReader: true });
     if (untiled && !shown && gridOf() === grid && !controller.destroyed) controller._afterTileModeChange();
     if (saved && there()) sayLacking(controller, saved, shown ? how : null, lacks);
+    if (shown && saved && there()) showSegmentations(uid, saved, lacks);
     if (shown && how && there()) await showFusion(controller, saved, lacks, there);
     return !!shown;
   }
@@ -336,5 +357,5 @@ export function createView({ DV, placeOf, live }) {
   };
 
   const context = { DV, live, allowed };
-  return { state, open, capture, annotations, annotationContent, keyImages, ...createSegmentations(context), ...createParametricMaps(context), ...createOwnAnnotations(context), ...createPictures(context) };
+  return { state, open, capture, annotations, annotationContent, keyImages, ...createObjects(context), ...createSegmentations(context), ...createParametricMaps(context), ...createOwnAnnotations(context), ...createPictures(context) };
 }

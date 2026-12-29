@@ -239,6 +239,14 @@ class SeriesPanel {
     }
   }
 
+  // What is on of the presentation states, segmentations and the like may be another: the icons on the thumbnails.
+  refreshObjects() {
+    for (const [uid, record] of this.panels) {
+      const entry = record.built ? this.studyStore.getEntry(uid) : null;
+      if (entry && entry.seriesList) DV.studyObjects.paintThumbs(entry, record.$body.find(".thumb-grid")[0]);
+    }
+  }
+
   _refused(entry) {
     return this.refusalOf(entry) || "";
   }
@@ -485,6 +493,7 @@ class SeriesPanel {
       this._loadPicture(entry, seriesInfo, $item[0]);
     });
     if (DV.viewerExtensions) DV.viewerExtensions.paint();
+    if (DV.studyObjects) DV.studyObjects.paintThumbs(entry, $grid[0]);
   }
 
   // The item's picture, or the icon of what it is. Of two that were asked for, the later one counts.

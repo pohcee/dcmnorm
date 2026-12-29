@@ -1,7 +1,7 @@
 const { test, expect } = require("./fixtures");
 const { storagePage } = require("./storage-page");
 
-// A report, key object, presentation state or PDF in a pane, of a study from a host's storage, when it is replaced, fails or is
+// A report, key object or PDF in a pane, of a study from a host's storage, when it is replaced, fails or is
 // removed: what it said is off the screen in the event itself, never comes back, and the pane says why it is empty.
 
 const pane = (page) => page.locator("#viewer .viewport-pane").nth(0);
@@ -15,11 +15,10 @@ const KINDS = {
   "key object": {
     make: "(s, which, n = 1) => s.keyObject(n, which + ' WORDS', [s.made.stack[which === 'OLD' ? 2 : 4]])", name: "key object selection",
     has: async (page, which) => {
-      await expect(pane(page).locator(".viewer-kos-caption")).toContainText(`${which} WORDS`);
+      await expect.poll(() => page.evaluate(() => DV.viewportGrid.controllers[0].keyImageNotes.join())).toContain(`${which} WORDS`);
       await near(page, which === "OLD" ? 56 : 72);
     },
   },
-  "presentation state": { make: "(s, which, n = 1) => s.presentation(n, which === 'OLD' ? 90 : 160, [s.made.stack[0]])", name: "presentation state", has: (page, which) => near(page, which === "OLD" ? 90 : 160) },
   PDF: { make: "(s, which, n = 1) => s.pdf(n, which + ' WORDS')", name: "document", has: (page) => expect(pane(page).locator(".viewer-pdf canvas").first()).toBeVisible() },
 };
 
@@ -38,7 +37,7 @@ async function openDocument(page, kind, { header = true, count = 1 } = {}) {
       const visible = (el) => !!el && getComputedStyle(el).display !== "none" && !!el.getClientRects().length;
       const p = s.pane(0);
       return {
-        text: [".viewer-sr", ".viewer-kos-caption"].map((c) => p.querySelector(c).textContent).join(""),
+        text: p.querySelector(".viewer-sr").textContent + window.DV.viewportGrid.controllers[0].keyImageNotes.join(),
         pages: visible(p.querySelector(".viewer-pdf")) ? p.querySelectorAll(".viewer-pdf canvas").length : 0,
         level: s.level(0),
       };
@@ -86,7 +85,7 @@ for (const [kind, { name, has }] of Object.entries(KINDS)) {
         expect((await page.evaluate(() => window.__s.after())).now).toEqual({ text: "", pages: 0, level: null });
         await page.evaluate(() => window.__s.study.fail(window.__s.other.sop, { message: "the archive refused it" }));
         await expect(note(page)).toHaveText(`This ${name} could not be loaded: the archive refused it`);
-        await expect(pane(page).locator(".viewer-sr, .viewer-kos-caption").filter({ visible: true })).toHaveCount(0);
+        await expect(pane(page).locator(".viewer-sr").filter({ visible: true })).toHaveCount(0);
         expect(await level(page)).toBe(null);
         return;
       }
@@ -114,6 +113,43 @@ for (const [kind, { name, has }] of Object.entries(KINDS)) {
     await expect(note(page)).toBeHidden();
   });
 }
+
+// A presentation state is over its series' images: without it they are there still, as they are.
+const STATE = "(s, which, n = 1) => s.presentation(n, which === 'OLD' ? 90 : 160, [s.made.stack[0]])";
+KINDS.state = { make: STATE, has: (page, which) => near(page, which === "OLD" ? 90 : 160) };
+const isOn = (page) => page.evaluate(() => !!DV.viewportGrid.controllers[0].activePresentationStatePlan);
+
+for (const header of [true, false]) {
+  test(`a presentation state that is replaced is off at once, and what comes is the new one (${header ? "the host gives headers" : "no header from the host"})`, async ({ page }) => {
+    await openDocument(page, "state", { header });
+    const before = await page.evaluate(() => DV.viewportGrid.controllers[0].getSelectedImageInstance().sopInstanceUID);
+    await page.evaluate(() => window.__s.study.replace((window.__s.other = window.__s.make(window.__s, "NEW")), { header: false }));
+    expect((await page.evaluate(() => window.__s.after())).now.level).not.toBe(90);
+    if (!header) {
+      await near(page, 40); // plain, until it has come
+      expect(await isOn(page)).toBe(false);
+      await page.evaluate(() => window.__s.arrive(window.__s.other.sop));
+      await near(page, 160);
+      expect(await isOn(page)).toBe(true);
+    } else await near(page, 90); // the host's header is as it was, and so is what it says
+    expect(await page.evaluate(() => DV.viewportGrid.controllers[0].getSelectedImageInstance().sopInstanceUID)).toBe(before);
+    await page.evaluate(() => window.__s.study.fail(window.__s.other.sop, { message: "the archive refused it" }));
+    await near(page, 40);
+    expect(await isOn(page)).toBe(false);
+    await expect(note(page)).toBeHidden(); // the image is there
+  });
+}
+
+test("a presentation state that is removed leaves its image as it is, and is on again when it comes back", async ({ page }) => {
+  await openDocument(page, "state");
+  await page.evaluate(() => window.__s.study.remove(window.__s.extra[0].sop));
+  await near(page, 40);
+  expect(await isOn(page)).toBe(false);
+  await expect(pane(page).locator(".hud-objects")).toBeHidden();
+  await page.evaluate(() => window.__s.arrive(window.__s.extra[0].sop));
+  await near(page, 90);
+  await expect(pane(page).locator(".hud-objects .is-on")).toBeVisible();
+});
 
 test("a report whose header was corrected with its content says the new words as soon as the header is there", async ({ page }) => {
   await openDocument(page, "report");
@@ -192,4 +228,25 @@ test("of three reports the metadata is the one that was stepped to, and none onc
   await page.evaluate((sop) => window.__s.study.remove(sop), seen[2]);
   await expect(note(page)).toHaveText(/was removed from the study/);
   expect(await shown()).toEqual([null, null]);
+});
+
+test("an image that key images name says so, and shows them and its series again from there", async ({ page }) => {
+  await openDocument(page, "key object");
+  const at = () => page.evaluate(() => { const c = DV.viewportGrid.controllers[0]; return [c.getSelectedImageInstance().sopInstanceUID, DV.getSeriesImageInstances(c.selectedSeries).length]; });
+  const [named, count] = await page.evaluate(() => [window.__s.made.stack[2].sop, window.__s.made.stack.length]);
+  const button = pane(page).locator(".hud-objects");
+  const star = button.locator('[data-object-kind="key-images"]');
+  const row = page.locator(".vp-ctx-menu [role=menuitemcheckbox]");
+  await expect(star).toHaveClass(/is-on/);
+  expect(await at()).toEqual([named, 1]);
+  await button.click();
+  await expect(page.locator(".vp-ctx-note", { hasText: "OLD WORDS" })).toBeVisible();
+  await row.click();
+  await expect.poll(at).toEqual([named, count]); // the same image, among its series
+  await expect(star).not.toHaveClass(/is-on/);
+  await expect(star).toBeVisible();
+  await button.click();
+  await row.click();
+  await expect.poll(at).toEqual([named, 1]);
+  await expect(star).toHaveClass(/is-on/);
 });

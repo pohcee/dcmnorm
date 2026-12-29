@@ -551,12 +551,6 @@ test.describe("a host's text", () => {
   // A mark of the viewer's that comes late has its place in the same frame, and gives it back when it goes.
   for (const [name, corner, show, hide] of [
     [
-      "a caption",
-      "bl",
-      (area) => Object.assign(area.querySelector(".viewer-kos-caption"), { innerHTML: "Seen here<br>and here" }).style.display = "block",
-      (area) => (area.querySelector(".viewer-kos-caption").style.display = "none"),
-    ],
-    [
       "a video note",
       "br",
       (area) => Object.assign(area.querySelector(".viewer-video-note"), { textContent: "Frames are missing. ".repeat(6), hidden: false }),
@@ -602,7 +596,7 @@ test.describe("a host's text", () => {
             if (run) new Function("area", `(${run})(area)`)(el);
             // Two frames: what was placed in the one that shows the mark. The next pass may be a second away.
             for (let i = 0; i < 2; i++) await new Promise((resolve) => requestAnimationFrame(resolve));
-            const marks = [...el.querySelectorAll(".viewer-kos-caption, .viewer-video-note, .fusion-colorbar, .tile-label")];
+            const marks = [...el.querySelectorAll(".viewer-video-note, .fusion-colorbar, .tile-label")];
             const rect = (one) => one.getBoundingClientRect();
             const own = el.querySelector(`.viewport-hud-${where} .dv-ext-corner`);
             const met = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;

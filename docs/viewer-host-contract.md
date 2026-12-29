@@ -215,7 +215,8 @@ session.features             // FEATURES of the package: see Versions
   | `series-sets` | a series of several b-values, echoes and the like is listed as its sets, and `set` in `view.state()`, in `view-changed` and in a series badge's reference says which (§9.3, [docs/viewer.md](viewer.md#sets-of-one-series)); a viewer without it lists the series once |
   | `measurement-reports` | measurements for reports: `annotations.toDicom()` and `trackingUid` of an annotation (§9.3), and a measurement report (SR, TID 1500) that is saved with them, unless the host has `reporting`; `config.measurementReport` decides otherwise (§9.1) |
   | `colour-states` | a pane's colour map and a fusion are saved, and shown again: `kind: "gsps"`, SOP classes `1.2.840.10008.5.1.4.1.1.11.3` (Pseudo-Color Softcopy Presentation State) and `1.2.840.10008.5.1.4.1.1.11.4` (Blending Softcopy Presentation State) ([docs/viewer.md](viewer.md#colour-states)) |
-  | `cad-marks` | what Mammography CAD SRs of the study marked is shown over the images ([docs/viewer.md](viewer.md#cad-marks)); `config.cadMarks` has it on from the start (§9.1), `tools.hide: ["cad"]` leaves its line without a menu |
+  | `cad-marks` | what Mammography CAD SRs of the study marked is shown over the images ([docs/viewer.md](viewer.md#cad-marks)); `config.cadMarks` has it on from the start (§9.1), `tools.hide: ["cad"]` leaves its line without a menu, and takes it from the icons |
+  | `study-objects` | icons at the images that a presentation state, segmentation, parametric map, CAD report or key image note is of, with a menu that turns it on ([docs/viewer.md](viewer.md#on-this-image)); `ctx.session.objects` and `session.objects`, and the event `objects-changed` (§8, §9.3); `segmentations` in a kept view; segmentations are off until the reader or the host turns them on, or `config.segmentation.shown` is `true` (§9.1). A viewer without it has them on from the start |
   | `mpr-volumes` | the preparer's `plan(..., { volumes })` and `planOpen`'s `volumes` (§5.1, §6): the volume of a series that will be opened in MPR or 3D is prepared also where it is its frames in order, and the viewer opens MPR on it. A viewer without it builds such a volume from the frames; a preparer without it ignores the option |
 - 1.0: never published. Everything not listed under a later minor was already in it.
 
@@ -754,13 +755,14 @@ interface PaneState { study?: string; series?: string; sop?: string; frame?: num
 | `segmentations-changed` | A segmentation was read, hidden or changed (feature `segmentations`) | `study`, `segmentations`: all of them; `changes[]`: what was done since the last time, and `by` whom, `"reader"` or `"code"` |
 | `active-segment-changed` | The reader draws another segment now, or none (feature `segmentations`) | `segmentation`, `segment`; the detail is `null` when there is none |
 | `parametric-maps-changed` | A parametric map was read, made, shown, hidden or removed, or is drawn in another way (feature `parametric-maps`) | `study`, `parametricMaps`: all of them, as `parametricMaps.list()` (§9.3) |
+| `objects-changed` | What the study has beside its images: one came, went, or was turned on or off (feature `study-objects`) | `study`, `objects`: all of them, as `objects.list()` (§9.3) |
 | `tool-changed` | The left button has another tool in the active pane | `study`, `tool`: as `tools.current()` (§9.3) |
 | `view-changed` | Another active pane, image, plane or look | `study`, `series` and the rest of `view.state()` (§9.3) |
 | `closed` | The session ended | `reason` |
 
 - `first-image` and `layout-ready` mean drawn, after the frame was presented, not merely decoded. With a storage that is the
   stored image; where a source of the host's own gives a rendered picture first, it is that picture.
-- `annotations-changed`, `key-images-changed`, `segmentations-changed`, `active-segment-changed`, `parametric-maps-changed` and `view-changed` need no extension. A new listener is first told what there is once a
+- `annotations-changed`, `key-images-changed`, `segmentations-changed`, `active-segment-changed`, `parametric-maps-changed`, `objects-changed` and `view-changed` need no extension. A new listener is first told what there is once a
   study is open, and each next study is told likewise; then only what differs from what the listener was told last, once for a
   turn. Nothing comes after the session closed, or of a study once `openStudy` has left it.
 - Each load event (`study-opening` to `study-changed`) also has `series`, how many are known so far, and `bytes`, the size of the files
@@ -855,6 +857,7 @@ interface ViewerConfig {
   theme?:     Record<ThemeToken, string>;                     // published tokens (colours, font), not selectors
   measurementReport?: boolean;                                // an SR of the measurements beside the presentation states (§10.1)
   cadMarks?:  boolean;                                        // marks of CAD reports on from the start; else the reader turns them on
+  segmentation?: { labels?: SegmentLabel[]; overlap?: "replace" | "allow"; encoding?: string; shown?: boolean };   // shown: the study's are on from the start
   notice?:    string | null;                                  // e.g. "Not for diagnostic use"
   allow?:     Partial<Record<"save" | "measure" | "keyImages" | "registrationStore" | "editOrgProtocols" | "exportImage" | "exportMovie", boolean>>;
 }
@@ -929,11 +932,12 @@ segmentations.create({ on, title?, level?, keep? });  segmentations.add(id, { la
 segmentations.remove(ref);  segmentations.mask(ref, options?);  segmentations.setActive(ref);  segmentations.importObject(bytes);
 parametricMaps.list();  parametricMaps.setVisible(id, visible);  parametricMaps.setStyle(id, change);  parametricMaps.goTo(id);   // also session.parametricMaps
 parametricMaps.valueAt(id, { on, at });  parametricMaps.create({ on, name, unit, source, size, planes, ... });  parametricMaps.remove(id);
+objects.list();  objects.setShown(sop, shown);   // what the study has beside its images; also session.objects
 annotations.add(shape) -> id | null; annotations.update(id, change); annotations.remove(id);   // the extension's own: in no draft or save
 tools.use(shapeName | null, { label? }); tools.current();   // what the reader draws with it is the extension's
 tools.use("segment-brush" | ..., { label?, keep? });   // a tool that paints segments; keep: false: in no draft or save
 images.list(); images.render({ sop, frame? } | { sop, region }, { maxSize?, format?, window?, signal? });   // a small picture of any image, or null
-on("annotations-changed" | "key-images-changed" | "segmentations-changed" | "parametric-maps-changed" | "view-changed" | "tool-changed", listener): () => void;   // -> ends it
+on("annotations-changed" | "key-images-changed" | "segmentations-changed" | "parametric-maps-changed" | "objects-changed" | "view-changed" | "tool-changed", listener): () => void;   // -> ends it
 on("active-segment-changed", (ref | null) => void): () => void;
 on("study-opened", ({ studyUid }) => void): () => void;   // the first study and each next one
 before("close" | "change-study", async () => boolean | string);   // false or a reason: ask the reader
@@ -958,7 +962,7 @@ before("close" | "change-study", async () => boolean | string);   // false or a 
 - `view.state().view` is plain JSON with a `version` of its own. A host may read version 1: `SavedView` in the types, and the table in
   [docs/viewer.md](viewer.md#saved-view-1). Taking a member away or giving it another meaning makes version 2; members may be added. With `view.open({ view })` the series and the image, the window,
   zoom, pan, rotation and flips, a plane with its slab, a 3D view with its camera, preset and crop, a slide's view, and the colour map
-  and the series fused over it (which one, colour map, opacity, window) are there again. A fused series that isn't here or isn't the
+  and the series fused over it (which one, colour map, opacity, window) are there again, and the segmentations that were on (feature `study-objects`). A fused series that isn't here or isn't the
   same patient's is left out, and `"fusion"` is missing. Of a view of another `version` only the image is opened, and `"version"` is
   missing. What it is of is shown exactly or not at all: an image, series or study that isn't here, or that the reference names
   otherwise, opens nothing, so it never shows another study's or patient's images. Nor does a plane or camera whose series is in
@@ -985,6 +989,8 @@ before("close" | "change-study", async () => boolean | string);   // false or a 
   size of its picture; the encodings are in [docs/viewer.md](viewer.md#masks-from-code).
 - `parametricMaps`: a call that is refused has changed nothing, and the error's `code` is one of `DV_PM_...` (§11). Anybody may change how a map is shown; an extension removes
   only what it made itself, and the page what no extension has. The unit of a new map has to be given, `null` for none. It is saved with the reader's own work (kind `pm`) unless `keep` is `false`.
+- `objects.setShown` turns a presentation state, key images or a document on in the active pane, and off in every pane; the rest is on or off in all. It resolves with whether it is
+  so now, and never rejects because of the study: `canShow` is false, with a `reason`, of what can't be shown. The objects are the study's: none can be added or removed here.
 - `on` tells after what changed can be read, once for a turn, and only when it reads otherwise than before. It ends when the
   session closes and when the next study opens. A listener that throws is an error as any other.
 - `"study-opened"` is told once for each study, the first one included, when its state can be read. It is the one subscription

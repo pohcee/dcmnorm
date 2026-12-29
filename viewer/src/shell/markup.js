@@ -703,6 +703,8 @@ export const MARKUP = `
           <div class="hud-failure" hidden><span class="hud-failure-text" dir="auto"></span>
             <button type="button" class="btn btn-xs btn-default hud-again try-again">Try again</button></div>
           <div class="hud-display-note hidden"></div>
+          <!-- What the study has about this image, on or off (src/viewer/study-objects.js): icons alone. A click opens their menu (ViewportContextMenu "objects"). -->
+          <button type="button" class="hud-objects hidden" data-hud-menu="objects"></button>
           <!-- Registration of this pane's frame to the current study (registration-controller.js hudFor); a click opens its menu. -->
           <button type="button" class="hud-registration hidden" aria-label="Registration"></button>
           <!-- Fusion / colour map of this pane (fusion.js fsnHudLine); a click opens its menu (ViewportContextMenu "fusion"). -->
@@ -769,7 +771,6 @@ export const MARKUP = `
         <div class="viewer-placeholder"><span class="dv-drop-hint">Nothing to show here. Drag a series here.</span></div>
         <!-- The pane's series is still coming: a thin line at its foot, no text (src/viewer/study-arrival.js). -->
         <div class="pane-arrival" hidden></div>
-        <div class="viewer-kos-caption" style="display:none;"></div>
         <div class="viewer-video-note" role="status" hidden></div>
         <!-- The image that should be here and isn't (ViewportController._showNotHere). -->
         <div class="viewer-note">

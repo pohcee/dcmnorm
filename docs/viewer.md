@@ -974,6 +974,7 @@ without, and have all of it, so nothing has to be asked for:
 | `segmentations-changed` | `{ study, segmentations, changes }`: the list as `segmentations.list()` gives it, and what was done since the last time, `[{ segmentation, segment?, what, by }]`: `what` is `"added"`, `"removed"`, `"mask"`, `"properties"` or `"visible"`, and `by` is `"reader"` or `"code"` |
 | `active-segment-changed` | `{ segmentation, segment }`, what the reader draws now, or `null` |
 | `parametric-maps-changed` | `{ study, parametricMaps }`: the list as [`parametricMaps.list()`](#maps-from-code) gives it |
+| `objects-changed` | `{ study, objects }`: what the study has [beside its images](#on-this-image), as `objects.list()` gives it, when one came, went, or was turned on or off |
 | `tool-changed` | What the left button does in the active pane: `{ study, tool }`, as an extension's `tools.current()` |
 | `view-changed` | What the active pane shows: `{ pane, study, series, sop, frame, window, layout, view }`, as `view.state()` |
 
@@ -1340,6 +1341,7 @@ config: {
   - `overlap`: `"replace"` (the default; what is drawn takes the pixels from the other segments of that segmentation) or `"allow"`. Without it, a segmentation whose segments
     overlap when it is opened to be drawn on, as the targets and organs of a radiotherapy plan do, goes on with `"allow"`. The reader can change it.
   - `encoding` of new segmentations: `"binary"` (the default), `"labelmap"`, `"fractional"` or `"rtstruct"` (contours).
+  - `shown`: `true` has the study's segmentations over the images from the start. Without it the reader [turns each on](#on-this-image).
 - **`notice`** is the line in the top bar, before that of `branding`; `null` is none.
 - **`allow`**, each true unless it is set to false. It hides the feature; it is no access control, which is the host's,
   behind its sink and stores.
@@ -1559,13 +1561,14 @@ and open `examples/extension/`.
 | `annotations.list()`, `keyImages.list()` | The measurements, with their [values](#measurements-as-values), and the key images of the opened study. |
 | `segmentations` | `list()`, `setVisible({ segmentation, segment? }, visible)`, `goTo({ segmentation, segment? })`: the [segmentations](#segmentations) of the study and of the priors that are open; and `create`, `add`, `update`, `remove`, `mask`, `setActive`, `importObject` ([Segments from code](#segments-from-code)). The page around the viewer has the same as `session.segmentations`. |
 | `parametricMaps` | `list()`, `setVisible`, `setStyle`, `valueAt`, `goTo`, `create`, `remove`: the [parametric maps](#parametric-maps) of the study and of the priors that are open, and [maps from code](#maps-from-code). The page has the same as `session.parametricMaps`. |
+| `objects` | `list()` and `setShown(sop, shown)`: what the study has [beside its images](#on-this-image), and what of it is on. The page has the same as `session.objects`. |
 | `annotations.add({ type, sop, frame?, points, label?, id?, readOnly? })` | Puts a shape of [the extension's own](#own-annotations) on an image, and gives its id; `null` when the image isn't in the study. `update(id, { points?, label? })` and `remove(id)` change and take away its own ones. |
 | `tools.use(tool, { label? })` | Gives the left button a drawing tool: what the reader draws with it is the extension's, until the reader takes another tool. `use(null)` gives it back. `tools.current()` is the active pane's tool. |
 | `tools.use("segment-brush", { label?, keep? })` | The same with a tool that draws [segments](#drawing-segments), by its ID in `config.tools`. What is painted goes to the extension's segment with that `label` (as in [`add`](#segments-from-code)), a new one if there is none, and the reader can go on to the eraser or another of these tools with the same label. Without a `label` it is the reader's own work. `keep: false`: as with `create`. |
 | `images.list()` | The images of the opened study: `{ study, series, sop, frames, columns, rows, modality, description, number, burnedIn, here, slide?, version? }`. `burnedIn` is what the header says about text in the pixels, `null` when it says nothing. |
 | `images.render({ sop, frame? }, { maxSize?, format?, window?, signal? })` | A frame as a small picture, `{ blob, width, height, columns, rows, burnedIn }`, whether a pane shows it or not, after everything that a pane waits for. Its longer side is `maxSize` (64 to 4096, default 1024) or the image's own. `null` when the image isn't here, for a slide, and while `allow.exportImage` is false. |
 | `images.render({ sop, region, focalPlane?, opticalPath? }, …)` | A part of a slide. `region` is `[x, y, width, height]` in pixels of its largest level, whose instance `sop` is. It is drawn from the smallest level that has the detail, at most from 1024 tiles. The picture also has `region`, the part that was drawn (cut to the slide), and `micronsPerPixel` when the slide's spacing is known. |
-| `on(event, listener)` | Calls `listener({ changes })` after `"segmentations-changed"`, `listener({ segmentation, segment } \| null)` after `"active-segment-changed"`, `listener()` after `"annotations-changed"`, `"key-images-changed"`, `"parametric-maps-changed"`, `"tool-changed"` or `"view-changed"` (another active pane, image or plane, or another look of it), and `listener({ studyUid })` after `"study-opened"`. Gives the function that ends it. |
+| `on(event, listener)` | Calls `listener({ changes })` after `"segmentations-changed"`, `listener({ segmentation, segment } \| null)` after `"active-segment-changed"`, `listener()` after `"annotations-changed"`, `"key-images-changed"`, `"parametric-maps-changed"`, `"objects-changed"`, `"tool-changed"` or `"view-changed"` (another active pane, image or plane, or another look of it), and `listener({ studyUid })` after `"study-opened"`. Gives the function that ends it. |
 | `before("close" \| "change-study", answer)` | Asked before the viewer closes, and before `session.openStudy` or "Open..." leaves the study. `answer()` gives true, or `false` or a reason (or a promise of it): then the reader is asked, and can stay. |
 
 A pane is `{ pane, study, series, sop, frame }`: its number, and what is in it. `frame` counts from 1 and is null for an
@@ -1608,6 +1611,7 @@ goes or gets another meaning it is 2; members may be added to version 1. Give it
 | `slide` | `null`, or `{ centerX, centerY, scale, level, focalPlane, opticalPath, rotation, flipH, flipV }`: the middle of the pane in pixels of the largest level, pixels of the pane for one of those, the level (`"auto"`, or from 0, the largest), plane and path from 0, degrees clockwise. |
 | `tiles` | `null`, or the grid, `"2x2"` (rows x columns). |
 | `fusion` | `null`, or `{ base, overlay }`: the series' colour map or `null`, and `null` or `{ study, series, sop, colormap, opacity, window: { low, width } \| null, hidden }` of the series over it. Its window is in its stored unit. Absent where it isn't known. |
+| `segmentations` | The study's stored segmentations that were on, by SOP Instance UID: these are turned on again and its others off. Absent when the study has none, and in older views: then they stay as they are. |
 
 | In `view` | |
 | --- | --- |
@@ -2513,17 +2517,27 @@ and, of a fusion, both series with the opacity.
 - They are saved where the sink takes `"gsps"`. A storage that takes objects by their SOP class has to take `1.2.840.10008.5.1.4.1.1.11.3` and
   `1.2.840.10008.5.1.4.1.1.11.4`. (Feature `colour-states`.)
 
-<a id="presentation-states"></a>**Presentation states of other systems.** One opens from its series in the panel: the images it is of, series by series, each with its window, displayed area,
-lines, ellipses and texts.
+<a id="presentation-states"></a>**Presentation states of other systems.** One opens from its series in the panel, or from [its icon](#on-this-image) at an image that it is of: over that image's own
+series, with its window, displayed area, lines, ellipses and texts at the images that it names. The others of the series are there too, as they are without it.
 - Some vendors leave out the list of the images (Referenced Series Sequence, which the standard requires). They are then the ones that its windows, areas and marks name.
-- A state without marks looks like the plain images, so the pane says what it holds ("Window settings only, no marks"). What a state says that isn't shown is named too:
+- A state without marks looks like the plain images, so the menu of its icon says what it holds ("Window settings only, no marks"). What a state says that isn't shown is named too:
   rotation or flip, a shutter, inverted greys, and marks of a kind that isn't drawn.
 - One that can't be shown says why: its images aren't in the study, it is only of other states, or it names no images.
 
-<a id="cad-marks"></a>**CAD marks.** When a study has a Mammography CAD SR, a line on each pane whose image it is about says "CAD results: off". A click on it, or
-"CAD results" in the pane's menu, shows what the algorithm marked: the outline or centre of each finding with its name and certainty, in every pane of the study.
-- They are off at first, and the line gives nothing of them away, so that the images can be read before. `config.cadMarks: true` has them on from the start.
-- Then the line says how many marks the image has, or which frames of a tomosynthesis have them (the menu goes there). "Nothing marked", a detection that failed and
+<a id="on-this-image"></a>**What a study has beside its images.** Presentation states, segmentations, parametric maps, CAD reports and key image notes are about images that are in the
+study. An image that one of them is of says so with small icons under the pane's first lines, whether it is on or not, and so does the thumbnail of its series.
+- One icon for each kind, with their number if there are several. It is filled while one of them is on. A warning sign beside them: something can't be shown, or not all of it.
+- A click opens "On this image", which the pane's menu has too: each by its name, to turn on or off where it is, with the reason of what can't be shown and the notes of what is on. Only
+  this menu has longer texts; over the image there are none.
+- Key images are shown alone, one after the other, and turning them off gives the whole series back at the same image. A CAD report of another kind than mammography opens as a report.
+- `objects.list()` has these and the documents: `{ sop, study, series, kind, name, date, shown, canShow, reason }`. `kind` is `"presentation-state"`, `"segmentation"`,
+  `"parametric-map"`, `"cad"`, `"key-images"`, `"document"` or `"other"`. `await objects.setShown(sop, true)` turns one on, a presentation state, key images or a document in the active pane; it
+  gives whether it is so now. (Feature `study-objects`.)
+
+<a id="cad-marks"></a>**CAD marks.** When a study has a Mammography CAD SR, each pane whose image it is about has [its icon](#on-this-image), a target. Its menu, which is
+in the pane's menu too, shows what the algorithm marked: the outline or centre of each finding with its name and certainty, in every pane of the study.
+- They are off at first, and the icon gives nothing of them away, so that the images can be read before. `config.cadMarks: true` has them on from the start.
+- Once they are on, a line says how many marks the image has, or which frames of a tomosynthesis have them (the menu goes there). "Nothing marked", a detection that failed and
   an image that wasn't analysed are different things, and are said as such. The menu has the algorithm and what it looked for.
 - Marks that the report calls optional are dashed, and are shown on request. Those that it calls not for presentation are never shown, nor counted.
 - Algorithms often read the image as the detector gave it, of which the one on the screen was made. Its marks are shown on that one where the header says that
@@ -3116,6 +3130,8 @@ A DICOM Segmentation (SEG: binary, or fractional with probabilities), Label Map 
 the study is drawn over the images it was made from, whatever they are: CT, MR and PET stacks, X-rays and mammograms without a frame of reference, single
 frames of an ultrasound loop, [whole slides](#segmentations-on-slides). `dcmnorm-wasm` reads it in the decode workers.
 
+- **They are off at first**, but for what is drawn, made or imported here. [Its icon](#on-this-image) at each image that one is of turns it on, as does the eye in the Segments tab or a click on
+  its series. `config.segmentation.shown: true` has them on from the start.
 - **On which image.** By the source image (and frame) that the object names; else, in the same frame of reference, on the parallel slice
   that is nearest, within half the distance of two slices. An image of another series in that frame of reference has it too, at its place in
   the patient. Where the frame's own position and the image that it names contradict each other, it is drawn at its position; images named once for all frames, as 3D Slicer does, place none. Without one of these it isn't drawn at all.

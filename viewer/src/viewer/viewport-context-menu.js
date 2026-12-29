@@ -198,7 +198,8 @@
     if (!s.pdf && s.fusion && s.fusion.items && s.fusion.items.length) {
       extra.push({ type: "submenu", id: "fusion", label: t("Fusion & colour"), icon: "tint", disabled: false, items: fusionItems(s.fusion) });
     }
-    if (s.cad && s.cad.items.length) extra.push({ type: "submenu", id: "cad", label: t("CAD results"), icon: "screenshot", disabled: false, items: cadItems(s.cad) });
+    if (s.objects) extra.push({ type: "submenu", id: "objects", label: t("On this image"), icon: "tags", disabled: false, items: objectItems({ ...s.objects, items: s.objects.items.slice(1) }, s.cad) });
+    else if (s.cad && s.cad.items.length) extra.push({ type: "submenu", id: "cad", label: t("CAD results"), icon: "screenshot", disabled: false, items: cadItems(s.cad) });
     const link = linkItems(s, { aspects: true });
     if (link.length) extra.push({ type: "submenu", id: "link", label: t("Link group"), icon: "link", disabled: false, items: link });
     // MPR / 3D: the views (3D included, V), and on an MPR or 3D pane its settings - the same items as its HUD
@@ -251,6 +252,13 @@
   // The pane's CAD menu (DV.cadMarks.menuState): action { cad: id }.
   function cadItems(cad) {
     return cad.items.map((r) => (r.separator ? { type: "separator" } : item(`cad-${r.id}`, r.label, { checkable: r.checkable, checked: r.checked, disabled: r.disabled, action: { cad: r.id } })));
+  }
+
+  // What the study has about the pane's image (DV.studyObjects.menuState): action { object: id }. The CAD marks have more to choose while they are on.
+  function objectItems(objects, cad) {
+    const items = objects.items.map((r) => ({ ...item(r.id, r.label, { checkable: r.checkable, checked: r.checked, disabled: r.disabled, action: { object: r.id } }), look: r.icon || null, isNote: !!r.isNote || r.id === "title" }));
+    const more = objects.cad && cad ? cadItems({ items: cad.items.filter((r) => r.id !== "marks") }) : [];
+    return more.length ? joinGroups([items, [{ type: "submenu", id: "cad", label: t("CAD results"), icon: "screenshot", disabled: false, items: trimSeparators(more) }]]) : items;
   }
 
   // ---- HUD value menus ----
@@ -683,6 +691,7 @@
     link: (state) => linkItems(state, { aspects: true }),
     fusion: (state) => (state.fusionLayer ? fusionItems(state.fusionLayer) : []),
     cad: (state) => (state.cad ? cadItems(state.cad) : []),
+    objects: (state) => (state.objects ? objectItems(state.objects, state.cad) : []),
     slideLevel: slideLevelItems,
     slideFocal: slideFocalItems,
     slidePath: slidePathItems,
@@ -863,6 +872,7 @@
       fusion,
       fusionLayer,
       cad: DV.cadMarks ? DV.cadMarks.menuState(controller) : null,
+      objects: DV.studyObjects && controller.$root ? DV.studyObjects.menuState(controller) : null,
       link,
       mpr: readMpr(controller),
       windowLevel: readWindowLevel(controller),
@@ -1032,6 +1042,11 @@
       }
     } else if (action.cad) {
       Promise.resolve(DV.cadMarks.perform(action.cad, controller)).catch((error) => console.error(error));
+    } else if (action.object) {
+      Promise.resolve(DV.studyObjects.perform(action.object, controller)).catch((error) => {
+        console.error(error);
+        DV.setStatusText(t("It can't be shown: {reason}", { reason: (error && error.message) || String(error) }));
+      });
     } else if (action.wlPreset != null) {
       controller.selectWindowLevelPreset(action.wlPreset);
     } else if (action.run === "invert") {
@@ -1131,7 +1146,7 @@
         menu.appendChild(sep);
         return;
       }
-      const row = el(doc, "div", "vp-ctx-item");
+      const row = el(doc, "div", item.isNote ? "vp-ctx-item vp-ctx-note" : "vp-ctx-item");
       row.tabIndex = -1;
       row.setAttribute("role", item.checkable ? "menuitemcheckbox" : "menuitem");
       if (item.checkable) row.setAttribute("aria-checked", String(!!item.checked));
@@ -1141,7 +1156,9 @@
       else if (item.icon) mark.appendChild(el(doc, "span", `glyphicon glyphicon-${item.icon}`));
       mark.setAttribute("aria-hidden", "true");
       row.appendChild(mark);
-      row.appendChild(el(doc, "span", "vp-ctx-label", item.label));
+      if (item.look) row.appendChild(el(doc, "i", `fas fa-${item.look} vp-ctx-look`)).setAttribute("aria-hidden", "true");
+      const label = row.appendChild(el(doc, "span", "vp-ctx-label", item.label));
+      if (item.look || item.isNote) Object.assign(label, { dir: "auto", title: item.label }); // a file's own words, of any length
       if (item.type === "submenu") {
         row.setAttribute("aria-haspopup", "menu");
         row.setAttribute("aria-expanded", "false");

@@ -113,6 +113,7 @@ async function begin() {
   }
   const session = await start({
     provider: sample.provider,
+    config: { segmentation: { shown: true } }, // they are what is to be seen
     onOpen: async () => {
       if (await session.close()) location.assign(plainPage());
     },

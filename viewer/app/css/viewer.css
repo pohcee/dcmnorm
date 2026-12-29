@@ -1845,6 +1845,17 @@ body {
   flex: 1 1 auto;
 }
 
+/* Names out of a file: one line of any length. */
+.vp-ctx-look { flex: 0 0 16px; text-align: center; }
+.vp-ctx-look + .vp-ctx-label,
+.vp-ctx-note .vp-ctx-label {
+  max-width: min(420px, 70vw);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.vp-ctx-note { padding-top: 1px; padding-bottom: 1px; font-size: 12px; }
+.vp-ctx-note .vp-ctx-label { white-space: normal; }
+
 .vp-ctx-key {
   flex: 0 0 auto;
   margin-left: 16px;
@@ -2461,6 +2472,56 @@ body.dv-opening .thumb-progress {
    than losing its keys to the ellipsis. */
 .viewport-hud .hud-registration[data-tone="edit"],
 .viewport-hud .hud-registration[data-tone="warn"] { white-space: normal; }
+
+/* What the study has about the image, on or off (study-objects.js): icons alone, over the image and on a thumbnail. */
+.viewport-hud .hud-objects,
+.thumb-objects {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid #434c57;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.6);
+  color: #9aa4b1;
+  font-size: 11.5px;
+  line-height: 1;
+  text-shadow: none;
+}
+.viewport-hud .hud-objects {
+  pointer-events: auto;
+  align-self: flex-start;
+  margin-top: 4px;
+  padding: 2px 3px;
+  cursor: pointer;
+}
+.viewport-hud .hud-objects.hidden { display: none; }
+.viewport-hud .hud-objects:hover,
+.viewport-hud .hud-objects:focus-visible { border-color: #9aa4b1; }
+.hud-objects .fas,
+.thumb-objects .fas {
+  padding: 3px;
+  border-radius: 3px;
+}
+.hud-objects .fas.is-on,
+.thumb-objects .fas.is-on {
+  background: #2a7be0;
+  color: #fff;
+}
+.hud-objects .is-warning { color: #ffb547; }
+.hud-objects small,
+.thumb-objects small {
+  margin-left: -2px;
+  font-size: 10px;
+}
+.thumb-objects {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  z-index: 3;
+  gap: 3px;
+  padding: 1px 2px;
+  font-size: 10px;
+}
 
 /* The pane's fusion line (fusion.js fsnHudLine): under the registration line, the same affordance. The key
    part ("Fused: PT · 60%", or the state hiding the overlay) never truncates; the details after it do. */
@@ -3113,22 +3174,6 @@ body.dv-opening .thumb-progress {
   padding: 16px 20px 24px;
 }
 
-.viewer-kos-caption {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  max-height: 32%;
-  overflow: auto;
-  background: rgba(13, 17, 23, 0.82);
-  color: var(--text-light);
-  font-size: 12px;
-  line-height: 1.4;
-  padding: 8px 12px;
-  border-top: 1px solid var(--border-color);
-  z-index: 5;
-}
-
 /* What is damaged or missing in a video (pane-video.js), over its picture. */
 .viewer-video-note {
   position: absolute;
@@ -3223,6 +3268,7 @@ body.dv-opening .thumb-progress {
 /* No image in the pane: nothing that belongs to one either. */
 .nothing-shown .viewer-cad-marks,
 .nothing-shown .hud-cad,
+.nothing-shown .hud-objects,
 .nothing-shown .viewer-measurements,
 .nothing-shown .viewport-crosshair-overlay,
 .nothing-shown .viewport-hud-orientation {
@@ -3276,19 +3322,6 @@ body.dv-opening .thumb-progress {
 
 .movie-save-progress progress::-moz-progress-bar {
   background: var(--primary-color);
-}
-
-.viewer-kos-caption .kos-caption-title {
-  font-weight: 600;
-  margin-bottom: 3px;
-}
-
-.viewer-kos-caption .kos-caption-item {
-  margin-bottom: 2px;
-}
-
-.viewer-kos-caption .kos-caption-label {
-  color: var(--text-muted);
 }
 
 .sr-report-title {

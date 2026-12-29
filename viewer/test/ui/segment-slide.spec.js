@@ -4,7 +4,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { test, expect } = require("./fixtures");
 const { openFolder, writeSlideFiles } = require("./write-helpers");
-const { c, load, pane } = require("./segment-helpers");
+const { c, load, pane, showStored } = require("./segment-helpers");
 
 let F, S, wasm, tmp, slide;
 test.beforeAll(async () => {
@@ -24,6 +24,7 @@ async function openSlide(page, name, masks) {
   await page.goto(`${process.env.DV_UITEST_WEB}/${process.env.DV_UITEST_PAGE}`);
   await openFolder(page, dir);
   await expect.poll(() => page.evaluate(() => { const c = DV.viewportGrid && DV.viewportGrid.activeController; return !!(c && c.slideViewport && c.slideViewport.isDrawn); }), { timeout: 30000 }).toBe(true);
+  await showStored(page);
   await ready(page);
 }
 const ready = (page) => expect.poll(() => page.evaluate(() => {
