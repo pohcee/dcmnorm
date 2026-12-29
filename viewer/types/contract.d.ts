@@ -442,7 +442,6 @@ export interface ReaderSettings {
   segmentLook?: { mode?: "both" | "outline" | "fill"; width?: number; opacity?: number };
   /** The brush for segments: `size` and `spread` from 0 to 1. */
   brush?: { size?: number; ball?: boolean; spread?: number; through?: boolean };
-  [member: string]: unknown;
 }
 
 /** The file of "Export my settings": without the reader's name, and never patient data. */
