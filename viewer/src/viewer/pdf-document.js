@@ -403,10 +403,13 @@
     var slot = this._slotAt(point.y);
     var bounds = this._boundsOf(slot);
     this.how = typeof how === "number" ? Math.max(bounds.min, Math.min(bounds.max, how)) : how;
+    var read = at ? this.slots.indexOf(slot) : this.pageIndex;
     this._resize(point, point);
     if (how === "page") {
-      var box = this._frameBox(slot);
+      var box = this._frameBox(this.slots[read]);
       this.container.scrollTop = box.top - Math.max(PAGE_GAP, (this.layoutHeight - box.height) / 2);
+      this.wentTo = { index: read, top: this.container.scrollTop };
+      this._pageMayHaveChanged();
     }
     this._redraw(delay);
   };

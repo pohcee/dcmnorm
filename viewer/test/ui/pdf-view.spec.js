@@ -183,6 +183,24 @@ test("a pane that gets higher without scrolling says the page in its new middle"
   expect((await scroll(page))[1]).toBe(0);
 });
 
+test("the zoom panel fits the page that was gone to, and its Reset view takes a turn back too", async ({ page }) => {
+  await openPdf(page, [CARD, CARD, CARD, LETTER, CARD]);
+  await page.keyboard.press("Home");
+  await page.keyboard.press("PageDown"); // near the top: the pane's middle is on a later page
+  await expect(subtitle(page)).toHaveText("PDF · Page 2 of 5");
+  await page.locator("#btn-tool-zoom-toggle").click();
+  const row = page.locator("#viewer-zoom-pdf-row");
+  await row.getByRole("button", { name: "Fit page" }).click();
+  await expect(subtitle(page)).toHaveText("PDF · Page 2 of 5");
+  const pane = await box(page).boundingBox();
+  const fitted = await page.locator(".viewer-pdf-page").nth(1).boundingBox();
+  expect(fitted.y).toBeGreaterThanOrEqual(pane.y);
+  expect(fitted.y + fitted.height).toBeLessThanOrEqual(pane.y + pane.height);
+  await page.evaluate(() => DV.viewportGrid.controllers[0]._pdfView.setRotation(90));
+  await row.getByRole("button", { name: "Reset view" }).click();
+  expect((await frames(page))[0]).toEqual([408, 256]);
+});
+
 test("a pane that changes size fits its PDF again, and keeps a zoom the reader chose", async ({ page }) => {
   await openPdf(page, [LETTER]);
   await page.setViewportSize({ width: 900, height: 700 });

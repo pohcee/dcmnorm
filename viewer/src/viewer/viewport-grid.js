@@ -208,7 +208,7 @@ class ViewportGrid {
     $("#btn-zoom-fit").on("click", () => dispatch((c) => c.isImageSelectionActive() && !c._isVolumeRendering() && c.fitToPane()));
     $("#viewer-zoom-pdf-row").on("click", "[data-pdf-zoom]", (event) => {
       const how = event.currentTarget.getAttribute("data-pdf-zoom");
-      dispatch((c) => c.setPdfZoom(Number(how) || how));
+      dispatch((c) => (how === "auto" ? c.resetView() : c.setPdfZoom(Number(how) || how))); // "auto" is Reset view: a turn goes too
     });
     $("#btn-zoom-reset").on("click", () => dispatch((c) => (c.isImageSelectionActive() || c.mprController.active) && c.resetView()));
 
