@@ -124,3 +124,30 @@ test("a picture that is zoomed while it is put together has everything in one pl
   });
   expect(zooms).toEqual([1, 2, "marks 2", true]);
 });
+
+test("marks of a report or an image that is replaced go at once, and come with the study's new metadata", async ({ page }) => {
+  await open(page);
+  await pick(page, "Show CAD marks");
+  await expect(marks(page)).toHaveCount(4);
+  const seen = await page.evaluate(() => {
+    const c = DV.viewportGrid.controllers[0];
+    const entry = c.studyEntry;
+    const view = DV.studyViews.list().find((x) => x.name === "CAD marks");
+    const now = () => [document.querySelectorAll(".viewer-cad-marks .measure-cad").length, document.querySelector(".hud-cad").textContent];
+    const tell = (what, sops, more) => {
+      view[what]({ studyUid: entry.studyInstanceUID, sops: new Set(sops), grid: DV.viewportGrid, studyStore: c.studyStore, ...more });
+      return now();
+    };
+    const all = entry.metadata.series.flatMap((series) => series.instances);
+    const report = all.find((x) => x.ContentSequence).SOPInstanceUID;
+    const image = c.measureOverlay.context().metadata.SOPInstanceUID;
+    const before = now();
+    return [[report], [image]].map((sops) => {
+      const gone = tell("replaced", sops);
+      const still = tell("reread", sops, { entry, metadata: false });
+      return [before, gone, still, tell("reread", sops, { entry, metadata: true })];
+    });
+  });
+  const on = [4, "CAD: 2 marks · 1 optional mark hidden"];
+  for (const steps of seen) expect(steps).toEqual([on, [0, ""], [0, ""], on]);
+});

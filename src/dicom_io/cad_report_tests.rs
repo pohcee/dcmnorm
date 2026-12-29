@@ -384,11 +384,51 @@ fn a_description_that_would_mislead_is_refused() {
         ),
         (
             refused(|s| s["findings"][0]["properties"][0]["text"] = json!("7")),
-            "findings[0].properties[0]. must have one of code, number and text",
+            "findings[0].properties[0]. must have one of code, number, text and date",
         ),
     ] {
         assert!(error.contains(wanted), "{error:?} doesn't say {wanted:?}");
     }
+}
+
+#[test]
+fn a_property_keeps_its_date_and_a_vendors_code_is_not_the_standards() {
+    let mut spec = spec();
+    let properties = json!([
+        { "name": code("111056", "99CAD", "Vendor score"), "number": 4.0, "unit": code("1", "UCUM", "no units") },
+        { "name": code("P1", "99CAD", "Date of the prior"), "date": "20251104" },
+    ]);
+    spec["findings"][0]["properties"] = properties.clone();
+    let object = build(&spec).unwrap();
+    let mut tree = Vec::new();
+    lines(&object, 0, &mut tree);
+    assert!(
+        tree.iter().any(|line| line.ends_with("DATE P1")),
+        "{tree:#?}"
+    );
+    let read = read_cad_report(&object).unwrap();
+    assert_eq!(read["findings"][0]["properties"], properties);
+    assert_eq!(read["findings"][0]["intent"], "optional");
+    assert_eq!(read["warnings"], json!([]));
+    for wrong in ["2025-11-04", "20251304", "20251100"] {
+        let error = refused(|spec| {
+            spec["findings"][0]["properties"] =
+                json!([{ "name": code("P1", "99CAD", "Date of the prior"), "date": wrong }]);
+        });
+        assert!(error.contains("must be a date, YYYYMMDD"), "{error}");
+    }
+}
+
+#[test]
+fn an_image_that_a_finding_cannot_name_is_refused() {
+    let error = refused(|spec| {
+        spec["findings"] = json!([{ "finding": code("129715009", "SCT", "Breast composition"), "image": 1,
+            "properties": [{ "name": code("111046", "DCM", "Percent Fibroglandular Tissue"), "number": 31, "unit": code("%", "UCUM", "%") }] }]);
+    });
+    assert!(
+        error.contains("image is there without a center or a shape"),
+        "{error}"
+    );
 }
 
 #[test]

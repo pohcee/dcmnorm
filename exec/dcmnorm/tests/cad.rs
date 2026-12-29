@@ -18,11 +18,15 @@ impl Run {
         Run { dir }
     }
 
-    fn dcmnorm(&self, args: &[&str]) -> Output {
-        let output = Command::new(env!("CARGO_BIN_EXE_dcmnorm"))
+    fn try_dcmnorm(&self, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_dcmnorm"))
             .args(args)
             .output()
-            .unwrap();
+            .unwrap()
+    }
+
+    fn dcmnorm(&self, args: &[&str]) -> Output {
+        let output = self.try_dcmnorm(args);
         assert!(
             output.status.success(),
             "{}",
@@ -81,6 +85,21 @@ fn an_image_is_the_one_at_its_place_in_the_command() {
         assert_eq!(read["findings"][0]["image"], 0);
         assert_eq!(read["references"][0]["sopInstanceUid"], uid);
     }
+}
+
+#[test]
+fn an_image_that_is_given_twice_is_refused() {
+    let run = Run::new("twice");
+    let a = run.image("a.dcm", "1.2.3.1", LITTLE_ENDIAN);
+    let b = run.image("b.dcm", "1.2.3.2", LITTLE_ENDIAN);
+    let (spec, output) = (run.description(), run.path("cad.dcm"));
+    let result = run.try_dcmnorm(&["--cad-create", &spec, &a, &a, &b, &output]);
+    let said = String::from_utf8_lossy(&result.stderr).into_owned();
+    assert!(
+        !result.status.success() && said.contains("a.dcm is there twice"),
+        "{said}"
+    );
+    assert!(!Path::new(&output).exists());
 }
 
 #[test]

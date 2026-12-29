@@ -92,6 +92,12 @@ fn written(relation: &str, name: Item, text: &str) -> Item {
     item
 }
 
+fn dated(relation: &str, name: Item, date: &str) -> Item {
+    let mut item = content(relation, "DATE", Some(name));
+    put_str(&mut item, tags::DATE, VR::DA, date);
+    item
+}
+
 fn measured(relation: &str, name: Item, value: f64, unit: Item) -> Item {
     let mut item = content(relation, "NUM", Some(name));
     let mut measured = Item::new_empty();
@@ -152,6 +158,21 @@ fn code_value(code: &Item) -> String {
     text_of(code, tags::CODE_VALUE)
         .or_else(|| text_of(code, tags::LONG_CODE_VALUE))
         .unwrap_or_default()
+}
+
+/// A day as DICOM writes it, YYYYMMDD.
+fn day<'a>(spec: &Spec<'a>, key: &str) -> SpecResult<Option<&'a str>> {
+    let Some(text) = spec.text(key)? else {
+        return Ok(None);
+    };
+    let is_day = text.len() == 8
+        && text.bytes().all(|b| b.is_ascii_digit())
+        && ("01"..="12").contains(&&text[4..6])
+        && ("01"..="31").contains(&&text[6..]);
+    if !is_day {
+        return Err(format!("{} must be a date, YYYYMMDD", spec.name(key)));
+    }
+    Ok(Some(text))
 }
 
 /// Several lines of text.
@@ -472,19 +493,21 @@ impl<'a> Writer<'a> {
                 property.code("code")?,
                 property.number("number")?,
                 long_text(&property, "text")?,
+                day(&property, "date")?,
             );
             let item = match value {
-                (Some(value), None, None) => coded(relation, name, value),
-                (None, Some(number), None) => {
+                (Some(value), None, None, None) => coded(relation, name, value),
+                (None, Some(number), None, None) => {
                     let unit = property
                         .code("unit")?
                         .ok_or_else(|| property.missing("unit"))?;
                     measured(relation, name, number, unit)
                 }
-                (None, None, Some(text)) => written(relation, name, text),
+                (None, None, Some(text), None) => written(relation, name, text),
+                (None, None, None, Some(date)) => dated(relation, name, date),
                 _ => {
                     return Err(format!(
-                        "{} must have one of code, number and text",
+                        "{} must have one of code, number, text and date",
                         property.name("")
                     ))
                 }
@@ -640,6 +663,12 @@ impl<'a> Writer<'a> {
         }
         if code == IMAGE_QUALITY && items.is_empty() {
             items.push(library_entry(INFERRED_FROM, place));
+        }
+        if without_place && items.is_empty() {
+            return Err(format!(
+                "{} is there without a center or a shape: a report can't say alone which image such a finding is of",
+                spec.name("image")
+            ));
         }
         let needs_center = !without_place && code != BREAST_GEOMETRY && code != IMAGE_QUALITY;
         if needs_center && center.is_none() {

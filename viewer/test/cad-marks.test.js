@@ -42,6 +42,29 @@ test("a report's marks have their image, words, certainty and shapes, and what i
   assert.deepEqual([...report.images.keys()], [1, 2, 3].map(image));
 });
 
+test("what was looked for on a series that the report doesn't list isn't said of its other images", () => {
+  const report = sr();
+  const walk = (item, fn) => (item.ContentSequence || []).forEach((x) => { fn(x); walk(x, fn); });
+  const named = (x, value) => x.ConceptNameCodeSequence?.[0].CodeValue === value;
+  walk(report, (x) => {
+    if (!named(x, "111022")) return;
+    x.ContentSequence = [...x.ContentSequence.filter((y) => y.ValueType !== "IMAGE" && y.ReferencedContentItemIdentifier === undefined && !named(y, "112002")),
+      { RelationshipType: "HAS PROPERTIES", ValueType: "UIDREF", ConceptNameCodeSequence: [{ CodeValue: "112002", CodingSchemeDesignator: "DCM" }], UID: "2.25.404" }];
+  });
+  const read = Cad.readReport(report);
+  assert.deepEqual(read.looked.map((x) => [...x.sops]), [[], [], []]);
+  assert.deepEqual(Cad.resultsOf({ reports: [read], find: () => null }, header(2))[0].looked, []);
+});
+
+test("a vendor's code with the value of one of the standard isn't taken for it", () => {
+  const report = sr();
+  const walk = (item, fn) => (item.ContentSequence || []).forEach((x) => { fn(x); walk(x, fn); });
+  walk(report, (x) => {
+    if (x.ConceptNameCodeSequence?.[0].CodeValue === "111056") x.ConceptNameCodeSequence[0].CodingSchemeDesignator = "99CAD";
+  });
+  assert.deepEqual([...new Set(Cad.readReport(report).marks.map((m) => m.intent))], ["required"]);
+});
+
 test("a part is presented as what it is in unless it says otherwise, and never when that isn't", () => {
   const without = sr();
   const seen = [];

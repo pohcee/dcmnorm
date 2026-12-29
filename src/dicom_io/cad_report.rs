@@ -128,7 +128,15 @@ fn word_of(words: Words, code: Option<String>) -> Json {
 }
 
 /// The code value of what a content item is called.
+///
+/// Empty for one of another scheme than DCM: a vendor's code can have the same value and mean something else.
 fn name_of(item: &Item) -> String {
+    let scheme = items_of(item, tags::CONCEPT_NAME_CODE_SEQUENCE)
+        .first()
+        .and_then(|code| text_of(code, tags::CODING_SCHEME_DESIGNATOR));
+    if scheme.is_some_and(|scheme| scheme != "DCM") {
+        return String::new();
+    }
     value_in(item, tags::CONCEPT_NAME_CODE_SEQUENCE).unwrap_or_default()
 }
 
@@ -359,7 +367,7 @@ impl<'a> Reader<'a> {
                     property.put("unit", code_json(unit_of(child)));
                 }
                 "TEXT" => property.put("text", text(tags::TEXT_VALUE)),
-                "DATE" => property.put("text", text(tags::DATE)),
+                "DATE" => property.put("date", text(tags::DATE)),
                 "SCOORD" | "IMAGE" => {
                     if value_type(item) == "NUM" {
                         self.warn("where a value was measured isn't given".to_owned());

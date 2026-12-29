@@ -5,7 +5,8 @@
  *   readReport(sr)     a report's header -> { sop, algorithm, marks, looked, images }
  *       marks:  [{ sop, frame (from 0; null: every frame), label, certainty (percent), algorithm, intent: "required" | "optional",
  *               shapes: [{ type, points }], center, isPart }]. One that is "not for presentation" is left out, and so is what is in it.
- *       looked: [{ what, isDone, algorithm, sops }]   each detection and analysis; sops: null when it names no image
+ *       looked: [{ what, isDone, algorithm, sops }]   each detection and analysis; sops: null when it names no image,
+ *               and empty when it names one that the report doesn't list
  *       images: Map sop -> { orientation }   the images that the report is about
  *   reportsOf(metadata)   those of a study, without the ones that a later one replaces
  *   placeOf(header, sop, find)   how marks of image `sop` lie on the image with `header`: { flipX, flipY }, null when it isn't made
@@ -49,9 +50,13 @@ const partsOf = (v) => (Array.isArray(v) ? v : String(v ?? "").split("\\")).map(
 const numbersOf = (v) => partsOf(v).map(Number);
 const codeIn = (sequence) => {
   const code = listOf(sequence)[0] || {};
-  return { value: textOf(code.CodeValue) || textOf(code.LongCodeValue), meaning: textOf(code.CodeMeaning) };
+  return { value: textOf(code.CodeValue) || textOf(code.LongCodeValue), meaning: textOf(code.CodeMeaning), scheme: textOf(code.CodingSchemeDesignator) };
 };
-const nameOf = (item) => codeIn(item.ConceptNameCodeSequence).value;
+// Of the scheme DCM alone: a vendor's code can have the same value and mean something else.
+const nameOf = (item) => {
+  const { value, scheme } = codeIn(item.ConceptNameCodeSequence);
+  return scheme && scheme !== "DCM" ? "" : value;
+};
 const valueOf = (item) => codeIn(item && item.ConceptCodeSequence);
 const children = (item) => listOf(item && item.ContentSequence);
 const child = (item, name) => children(item).find((x) => nameOf(x) === name);
@@ -141,12 +146,14 @@ function readReport(sr) {
       if (!isDone && nameOf(list) !== names.failed) continue;
       for (const item of children(list).filter((x) => nameOf(x) === names.item)) {
         const sops = new Set();
+        let isOfSome = false;
         for (const one of children(item)) {
+          isOfSome = isOfSome || nameOf(one) === SERIES_UID || ["IMAGE", "SCOORD"].includes(typeOf(targetOf(one) || one));
           if (nameOf(one) === SERIES_UID) for (const sop of seriesOf.get(textOf(one.UID)) || []) sops.add(sop);
           const image = typeOf(one) === "SCOORD" ? children(one).map(imageOf).find(Boolean) : imageOf(one);
           if (image) sops.add(image.sop);
         }
-        looked.push({ what: valueOf(item).meaning, isDone, algorithm: algorithmOf(item), sops: sops.size ? sops : null });
+        looked.push({ what: valueOf(item).meaning, isDone, algorithm: algorithmOf(item), sops: isOfSome ? sops : null });
       }
     }
   }
@@ -239,6 +246,18 @@ function studyOf(entry) {
   return read.get(metadata);
 }
 
+// Objects of a study that have other content by now, or are gone, while its metadata is still the old one: study entry -> their SOP UIDs.
+const outdated = new WeakMap();
+const isOutdated = (entry, ...sops) => outdated.has(entry) && sops.some((sop) => outdated.get(entry).has(sop));
+function objectsReplaced(entry, sops) {
+  outdated.set(entry, new Set([...(outdated.get(entry) || []), ...sops]));
+}
+function metadataRead(entry, isBehind) {
+  const left = [...(outdated.get(entry) || [])].filter(isBehind);
+  if (left.length) outdated.set(entry, new Set(left));
+  else outdated.delete(entry);
+}
+
 const chosen = new WeakMap(); // study store -> Map study -> { marks, optional }
 function choiceOf(controller) {
   const uid = controller.studyEntry && controller.studyEntry.studyInstanceUID;
@@ -254,11 +273,13 @@ function choose(controller, change) {
   CadLayer.renderAll();
 }
 
+// The image and those that it is made from.
+const sopsOf = (header) => [...new Set([header.SOPInstanceUID, ...listOf(header.SourceImageSequence).map((item) => item.ReferencedSOPInstanceUID)].map(textOf))];
+
 /** What the reports have of one image: null when none is about it. */
 function resultsOf(study, header) {
   const results = [];
-  const own = textOf(header.SOPInstanceUID);
-  const all = [...new Set([own, ...listOf(header.SourceImageSequence).map((item) => textOf(item.ReferencedSOPInstanceUID))])];
+  const all = sopsOf(header);
   for (const report of study.reports) {
     // A report can be about the image and about the one it is made from, with marks on either.
     const sops = all.filter((sop) => report.images.has(sop));
@@ -348,9 +369,13 @@ class CadLayer {
 
   /** The images that the pane shows, with what the reports have of each: [{ ctx, results }]. */
   shown() {
-    const study = studyOf(this.c.studyEntry);
+    const entry = this.c.studyEntry;
+    const study = studyOf(entry);
     if (!study || !study.reports.length || !this.c.measureOverlay) return [];
-    return this.c.measureOverlay._shownContexts().filter((ctx) => ctx.mode === "2d").map((ctx) => ({ ctx, results: resultsOf(study, ctx.metadata) }));
+    // Without a report that is read again, nothing can be said of the results: not that there are none either.
+    if (isOutdated(entry, ...study.reports.map((report) => report.sop))) return [];
+    const isCurrent = ({ metadata }) => !isOutdated(entry, ...sopsOf(metadata));
+    return this.c.measureOverlay._shownContexts().filter((ctx) => ctx.mode === "2d" && isCurrent(ctx)).map((ctx) => ({ ctx, results: resultsOf(study, ctx.metadata) }));
   }
 
   _marksOf({ ctx, results }, { optional }) {
@@ -515,7 +540,20 @@ if (DV.studyViews) {
     read.delete(c.studyEntry.metadata);
     c.cadLayer.render();
   });
-  DV.studyViews.register({ name: "CAD marks", shows: [".viewer-cad-marks", ".hud-cad"], replaced: follow, reread: follow });
+  const entryOf = ({ studyStore, studyUid }) => studyStore && studyStore.getEntry(studyUid);
+  DV.studyViews.register({
+    name: "CAD marks",
+    shows: [".viewer-cad-marks", ".hud-cad"],
+    replaced: (change) => {
+      const entry = entryOf(change);
+      if (entry) objectsReplaced(entry, change.sops);
+      follow(change);
+    },
+    reread: (change) => {
+      if (change.metadata) metadataRead(change.entry, (sop) => !!DV.studyArrival && DV.studyArrival.isBehind(change.studyUid, sop));
+      follow(change);
+    },
+  });
 }
 
 DV.cadMarks = { readReport, reportsOf, placeOf, framesOf, resultsOf, linesOf, groupsOf, menuState, perform, CadLayer };

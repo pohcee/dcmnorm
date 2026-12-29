@@ -1071,7 +1071,8 @@ A member that the report has nothing for is left out, except at the top. Images 
     frame of the image. A type is that of a DICOM SCOORD: `POINT`, `MULTIPOINT`, `POLYLINE`, `CIRCLE` (centre, a point on
     it) or `ELLIPSE` (the ends of the long axis, then of the short one).
   - `certainty` and `probabilityOfCancer`: in percent, as the algorithm gives them.
-  - `properties[]`: what else it says of it, each a `name` with a `code`, a `number` and its `unit`, or a `text`.
+  - `properties[]`: what else it says of it, each a `name` with a `code`, a `number` and its `unit`, a `text`,
+    or a `date` (`YYYYMMDD`).
   - `parts` of a calcification cluster are its individual calcifications.
   - `trackingId`, `trackingUid`, `impression`.
   - `impressionIntent`: that of the impression that the finding is in, where it is another than `intent`. A display goes by both.

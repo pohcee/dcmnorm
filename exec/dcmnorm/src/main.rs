@@ -5886,6 +5886,9 @@ fn read_description(
 
 type SourceHeader = (dcmnorm_object::InMemDicomObject, PathBuf);
 
+/// The mode whose description names its images by their number.
+const CAD_CREATE: &str = "--cad-create";
+
 /// The headers of the `images` that an object is made on, for the mode `flag`: files, or folders, in which
 /// other files and objects made from images are left aside.
 fn read_images(
@@ -5900,7 +5903,14 @@ fn read_images(
     for given in images {
         for path in walk_files(std::slice::from_ref(given))? {
             // A folder may hold other files, a result of this command among them.
-            if (folder && !has_dicm_prefix(&path)) || !seen.insert(path.clone()) {
+            if folder && !has_dicm_prefix(&path) {
+                continue;
+            }
+            if !seen.insert(path.clone()) {
+                // Without the second one, the numbers of those after it would mean other images.
+                if flag == CAD_CREATE {
+                    return Err(format!("{flag}: {} is there twice", path.display()).into());
+                }
                 continue;
             }
             sources.push((read_source_header(&path)?, path));
@@ -6203,8 +6213,8 @@ fn run_cad_info(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
 fn run_cad_create(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
     let (description, rest) = (&cli.paths[0], &cli.paths[1..]);
     let (output, images) = (&rest[rest.len() - 1], &rest[..rest.len() - 1]);
-    let spec = read_description("--cad-create", Some(description), output)?;
-    let sources = read_images("--cad-create", images, output)?;
+    let spec = read_description(CAD_CREATE, Some(description), output)?;
+    let sources = read_images(CAD_CREATE, images, output)?;
     let sources: Vec<_> = sources.into_iter().map(|(source, _)| source).collect();
     let object = build_cad_report(&spec, &sources, &ObjectBuildEnv::system())?;
     write_new_object(object, output)
