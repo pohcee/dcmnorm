@@ -2513,6 +2513,13 @@ and, of a fusion, both series with the opacity.
 - They are saved where the sink takes `"gsps"`. A storage that takes objects by their SOP class has to take `1.2.840.10008.5.1.4.1.1.11.3` and
   `1.2.840.10008.5.1.4.1.1.11.4`. (Feature `colour-states`.)
 
+<a id="presentation-states"></a>**Presentation states of other systems.** One opens from its series in the panel: the images it is of, series by series, each with its window, displayed area,
+lines, ellipses and texts.
+- Some vendors leave out the list of the images (Referenced Series Sequence, which the standard requires). They are then the ones that its windows, areas and marks name.
+- A state without marks looks like the plain images, so the pane says what it holds ("Window settings only, no marks"). What a state says that isn't shown is named too:
+  rotation or flip, a shutter, inverted greys, and marks of a kind that isn't drawn.
+- One that can't be shown says why: its images aren't in the study, it is only of other states, or it names no images.
+
 <a id="cad-marks"></a>**CAD marks.** When a study has a Mammography CAD SR, a line on each pane whose image it is about says "CAD results: off". A click on it, or
 "CAD results" in the pane's menu, shows what the algorithm marked: the outline or centre of each finding with its name and certainty, in every pane of the study.
 - They are off at first, and the line gives nothing of them away, so that the images can be read before. `config.cadMarks: true` has them on from the start.
