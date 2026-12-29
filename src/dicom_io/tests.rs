@@ -5389,6 +5389,36 @@ impl ScpHandlers for AssociationRecordingHandlers {
         Ok(Vec::new())
     }
 
+    fn on_find_dataset(
+        &self,
+        request: &super::FindRequest<'_>,
+    ) -> Result<super::FindOutcome, String> {
+        self.record(
+            "worklist",
+            &AssociationInfo {
+                calling_ae_title: request.calling_ae_title,
+                called_ae_title: request.called_ae_title,
+                peer: request.peer,
+            },
+        );
+        Ok(super::FindOutcome::matches(Vec::new()))
+    }
+
+    fn on_normalized(
+        &self,
+        request: &super::NormalizedRequest<'_>,
+    ) -> Result<super::NormalizedOutcome, String> {
+        self.record(
+            "commitment",
+            &AssociationInfo {
+                calling_ae_title: request.calling_ae_title,
+                called_ae_title: request.called_ae_title,
+                peer: request.peer,
+            },
+        );
+        Ok(super::NormalizedOutcome::success())
+    }
+
     fn on_move(&self, _study: &str, _destination: &str) -> Result<bool, String> {
         Err("on_move_from should have been called".to_owned())
     }
@@ -5416,6 +5446,7 @@ impl ScpHandlers for AssociationRecordingHandlers {
     }
 }
 
+/// The called AE title is the one the requestor used, which needn't be the server's own ("CTX-SCP"): it accepts any.
 #[test]
 fn scp_handlers_are_told_which_association_each_request_came_on() {
     let cache_dir = std::env::temp_dir().join(format!(
@@ -5433,6 +5464,10 @@ fn scp_handlers_are_told_which_association_each_request_came_on() {
         handlers.clone(),
         ScpOptions {
             ae_title: "CTX-SCP".to_owned(),
+            dataset_find_sop_classes: vec![
+                uids::MODALITY_WORKLIST_INFORMATION_MODEL_FIND.to_owned()
+            ],
+            normalized_sop_classes: vec![uids::STORAGE_COMMITMENT_PUSH_MODEL.to_owned()],
             ..Default::default()
         },
     )
@@ -5446,22 +5481,56 @@ fn scp_handlers_are_told_which_association_each_request_came_on() {
         &query,
         FindScuOptions {
             calling_ae_title: "FIND-SCU".to_owned(),
-            called_ae_title: Some("CTX-SCP".to_owned()),
-            max_pdu_length: 16384,
-            timeout: None,
-            on_log: None,
-            cancel: None,
+            called_ae_title: Some("FIND-AE".to_owned()),
             ..Default::default()
         },
     )
     .unwrap();
+    find_scu(
+        &destination,
+        &query,
+        FindScuOptions {
+            calling_ae_title: "BLANK-SCU".to_owned(),
+            called_ae_title: Some(String::new()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    super::find_scu_dataset(
+        &destination,
+        &worklist_query("CT", ""),
+        super::FindInformationModel::ModalityWorklist,
+        FindScuOptions {
+            calling_ae_title: "WORKLIST-SCU".to_owned(),
+            called_ae_title: Some("WORKLIST-AE".to_owned()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let committed = super::normalized_scu(
+        &destination,
+        &super::NormalizedScuRequest {
+            command: super::NormalizedCommand::Action,
+            sop_class_uid: uids::STORAGE_COMMITMENT_PUSH_MODEL.to_owned(),
+            sop_instance_uid: Some("1.2.840.10008.1.20.1.1".to_owned()),
+            type_id: Some(1),
+            dataset: Some(InMemDicomObject::new_empty()),
+        },
+        super::NormalizedScuOptions {
+            calling_ae_title: "COMMIT-SCU".to_owned(),
+            called_ae_title: Some("COMMIT-AE".to_owned()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(committed.status, 0);
     let move_result = move_scu(
         &destination,
         "MOVE-DEST",
         "1.2.3.4.5",
         MoveScuOptions {
             calling_ae_title: "MOVE-SCU".to_owned(),
-            called_ae_title: Some("CTX-SCP".to_owned()),
+            called_ae_title: Some("MOVE-AE".to_owned()),
             max_pdu_length: 16384,
             timeout: None,
             stale_data_path: None,
@@ -5480,7 +5549,7 @@ fn scp_handlers_are_told_which_association_each_request_came_on() {
         &[fixture_path("sr.dcm")],
         StoreScuOptions {
             calling_ae_title: "STORE-SCU".to_owned(),
-            called_ae_title: Some("CTX-SCP".to_owned()),
+            called_ae_title: Some("STORE-AE".to_owned()),
             max_pdu_length: 16384,
             never_transcode: true,
             timeout: None,
@@ -5493,19 +5562,18 @@ fn scp_handlers_are_told_which_association_each_request_came_on() {
 
     let seen = wait_for(|| {
         let seen = handlers.seen.lock().unwrap().clone();
-        (seen.len() == 3).then_some(seen)
+        (seen.len() == 6).then_some(seen)
     });
     let expected = [
-        ("find", "FIND-SCU"),
-        ("move", "MOVE-SCU"),
-        ("complete", "STORE-SCU"),
+        ("find", "FIND-SCU", "FIND-AE"),
+        ("find", "BLANK-SCU", "CTX-SCP"),
+        ("worklist", "WORKLIST-SCU", "WORKLIST-AE"),
+        ("commitment", "COMMIT-SCU", "COMMIT-AE"),
+        ("move", "MOVE-SCU", "MOVE-AE"),
+        ("complete", "STORE-SCU", "STORE-AE"),
     ];
-    for ((what, calling, called, peer), (expected_what, expected_calling)) in
-        seen.iter().zip(expected)
-    {
-        assert_eq!(*what, expected_what);
-        assert_eq!(calling, expected_calling);
-        assert_eq!(called, "CTX-SCP");
+    for ((what, calling, called, peer), expected) in seen.iter().zip(expected) {
+        assert_eq!((*what, calling.as_str(), called.as_str()), expected);
         assert!(
             peer.starts_with("127.0.0.1:") && peer.len() > "127.0.0.1:".len(),
             "peer should be ip:port, got {peer:?}"

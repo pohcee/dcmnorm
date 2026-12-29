@@ -272,7 +272,9 @@ const newHeader = await writeHeader(header.toBuilder().set(Tag.PatientID, VR.LO,
 `startDicomServer`'s `onFind`, `onMove` and `onAssociationComplete` get, as their last argument,
 `associationJson`: `{"callingAeTitle","calledAeTitle","peer"}` for the association the request came on
 (`peer` is the requestor's `ip:port`), so an application can log which association a request came
-from. Callbacks that don't take it keep working unchanged.
+from. `calledAeTitle` is the title that the requestor called, here and in `onFindDataset`,
+`onFindPage` and `onNormalizedRequest`. The server accepts any title, so it can differ from the
+server's own; it is the server's own if the requestor left it blank. Callbacks that don't take it keep working unchanged.
 
 ```js
 const who = (associationJson) => {
@@ -483,15 +485,15 @@ const COMMITMENT = "1.2.840.10008.1.20.1";
 const server = dcmnorm.startDicomServer(104, cacheDir, "ARCHIVE", null, null,
   onFind, onMove, onAssociationComplete, onLog, null, null,
   async (err, requestJson) => {
-    const { command, callingAeTitle, dataset } = JSON.parse(requestJson);
+    const { command, callingAeTitle, calledAeTitle, dataset } = JSON.parse(requestJson);
     if (command !== "N-ACTION") return JSON.stringify({ status: 0x0211 });
     const address = addressOf(callingAeTitle); // your own list: the request doesn't say where to answer
     if (!address) return JSON.stringify({ status: 0x0110, errorComment: "unknown AE title" });
-    queue.add(() => report(address, callingAeTitle, dataset));
+    queue.add(() => report(address, { callingAeTitle: calledAeTitle, calledAeTitle: callingAeTitle }, dataset));
     return JSON.stringify({ status: 0 });
   }, [COMMITMENT]);
 
-async function report(address, calledAeTitle, asked) {
+async function report(address, aeTitles, asked) {
   const { kept, failed } = await check(asked["00081199"].Value); // items with 00081150 and 00081155
   const dataset = { "00081195": asked["00081195"] };
   if (kept.length) dataset["00081199"] = { vr: "SQ", Value: kept };
@@ -499,7 +501,7 @@ async function report(address, calledAeTitle, asked) {
   await dcmnorm.normalizedScu(address, JSON.stringify({
     command: "N-EVENT-REPORT", sopClassUid: COMMITMENT, sopInstanceUid: "1.2.840.10008.1.20.1.1",
     eventTypeId: failed.length ? 2 : 1, dataset,
-  }), { callingAeTitle: "ARCHIVE", calledAeTitle, timeoutMs: 30000 });
+  }), { ...aeTitles, timeoutMs: 30000 });
 }
 ```
 

@@ -591,6 +591,9 @@ long-running `move` can't starve an unrelated concurrent `abort()`/`release()`; 
     (the requestor's `"ip:port"`) for the association the request came on, so an application can
     log which association a request came from (`on_find(filter, association)`, and so on). Off by
     default, so callables written for the shorter signatures keep working unchanged.
+    `called_ae_title` is the title that the requestor called, here and in the requests below. The
+    server accepts any title, so it can differ from the server's own; it is the server's own if the
+    requestor left it blank.
   - `on_find_dataset(request: dict) -> dict` (optional) - answers C-FIND for the SOP classes in
     `dataset_find_sop_classes` (default: Modality Worklist only) with whole datasets, sequences
     included. `request` has `sop_class_uid`, `calling_ae_title`, `called_ae_title`, `peer` and
