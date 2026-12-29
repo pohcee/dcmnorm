@@ -30,7 +30,7 @@ function load(names = {}) {
       lossySourceSyntax: () => null,
       setStatusText() {},
       opfsCache: { get: async () => null, set: async () => {} },
-      MprController: { isSeriesEligible: () => false },
+      MprController: { isSeriesEligible: () => false, drawsImagesFromVolume: () => false },
       ...names,
     },
   });

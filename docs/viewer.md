@@ -476,6 +476,10 @@ const off = session.on("layout-changed", (state) => {});
   A region on a slice that is drawn from the volume, or on a layer of a stack held with loss or made smaller, has the numbers of
   that image's own stored values, which are loaded for it (meanwhile it has none, and loaded again when they left the GPU): never
   those of the volume or of such a stack. When they can't be loaded it says "No pixel statistics" until the image is shown again.
+  An image is drawn from its series' volume only where the volume's slices are the series' images, one for one and as they are
+  stored. Where several images are at one position (time points, b-values, echoes), the slices are unevenly spaced or the gantry is
+  tilted, each is drawn from its own pixels, and fusion and colour maps show in MPR only. MPR and 3D take, of the images at one
+  position, the one with the lowest Instance Number.
   `"partial"` is not given yet.
 - `set(state)` lays out the screens it names and leaves the others, which go on waiting for what they wait for. What fills a
   pane last counts, whichever is done first: another `set`, a protocol that is chosen, or a series that the reader puts there
