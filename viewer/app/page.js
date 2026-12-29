@@ -74,11 +74,11 @@ async function openIdc({ study, series }) {
   session.opened.then(() => showSeries(session)).catch((error) => console.warn(error.message));
   return session;
 }
-// The start screen, with the search of the Imaging Data Commons.
+// The start screen, with the studies of other servers.
 async function startScreen() {
   if (!hasIdc) return start();
-  const { idc } = await sources();
-  return start({ startScreen: { sources: ["folder", "files", idc(), "drop"] } });
+  const { dicomweb, gcs, idc } = await sources();
+  return start({ startScreen: { sources: ["folder", "files", idc(), gcs(), dicomweb(), "drop"] } });
 }
 async function begin() {
   if (!isPublic) return start();

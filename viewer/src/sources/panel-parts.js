@@ -66,10 +66,10 @@ export function rowOf({ name, corner = "", facts = [], size = [], study }, press
 export const countText = (shown, isMore) => (!shown ? t("No study was found.") : isMore ? tn("The first {n} study", "The first {n} studies", shown) : tn("{n} study", "{n} studies", shown));
 
 /**
- * What an open study says after where it is from: the series that are held back, what went wrong, and the sign-in when it has run out.
- * storage: fileStudies()'s. state: its onState's. access: access.js's, or null.
+ * What an open study says after where it is from: the series that are held back, and what went wrong.
+ * storage: fileStudies()'s. state: its onState's.
  */
-export function stateParts(storage, { held, problem }, access = null) {
+export function stateParts(storage, { held, problem }) {
   const parts = [];
   if (held.length) {
     const more = element("details", "dv-credit-held");
@@ -78,51 +78,11 @@ export function stateParts(storage, { held, problem }, access = null) {
     more.append(element("summary", "", t("Large series not loaded: {count}", { count: held.length })), all);
     parts.push(more);
   }
-  if (access && access.isNeeded) {
-    const said = element("span", "dv-credit-problem", `${t("Your sign-in has ended.")} `);
-    said.setAttribute("role", "alert");
-    said.append(button(t("Sign in again"), () => access.signIn().catch(() => {})));
-    parts.push(said);
-  } else if (problem) {
+  if (problem) {
     const said = element("span", "dv-credit-problem", `${problem} `);
     said.setAttribute("role", "alert");
     said.append(button(t("Try again"), () => storage.listAgain()));
     parts.push(said);
   }
   return parts;
-}
-
-/**
- * The panel of a source that may need a sign-in: show() draws what is behind it, at once where nothing is to be asked of the reader.
- * onEnd: the panel's signal.
- */
-export function behindSignIn(root, access, signal, show) {
-  if (!access.auth) return show();
-  const gate = element("div", "dv-search-sign-in");
-  const status = statusLine();
-  const press = button(access.auth.label || t("Sign in"), async () => {
-    press.disabled = true;
-    status.textContent = t("Waiting for the sign-in...");
-    try {
-      await access.signIn(signal);
-    } catch (error) {
-      if (!signal.aborted) status.textContent = `${t("The sign-in didn't work.")} (${error.message})`;
-    }
-    press.disabled = false;
-  }, "btn btn-primary");
-  gate.append(press, status);
-  const drawn = () => (gate.hidden = !access.isNeeded);
-  gate.hidden = true;
-  root.prepend(gate);
-  const off = access.subscribe(drawn);
-  signal.addEventListener("abort", off, { once: true });
-  // Asks nothing of the reader: it only says whether there is something to ask.
-  access.headers(signal).then(() => {
-    drawn();
-    if (!signal.aborted) show();
-  }, (error) => {
-    if (signal.aborted) return;
-    gate.hidden = false;
-    status.textContent = `${t("The sign-in didn't work.")} (${error.message})`;
-  });
 }

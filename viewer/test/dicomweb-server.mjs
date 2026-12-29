@@ -3,12 +3,12 @@
 const valueOf = (header, tag) => String(header[tag]?.Value?.[0]?.Alphabetic ?? header[tag]?.Value?.[0] ?? "");
 
 /**
- * root: its address. token: what `Authorization: Bearer` has to have, null: open. onePart: answers a file only as application/dicom.
- * -> {asked: ["GET <path and query>"], tokens: what came as Authorization, answer(url, headers) -> {status, type, body}, token (may be set)}
+ * root: its address. isClosed: it asks for a sign-in. onePart: answers a file only as application/dicom.
+ * -> {asked: ["GET <path and query>"], answer(url, headers) -> {status, type, body}}
  */
-export function dicomwebServer(studies, { root = "https://pacs.example/dicom-web", token = null, onePart = false, changed = (dicom) => dicom } = {}) {
+export function dicomwebServer(studies, { root = "https://pacs.example/dicom-web", isClosed = false, onePart = false, changed = (dicom) => dicom } = {}) {
   const objects = studies.flatMap((study) => study.objects);
-  const server = { asked: [], tokens: [], token, answer };
+  const server = { asked: [], answer };
   const json = (value) => (value.length ? { status: 200, type: "application/dicom+json", body: JSON.stringify(value) } : { status: 204, type: "", body: null });
   const pick = (header, tags) => Object.fromEntries(tags.filter((tag) => header[tag]).map((tag) => [tag, header[tag]]));
   const first = (key) => [...Map.groupBy(objects, (object) => object[key]).values()].map(([one]) => one);
@@ -18,8 +18,7 @@ export function dicomwebServer(studies, { root = "https://pacs.example/dicom-web
     const path = address.slice(root.length);
     if (!address.startsWith(`${root}/`)) throw new Error(`the server has no ${address}`);
     server.asked.push(path);
-    server.tokens.push(headers.authorization || null);
-    if (server.token && headers.authorization !== `Bearer ${server.token}`) return { status: 401, type: "text/plain", body: "no" };
+    if (isClosed) return { status: 401, type: "text/plain", body: "no" };
     const [, , study, , series, , sop] = url.pathname.slice(new URL(root).pathname.length).split("/").map(decodeURIComponent);
     const isMetadata = url.pathname.endsWith("/metadata");
     if (!study) {

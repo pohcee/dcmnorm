@@ -126,14 +126,6 @@
   color-scheme: dark; /* the browser's calendar button */
 }
 
-.dv-search-sign-in {
-  padding: 24px 0;
-}
-
-.dv-search-sign-in[hidden] {
-  display: none;
-}
-
 .dv-search-status {
   min-height: 20px;
   margin: 14px 0 8px;

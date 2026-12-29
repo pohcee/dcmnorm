@@ -1,18 +1,17 @@
-// The DICOMweb source without its panel (src/sources/dicomweb/api.js, access.js), over a server in this process (dicomweb-server.mjs), and the studies in files
-// of a bucket (src/sources/google/bucket-studies.js).
+// The DICOMweb source without its panel (src/sources/dicomweb/api.js), over a server in this process (dicomweb-server.mjs), and the studies in files
+// of a bucket (src/sources/gcs/bucket-studies.js).
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
-let Api, Files, Kit, Answers, Server, Bucket, Archive, Fixtures, AccessModule;
+let Api, Files, Kit, Answers, Server, Bucket, Archive, Fixtures;
 const { fetch: realFetch } = globalThis;
 const TEXT = { notFound: "no such study", missing: "no such file", failed: "no answer", list: "incomplete", denied: "not allowed" };
 const ROOT = "https://pacs.example/dicom-web";
 
 test.before(async () => {
   Api = await import("../src/sources/dicomweb/api.js");
-  AccessModule = await import("../src/sources/access.js");
   Files = await import("../src/sources/file-study.js");
-  Bucket = await import("../src/sources/google/bucket-studies.js");
+  Bucket = await import("../src/sources/gcs/bucket-studies.js");
   Kit = await import("../src/testing/synthetic.js");
   Answers = await import("../src/testing/answers.js");
   Server = await import("./dicomweb-server.mjs");
@@ -35,10 +34,7 @@ function serve(server) {
     return new Response(body, { status, headers: type ? { "content-type": type } : {} });
   };
 }
-const serverAt = (auth = null) => {
-  const access = new AccessModule.Access(auth, [new URL(ROOT).origin]);
-  return { url: ROOT, name: "pacs", access, request: access.request, retryMs: [1] };
-};
+const serverAt = () => ({ url: ROOT, name: "pacs", retryMs: [1] });
 async function opened(server, study, options = {}) {
   const states = [];
   const storage = Files.fileStudies({
@@ -63,8 +59,7 @@ async function filesOf(handle, study) {
 test("a study's headers come from the server's list, and its files as they are, in a multipart answer or a plain one", async () => {
   const study = Kit.syntheticStudy(1);
   for (const onePart of [false, true]) {
-    const service = Server.dicomwebServer([study], { onePart });
-    serve(service);
+    serve(Server.dicomwebServer([study], { onePart }));
     const { handle } = await opened(serverAt(), study.studyUid);
     assert.equal(handle.onDemand, undefined);
     await isAll(handle);
@@ -74,7 +69,6 @@ test("a study's headers come from the server's list, and its files as they are, 
     await filesOf(handle, study);
     const { instances } = await handle.snapshot();
     assert.deepEqual(instances.map(({ size }) => size).sort(), study.objects.map((o) => o.bytes.length).sort());
-    assert.ok(service.tokens.every((token) => token === null));
     handle.close();
   }
 });
@@ -93,8 +87,8 @@ test("a study that isn't there, and one that may not be read", async () => {
   const study = Kit.syntheticStudy(1);
   serve(Server.dicomwebServer([study]));
   await assert.rejects(opened(serverAt(), "1.2.3"), { code: "DV_STUDY_NOT_FOUND" });
-  globalThis.fetch = async () => new Response("no", { status: 403 });
-  await assert.rejects(opened(serverAt(), study.studyUid), { code: "DV_STORAGE_FAILED", message: "not allowed (HTTP 403)" });
+  serve(Server.dicomwebServer([study], { isClosed: true }));
+  await assert.rejects(opened(serverAt(), study.studyUid), { code: "DV_STORAGE_FAILED", message: "not allowed (HTTP 401)" });
 });
 
 test("a series that turns out large is held back once it is listed, and loaded when the reader wants it", async () => {
@@ -139,68 +133,6 @@ test("a search asks for names by their beginning, and for a page at a time", asy
   assert.deepEqual(["PatientName", "fuzzymatching", "PatientID", "StudyDate"].map((name) => query.get(name)), ["A*", "true", "7", "20260101-"]);
 });
 
-test("the sign-in goes with each request; refused at once by many, it is renewed once", async () => {
-  const study = Kit.syntheticStudy(1);
-  const service = Server.dicomwebServer([study], { token: "two" });
-  serve(service);
-  let token = "one";
-  let renewed = 0;
-  const auth = {
-    async headers({ renew }) {
-      if (renew) {
-        renewed += 1;
-        await new Promise((resolve) => setTimeout(resolve, 5));
-        token = "two";
-      }
-      return { Authorization: `Bearer ${token}` };
-    },
-  };
-  const { handle } = await opened(serverAt(auth), study.studyUid);
-  await isAll(handle);
-  service.token = "three";
-  token = "two";
-  assert.equal(renewed, 1);
-  handle.close();
-});
-
-test("requests wait while the reader has to sign in, and go on after it; nothing is sent to another server", async () => {
-  const study = Kit.syntheticStudy(1);
-  const service = Server.dicomwebServer([study], { token: "one" });
-  serve(service);
-  let token = null;
-  const auth = {
-    headers: async () => {
-      if (!token) throw AccessModule.signInNeeded();
-      return { Authorization: `Bearer ${token}` };
-    },
-    signIn: async () => (token = "one"),
-  };
-  const server = serverAt(auth);
-  const opening = opened(server, study.studyUid);
-  await until(() => server.access.isNeeded, "the reader is asked");
-  assert.equal(service.asked.length, 0);
-  await server.access.signIn();
-  const { handle } = await opening;
-  await isAll(handle);
-  assert.equal(server.access.isNeeded, false);
-  handle.close();
-
-  let sent;
-  globalThis.fetch = async (url, options) => {
-    sent = options.headers;
-    return new Response("{}");
-  };
-  await server.request("https://elsewhere.example/x", { headers: {}, read: (response) => response.text() });
-  assert.deepEqual(sent, {});
-  // A wait ends with its request.
-  token = null;
-  const stop = new AbortController();
-  const asked = server.request(`${ROOT}/studies`, { signal: stop.signal, headers: {}, read: (response) => response.text() });
-  await until(() => server.access.isNeeded, "asked again");
-  stop.abort(new Error("enough"));
-  await assert.rejects(asked, /enough/);
-});
-
 test("the first part of an answer: with its length or without, and one that was cut short", async () => {
   const text = (blob) => blob.text();
   const type = 'multipart/related; boundary=b1; type="application/dicom"';
@@ -217,21 +149,21 @@ test("files of a bucket: their studies, without what is no DICOM file, and nothi
   const bytes = new Map(objects.map((o, i) => [`f/${i}.dcm`, new Uint8Array(o.bytes)]));
   bytes.set("f/notes.txt", new TextEncoder().encode("x".repeat(500)));
   const read = [];
-  const ask = async (url, { headers }) => {
+  globalThis.fetch = async (url, { headers = {} }) => {
     const name = decodeURIComponent(new URL(url).pathname.split("/").pop());
     const [, from, to] = /^bytes=(\d+)-(\d+)$/.exec(headers.Range) || [null, 0, bytes.get(name).length - 1];
     read.push([name, Number(from), Number(to)]);
-    return new Blob([bytes.get(name).slice(Number(from), Number(to) + 1)]);
+    return new Response(bytes.get(name).slice(Number(from), Number(to) + 1), { status: headers.Range ? 206 : 200 });
   };
   const files = [...bytes].map(([name, own]) => ({ bucket: "b", name, size: own.length, content: name }));
-  const found = await Bucket.studiesIn(files, { wasm, ask });
+  const found = await Bucket.studiesIn(files, { wasm });
   assert.equal(found.other, 1);
   assert.deepEqual(found.studies.map((s) => s.study).sort(), studies.map((s) => s.studyUid).sort());
   const own = found.studies.find((s) => s.study === studies[0].studyUid);
   assert.equal(own.images, studies[0].objects.length);
   const Buckets = await import("../src/sources/buckets.js");
   const storage = Files.fileStudies({
-    archive: { find: async () => ({ summary: {}, series: own.series }), read: (file, from, to, signal) => Buckets.readFile(file, from, to, { signal, ask }), head: () => assert.fail("read again") },
+    archive: { find: async () => ({ summary: {}, series: own.series }), read: (file, from, to, signal) => Buckets.readFile(file, from, to, { signal }), head: () => assert.fail("read again") },
     text: TEXT,
   });
   const handle = await storage.open(studies[0].studyUid);

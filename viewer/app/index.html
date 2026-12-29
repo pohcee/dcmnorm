@@ -12,8 +12,8 @@
        it; empty in git, so this page registers none). -->
   <link rel="manifest" href="manifest.webmanifest" />
   <meta name="dv-service-worker" content="" />
-  <!-- "on": this page opens studies of the Imaging Data Commons (src/sources/idc). A build says so (build-site.mjs
-       --idc) and adds its services to the policy above; as it is here, the page asks nobody but its own server. -->
+  <!-- "on": this page also opens studies of the Imaging Data Commons, of public buckets and of open DICOMweb servers
+       (src/sources). A build says so (build-site.mjs --idc) and lets the policy above ask https: servers; as it is here, the page asks nobody but its own server. -->
   <meta name="dv-idc" content="" />
 
   <meta name="description" content="Open DICOM studies from your computer in the browser: series, MPR, measurements, key images and reports. Part of the open-source dcmnorm toolkit. Nothing is uploaded. Not for diagnostic use." />

@@ -1,8 +1,8 @@
 // The search of a DICOMweb server in the start screen's panel.
 import "../../viewer/i18n.js";
-import { behindSignIn, button, countText, element, labelled, rowOf, statusLine, submitButton, textField } from "../panel-parts.js";
+import { button, countText, element, labelled, rowOf, statusLine, submitButton, textField } from "../panel-parts.js";
 import { findStudies } from "./api.js";
-import { studyFrom } from "./study.js";
+import { serverOf, studyFrom } from "./study.js";
 
 const { t, tn } = globalThis.DVI18n;
 
@@ -13,14 +13,36 @@ function resultOf(found, press) {
   }, press);
 }
 
+/** The address of a server, then its search. */
+export function renderServers(panel, ctx, { retryMs }) {
+  const form = element("form", "dv-search-form");
+  const address = textField("url", { required: true, placeholder: "https://.../dicom-web" });
+  const line = element("div", "dv-search-line");
+  line.append(labelled(t("Address of the DICOMweb server"), address), submitButton(t("Connect")));
+  const note = element("p", "dv-search-note", t("Only a server that asks for no sign-in, and that answers pages of other sites (CORS). What you search for is sent to it."));
+  form.append(line, note);
+  const search = element("div");
+  panel.append(form, search);
+  let stop = new AbortController(); // of the search that is shown
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    stop.abort();
+    stop = new AbortController();
+    search.replaceChildren();
+    const url = address.value.trim().replace(/\/studies\/?$/, "");
+    try {
+      renderSearch(search, { ...ctx, signal: AbortSignal.any([ctx.signal, stop.signal]) }, serverOf({ url, retryMs }));
+    } catch {
+      search.replaceChildren(element("p", "dv-search-status", t("That is no address of a DICOMweb server")));
+    }
+  });
+  address.focus();
+}
+
 /** server: study.js's serverOf(). ctx: the panel's (docs/viewer.md "The start screen's sources"). */
 export function renderSearch(panel, ctx, server) {
   const root = element("div", "dv-search");
   panel.append(root);
-  behindSignIn(root, server.access, ctx.signal, () => drawSearch(root, ctx, server));
-}
-
-function drawSearch(root, ctx, server) {
   const form = element("form", "dv-search-form");
   const name = textField("search");
   const patient = textField();

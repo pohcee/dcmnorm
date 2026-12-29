@@ -1,5 +1,5 @@
 // A DICOMweb server (PS3.18): what a search and a study's list ask of it, and its objects as files.
-import { ServiceError, json } from "../requests.js";
+import { ServiceError, json, request } from "../requests.js";
 
 export const PAGE = 25;
 const JSON_TYPE = "application/dicom+json";
@@ -19,7 +19,7 @@ const numberOf = (dicom, tag) => Number(textOf(dicom, tag)) || 0;
 
 // No matches are an answer without a body (204) on some servers.
 const listed = async (response) => (response.status === 204 ? [] : json(response));
-const ask = (server, path, options) => server.request(`${server.url}${path}`, { signal: options.signal, retryMs: server.retryMs, headers: { Accept: JSON_TYPE }, read: listed });
+const ask = (server, path, options) => request(`${server.url}${path}`, { signal: options.signal, retryMs: server.retryMs, headers: { Accept: JSON_TYPE }, read: listed });
 
 /**
  * given: {name, patient, accession, from, to}: the patient's name by its beginning, the dates as DICOM DA. -> {studies: [{study, date, description, modalities,
@@ -105,7 +105,7 @@ function fileOf(path, series, dicom) {
 export async function readObject(server, { path }, signal) {
   for (const [i, Accept] of FILE_TYPES.entries()) {
     try {
-      return await server.request(`${server.url}${path}`, { signal, retryMs: server.retryMs, headers: { Accept }, read: fileIn });
+      return await request(`${server.url}${path}`, { signal, retryMs: server.retryMs, headers: { Accept }, read: fileIn });
     } catch (error) {
       const isOther = error instanceof ServiceError && (error.status === 400 || error.status === 406 || error.status === 415);
       if (!isOther || i === FILE_TYPES.length - 1) throw error;

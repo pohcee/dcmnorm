@@ -45,7 +45,7 @@ not `viewer/app/`.
 
 `node scripts/build-site.mjs --out dist/site` builds the static site as it is published: the page, the manifest, a
 service worker and a content-hashed copy of every file the page loads. Serve `dist/site/` and open `index.html`.
-With `--idc` the page also searches and opens the studies of the [Imaging Data Commons](#the-start-screens-sources).
+With `--idc` the page also opens studies of the [Imaging Data Commons, public buckets and open DICOMweb servers](#the-start-screens-sources).
 `--page examples/labeling/index.html` builds the [labeling](#labeling) demo that way, into `dist/labeling/`.
 
 Tests:
@@ -254,42 +254,27 @@ button's text, `api` another address of IDC's API. The page's policy needs its s
 - `idcStudy({ studyUid, series })` gives one study without the start screen: `mount(element, { storage, studyUid })` with its `storage`, and
   `session.statusSlot().append(credit)`.
 
-**A DICOMweb server**, open or with a sign-in:
+**An open DICOMweb server**, and **public buckets** of Google Cloud Storage:
 
 ```js
-import { dicomweb, gcs, googleSignIn, healthcare } from "dcmnorm-viewer/sources";
+import { dicomweb, gcs } from "dcmnorm-viewer/sources";
 
-const signIn = googleSignIn({ clientId: "....apps.googleusercontent.com" });
-const sources = [
-  dicomweb({ url: "https://pacs.example/dicom-web", name: "Our PACS", auth: { headers: async ({ renew }) => ({ Authorization: await ourToken(renew) }) } }),
-  healthcare({ signIn, store: "projects/p/locations/us/datasets/d/dicomStores/s" }),
-  gcs({ signIn }),
-  "files",
-];
+const sources = [dicomweb({ url: "https://pacs.example/dicom-web", name: "Our archive" }), gcs({ bucket: "our-public-bucket" }), "files"];
 ```
 
-- `url` is the address up to `/studies`. The search takes a patient's name (by its beginning), a patient ID, an accession number and dates. The server has to
-  answer a page of another address (CORS), with `Accept` and `Authorization` among the headers it allows, and is added to the page's `connect-src`.
+Neither has a sign-in: a server or bucket that asks for one can't be read. A page that has a sign-in of its own gives the viewer a `StudyStorage` from a source
+of its own.
+
+- `dicomweb({ url })`: the address up to `/studies`. Without `url` the reader types one, and the page's policy has to allow it (`connect-src https:`). The
+  search takes a patient's name (by its beginning), a patient ID, an accession number and dates. The server has to answer pages of other sites (CORS), with
+  `Accept` among the headers it allows.
 - A study is listed from the server's metadata, and its objects come whole, as they are stored. That goes for slides too: DICOMweb has no byte ranges. How large
   an object is, is estimated from its pixels, and the large ones wait for "Load" as those of IDC do, unless there is nothing else in the study.
 - Nothing is written to the server. Work is saved as a download, or by the page's `sink`.
-- `dicomwebStudy({ url, auth, studyUid })` gives `{ storage, studyUid, credit }` for one study without the start screen.
-
-**Sign-in.** `auth` is any the page has: `headers({ signal, renew })` gives the headers of a request, and is asked again with `renew: true` when the server
-refused them (401). When it takes the reader to renew them, it rejects with an error of the `code` `DV_SIGN_IN`: the requests wait, and the viewer shows a
-button (`label`) that calls `signIn()`, in the panel or in the status bar of an open study. The headers are sent to the source's own server only.
-
-**Google Cloud.** `googleSignIn({ clientId })` opens Google's own window from a press of the reader. The page needs no server for it, only an OAuth client of the
-type "Web application" with the page's address among its JavaScript origins; the APIs that are used are enabled in the client's project. The token is kept in
-memory, for about an hour; then the reader signs in again, and an open study goes on. Google's script is loaded when a source that needs it is opened.
-
-- `healthcare({ signIn, store? })` is a DICOM store of the Cloud Healthcare API. Without `store` the reader names a project and chooses one. Its scope,
-  `cloud-healthcare`, is for reading and writing, as there is none for reading alone; the viewer only reads. What an account may see is said by its roles.
-- `gcs({ signIn?, bucket?, prefix? })` shows a bucket's folders and opens the studies in one, or a file. Files say which study they are of only in their
-  first bytes, so each is read that far, up to 5000 at a time. Slides are read by byte ranges. Without `signIn` it reads public buckets; `bucket` and `prefix`
-  keep it to one place. It opens DICOM files, not archives (.zip) or other slide formats.
-- The page's policy: `googleSignIn.connect` has what `script-src`, `connect-src` and `frame-src` need, `healthcare.connect` and `gcs.connect` the servers for
-  `connect-src`. A page that sends `Cross-Origin-Opener-Policy: same-origin` has to send `same-origin-allow-popups`, or the window can't answer.
+- `dicomwebStudy({ url, studyUid })` gives `{ storage, studyUid, credit }` for one study without the start screen.
+- `gcs({ bucket?, prefix? })` shows a bucket's folders and opens the studies in one, or a file; the two options keep it to one place. Files say which study
+  they are of only in their first bytes, so each is read that far, up to 5000 at a time. Slides are read by byte ranges. It opens DICOM files, not archives
+  (.zip) or other slide formats. `gcs.connect` has the server for `connect-src`.
 
 ### The next study
 
@@ -530,9 +515,10 @@ shown on a slice, in two planes and in 3D; on a computer without a graphics card
 any study, and Save downloads what was drawn. The studies are made in the browser by `viewer/app/samples/`, so nothing but that code is loaded for them. They aren't offered with a `DV_BRANDING`, on a patient disc, or
 when the page is started by `DcmnormViewer.start(options)`, and aren't a part of the npm package.
 
-**The Imaging Data Commons** is on that page's start screen, in a build with `node scripts/build-site.mjs --idc`, which adds the archive's two servers to
-the page's `connect-src`; any other page asks no server but its own. `?idc=<StudyInstanceUID>` opens a study by its address, with
-`&series=<SeriesInstanceUID>` for one series on the whole screen. It is the [source `idc()`](#the-start-screens-sources), as any page can have it.
+**The Imaging Data Commons**, public buckets and open DICOMweb servers are on that page's start screen in a build with `node scripts/build-site.mjs --idc`,
+which adds `https:` to the page's `connect-src`, as the reader types a server's address; any other page asks no server but its own.
+`?idc=<StudyInstanceUID>` opens a study of IDC by its address, with `&series=<SeriesInstanceUID>` for one series on the whole screen. They are the
+[sources](#the-start-screens-sources) that any page can have.
 
 **What to open.** Pass at most one of these:
 - `storage`: the host's studies by the [host contract](viewer-host-contract.md), also while they are still arriving; see
@@ -705,7 +691,7 @@ name may change in any release.
 | `dcmnorm-viewer/hanging` | `hanging.js` | [What to fetch first, without a viewer](#what-to-fetch-first-without-a-viewer); `dcmnorm-viewer/hanging/vectors.json` are its test vectors; `FEATURES` too |
 | `dcmnorm-viewer/testing` | `testing.js` | [Testing a host's storage](#testing-a-hosts-storage) |
 | `dcmnorm-viewer/labeling` | `labeling.js` | [Labeling](#labeling); `FEATURES` too |
-| `dcmnorm-viewer/sources` | `sources.js` | [The start screen's sources](#the-start-screens-sources): `idc`, `dicomweb`, `healthcare`, `gcs`, `googleSignIn`; `FEATURES` too |
+| `dcmnorm-viewer/sources` | `sources.js` | [The start screen's sources](#the-start-screens-sources): `idc`, `dicomweb`, `gcs`; `FEATURES` too |
 | `dcmnorm-viewer/model` | `model.js` | [Asking a model](#asking-a-model); `FEATURES` too |
 | `dcmnorm-viewer/surface` | `surface.js` | the page for a second screen ([More than one screen](#more-than-one-screen)), as a module; `dcmnorm-viewer/surface/index.html` is the page |
 | none | `classic/dcmnorm-viewer.js` | the viewer for a page opened from disk, below |
