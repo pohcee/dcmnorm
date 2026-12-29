@@ -39,7 +39,7 @@ async function drag(page, tool, from, to) {
 }
 const save = async (page) => {
   await page.locator("#dv-btn-save").click();
-  await expect(page.locator("#status-text")).toContainText("Saved 1 object");
+  await expect(page.locator("#status-text")).toContainText("Saved 2 objects"); // the presentation state and the measurement report
   await expect(page.locator("#dv-save-badge")).toHaveText("");
 };
 const reopen = async (page) => {
@@ -65,8 +65,8 @@ test("marks on a colour clip are saved, one frame's and all frames', and are cha
   await page.locator("#btn-multiframe-play").click();
   await save(page);
 
-  const [file] = await opfsFiles(page, FOLDER);
-  const stored = await readStored(page, FOLDER, file);
+  const files = await Promise.all((await opfsFiles(page, FOLDER)).map((file) => readStored(page, FOLDER, file)));
+  const stored = files.find((json) => json["00080060"].Value[0] === "PR");
   expect(stored["00080016"].Value[0]).toBe(COLOR_PS);
   const frames = stored["00700001"].Value.map((a) => a["00081140"].Value[0]["00081160"]).map((e) => (e ? [].concat(e.Value).map(Number) : null));
   expect(frames).toEqual([[4], null]);
