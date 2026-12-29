@@ -42,7 +42,7 @@
   const dict = () => Object.create(null);
 
   /** The save part whose objects have this marker set, or null (an image, a registration). */
-  const partOfSet = (set) => (/^(gsps|slide):/.test(set) ? "measurements" : set === "kos" ? "keyImages" : set === "sr" || set === "pdf" ? "report" : /^seg:/.test(set) ? "segmentations" : /^pm:/.test(set) ? "parametricMaps" : null);
+  const partOfSet = (set) => (/^(gsps|slide):|^measurement-report$/.test(set) ? "measurements" : set === "kos" ? "keyImages" : set === "sr" || set === "pdf" ? "report" : /^seg:/.test(set) ? "segmentations" : /^pm:/.test(set) ? "parametricMaps" : null);
 
   /** -> {sop, state, error} of what a host said, or null. */
   function statusOf(said) {

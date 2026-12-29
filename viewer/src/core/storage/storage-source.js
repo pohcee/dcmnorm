@@ -77,7 +77,7 @@ const VC = viewerCore;
 
 // No `render`: a pane draws the stored image or nothing. (studies.render still answers: the series list's small pictures and
 // the colour images that the browser draws itself come from it.)
-export const STORAGE_CAPABILITIES = Object.freeze(["textureFirst", "metadata", "imageTexture", "imageStackTexture", "mprVolumeTexture", "mprVolumeSlices", "pdf", "histogram", "addObjects", "wsi", "register", "segmentations", "parametricMaps"]);
+export const STORAGE_CAPABILITIES = Object.freeze(["textureFirst", "metadata", "imageTexture", "imageStackTexture", "mprVolumeTexture", "mprVolumeSlices", "pdf", "histogram", "addObjects", "wsi", "register", "segmentations", "parametricMaps", "palettes"]);
 
 // How long what the host failed for good is asked for once more after the reader's "Try again" (contract section 4):
 // with no answer by then, it is failed again as the host last said.
@@ -1593,7 +1593,7 @@ export class StorageStudySource extends WasmStudySource {
     let series = null;
     if (action === "studies.render" || action === "studies.imageTexture" || action === "studies.wsiTile") entries = of(sopOf(payload), one(payload.frameIndex));
     else if (action === "studies.histogram") entries = of(sopOf(payload), payload.frameIndex == null ? null : one(payload.frameIndex));
-    else if (action === "studies.pdf" || action === "studies.videoInfo" || action === "studies.segmentation" || action === "studies.segmentationFrames" || action === "studies.parametricMap" || action === "studies.parametricMapFrames" || action === "studies.structureSet" || action === "studies.annotations" || action === "studies.surfaces") entries = of(sopOf(payload), null);
+    else if (action === "studies.pdf" || action === "studies.videoInfo" || action === "studies.palette" || action === "studies.segmentation" || action === "studies.segmentationFrames" || action === "studies.parametricMap" || action === "studies.parametricMapFrames" || action === "studies.structureSet" || action === "studies.annotations" || action === "studies.surfaces") entries = of(sopOf(payload), null);
     else if (action === "studies.imageStackTexture") {
       const start = Number(payload.frameStart);
       const size = Number(payload.frameCount);
@@ -2341,6 +2341,11 @@ export class StorageStudySource extends WasmStudySource {
   async _pdf(entry, payload) {
     await this._openAsked(payload);
     return super._pdf(entry, payload);
+  }
+
+  async _palette(entry, payload) {
+    await this._openAsked(payload);
+    return super._palette(entry, payload);
   }
 
   // The whole object: its header says where its frames are, and they are read from the file (segmentation-ops.js).

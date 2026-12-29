@@ -893,6 +893,11 @@ globalThis.DVI18n.add("es-419", {
   "The file says {declared} frames, the video has {frames}.": "El archivo indica {declared} cuadros, el video tiene {frames}.",
   // src/viewer/pdf-document.js
   "Page {page} of {count}": "Página {page} de {count}",
+  "Previous page (Page Up)": "Página anterior (Page Up)",
+  "Next page (Page Down)": "Página siguiente (Page Down)",
+  "First page": "Primera página",
+  "Last page": "Última página",
+  "Page": "Página",
   // src/viewer/registration-controller.js
   "DICOM REG": "DICOM REG",
   "manual": "manual",
@@ -1924,4 +1929,20 @@ globalThis.DVI18n.add("es-419", {
   "Reading {index}/{count}…": "Leyendo {index}/{count}…",
   "{n} image could not be read": {"one": "{n} imagen no se pudo leer", "other": "{n} imágenes no se pudieron leer"},
   "The first {count} regions": "Las primeras {count} regiones",
+  // Colours saved as presentation states (src/viewer/colour-state.js)
+  "The state's own": "El del estado de presentación",
+  "its colours can't be read here": "aquí no se pueden leer sus colores",
+  "the series in colour isn't in the studies that are open": "la serie en color no está en los estudios abiertos",
+  "the two series aren't registered": "las dos series no están corregistradas",
+  "Nothing is in colour here": "Aquí no hay nada en color",
+  "Only the colours of the open study can be saved": "Solo se pueden guardar los colores del estudio abierto",
+  "The overlay isn't shown": "La superposición no se muestra",
+  "The registration isn't confirmed": "El corregistro no está confirmado",
+  "Scanner coordinates aren't a registration that can be saved": "Las coordenadas del escáner no son un corregistro que se pueda guardar",
+  "Save the registration to the study first": "Guarde primero el corregistro en el estudio",
+  "nothing can be saved here": "aquí no se puede guardar nada",
+  "Save fusion to study": "Guardar fusión en el estudio",
+  "Save colours to study": "Guardar colores en el estudio",
+  "Not saved: another save is running. Try again when it is done.": "No guardado: hay otro guardado en curso. Intente de nuevo cuando termine.",
+  "Shown without its colours: {reason}": "Se muestra sin sus colores: {reason}",
 });

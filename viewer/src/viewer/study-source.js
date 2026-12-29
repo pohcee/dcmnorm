@@ -115,6 +115,10 @@
  *   studies.parametricMapFrames { ..., map: number in `maps`, frames: [index from 0...], shrink }
  *       -> { frames: [{ index, values, width, height }] }: Float32Array in the map's unit, NaN where there is no value; shrink k: the mean of
  *          each 2^k x 2^k pixels in place of them
+ * `palettes`: the colours of a Pseudo-Color or Blending presentation state (colour-state.js):
+ *   studies.palette { studyInstanceUID, seriesInstanceUID, sopInstanceUID }
+ *       -> { rgba }: its Palette Color Lookup Table spread over 256 entries (Uint8Array of 256 x 4), or null. A state that this viewer
+ *          saved names one of the viewer's own colour maps and needs none.
  * `wsi`: the slide viewport's two actions (the slide viewport and tile layer read them only when can("wsi")):
  *   studies.wsiLayout { studyInstanceUID, seriesInstanceUID }
  *       -> { layout, sopByInputIndex }: layout is dcmnorm-wasm's describeWsiLayout (levels with their tile layouts, LABEL/OVERVIEW
@@ -150,6 +154,7 @@ const DV_SOURCE_CAPABILITIES = Object.freeze([
   "wsi",
   "segmentations",
   "parametricMaps",
+  "palettes",
   "server",
 ]);
 

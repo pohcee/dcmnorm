@@ -208,7 +208,7 @@ class ViewportGrid {
     $("#btn-zoom-fit").on("click", () => dispatch((c) => c.isImageSelectionActive() && !c._isVolumeRendering() && c.fitToPane()));
     $("#viewer-zoom-pdf-row").on("click", "[data-pdf-zoom]", (event) => {
       const how = event.currentTarget.getAttribute("data-pdf-zoom");
-      dispatch((c) => c.setPdfZoom(Number(how) || how));
+      dispatch((c) => (how === "auto" ? c.resetView() : c.setPdfZoom(Number(how) || how))); // "auto" is Reset view: a turn goes too
     });
     $("#btn-zoom-reset").on("click", () => dispatch((c) => (c.isImageSelectionActive() || c.mprController.active) && c.resetView()));
 
@@ -275,15 +275,15 @@ class ViewportGrid {
 
     $("#btn-transform-rotate-cw").on("click", (event) => {
       event.preventDefault();
-      dispatch((c) => c.isImageSelectionActive() && c.rotateViewerImage(90));
+      dispatch((c) => (c.isImageSelectionActive() || c.isPdfSelected()) && c.rotateViewerImage(90));
     });
     $("#btn-transform-rotate-ccw").on("click", (event) => {
       event.preventDefault();
-      dispatch((c) => c.isImageSelectionActive() && c.rotateViewerImage(-90));
+      dispatch((c) => (c.isImageSelectionActive() || c.isPdfSelected()) && c.rotateViewerImage(-90));
     });
     $("#btn-transform-rotate-180").on("click", (event) => {
       event.preventDefault();
-      dispatch((c) => c.isImageSelectionActive() && c.rotateViewerImage(180));
+      dispatch((c) => (c.isImageSelectionActive() || c.isPdfSelected()) && c.rotateViewerImage(180));
     });
     $("#btn-transform-flip-h").on("click", (event) => {
       event.preventDefault();
@@ -295,7 +295,7 @@ class ViewportGrid {
     });
     $("#btn-transform-reset").on("click", (event) => {
       event.preventDefault();
-      dispatch((c) => c.isImageSelectionActive() && c.resetViewerTransform());
+      dispatch((c) => (c.isImageSelectionActive() || c.isPdfSelected()) && c.resetViewerTransform());
     });
 
     // MPR follows the exact same toggle-button + settings-chevron convention as Window/Level and
@@ -667,6 +667,12 @@ class ViewportGrid {
       // Tile mode: Page Up / Page Down move a page of tiles (the arrows still move a row).
       if ((event.key === "PageUp" || event.key === "PageDown") && this.activeController && this.activeController.tileMode && this.activeController.tileMode.active) {
         dispatch((c) => c.stepTilePage(event.key === "PageDown" ? 1 : -1));
+        event.preventDefault();
+        return;
+      }
+      // A PDF: Up and Down scroll its page, as in any document; Page Up and Page Down go through its pages.
+      if ((event.key === "ArrowUp" || event.key === "ArrowDown") && this.activeController && this.activeController.isPdfSelected()) {
+        dispatch((c) => c.scrollPdf(event.key === "ArrowDown" ? 1 : -1));
         event.preventDefault();
         return;
       }

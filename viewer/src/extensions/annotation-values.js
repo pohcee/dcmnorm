@@ -2,6 +2,7 @@
 // record (src/viewer/measurements.js) as values with their units, where it is, and which presentation state it is saved in.
 //
 //   createAnnotations({ DV }) -> (record) -> AnnotationSummary
+//   createContent({ DV, summary }) -> (records, { ids?, coordinates3d? }) -> AnnotationContent: DICOM content for a host's own report
 //
 // The numbers are those of the image that is here now, or there are none and `state` says why:
 //   ready      they are
@@ -14,6 +15,8 @@
 // `value` is the viewer's text, whatever the state is. `shown` is a number as that text and the label on the image have it: made by
 // the same functions (measurements.js shownValue, shownStatistics), so that what a host writes down is what the reader sees.
 import { saveView } from "./saved-view.js";
+import { trackingUidOf } from "../core/objects/common.js";
+import { measurementContent } from "../core/objects/measurement-report.js";
 
 /** UCUM, as in the viewer's own reports (src/core/objects/sr.js). Of pixel values: measurements.js statisticsOf. */
 const UNITS = { mm: "mm", mm2: "mm2", cm: "cm", cm2: "cm2", um: "um", um2: "um2", deg: "deg", px: "{pixels}", px2: "{square pixels}" };
@@ -162,6 +165,42 @@ export function createAnnotations({ DV, measurements = () => globalThis.DVMeasur
       ...(patient ? { patient } : {}),
       ...(view ? { view } : {}),
       ...(record.gsps ? { presentationState: record.gsps } : {}),
+      // A count point is reported with the others of its class, under the class's.
+      ...(record.type === "count" ? {} : { trackingUid: trackingUid(record) }),
     };
+  };
+}
+
+const trackingUid = ({ studyUid, seriesUid, id, uid }) => trackingUidOf({ study: studyUid, series: seriesUid, id, uid });
+
+/** Only numbers of images that are here: one whose `state` isn't "ready" is left out, with that as the reason. */
+export function createContent({ DV, summary, measurements = () => globalThis.DVMeasurements, saving = () => globalThis.DVMeasurementSave }) {
+  function requestOf(record, said) {
+    const metadata = record.sopUid ? DV.findInstanceMetadataInStudy(DV.studyStore.getEntry(record.studyUid).metadata, record.seriesUid, record.sopUid) : null;
+    const { id, type, seriesUid: series, modality } = record;
+    const own = record.space === "patient" ? { id, type, series, modality, patient: said.patient } : saving().toRequestMeasurement(record, metadata);
+    const values = measurements().computeValues(record);
+    const found = measurements().statisticsOf(record, metadata || undefined);
+    return {
+      ...own,
+      label: record.label ? record.label.name : said.value,
+      uid: trackingUid(record),
+      ...(values && record.space !== "slide" ? { value: values.value, unit: values.unit } : {}),
+      ...(found ? { stats: found } : {}),
+    };
+  }
+
+  return function content(records, { ids, coordinates3d }) {
+    const skipped = [];
+    const list = [];
+    const wanted = ids ? ids.map((id) => records.find((r) => r.id === id) || { id }) : records.filter((r) => !r.readOnly && !r.extension);
+    for (const record of wanted) {
+      const said = record.type ? summary(record) : { state: "not-here" };
+      if (said.state === "ready") list.push(requestOf(record, said));
+      else skipped.push({ id: record.id, reason: said.state });
+    }
+    const study = list.length ? wanted.find((r) => r.studyUid).studyUid : "";
+    const made = measurementContent(list, { study, coordinates3d });
+    return { ...made, skipped: [...skipped, ...made.skipped] };
   };
 }

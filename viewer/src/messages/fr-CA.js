@@ -893,6 +893,11 @@ globalThis.DVI18n.add("fr-CA", {
   "The file says {declared} frames, the video has {frames}.": "Le fichier indique {declared} trames, la vidéo en a {frames}.",
   // src/viewer/pdf-document.js
   "Page {page} of {count}": "Page {page} sur {count}",
+  "Previous page (Page Up)": "Page précédente (Page Up)",
+  "Next page (Page Down)": "Page suivante (Page Down)",
+  "First page": "Première page",
+  "Last page": "Dernière page",
+  "Page": "Page",
   // src/viewer/registration-controller.js
   "DICOM REG": "DICOM REG",
   "manual": "manuel",
@@ -1924,4 +1929,20 @@ globalThis.DVI18n.add("fr-CA", {
   "Reading {index}/{count}…": "Lecture {index}/{count}…",
   "{n} image could not be read": {"one": "{n} image n'a pas pu être lue", "other": "{n} images n'ont pas pu être lues"},
   "The first {count} regions": "Les {count} premières régions",
+  // Colours saved as presentation states (src/viewer/colour-state.js)
+  "The state's own": "Celle de l'état de présentation",
+  "its colours can't be read here": "ses couleurs ne peuvent pas être lues ici",
+  "the series in colour isn't in the studies that are open": "la série en couleur n'est pas dans les examens ouverts",
+  "the two series aren't registered": "les deux séries ne sont pas recalées",
+  "Nothing is in colour here": "Rien n'est en couleur ici",
+  "Only the colours of the open study can be saved": "Seules les couleurs de l'examen ouvert peuvent être enregistrées",
+  "The overlay isn't shown": "La superposition n'est pas affichée",
+  "The registration isn't confirmed": "Le recalage n'est pas confirmé",
+  "Scanner coordinates aren't a registration that can be saved": "Les coordonnées de l'appareil ne sont pas un recalage qui peut être enregistré",
+  "Save the registration to the study first": "Enregistrez d'abord le recalage dans l'examen",
+  "nothing can be saved here": "rien ne peut être enregistré ici",
+  "Save fusion to study": "Enregistrer la fusion dans l'examen",
+  "Save colours to study": "Enregistrer les couleurs dans l'examen",
+  "Not saved: another save is running. Try again when it is done.": "Non enregistré\u00a0: un autre enregistrement est en cours. Réessayez quand il sera terminé.",
+  "Shown without its colours: {reason}": "Affiché sans ses couleurs\u00a0: {reason}",
 });

@@ -9,6 +9,7 @@
 //   studies.mprVolumeTexture   {texture, dataBytes, seriesInstanceUID, volumeBuilt, volumeBuildMs}
 //   studies.histogram          {histograms: [dcmnorm FrameHistogram]}
 //   studies.videoInfo          {frames, declaredFrames, frameRate, codec, incomplete, damagedFrames}  (this source's own)
+//   studies.palette            the Palette Color Lookup Table of a presentation state: {rgba}, 256 entries (palette-ops.js)
 //   studies.segmentation       what a SEG or label map says of itself (dcmnorm-wasm's SegmentationDescription), from its header
 //   studies.segmentationFrames {frames: [{index, crop}]} of the asked `frames` (segmentation-ops.js)
 //   studies.parametricMap      what a parametric map says of itself (dcmnorm-wasm's ParametricMapDescription), from its header
@@ -89,7 +90,7 @@ const VC = viewerCore;
 
 // textureFirst: the files are here, so the viewer draws each stored image from its texture first and only (no
 // lossy render before it, no lossy prefetch); a remote source never has it (study-source.js DV_LOCAL_ONLY_CAPABILITIES).
-export const LOCAL_CAPABILITIES = Object.freeze(["metadata", "render", "imageTexture", "imageStackTexture", "mprVolumeTexture", "mprVolumeSlices", "pdf", "histogram", "textureFirst", "addObjects", "wsi", "register", "segmentations", "parametricMaps"]);
+export const LOCAL_CAPABILITIES = Object.freeze(["metadata", "render", "imageTexture", "imageStackTexture", "mprVolumeTexture", "mprVolumeSlices", "pdf", "histogram", "textureFirst", "addObjects", "wsi", "register", "segmentations", "parametricMaps", "palettes"]);
 
 // The actions that a reader waits for, unless the request says another priority.
 const INTERACTIVE_ACTIONS = Object.freeze(["studies.render", "studies.pdf", "studies.histogram", "studies.mprReformat"]);
@@ -105,6 +106,7 @@ const DEFAULT_PRIORITY = Object.freeze({
   "studies.mprVolumeTexture": "texture",
   "studies.wsiLayout": "interactive",
   "studies.wsiTile": "texture",
+  "studies.palette": "texture",
   "studies.segmentation": "texture",
   "studies.segmentationFrames": "texture",
   "studies.parametricMap": "texture",
@@ -939,6 +941,7 @@ export class WasmStudySource {
       "studies.videoInfo": this._videoInfo,
       "studies.wsiLayout": this._wsiLayout,
       "studies.wsiTile": this._wsiTile,
+      "studies.palette": this._palette,
       "studies.segmentation": this._segmentation,
       "studies.segmentationFrames": this._segmentationFrames,
       "studies.parametricMap": this._parametricMap,
@@ -1508,6 +1511,10 @@ export class WasmStudySource {
     if (!this._wsiLayouts.has(studyUid)) this._wsiLayouts.set(studyUid, new Map());
     this._wsiLayouts.get(studyUid).set(seriesUid, answer);
     return answer;
+  }
+
+  async _palette(entry, payload) {
+    return this._job(entry, "palette", { file: this._segmentationFile(payload) });
   }
 
   // A segmentation's header, and frames of it (segmentation-ops.js): read in the worker by ranges, whatever the file's size.

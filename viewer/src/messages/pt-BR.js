@@ -893,6 +893,11 @@ globalThis.DVI18n.add("pt-BR", {
   "The file says {declared} frames, the video has {frames}.": "O arquivo indica {declared} quadros, o vídeo tem {frames}.",
   // src/viewer/pdf-document.js
   "Page {page} of {count}": "Página {page} de {count}",
+  "Previous page (Page Up)": "Página anterior (Page Up)",
+  "Next page (Page Down)": "Próxima página (Page Down)",
+  "First page": "Primeira página",
+  "Last page": "Última página",
+  "Page": "Página",
   // src/viewer/registration-controller.js
   "DICOM REG": "DICOM REG",
   "manual": "manual",
@@ -1924,4 +1929,20 @@ globalThis.DVI18n.add("pt-BR", {
   "Reading {index}/{count}…": "Lendo {index}/{count}…",
   "{n} image could not be read": {"one": "{n} imagem não pôde ser lida", "other": "{n} imagens não puderam ser lidas"},
   "The first {count} regions": "As primeiras {count} regiões",
+  // Colours saved as presentation states (src/viewer/colour-state.js)
+  "The state's own": "O do estado de apresentação",
+  "its colours can't be read here": "as cores dele não podem ser lidas aqui",
+  "the series in colour isn't in the studies that are open": "a série em cores não está nos estudos abertos",
+  "the two series aren't registered": "as duas séries não estão corregistradas",
+  "Nothing is in colour here": "Nada está em cores aqui",
+  "Only the colours of the open study can be saved": "Só as cores do estudo aberto podem ser salvas",
+  "The overlay isn't shown": "A sobreposição não está sendo mostrada",
+  "The registration isn't confirmed": "O corregistro não está confirmado",
+  "Scanner coordinates aren't a registration that can be saved": "As coordenadas do scanner não são um corregistro que possa ser salvo",
+  "Save the registration to the study first": "Salve primeiro o corregistro no estudo",
+  "nothing can be saved here": "nada pode ser salvo aqui",
+  "Save fusion to study": "Salvar fusão no estudo",
+  "Save colours to study": "Salvar cores no estudo",
+  "Not saved: another save is running. Try again when it is done.": "Não salvo: outro salvamento está em andamento. Tente novamente quando ele terminar.",
+  "Shown without its colours: {reason}": "Mostrado sem as cores: {reason}",
 });

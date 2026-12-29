@@ -713,7 +713,7 @@ test.describe("a study that changes", () => {
       const metadata = DV.findInstanceMetadataInStudy(c.studyEntry.metadata, image.seriesInstanceUID, image.sopInstanceUID);
       DV.studyStore.getMeasurementStore().add({
         type: "rect", space: "image", studyUid: c.studyEntry.studyInstanceUID, seriesUid: image.seriesInstanceUID, sopUid: image.sopInstanceUID,
-        sopClassUid: image.sopClassUID, frameIndex: 0, frameCount: 1, modality: "CT", points: [[2, 2], [6, 6]], cal: DVMeasurements.resolveCalibration(metadata), stats: null, statsState: null,
+        sopClass: metadata.SOPClassUID, frameIndex: 0, frameCount: 1, modality: "CT", points: [[2, 2], [6, 6]], cal: DVMeasurements.resolveCalibration(metadata), stats: null, statsState: null,
       });
       c._renderMeasurements();
     });
@@ -760,6 +760,16 @@ test.describe("a study that changes", () => {
     }
     expect(states).toEqual(["replaced", "waiting", "ready"]);
     expect(all.map(([{ state: is }]) => is)).not.toContain("withdrawn");
+  });
+
+  test("measurements as content for the host's own report", async ({ page }) => {
+    await measured(page);
+    const [{ id, sop, trackingUid }] = await list(page);
+    const made = await page.evaluate(() => window.__x.annotations.toDicom());
+    expect(made).toMatchObject({ included: [id], skipped: [], images: [{ sop }] });
+    expect(made.groups).toHaveLength(1);
+    expect(JSON.stringify(made.groups)).toContain(trackingUid);
+    expect(await page.evaluate(() => window.__x.annotations.toDicom({ ids: ["no"] }))).toMatchObject({ groups: [], skipped: [{ id: "no", reason: "not-here" }] });
   });
 
   test("on an image with another pixel spacing the reader's own measurement is of that one, another reader's isn't", async ({ page }) => {

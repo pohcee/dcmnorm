@@ -28,6 +28,8 @@
 //       CONTAINS TEXT (DCM 121071 Finding)            one per non-empty paragraph (paragraphs: separated by blank lines)
 //       CONTAINS CONTAINER (DCM 125007 Measurement Group), one per measurement:
 //         HAS OBS CONTEXT TEXT (DCM 112039 Tracking Identifier) = the measurement's label
+//         HAS OBS CONTEXT UIDREF (DCM 112040 Tracking Unique Identifier) = common.js trackingUidOf: the same as in the
+//                                                     measurement report (measurement-report.js) and in a host's own
 //         CONTAINS SCOORD (DCM 111030 Image Region)  POLYLINE (length, angle, rectangle and freehand closed) | MULTIPOINT
 //                                                     (Cobb: two lines) | ELLIPSE (4 axis end points), image pixels;
 //                                                     a polygon as a freehand outline
@@ -38,11 +40,9 @@
 //           statistic, HAS CONCEPT MOD CODE (DCM 121401 Derivation) = Mean | Standard Deviation | Minimum | Maximum (SCT)
 //     CONTAINS CONTAINER (DCM 121072 Impression)      when it has items
 //       CONTAINS TEXT (DCM 121073 Impression)         one per non-empty paragraph
-// No Tracking Unique Identifier: the SR only claims TID 2000, which does not ask for one. A TID 1500 claim would need a
-// random UID minted once per measurement and kept with it, so every report of that measurement carries the same one.
 import {
   SOP_CLASS, SERIES, el, empty, seq, code, codeSeq, baseDataset, privateRecords, privateMarker, sopRefItem, evidenceSequence,
-  daOf, tmOf, lo, sh, pn, ut, isUid, randomUid, seriesUidFor, nextInstanceNumber,
+  daOf, tmOf, lo, sh, pn, ut, isUid, randomUid, seriesUidFor, nextInstanceNumber, trackingUidOf,
 } from "./common.js";
 import { referencedRequest } from "./kos.js";
 import { measurementShapes } from "./gsps.js";
@@ -180,8 +180,9 @@ export const statsUnit = (stats, modality) => stats.unit ?? (modality === "CT" ?
  * Measurement group (TID 1500 style, `(DCM, 125007) Measurement Group`) for one measurement; the structure is in the header.
  * Null when it has no value.
  * @param {object} m a request measurement
- * @param {{source: {sop, sopClass, frames: number[]} | null, modality?: string}} ctx  source: the measured image (no SCOORD
- *   without it)
+ * @param {{source: {sop, sopClass, frames: number[]} | null, modality?: string, study?: string, place?: {frameOfReference,
+ *   type, points}}} ctx  source: the measured image (no SCOORD without it); study: for the Tracking Unique Identifier; place:
+ *   instead of an image, where it is in the patient (SCOORD3D, which only a Comprehensive 3D SR may have)
  */
 export function buildMeasurementGroup(m, ctx) {
   const v = valueOf(m);
@@ -195,6 +196,10 @@ export function buildMeasurementGroup(m, ctx) {
   const children = [
     item("HAS OBS CONTEXT", "TEXT", ["112039", "DCM", "Tracking Identifier"], { "0040A160": el("UT", lo(m.label || m.id || "Measurement")) }),
   ];
+  if (ctx && ctx.study) {
+    const uid = trackingUidOf({ study: ctx.study, series: m.series, id: m.id, uid: m.uid });
+    children.push(item("HAS OBS CONTEXT", "UIDREF", ["112040", "DCM", "Tracking Unique Identifier"], { "0040A124": el("UI", uid) }));
+  }
   const src = ctx && ctx.source;
   const sc = src ? scoordOf(m) : null;
   if (sc) {
@@ -203,6 +208,14 @@ export function buildMeasurementGroup(m, ctx) {
       "00700023": el("CS", sc.type),
       "00700022": el("FL", ...sc.points.reduce((out, p) => out.concat([p[0], p[1]]), [])),
     }), [selected]));
+  }
+  const place = !sc && ctx ? ctx.place : null;
+  if (place) {
+    children.push(item("CONTAINS", "SCOORD3D", ["111030", "DCM", "Image Region"], {
+      "00700023": el("CS", place.type),
+      "00700022": el("FL", ...place.points.flat()),
+      "30060024": el("UI", place.frameOfReference), // ReferencedFrameOfReferenceUID
+    }));
   }
   children.push(numItem(concept, v.value, unit));
   const stats = roi && isObj(m.stats) ? m.stats : null;
@@ -252,7 +265,7 @@ const ownerOf = (user, by) => String(user || by || "");
  */
 // The coding schemes the content's codes use: every CodingSchemeDesignator (0008,0102) in its items, walked as data (a
 // text value that reads "99DV" is no code).
-function codingSchemesOf(items) {
+export function codingSchemesOf(items) {
   const out = new Set();
   const walk = (node) => {
     if (Array.isArray(node)) {
@@ -269,6 +282,16 @@ function codingSchemesOf(items) {
   walk(items);
   return out;
 }
+
+/** The Coding Scheme Identification items that `items` need: of the private scheme 99DV, where they use it. */
+export const privateSchemes = (items) =>
+  codingSchemesOf(items).has("99DV")
+    ? [{
+        "00080102": el("SH", "99DV"), // CodingSchemeDesignator
+        "00080115": el("ST", "dcmnorm viewer measurement concepts"), // CodingSchemeName
+        "00080116": el("ST", "dcmnorm"), // CodingSchemeResponsibleOrganization
+      }]
+    : [];
 
 export function buildReportSr({ facts, metadata, report, measurements = [], by, user, supersedes = [], predecessor, now, lang = "en-US" }) {
   if (!facts || !facts.studyUid) throw new Error("source has no StudyInstanceUID");
@@ -299,7 +322,7 @@ export function buildReportSr({ facts, metadata, report, measurements = [], by, 
     if (!sopClass) continue;
     const frame = Number.isInteger(m.frame) && m.frame >= 1 && m.frame <= known.frames && known.frames > 1 ? m.frame : null;
     const source = { sop: m.sop, sopClass, frames: frame ? [frame] : [] };
-    const group = buildMeasurementGroup(m, { source, modality: m.modality });
+    const group = buildMeasurementGroup(m, { source, modality: m.modality, study: studyUid });
     if (!group) continue;
     groups.push(group);
     measurementIds.push(String(m.id));
@@ -345,13 +368,8 @@ export function buildReportSr({ facts, metadata, report, measurements = [], by, 
   ds["0040A504"] = seq({ "00080105": el("CS", "DCMR"), "0040DB00": el("CS", "2000") }); // ContentTemplateSequence
   ds["0040A730"] = seq(...content);
   // The private scheme 99DV (angles, Cobb angles, raw pixel values) identified for readers (PS3.3 C.12.1.1.4).
-  if (codingSchemesOf(content).has("99DV")) {
-    ds["00080110"] = seq({
-      "00080102": el("SH", "99DV"), // CodingSchemeDesignator
-      "00080115": el("ST", "dcmnorm viewer measurement concepts"), // CodingSchemeName
-      "00080116": el("ST", "dcmnorm"), // CodingSchemeResponsibleOrganization
-    });
-  }
+  const schemes = privateSchemes(content);
+  if (schemes.length) ds["00080110"] = seq(...schemes);
 
   const savedAt = when.toISOString();
   privateRecords(ds, { v: RECORDS_VERSION, kind: "report", findings: findingsText, impression: impressionText, measurementIds, savedAt, by: String(by || user || "") });

@@ -362,6 +362,11 @@ export interface ViewerConfig {
     /** Of new segmentations; "binary" is the default. */
     encoding: SegmentationEncoding;
   }> | null;
+  /**
+   * Whether a save of measurements also writes a measurement report (SR, TID 1500) to the sink. Without it: unless the host has its own
+   * `reporting`. Feature "measurement-reports".
+   */
+  measurementReport?: boolean | null;
   notice?: string | null;
   /** `false` hides the feature. It is no access control: that is the host's, behind its sink and stores. */
   allow?: OrOwn<Record<AllowId, boolean>> | null;
@@ -466,6 +471,15 @@ export interface ExtensionSession {
   readonly view: PaneViews;
   readonly annotations: {
     list(): AnnotationSummary[];
+    /**
+     * Feature "measurement-reports". Measurements as DICOM content, for a report that the host writes itself. Without `ids` the
+     * reader's own ones; another reader's and an extension's by their ids only. null: the session has ended.
+     */
+    toDicom(options?: {
+      ids?: string[];
+      /** Those in a plane with their points in the patient (SCOORD3D), which only a Comprehensive 3D SR may have. Without it, with their values alone. */
+      coordinates3d?: boolean;
+    }): AnnotationContent | null;
     /**
      * Puts a shape of the extension's own on an image. The reader can move and delete it, but it isn't part of what the reader
      * saves: the extension keeps it. -> its id, or null: the image isn't in the open study.
@@ -1105,6 +1119,25 @@ export interface AnnotationSummary {
    * it goes again if that fails.
    */
   presentationState?: string;
+  /**
+   * Feature "measurement-reports". The Tracking Unique Identifier that this measurement has in every report: the viewer's, and those made
+   * with annotations.toDicom. It stays when the measurement is changed and saved again. Absent of a count point.
+   */
+  trackingUid?: string;
+}
+/** One element of the DICOM JSON Model (PS3.18 F.2), by its tag: `{ "0040A040": { vr: "CS", Value: ["NUM"] } }`. */
+export type DicomJsonItem = Record<string, { vr: string; Value?: unknown[]; InlineBinary?: string; BulkDataURI?: string }>;
+export interface AnnotationContent {
+  /** Measurement Group containers (DCM 125007, TID 1501), one for each measurement: for the Content Sequence of the container that has them. */
+  groups: DicomJsonItem[];
+  /** The images that the groups refer to: they belong in the report's Current Requested Procedure Evidence Sequence. */
+  images: { study: string; series: string; sop: string; sopClass: string }[];
+  /** For the report's Coding Scheme Identification Sequence; empty when the groups have standard codes only. */
+  codingSchemes: DicomJsonItem[];
+  /** The ids of those that the groups have. */
+  included: string[];
+  /** "no-value": an arrow or a text. "not-here": there is none with that id. "image-type-unknown": its image has no SOP Class UID. Else the annotation's `state`. */
+  skipped: { id: string; reason: "no-value" | "not-here" | "image-type-unknown" | "waiting" | "withdrawn" | "replaced" | "failed" }[];
 }
 export interface AnnotationValue {
   name: "length" | "angle" | "area";
@@ -1351,4 +1384,4 @@ export type Feature =
   | "save" | "document-titles" | "layout-4x4" | "persistence" | "playback" | "mpr-volumes"
   | "compact-chrome" | "status-slot" | "linked-windows" | "quiet-open" | "touch-input" | "phone-layout" | "tablet-layout"
   | "languages" | "ranged-reads" | "paired-protocols" | "saved-states" | "protocol-files" | "protocol-changes"
-  | "own-annotations" | "image-renders" | "labeling" | "model-runs" | "label-reviews" | "segmentations" | "slide-regions" | "parametric-maps" | "page-view" | "slide-levels" | "all-frame-marks" | "colour-marks" | "start-sources" | "time-points";
+  | "own-annotations" | "image-renders" | "labeling" | "model-runs" | "label-reviews" | "segmentations" | "slide-regions" | "parametric-maps" | "page-view" | "slide-levels" | "all-frame-marks" | "colour-marks" | "start-sources" | "time-points" | "measurement-reports" | "colour-states";

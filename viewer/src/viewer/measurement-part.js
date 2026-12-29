@@ -1,6 +1,7 @@
 /**
  * The save controller's part for the measurements (study-save.js, "part"): one GSPS set per image series, one slide SR
- * (src/core/objects/slide-sr.js, marker set "slide:<series>") per slide series.
+ * (src/core/objects/slide-sr.js, marker set "slide:<series>") per slide series, and beside them the measurement report
+ * (measurement-report-part.js).
  *
  * Every record of the user's has a history here (record-versions.js): what it was made from. What is shown is decided
  * by it alone:
@@ -17,12 +18,13 @@
  *   create(host) -> the part. host: what study-save.js gives its parts (`host` there)
  */
 (function (root, factory) {
-  const api = factory(
-    typeof module === "object" && module.exports ? require("./record-versions.js") : root.DVRecordVersions,
-  );
+  const api =
+    typeof module === "object" && module.exports
+      ? factory(require("./record-versions.js"), require("./measurement-report-part.js"))
+      : factory(root.DVRecordVersions, root.DVMeasurementReportPart);
   if (typeof module === "object" && module.exports) module.exports = api;
   else root.DVMeasurementPart = api;
-})(typeof globalThis !== "undefined" ? globalThis : this, function (Versions) {
+})(typeof globalThis !== "undefined" ? globalThis : this, function (Versions, ReportPart) {
   "use strict";
 
   const isObj = (v) => !!v && typeof v === "object" && !Array.isArray(v);
@@ -50,6 +52,8 @@
     // The record ids each carried old object holds (old SOP -> ids): a carried object whose records span groups stays
     // spanning on the next save (superseded only once every group holding them is stored), not given to one group.
     const carryIds = new Map(); // user -> Map(old SOP -> [record ids])
+
+    const report = ReportPart.create(host);
 
     const forget = (id) => {
       for (const map of [hist, sure, seen, times]) map.delete(id);
@@ -344,7 +348,7 @@
       name: "measurements",
       dirty() {
         const p = planNow(host.currentMetadata(), me());
-        return { savable: p.pending, unsavable: p.unsavable.length };
+        return { savable: p.pending || (report.isDue() ? 1 : 0), unsavable: p.unsavable.length };
       },
       skipped() {
         return planNow(host.currentMetadata(), me()).unsavable;
@@ -384,6 +388,11 @@
           };
         };
         const made = built.objects.map(madeOf);
+        const has = new Set([
+          ...MS().ownRecords().map((r) => rootOf(r.id)),
+          ...stored(c.metadata, c.user).objects.flatMap((o) => [...o.versions, ...(o.deleted || [])].map((v) => v.root)),
+        ]);
+        const reported = report.build(c, (name) => has.has(name));
         // Old objects a deferred group left current (their records' other groups were not all stored): carried.
         const keptBySeries = new Map();
         const later = Array.isArray(built.later) ? built.later : [];
@@ -395,7 +404,7 @@
             return object;
           });
         return {
-          objects: built.objects,
+          objects: reported ? [...built.objects, reported] : built.objects,
           skipped: [...p.unsavable, ...built.skipped],
           // A series' group whose marker supersedes an old object spanning several groups: built once the others were
           // stored (gsps.js planMeasurementGsps `later`), and stored in a second call; for a sink that stores all or
@@ -403,6 +412,7 @@
           more: later.length ? deferred : undefined,
           onStored(result) {
             const stored = new Set(result.stored);
+            if (reported) report.onStored(c.user, reported, stored.has(reported.sopInstanceUid));
             const seriesStored = new Set(made.filter((m) => stored.has(m.sop)).map((m) => m.series));
             const now = new Map(
               MS()
@@ -577,6 +587,7 @@
       // An object of an earlier session that is on its way counts as stored by this one. Records that are as they are
       // in it are saved: the draft may have been written before the sink had answered.
       sent(item) {
+        if (report.isIts(item.marker)) return void report.sent(item);
         sessionOf(item.user).set(item.sop, {
           sop: item.sop,
           marker: { ...item.marker, supersedes: item.supersedes },

@@ -812,6 +812,11 @@ class PaneRegistration {
     });
   }
 
+  /** Reads the REG objects of these open studies now, whether panes are linked or not (colour-state.js). */
+  readStudies(studyUids) {
+    this._readDicomRegistrations(studyUids.map((studyInstanceUID) => ({ descriptor: { studyInstanceUID } })));
+  }
+
   // Stored registrations for the open studies; -> true once they are known (or could not be: an older API).
   _loadStored(panes) {
     const studies = [...new Set(panes.map((p) => p.descriptor && p.descriptor.studyInstanceUID).filter(Boolean))].sort();
@@ -1400,9 +1405,14 @@ class PaneRegistration {
     const found = this.registry.getEdge(pair.moving.key, readingKey);
     if (!found || found.edge.source === "dicom-reg") return null;
     this._storing.add(pair.pairKey);
+    // Its REG joins the study before this is done: held back until then, also one that nobody edited (an automatic one), or it would
+    // have been read already when the pair's own is to be read again.
+    const held = this._sinkStore && !this._edited.has(pair.pairKey);
+    if (held) this._edited.add(pair.pairKey);
     try {
       return await this._storeToStudy(pair, panes, readingKey, found);
     } finally {
+      if (held) this._edited.delete(pair.pairKey);
       this._storing.delete(pair.pairKey);
       this._renderAll();
     }
@@ -1480,6 +1490,9 @@ class PaneRegistration {
       inverse: DV.frInvert(relation.matrix),
       reason: relation.reason,
       sources: edges.map((edge) => edge.source),
+      // The REG of each step on the way, or null for one that isn't saved in a study.
+      objects: edges.map(({ source, meta }) => (source === "dicom-reg" && meta && meta.sopInstanceUid
+        ? { study: meta.studyUid, series: meta.seriesUid, sop: meta.sopInstanceUid, sopClass: meta.deformable ? "1.2.840.10008.5.1.4.1.1.66.3" : "1.2.840.10008.5.1.4.1.1.66.1" } : null)),
       provisional: edges.some((edge) => edge.provisional),
       unconfirmed: capture || preview,
       unconfirmedKind: capture ? "capture" : preview ? "preview" : null,
