@@ -915,7 +915,7 @@ stores: {
 - `preferences` holds the reader's own settings: `sidebarTab`, `readerName`, and since 1.4 `segmentLook` and `brush`, which are objects.
   Without it they're kept in the browser. Never patient data. A host MUST keep members that it doesn't know and give all of them back. `save(partial)`
   merges the top level only: a member replaces the stored one whole, also an object, and the viewer always sends it whole. The viewer
-  calls `save` again only after the last call was answered (or 10 s). `save` SHOULD reject when the settings could not be
+  calls `save` again only after the last call was answered, however late; after 10 s the reader is told that the settings are not saved yet. `save` SHOULD reject when the settings could not be
   kept (a browser's storage that is full, say): the reader is told. With `onChange` the viewer loads them again when they were changed elsewhere;
   of two windows that change the same member, the last save stands. What depends on the monitors is in the member `screen` alone (an object, none of it used yet):
   a host MAY keep that for each set of monitors, and gives the one for those of now; all other members are the reader's on any workstation. A host that keeps them in the browser keeps them on that computer: only a store at a
