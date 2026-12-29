@@ -2517,8 +2517,8 @@ and, of a fusion, both series with the opacity.
   an image that wasn't analysed are different things, and are said as such. The menu has the algorithm and what it looked for.
 - Marks that the report calls optional are dashed, and are shown on request. Those that it calls not for presentation are never shown, nor counted.
 - Algorithms often read the image as the detector gave it, of which the one on the screen was made. Its marks are shown on that one where the header says that
-  places stayed the same (Spatial Locations Preserved) or how the image was turned over, or where the first is in the study with the same size and directions.
-  Otherwise the line says that they can't be placed.
+  places stayed the same (Spatial Locations Preserved) or how the image was turned over, or where the first is in the study with the same size, directions,
+  pixel spacing and field of view. A mark on one frame is shown on the frame that was made of it. Otherwise the line says that they can't be placed.
 - They are on 2D images and tiles, not on MPR planes, and in a picture saved while they are on. A report that a later one replaces (Predecessor Documents) isn't read.
 - The viewer doesn't make such reports: [`dcmnorm --cad-create`](cli.md#cad-reports) and the libraries do. (Feature `cad-marks`.)
 

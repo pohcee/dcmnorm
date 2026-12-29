@@ -604,6 +604,7 @@ pub fn read_cad_report(object: &DefaultDicomObject) -> Result<Json, PointObjectE
     let find_series = |reader: &mut Reader| {
         for study in evidence.iter().flat_map(|&tag| items_of(root, tag)) {
             reader.images.find_series(study);
+            reader.images.find_study(study);
         }
     };
     find_series(&mut reader);
@@ -619,7 +620,15 @@ pub fn read_cad_report(object: &DefaultDicomObject) -> Result<Json, PointObjectE
             .filter(|item| name_of(item) == dcm::INDIVIDUAL_IMPRESSION)
         {
             let own = reader.impression(individual);
-            findings.extend(reader.findings(individual, &own));
+            let intent = child(individual, dcm::RENDERING_INTENT).and_then(code_of);
+            let intent = word_of(INTENTS, intent);
+            for mut finding in reader.findings(individual, &own) {
+                // A display goes by both.
+                if !intent.is_null() && finding.get("intent") != Some(&intent) {
+                    finding["impressionIntent"] = intent.clone();
+                }
+                findings.push(finding);
+            }
         }
     } else {
         reader.warn("there is no summary of the findings".to_owned());
@@ -645,6 +654,27 @@ pub fn read_cad_report(object: &DefaultDicomObject) -> Result<Json, PointObjectE
     let status = |name| word_of(STATUSES, child(root, name).and_then(code_of));
 
     let mut description = identity_json(object);
+    let texts = |all: &[(&str, Tag)]| {
+        let mut members = Members::default();
+        for &(key, tag) in all {
+            members.put(key, text_of(root, tag));
+        }
+        Json::from(members.0)
+    };
+    description["patient"] = texts(&[
+        ("patientName", tags::PATIENT_NAME),
+        ("patientId", tags::PATIENT_ID),
+        ("patientBirthDate", tags::PATIENT_BIRTH_DATE),
+        ("patientSex", tags::PATIENT_SEX),
+    ]);
+    description["study"] = texts(&[
+        ("studyDate", tags::STUDY_DATE),
+        ("studyTime", tags::STUDY_TIME),
+        ("accessionNumber", tags::ACCESSION_NUMBER),
+        ("referringPhysicianName", tags::REFERRING_PHYSICIAN_NAME),
+        ("studyId", tags::STUDY_ID),
+        ("studyDescription", tags::STUDY_DESCRIPTION),
+    ]);
     for (key, value) in [
         ("contentDate", json!(text_of(root, tags::CONTENT_DATE))),
         ("contentTime", json!(text_of(root, tags::CONTENT_TIME))),

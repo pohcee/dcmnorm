@@ -143,6 +143,23 @@ impl References {
     }
 }
 
+impl References {
+    /// The study of the images that `study`, an item of the evidence of a structured report, has.
+    pub fn find_study(&mut self, study: &Item) {
+        let Some(uid) = text_of(study, tags::STUDY_INSTANCE_UID) else {
+            return;
+        };
+        for series in items_of(study, tags::REFERENCED_SERIES_SEQUENCE) {
+            for instance in items_of(series, tags::REFERENCED_SOP_SEQUENCE) {
+                let sop = text_of(instance, tags::REFERENCED_SOP_INSTANCE_UID);
+                if let Some(&at) = sop.and_then(|sop| self.known.get(&sop)) {
+                    self.list[at]["studyInstanceUid"] = json!(uid);
+                }
+            }
+        }
+    }
+}
+
 /// `offsets` cut `total` values into parts: they begin at 0, never fall and end at `total`. Returns how
 /// many parts there are.
 pub(super) fn check_offsets(offsets: &[u32], total: usize, of: &str) -> SpecResult<usize> {
@@ -867,8 +884,14 @@ pub fn read_source_header(
     });
     let mut object = match from_header {
         Some(object) => object,
-        // Without File Meta Information, deflated, ...
-        None => crate::dicom_io::read_dicom_file(path)?,
+        // Deflated, ...: up to the pixels. Without File Meta Information, ...: the whole file.
+        None => match OpenFileOptions::new()
+            .read_until(tags::PIXEL_DATA)
+            .open_file(path)
+        {
+            Ok(object) => object,
+            Err(_) => crate::dicom_io::read_dicom_file(path)?,
+        },
     };
     object.remove_element(tags::PIXEL_DATA);
     Ok(object.into_inner())

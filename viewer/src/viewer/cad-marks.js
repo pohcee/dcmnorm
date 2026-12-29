@@ -10,6 +10,10 @@
  *   reportsOf(metadata)   those of a study, without the ones that a later one replaces
  *   placeOf(header, sop, find)   how marks of image `sop` lie on the image with `header`: { flipX, flipY }, null when it isn't made
  *       from that image, "unknown" when it is and nothing says where a point of the one is on the other
+ *   framesOf(header, sop, find)   which frame of image `sop` each frame of the image with `header` is: null when they are the same
+ *       ones, a list of frames from 0, "unknown"
+ *   resultsOf(study, header)   [{ report, looked, marks, hasUnplaced }] of one image, null when no report is about it. The marks have
+ *       the frames of this image, and `place`. hasUnplaced: there are marks for it that nothing says the place of
  *
  * Marks are off until the reader turns them on, for the whole study (config.cadMarks: on from the start), so that the images can
  * be read first. A pane whose image a report is about says that there are results, and not what they are, until then.
@@ -175,6 +179,16 @@ function alongEachOther(a, b) {
   return x && x === [...y].map((letter) => OPPOSITE[letter] || "?").join("") ? -1 : 0;
 }
 
+// What has to be the same for a pixel of one image to be where the pixel of another is, when neither says so.
+const GEOMETRY = [
+  "ImagerPixelSpacing", "PixelSpacing", "ImagePositionPatient", "ImageOrientationPatient",
+  "FieldOfViewOrigin", "FieldOfViewRotation", "FieldOfViewHorizontalFlip", "DetectorActiveOrigin",
+];
+const isAlike = (a, b, key) => {
+  const [x, y] = [a, b].map((header) => partsOf(header[key]));
+  return x.length === y.length && x.every((v, i) => v === y[i] || (Number.isFinite(Number(v)) && Number(v) === Number(y[i])));
+};
+
 // Algorithms read the image as the detector gave it ("for processing"); the one that people read is made from it.
 function placeOf(header, sop, find, orientation = null) {
   if (textOf(header.SOPInstanceUID) === sop) return { flipX: false, flipY: false };
@@ -183,13 +197,23 @@ function placeOf(header, sop, find, orientation = null) {
   const kept = textOf(from.SpatialLocationsPreserved).toUpperCase();
   if (kept === "YES") return { flipX: false, flipY: false };
   const source = find(sop);
-  const isSameSize = !!source && ["Rows", "Columns"].every((key) => Number(source[key]) > 0 && Number(source[key]) === Number(header[key]));
-  if (kept !== "REORIENTED_ONLY" && (kept || !isSameSize)) return "unknown";
+  const isSameGrid = !!source && ["Rows", "Columns"].every((key) => Number(source[key]) > 0 && Number(source[key]) === Number(header[key]))
+    && GEOMETRY.every((key) => isAlike(source, header, key));
+  if (kept !== "REORIENTED_ONLY" && (kept || !isSameGrid)) return "unknown";
   const was = [from.PatientOrientation, source && source.PatientOrientation, orientation].map(partsOf).find((v) => v.length === 2);
   const is = partsOf(header.PatientOrientation);
   if (!was || is.length !== 2) return "unknown";
   const [x, y] = [alongEachOther(was[0], is[0]), alongEachOther(was[1], is[1])];
   return x && y ? { flipX: x < 0, flipY: y < 0 } : "unknown";
+}
+
+function framesOf(header, sop, find) {
+  if (textOf(header.SOPInstanceUID) === sop) return null;
+  const count = Number(textOf(header.NumberOfFrames)) || 1;
+  const named = listOf(header.SourceImageSequence).filter((item) => textOf(item.ReferencedSOPInstanceUID) === sop).flatMap((item) => numbersOf(item.ReferencedFrameNumber));
+  if (named.length) return named.length === count ? named.map((n) => n - 1) : "unknown";
+  const source = find(sop);
+  return source && (Number(textOf(source.NumberOfFrames)) || 1) === count ? null : "unknown";
 }
 
 // ---- a study's reports, and whether its marks are on ----
@@ -233,17 +257,26 @@ function choose(controller, change) {
 /** What the reports have of one image: null when none is about it. */
 function resultsOf(study, header) {
   const results = [];
+  const own = textOf(header.SOPInstanceUID);
+  const all = [...new Set([own, ...listOf(header.SourceImageSequence).map((item) => textOf(item.ReferencedSOPInstanceUID))])];
   for (const report of study.reports) {
-    // An image of its own comes before the one it is made from.
-    const own = textOf(header.SOPInstanceUID);
-    const sops = [own, ...listOf(header.SourceImageSequence).map((item) => textOf(item.ReferencedSOPInstanceUID))];
-    const sop = sops.find((uid) => report.images.has(uid));
-    if (!sop) continue;
-    const looked = report.looked.filter((x) => !x.sops || x.sops.has(sop));
-    results.push({
-      report, looked, place: placeOf(header, sop, study.find, report.images.get(sop).orientation),
-      marks: report.marks.filter((mark) => mark.sop === sop),
-    });
+    // A report can be about the image and about the one it is made from, with marks on either.
+    const sops = all.filter((sop) => report.images.has(sop));
+    if (!sops.length) continue;
+    const marks = [];
+    let hasUnplaced = false;
+    for (const sop of sops) {
+      const place = placeOf(header, sop, study.find, report.images.get(sop).orientation);
+      const frames = framesOf(header, sop, study.find);
+      for (const mark of report.marks.filter((x) => x.sop === sop)) {
+        // The only frame of an image needs no number to be found.
+        const isWhole = mark.frame == null;
+        if (place === "unknown" || (!isWhole && frames === "unknown")) hasUnplaced = true;
+        else if (isWhole || !frames) marks.push({ ...mark, place });
+        else frames.forEach((from, frame) => from === mark.frame && marks.push({ ...mark, frame, place }));
+      }
+    }
+    results.push({ report, looked: report.looked.filter((x) => !x.sops || sops.some((sop) => x.sops.has(sop))), marks, hasUnplaced });
   }
   return results.length ? results : null;
 }
@@ -284,12 +317,12 @@ function groupsOf(marks, { project, areaWidth = Infinity, says = () => [] }) {
     const lines = mark.isPart ? [] : [wordsOf(mark), ...says(mark)];
     let label = null;
     if (lines.length) {
-      const all = polys.flatMap((poly) => poly.pts);
-      const [xs, ys] = [0, 1].map((axis) => all.map((p) => p[axis]));
+      let [least, most, top] = [Infinity, -Infinity, Infinity];
+      for (const { pts } of polys) for (const [x, y] of pts) [least, most, top] = [Math.min(least, x), Math.max(most, x), Math.min(top, y)];
       const width = Math.max(...lines.map((line) => line.length)) * STYLE.fontSize * 0.6;
-      const right = Math.max(...xs) + 8;
-      const isLeft = right + width > areaWidth - 4 && Math.min(...xs) - 8 - width >= 4;
-      label = { x: isLeft ? Math.min(...xs) - 8 : Math.max(4, Math.min(right, areaWidth - 4 - width)), y: Math.max(STYLE.lineHeight, Math.min(...ys)), anchor: isLeft ? "end" : "start", lines, baseline: "middle" };
+      const right = most + 8;
+      const isLeft = right + width > areaWidth - 4 && least - 8 - width >= 4;
+      label = { x: isLeft ? least - 8 : Math.max(4, Math.min(right, areaWidth - 4 - width)), y: Math.max(STYLE.lineHeight, top), anchor: isLeft ? "end" : "start", lines, baseline: "middle" };
     }
     return { id: `cad-${i}`, type: "cad", aria: [wordsOf(mark), mark.algorithm].filter(Boolean).join(", "), color: COLOR, dashed: mark.intent === "optional", polys, ticks: [], heads: [], label, handles: [] };
   });
@@ -321,18 +354,17 @@ class CadLayer {
   }
 
   _marksOf({ ctx, results }, { optional }) {
-    const on = (results || []).filter(({ place }) => place && place !== "unknown");
-    return on.flatMap(({ marks, place }) => marks
-      .filter((mark) => (mark.frame == null || mark.frame === ctx.frameIndex) && (optional || mark.intent !== "optional"))
-      .map((mark) => ({ mark, place })));
+    return (results || []).flatMap(({ marks }) => marks)
+      .filter((mark) => (mark.frame == null || mark.frame === ctx.frameIndex) && (optional || mark.intent !== "optional"));
   }
 
   _groups(image, choice) {
     const { ctx } = image;
     const marks = this._marksOf(image, choice);
     if (!marks.length) return [];
-    const hasSeveral = new Set(marks.map(({ mark }) => mark.algorithm)).size > 1;
-    return marks.flatMap(({ mark, place }, i) => {
+    const hasSeveral = new Set(marks.map((mark) => mark.algorithm)).size > 1;
+    return marks.flatMap((mark, i) => {
+      const { place } = mark;
       const project = ([x, y]) => ctx.projection.toScreen([place.flipX ? ctx.imageWidth - x : x, place.flipY ? ctx.imageHeight - y : y]);
       const areaWidth = ctx.cell ? ctx.cell.x + ctx.cell.w : ctx.rect.width;
       return groupsOf([mark], { project, areaWidth, says: (m) => (hasSeveral && m.algorithm ? [m.algorithm] : []) }).map((g) => ({ ...g, id: `cad-${i}` }));
@@ -393,10 +425,10 @@ class CadLayer {
     }
     if (!choice.marks) return { text: t("CAD results: off"), tone: "", title };
     const results = about.flatMap((image) => image.results);
-    const marks = about.flatMap((image) => image.results.filter(({ place }) => place !== "unknown").flatMap((one) => one.marks.filter((mark) => !mark.isPart).map((mark) => ({ mark, ctx: image.ctx }))));
+    const marks = about.flatMap((image) => image.results.flatMap((one) => one.marks.filter((mark) => !mark.isPart).map((mark) => ({ mark, ctx: image.ctx }))));
     const wanted = marks.filter(({ mark }) => choice.optional || mark.intent !== "optional");
     const here = wanted.filter(({ mark, ctx }) => mark.frame == null || mark.frame === ctx.frameIndex).length;
-    const isMissing = results.some(({ place, marks: all }) => place === "unknown" && all.length);
+    const isMissing = results.some((one) => one.hasUnplaced);
     const hidden = marks.length - wanted.length;
     const looked = results.flatMap((one) => one.looked);
     const failed = looked.filter((x) => !x.isDone);
@@ -454,7 +486,7 @@ function menuState(controller) {
   });
   // The frames that have marks, of an image with several.
   if (image.ctx.frameCount > 1 && !image.ctx.cell) {
-    const marks = image.results.filter(({ place }) => place !== "unknown").flatMap((one) => one.marks)
+    const marks = image.results.flatMap((one) => one.marks)
       .filter((mark) => mark.frame != null && mark.frame < image.ctx.frameCount && !mark.isPart && (choice.optional || mark.intent !== "optional"))
       .sort((a, b) => a.frame - b.frame);
     if (marks.length) items.push({ separator: true });
@@ -486,6 +518,6 @@ if (DV.studyViews) {
   DV.studyViews.register({ name: "CAD marks", shows: [".viewer-cad-marks", ".hud-cad"], replaced: follow, reread: follow });
 }
 
-DV.cadMarks = { readReport, reportsOf, placeOf, resultsOf, linesOf, menuState, perform, CadLayer };
+DV.cadMarks = { readReport, reportsOf, placeOf, framesOf, resultsOf, linesOf, groupsOf, menuState, perform, CadLayer };
 if (typeof module !== "undefined" && module.exports) module.exports = DV.cadMarks;
 })((globalThis.DV = globalThis.DV || {}));

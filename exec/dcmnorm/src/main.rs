@@ -5895,13 +5895,16 @@ fn read_images(
 ) -> Result<Vec<SourceHeader>, Box<dyn std::error::Error>> {
     let folder = images.iter().any(|path| path.is_dir());
     let mut sources = Vec::new();
-    for path in walk_files(images)? {
-        // A folder may hold other files, a result of this command among them.
-        if folder && !has_dicm_prefix(&path) {
-            continue;
+    // In the order that they are given in: a description may name them by it.
+    let mut seen = std::collections::HashSet::new();
+    for given in images {
+        for path in walk_files(std::slice::from_ref(given))? {
+            // A folder may hold other files, a result of this command among them.
+            if (folder && !has_dicm_prefix(&path)) || !seen.insert(path.clone()) {
+                continue;
+            }
+            sources.push((read_source_header(&path)?, path));
         }
-        refuse_output_over_input(&path, output, flag)?;
-        sources.push((read_source_header(&path)?, path));
     }
     let text = header_text;
     if folder {
@@ -5911,6 +5914,9 @@ fn read_images(
                 && text(source, tags::SOP_CLASS_UID).as_deref()
                     != Some(PARAMETRIC_MAP_SOP_CLASS_UID)
         });
+    }
+    for (_, path) in &sources {
+        refuse_output_over_input(path, output, flag)?;
     }
     if sources.is_empty() {
         return Err(format!("{flag}: there are no DICOM images among IMAGES").into());

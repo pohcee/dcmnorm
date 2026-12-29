@@ -3998,10 +3998,13 @@ class ViewportController {
     const annotationsSvg = this.$root.find(".viewer-pr-annotations")[0];
     if (annotationsSvg && annotationsSvg.childElementCount > 0 && this.win.getComputedStyle(annotationsSvg).display !== "none") {
       const drawn = JSON.stringify(this.shownContent());
+      const view = JSON.stringify(this.viewerImageState);
       try {
         const annotationsImg = await this.rasterizeAnnotationsSvg(annotationsSvg, Math.round(finalWidth * pixelScale), Math.round(finalHeight * pixelScale));
         // Another image's measurements would come over this one, and a caller would name that one.
         if (JSON.stringify(this.shownContent()) !== drawn) return null;
+        // Zoomed or moved meanwhile: what is drawn below would lie elsewhere than on this picture.
+        if (JSON.stringify(this.viewerImageState) !== view) return this._composeViewportCanvas({ scale });
         ctx.drawImage(annotationsImg, -fitWidth / 2, -fitHeight / 2, fitWidth, fitHeight);
       } catch (error) {
         console.error(error);

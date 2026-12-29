@@ -1051,7 +1051,8 @@ Cut short:
 A member that the report has nothing for is left out, except at the top. Images and frames count from 0; `image` and
 `images` are places in `references`.
 
-- `references[]`: the images, with what the report says of each: `laterality`, `view`, `viewModifiers`,
+- `patient` and `study`: whose images these are, in the words that writing takes.
+- `references[]`: the images, with their study and what the report says of each: `laterality`, `view`, `viewModifiers`,
   `patientOrientation`, `pixelSpacing` (down a column, along a row, in mm), `studyDate`, `studyTime`, `contentDate` and
   `contentTime`.
 - `detections[]`: what was looked for, each with its `finding`, the `algorithm`, the `images`, and whether it `succeeded`.
@@ -1073,6 +1074,7 @@ A member that the report has nothing for is left out, except at the top. Images 
   - `properties[]`: what else it says of it, each a `name` with a `code`, a `number` and its `unit`, or a `text`.
   - `parts` of a calcification cluster are its individual calcifications.
   - `trackingId`, `trackingUid`, `impression`.
+  - `impressionIntent`: that of the impression that the finding is in, where it is another than `intent`. A display goes by both.
 - `impression`: an overall one, such as an assessment category: its `algorithm` and its `properties`.
 - `warnings`: what is in the report and not in the description.
 
@@ -1100,7 +1102,8 @@ dcmnorm --cad-create result.json mammograms/ cad.dcm
 
 - `IMAGES` are the mammograms, files or folders, also of several series; all of one study. Their order is that of `image`
   and `images`, unless the description has `references`, which names them by `sopInstanceUid`: do that for a folder. The
-  patient, the study, and what the report says of each image come from their headers.
+  patient, the study, and what the report says of each image come from their headers. A description whose `patient` has
+  another `patientId` than the images is refused.
 - `detections` or `analyses` is needed, also without a finding: a report that only lists findings can't say that
   nothing was found. Without `images` a detection is of all of them; `succeeded` is true unless it says false. Each image
   has to be in one. The summary and the two statuses follow from this, and are not read from the description.

@@ -101,3 +101,26 @@ test("a tile has its own image's marks, and a saved picture has those that are o
   await expect(marks(page)).toHaveCount(4);
   await expect(line(page)).toHaveText("CAD: 2 marks · 1 optional mark hidden · failed: Calcification Cluster");
 });
+
+test("a picture that is zoomed while it is put together has everything in one place", async ({ page }) => {
+  await open(page);
+  const zooms = await page.evaluate(async () => {
+    const c = DV.viewportGrid.controllers[0];
+    const svg = c.$root.find(".viewer-pr-annotations")[0];
+    svg.appendChild(document.createElementNS("http://www.w3.org/2000/svg", "g"));
+    svg.style.display = "block";
+    const drawn = [];
+    const rasterize = c.rasterizeAnnotationsSvg;
+    c.rasterizeAnnotationsSvg = async function (...args) {
+      drawn.push(c.viewerImageState.zoom);
+      const image = await rasterize.apply(this, args);
+      if (drawn.length === 1) c.viewerImageState.zoom = 2;
+      return image;
+    };
+    const draw = c.cadLayer.drawToCanvas;
+    c.cadLayer.drawToCanvas = function (ctx) { drawn.push(`marks ${c.viewerImageState.zoom}`); return draw.call(this, ctx); };
+    const { canvas } = await c._composeViewportCanvas();
+    return [...drawn, !!canvas];
+  });
+  expect(zooms).toEqual([1, 2, "marks 2", true]);
+});

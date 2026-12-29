@@ -119,3 +119,53 @@ test("an ellipse is drawn through the ends of its axes, a circle through its poi
   assert.ok(near(Cad.linesOf({ type: "CIRCLE", points: [[5, 5], [8, 5]] }).pts, [8, 5]));
   assert.equal(Cad.linesOf({ type: "MULTIPOINT", points: [[5, 5]] }), null);
 });
+
+test("nothing is taken for the same place where the geometry of the two images differs", () => {
+  const made = (more) => header(9, { PatientOrientation: "A\\F", SourceImageSequence: [{ ReferencedSOPInstanceUID: image(1) }], ...more });
+  const place = (own, source) => Cad.placeOf(made(own), image(1), () => header(1, { PatientOrientation: "A\\F", ...source }));
+  const spacing = { ImagerPixelSpacing: "0.07\\0.07" };
+  assert.deepEqual(place(spacing, { ImagerPixelSpacing: ["0.070", "0.07"] }), { flipX: false, flipY: false });
+  assert.equal(place(spacing, { ImagerPixelSpacing: "0.1\\0.1" }), "unknown");
+  assert.equal(place(spacing, {}), "unknown");
+  assert.equal(place({ ImagePositionPatient: "0\\0\\0" }, { ImagePositionPatient: "0\\5\\0" }), "unknown");
+  assert.equal(place({ FieldOfViewOrigin: "0\\0" }, { FieldOfViewOrigin: "0\\40" }), "unknown");
+});
+
+const madeFrom = (more, own) => header(9, { SourceImageSequence: [{ ReferencedSOPInstanceUID: image(1), SpatialLocationsPreserved: "YES", ...more }], ...own });
+
+test("marks of the analysed image are shown also when the report names the one made from it", () => {
+  const report = Cad.readReport(sr());
+  const of = (r) => Cad.resultsOf({ reports: [r], find: () => null }, madeFrom())[0];
+  assert.equal(of(report).marks.length, 5);
+  const both = { ...report, images: new Map([...report.images, [image(9), { orientation: null }]]) };
+  assert.equal(of(both).marks.length, 5);
+  assert.equal(of(both).looked.length, 2);
+  // Its own marks, and those of the other.
+  const own = { ...both, marks: [...both.marks, { ...both.marks[0], sop: image(9) }] };
+  assert.equal(of(own).marks.length, 6);
+});
+
+test("a mark on a frame is on the frame that was made of it, and on none that nothing is known of", () => {
+  const report = Cad.readReport(sr());
+  report.marks = [1, 5].map((frame) => ({ ...report.marks[0], frame }));
+  const of = (head, source = null) => Cad.resultsOf({ reports: [report], find: () => source }, head)[0];
+  const frames = (result) => result.marks.map((m) => m.frame);
+  // One image of frame 6 (5 from 0) of the analysed one.
+  assert.deepEqual(frames(of(madeFrom({ ReferencedFrameNumber: 6 }))), [0]);
+  assert.deepEqual(frames(of(madeFrom({ ReferencedFrameNumber: "6\\2" }, { NumberOfFrames: 2 }))), [1, 0]);
+  assert.equal(of(madeFrom({ ReferencedFrameNumber: 6 })).hasUnplaced, false);
+  // As many frames as the other has; another number of them; an analysed image that isn't there.
+  assert.deepEqual(frames(of(madeFrom({}, { NumberOfFrames: 9 }), header(1, { NumberOfFrames: 9 }))), [1, 5]);
+  for (const source of [header(1, { NumberOfFrames: 9 }), null]) {
+    const result = of(madeFrom(), source);
+    assert.deepEqual([frames(result), result.hasUnplaced], [[], true]);
+  }
+});
+
+test("a shape of very many points gets its label", () => {
+  globalThis.DVMeasurements ||= { STYLE: { fontSize: 12, lineHeight: 15 } };
+  const points = Array.from({ length: 20000 }, (_, i) => [i % 100, 50 + (i % 40)]);
+  const mark = { label: "Mass", certainty: null, shapes: [{ type: "MULTIPOINT", points }], intent: "required" };
+  const [group] = Cad.groupsOf([mark], { project: (p) => p });
+  assert.equal(group.label.x, 99 + 3 + 8);
+});

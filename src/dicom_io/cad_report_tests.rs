@@ -164,6 +164,9 @@ fn what_was_written_reads_the_same_and_can_be_written_again() {
         time: "083000".to_owned(),
         new_uid: None,
     };
+    let mut read = read;
+    read["findings"][1]["impressionIntent"] = json!("not-for-presentation");
+    read["references"][1]["studyInstanceUid"] = json!("1.7");
     let mut again = build_cad_report(&read, &[], &env).unwrap();
     let bytes = write_dicom_bytes(&mut again).unwrap();
     let again = read_cad_report(&read_dicom_bytes(&bytes).unwrap()).unwrap();
@@ -171,6 +174,10 @@ fn what_was_written_reads_the_same_and_can_be_written_again() {
     assert_eq!(again["references"], read["references"]);
     assert_eq!(again["detections"], read["detections"]);
     assert_eq!(again["impression"], read["impression"]);
+    assert_eq!(again["patient"], read["patient"]);
+    assert_eq!(again["patient"]["patientName"], "SYNTHETIC^CAD");
+    assert_eq!(again["study"], read["study"]);
+    assert_eq!(again["study"]["studyDate"], "20261201");
 }
 
 #[test]
@@ -206,9 +213,9 @@ fn the_tree_is_that_of_the_template() {
             "        HAS PROPERTIES NUM 111012",
             "        HAS PROPERTIES NUM 111047",
             "        HAS PROPERTIES SCOORD 111010",
-            "          R-SELECTED FROM -> 1.2.1",
+            "          SELECTED FROM -> 1.2.1",
             "        HAS PROPERTIES SCOORD 111041",
-            "          R-SELECTED FROM -> 1.2.1",
+            "          SELECTED FROM -> 1.2.1",
             "        HAS PROPERTIES NUM 111038",
             "  CONTAINS CODE 111064 = 111223",
             "    INFERRED FROM CONTAINER 111063",
@@ -217,7 +224,7 @@ fn the_tree_is_that_of_the_template() {
         .map(str::to_owned),
     );
     wanted.extend(algorithm(4));
-    wanted.push("        R-HAS PROPERTIES -> 1.2.1".to_owned());
+    wanted.push("        HAS PROPERTIES -> 1.2.1".to_owned());
     assert_eq!(out[at.unwrap()..][..wanted.len()], wanted);
     assert_eq!(out[0], "CONTAINER 111036");
     assert_eq!(out[1], "  HAS CONCEPT MOD CODE 121049 = en");
@@ -288,6 +295,10 @@ fn findings_without_a_place_and_with_rules_of_their_own() {
 fn a_description_that_would_mislead_is_refused() {
     let first = |spec: &mut Json, key: &str, value: Json| spec["findings"][0][key] = value;
     for (error, wanted) in [
+        (
+            refused(|s| s["patient"] = json!({ "patientId": "SYN-2" })),
+            "patient.patientId is SYN-2, but the images are of the patient SYN-1",
+        ),
         (
             refused(|s| first(s, "center", json!([3000, 10]))),
             "findings[0].center has the point 3000, 10, which isn't on image 0",
@@ -378,6 +389,23 @@ fn a_description_that_would_mislead_is_refused() {
     ] {
         assert!(error.contains(wanted), "{error:?} doesn't say {wanted:?}");
     }
+}
+
+#[test]
+fn a_place_that_the_report_cannot_hold_is_refused() {
+    let mut spec = spec();
+    spec["findings"][0]["center"] = json!([1e100, 1]);
+    spec["references"] = json!([
+        { "sopClassUid": MG, "sopInstanceUid": "1.2.9.1.1", "seriesInstanceUid": "1.2.9.1" },
+        { "sopClassUid": MG, "sopInstanceUid": "1.2.9.2.1", "seriesInstanceUid": "1.2.9.2" },
+    ]);
+    let error = build_cad_report(&spec, &[], &ObjectBuildEnv::system()).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("center has a number that is too large"),
+        "{error}"
+    );
 }
 
 #[test]

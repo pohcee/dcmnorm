@@ -25,6 +25,7 @@ const UCUM: &str = "UCUM";
 const HAS_PROPERTIES: &str = "HAS PROPERTIES";
 const CONTAINS: &str = "CONTAINS";
 const INFERRED_FROM: &str = "INFERRED FROM";
+const SELECTED_FROM: &str = "SELECTED FROM";
 const CONCEPT_MOD: &str = "HAS CONCEPT MOD";
 const ACQUISITION: &str = "HAS ACQ CONTEXT";
 const OBSERVATION: &str = "HAS OBS CONTEXT";
@@ -108,7 +109,8 @@ fn measured(relation: &str, name: Item, value: f64, unit: Item) -> Item {
     item
 }
 
-/// An item that stands for the image library's entry `entry`.
+/// An item that stands for the image library's entry `entry`. The template writes such a relation with "R-" before it,
+/// which isn't part of the value.
 fn library_entry(relation: &str, entry: usize) -> Item {
     let mut item = Item::new_empty();
     put_str(&mut item, tags::RELATIONSHIP_TYPE, VR::CS, relation);
@@ -528,6 +530,10 @@ impl<'a> Writer<'a> {
     }
 
     fn check_place(&self, numbers: &[f64], image: usize, name: &str) -> SpecResult<()> {
+        // The report has them in single precision.
+        if numbers.iter().any(|&n| !(n as f32).is_finite()) {
+            return Err(format!("{name} has a number that is too large"));
+        }
         let source = self.images[image].source;
         let size = |tag| -> Option<f64> { text_of(source?, tag)?.parse().ok() };
         let (columns, rows) = (size(tags::COLUMNS), size(tags::ROWS));
@@ -552,7 +558,7 @@ impl<'a> Writer<'a> {
             PrimitiveValue::F32(numbers.into()),
         ));
         put_str(&mut item, tags::GRAPHIC_TYPE, VR::CS, kind);
-        with(item, vec![library_entry("R-SELECTED FROM", place)])
+        with(item, vec![library_entry(SELECTED_FROM, place)])
     }
 
     /// An outline or another shape: its type and its points.
@@ -633,7 +639,7 @@ impl<'a> Writer<'a> {
             ));
         }
         if code == IMAGE_QUALITY && items.is_empty() {
-            items.push(library_entry("R-INFERRED FROM", place));
+            items.push(library_entry(INFERRED_FROM, place));
         }
         let needs_center = !without_place && code != BREAST_GEOMETRY && code != IMAGE_QUALITY;
         if needs_center && center.is_none() {
@@ -820,7 +826,7 @@ impl<'a> Writer<'a> {
             for at in images {
                 seen[at] = true;
                 let entry = self.entry(at, None);
-                below.push(library_entry("R-HAS PROPERTIES", entry));
+                below.push(library_entry(HAS_PROPERTIES, entry));
             }
             let most = one.whole("maximumOperatingPoint", i32::MAX as u32)?;
             let best = one.whole("recommendedOperatingPoint", i32::MAX as u32)?;
@@ -967,6 +973,25 @@ fn images_of<'a>(spec: &Spec, sources: &'a [Item]) -> SpecResult<Vec<Image<'a>>>
     Ok(images)
 }
 
+/// The description of another report has its patient: that must not come over the one of the images.
+fn check_patient(spec: &Spec, sources: &[Item]) -> SpecResult<()> {
+    let Some(patient) = spec.part("patient")? else {
+        return Ok(());
+    };
+    let Some(given) = patient.text("patientId")? else {
+        return Ok(());
+    };
+    let own = sources
+        .iter()
+        .find_map(|source| text_of(source, tags::PATIENT_ID).filter(|own| own.trim() != given));
+    own.map_or(Ok(()), |own| {
+        Err(format!(
+            "{} is {given}, but the images are of the patient {own}",
+            patient.name("patientId")
+        ))
+    })
+}
+
 /// Makes a Mammography CAD SR of `spec` (docs/cli.md, "CAD reports"). `sources` are the headers of the images
 /// that it is of: they give the patient, the study, and what the report says of each image.
 pub fn build_cad_report(
@@ -979,6 +1004,7 @@ pub fn build_cad_report(
 
 fn build(json: &Json, sources: &[Item], env: &ObjectBuildEnv) -> SpecResult<DefaultDicomObject> {
     let spec = &Spec::new(json)?;
+    check_patient(spec, sources)?;
     let images = images_of(spec, sources)?;
     let mut writer = Writer {
         library: (0..images.len()).map(|at| (at, None)).collect(),
@@ -1020,6 +1046,9 @@ fn build(json: &Json, sources: &[Item], env: &ObjectBuildEnv) -> SpecResult<Defa
         let code = finding.code("finding")?.map(|code| code_value(&code));
         let mut intent = writer.intent(finding, &code.unwrap_or_default())?;
         intent.remove_element(tags::CONTENT_SEQUENCE); // the operating point is the finding's
+        if let Some(own) = word(finding, "impressionIntent", INTENTS)? {
+            put_sequence(&mut intent, tags::CONCEPT_CODE_SEQUENCE, vec![own]);
+        }
         let mut items = vec![intent];
         items.extend(writer.impression(finding, CONTAINS)?);
         items.push(writer.finding(finding, CONTAINS)?);
