@@ -808,6 +808,13 @@ class MprController {
     return (seriesInfo.imageCount || 0) >= MPR_MIN_IMAGE_COUNT;
   }
 
+  // Whether the images of the series are drawn from its volume in 2D, too: only where its layers are the images themselves
+  // (study-store.js volumeLayersOfImages). The images of any other are drawn from the frame stack or their own textures,
+  // and the volume is for MPR and 3D.
+  static drawsImagesFromVolume(seriesInfo) {
+    return MprController.isSeriesEligible(seriesInfo) && !!seriesInfo.volumeLayers;
+  }
+
   // An enhanced multi-frame volume: ONE image instance whose frames (at least
   // MPR_MIN_IMAGE_COUNT) carry parallel per-frame geometry - an enhanced CT/MR/PET. dcmnorm builds
   // its volume from the frames (>= 0.16.0). Only MPR uses this (isMprAvailable): the 2D frame path
@@ -2233,16 +2240,26 @@ class MprController {
   // instance's own geometry can't be resolved from already-fetched metadata.
   drawInstanceAsPlaneFromVolume(seriesInfo, sopInstanceUID, windowCenter, windowWidth) {
     const renderer = this.gpuRenderer;
-    if (!renderer || !renderer.volumeMeta) return null;
+    if (!renderer || !renderer.volumeMeta || !MprController.drawsImagesFromVolume(seriesInfo)) return null;
     // One instance of many frames (an enhanced volume): its plane is per frame, the 2D frame path draws it.
     if (DV.getSeriesImageInstances(seriesInfo).length < 2) return null;
     const geometry = this.checkGeometry(seriesInfo);
     if (!geometry) return null;
     const metadata = this.controller.findInstanceMetadataBySop(seriesInfo.seriesInstanceUID, sopInstanceUID);
-    const ipp = metadata ? DV.splitDicomMultiValue(metadata.ImagePositionPatient) : [];
     const inPlaneCenterOffset = computeInPlaneCenterOffset(metadata, geometry.rowDir, geometry.colDir);
-    if (ipp.length < 3 || !inPlaneCenterOffset) return null;
-    const origin = mprAdd(ipp, inPlaneCenterOffset);
+    const layer = seriesInfo.volumeLayers.get(sopInstanceUID);
+    if (layer === undefined || !inPlaneCenterOffset) return null;
+    const volume = renderer.volumeMeta;
+    // Another volume than its images make (a source's own, or one made smaller): none of them is drawn from it.
+    const isOfImages = !volume.downsampled && volume.depth === seriesInfo.volumeLayers.size &&
+      volume.width === Number(metadata.Columns) && volume.height === Number(metadata.Rows);
+    if (!isOfImages) {
+      seriesInfo.volumeLayers = null;
+      return null;
+    }
+    // Through the middle of the image's layer: at the image's own position, which may be a hair off, its neighbour's pixels
+    // would be mixed in.
+    const origin = mprAdd(mprAdd(volume.origin, mprScale(volume.normalDir, layer * volume.sliceSpacingMm)), inPlaneCenterOffset);
     // The image's own pixels, fitted into the pane as its other pictures are (its texture, its rendered image): the
     // overlays, the measurements and the probe all take the pane for those Columns x Rows square pixels.
     const [rowSpacingMm, spacingMm] = DV.splitDicomMultiValue(metadata.PixelSpacing).map(Number);
