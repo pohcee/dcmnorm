@@ -224,7 +224,12 @@ function pdfPage(content, resources, more) {
     `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
     ...more,
   ];
-  let body = "%PDF-1.4\n";
+  return pdfFile(objects);
+}
+
+// The file of a PDF's objects, numbered from 1 in their order; the first is the catalog.
+function pdfFile(objects) {
+  let body = "%PDF-1.6\n";
   const offsets = [];
   objects.forEach((o, i) => {
     offsets.push(body.length);
@@ -241,6 +246,28 @@ function pdfPage(content, resources, more) {
 export function onePagePdf(text = "SYNTHETIC REPORT") {
   const font = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>";
   return pdfPage(`BT /F1 24 Tf 40 100 Td (${text}) Tj ET`, "/Font << /F1 5 0 R >>", [font]);
+}
+
+/**
+ * A PDF of several pages: `pages` is [{ width, height, rotate, userUnit, content, scan }], sizes in points (1/72 inch) before
+ * the rotation. `scan`: { width, height } of a gray picture in px that covers the page, as a scanner writes it, or with
+ * `jpeg` (bytes as a latin1 string) that picture. `content` is drawn over it ("/F1" is Helvetica).
+ */
+export function pagesPdf(pages) {
+  const objects = ["<< /Type /Catalog /Pages 2 0 R >>", "", "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"];
+  const add = (object) => objects.push(object);
+  const stream = (dict, data) => `<< ${dict} /Length ${data.length} >>\nstream\n${data}\nendstream`;
+  const kids = pages.map(({ width, height, rotate = 0, userUnit = 1, content = "", scan = null }) => {
+    const picture = scan && add(stream(
+      `/Type /XObject /Subtype /Image /Width ${scan.width} /Height ${scan.height} /BitsPerComponent 8 ${scan.jpeg ? "/ColorSpace /DeviceRGB /Filter /DCTDecode" : "/ColorSpace /DeviceGray"}`,
+      scan.jpeg || "\xdd".repeat(scan.width * scan.height),
+    ));
+    const drawn = add(stream("", `${scan ? `q ${width} 0 0 ${height} 0 0 cm /Scan Do Q ` : ""}${content}`));
+    return add(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${width} ${height}] /Rotate ${rotate} /UserUnit ${userUnit} /Contents ${drawn} 0 R ` +
+      `/Resources << /Font << /F1 3 0 R >> ${scan ? `/XObject << /Scan ${picture} 0 R >>` : ""} >> >>`);
+  });
+  objects[1] = `<< /Type /Pages /Kids [${kids.map((n) => `${n} 0 R`).join(" ")}] /Count ${kids.length} >>`;
+  return pdfFile(objects);
 }
 
 /**
@@ -1226,9 +1253,10 @@ export const gridValue = (column, row, slice) => slice * 192 + row * 16 + column
  * A stack of GRID.slices images, GRID.columns x GRID.rows, for tests of which voxel is where. `value(column, row, slice)`
  * is the voxel's value (by default each voxel has its own), `rowMm` and `colMm` are the pixel's height and width, `stepMm`
  * is the slices' distance; `rowDir`, `colDir` and `origin` (the centre of the first voxel) are the patient's. The series of
- * one study share a frame of reference, unless `frame` says another. `slope(slice)`: each slice's own rescale slope.
+ * one study share a frame of reference, unless `frame` says another. `slope(slice)`: each slice's own rescale slope. `tiltMm`: how far
+ * each slice is moved along its columns against the one before, as a tilted gantry does.
  */
-export function gridStack(wasm, { series = 1, modality = "CT", rowMm = 3, colMm = 3, stepMm = 3, rowDir = [1, 0, 0], colDir = [0, 1, 0], origin = [0, 0, 0], value = gridValue, slope = null, frame = 9 } = {}) {
+export function gridStack(wasm, { series = 1, modality = "CT", rowMm = 3, colMm = 3, stepMm = 3, rowDir = [1, 0, 0], colDir = [0, 1, 0], origin = [0, 0, 0], value = gridValue, slope = null, frame = 9, tiltMm = 0 } = {}) {
   const normal = [0, 1, 2].map((i) => rowDir[(i + 1) % 3] * colDir[(i + 2) % 3] - rowDir[(i + 2) % 3] * colDir[(i + 1) % 3]);
   return Array.from({ length: GRID.slices }, (_, k) => {
     const px = Int16Array.from({ length: GRID.rows * GRID.columns }, (_v, i) => value(i % GRID.columns, Math.floor(i / GRID.columns), k) / (slope ? slope(k) : 1) + (slope ? 0 : 1024));
@@ -1238,7 +1266,7 @@ export function gridStack(wasm, { series = 1, modality = "CT", rowMm = 3, colMm 
       size: GRID.rows, date: "20261206", description: "GRID SYNTHETIC", pixels: () => new Uint8Array(px.buffer),
     });
     const own = {
-      0x00200032: origin.map((o, i) => (o + normal[i] * k * stepMm).toFixed(6)),
+      0x00200032: origin.map((o, i) => (o + normal[i] * k * stepMm + colDir[i] * k * tiltMm).toFixed(6)),
       0x00200037: [...rowDir, ...colDir].map((v) => v.toFixed(8)),
       0x00280011: GRID.columns,
       0x00280030: [String(rowMm), String(colMm)],

@@ -2671,6 +2671,7 @@
 .dv-viewer:not(#_) .viewer-tool-panel input[type="range"] { width: 100%; max-width: 260px; }
 .dv-viewer:not(#_) .viewer-tool-help { color: var(--text-muted); font-size: 13px; }
 .dv-viewer:not(#_) .viewer-tool-settings .btn-xs { padding: 4px 10px; font-size: 13px; line-height: 20px; }
+.dv-viewer:not(#_) .viewer-tool-settings .btn-group > .btn.active, .dv-viewer:not(#_) #viewer-zoom-pdf-row .btn.active { background: color-mix(in srgb, var(--primary-color) 25%, transparent); border-color: var(--primary-color); color: #fff; }
 .dv-viewer:not(#_) .viewer-tool-settings .viewer-tool-muted { font-size: 13px; color: var(--text-muted); white-space: nowrap; }
 .dv-viewer:not(#_) .viewer-tool-settings .dropdown-menu { font-size: 14px; }
 .dv-viewer:not(#_) .viewer-tool-settings .dropdown-menu > li > a { padding: 6px 20px; }
@@ -2888,6 +2889,7 @@
 .dv-viewer:not(#_) .viewport-area { position: relative; background: #000; overflow: hidden; touch-action: none; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; flex: 1; min-height: 0; }
 .dv-viewer:not(#_) .viewport-area :is(.viewer-sr, .viewer-pdf) { -webkit-touch-callout: default; -webkit-user-select: text; user-select: text; }
 .dv-viewer:not(#_) .viewport-area[data-tool-cursor="scroll"] { cursor: ns-resize; }
+.dv-viewer:not(#_) .viewport-area[data-tool-cursor="scroll"] .viewer-pdf { cursor: default; }
 .dv-viewer:not(#_) .viewport-area[data-tool-cursor="zoom"] { cursor: zoom-in; }
 .dv-viewer:not(#_) .viewport-area[data-tool-cursor="pan"] { cursor: grab; }
 .dv-viewer:not(#_) .viewport-area[data-tool-cursor="window"] { cursor: crosshair; }
@@ -3057,7 +3059,7 @@
 @keyframes dv-viewer-mpr-building-spin {
   to { transform: rotate(360deg); }
 }
-.dv-viewer:not(#_) .viewer-pdf { position: absolute; top: 0; left: 0; width: 100%; height: 100%; display: none; overflow-x: hidden; overflow-y: auto; scrollbar-gutter: stable; overscroll-behavior: contain; background: #3c3f43; padding: 8px 0; box-sizing: border-box; user-select: none; }
+.dv-viewer:not(#_) .viewer-pdf { position: absolute; top: 0; left: 0; width: 100%; height: 100%; display: none; overflow: auto; scrollbar-gutter: stable; touch-action: pan-x pan-y; overscroll-behavior: contain; background: #3c3f43; padding: 8px; box-sizing: border-box; user-select: none; }
 .dv-viewer:not(#_) .viewer-pdf-page { margin: 0 auto 8px; background: #fff; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5); }
 .dv-viewer:not(#_) .viewer-pdf-page canvas { display: block; width: 100%; height: 100%; }
 .dv-viewer:not(#_) .viewer-pdf.viewer-pdf-failed { color: #ddd; padding: 24px; text-align: center; }

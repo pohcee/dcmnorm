@@ -17,7 +17,8 @@
  * Saving:
  *   refusal(controller)   why the pane's colours can't be saved, or null
  *   save(controller)      -> Promise<boolean>
- * A pane without a volume (uneven slices, several positions, no WebGL2) can't draw either: the images are shown with the state's window
+ * Of a series whose images aren't drawn from its volume (several at one position, uneven slices, a tilt) the colours show on MPR planes
+ * only: the pane's line says so, and they are there when the reader chooses MPR. A pane without a volume (no WebGL2, too few slices) can't draw either: the images are shown with the state's window
  * and the caption says what is missing.
  */
 (function (DV) {
@@ -159,7 +160,7 @@ async function overlayOf(controller, { study, images }) {
 async function show(controller, colours, isStill) {
   const { PaneFusion } = DV;
   const { over } = colours;
-  const why = PaneFusion.unavailableReason(controller, { overlay: !!over });
+  const why = PaneFusion.unavailableReason(controller, { overlay: !!over, stack: true });
   if (why) return why;
   const colormap = await colormapOf(controller, colours);
   if (!isStill()) return "";
@@ -181,7 +182,7 @@ async function show(controller, colours, isStill) {
   if (!layers.transformOf(entry, series)) return t("the two series aren't registered");
   const find = (of, sop) => DV.findInstanceMetadataInStudy(entry.metadata, of, sop);
   const [window] = windowsOf(over.side, find).values();
-  await layers.startOverlay(entry, series, { colormap, opacity: over.opacity, window, transparentBelow: colours.transparentBelow });
+  await layers.startOverlay(entry, series, { colormap, opacity: over.opacity, window, transparentBelow: colours.transparentBelow, stack: true });
   return "";
 }
 

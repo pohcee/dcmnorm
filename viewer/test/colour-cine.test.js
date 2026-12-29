@@ -200,7 +200,7 @@ function viewerContext() {
     console, setTimeout, clearTimeout, setImmediate, performance, Blob, Uint8Array, JSON, Map, Set,
     DV: {
       JPEG_BASELINE_TRANSFER_SYNTAX_UID: JPEG_BASELINE,
-      MprController: { isSeriesEligible: () => false },
+      MprController: { isSeriesEligible: () => false, drawsImagesFromVolume: () => false },
       resolveGpuRenderMode: () => true,
       getGpuRenderModeOverride: () => null,
       opfsCache: { get: async () => null, set: async () => {} },

@@ -1674,8 +1674,11 @@ class ViewportController {
     // MPR and 3D: the zoom is the drawn plane's or the camera's, so the readout always comes from it.
     if (nativeInfo == null && this.mprController && this.mprController.active) nativeInfo = this.getNativeZoomInfo();
     // None on a slide: its overlay's magnification and scale bar say it, and the 2D zoom is not its camera's.
-    const hasZoom = this.isImageSelectionActive() && !this._slideOwnsPane();
-    if (hasZoom) {
+    const pdf = this._isPdfShown();
+    const hasZoom = pdf || (this.isImageSelectionActive() && !this._slideOwnsPane());
+    if (pdf) {
+      this.$root.find(".hud-zoom").text(`${Math.round(this._pdfView.zoom * 100)}%`);
+    } else if (hasZoom) {
       const zoomPercent = Math.round(this.zoomToNativePercent(this.viewerImageState.zoom, nativeInfo));
       this.$root.find(".hud-zoom").text(`${zoomPercent}%`);
     } else {
@@ -2255,6 +2258,11 @@ class ViewportController {
     return !!this.selectedSeries && DV.getSeriesImageInstances(this.selectedSeries).length > 0;
   }
 
+  // The series is one of PDFs: its pages are drawn by pdf-document.js, with a zoom of their own.
+  isPdfSelected() {
+    return !!this.selectedSeries && !this.isImageSelectionActive() && DV.getSeriesPdfInstances(this.selectedSeries).length > 0;
+  }
+
   // Scroll is only useful when there's actually more than one instance or frame to move between,
   // including for non-displayable series (GSPS, SR, KOS, ...) that have multiple instances.
   isScrollToolAvailable() {
@@ -2333,6 +2341,7 @@ class ViewportController {
     if (mode.startsWith("measure-")) return this.isMeasureToolAvailable();
     if (mode.startsWith("segment-")) return mode !== "segment-shape" && !!this.segmentTool && this.segmentTool.isAvailable();
     if (mode === "crosshair") return this.isCrosshairToolAvailable();
+    if (this.isPdfSelected()) return mode === "zoom" || mode === "pan";
     if (!this.isImageSelectionActive() && !mpr) return false;
     if (mode !== "window") return true;
     // Not isWindowLevelToolAvailable: that is false while the first frames come, and the default is asked for then.
@@ -2939,6 +2948,11 @@ class ViewportController {
     this._notifyLinkInteraction("zoompan");
   }
 
+  // A PDF's zoom: "auto" (as it opened), "page", "width", or a multiple of its real size.
+  setPdfZoom(how) {
+    if (this._isPdfShown()) this._pdfView.setZoom(how);
+  }
+
   setZoomToNativeMultiple(multiple) {
     // A slide: 1:1 is one base pixel per device pixel (SlideViewport.zoomTo), the other multiples scale from it.
     if (this.slideViewport && this.slideViewport.active) {
@@ -2982,7 +2996,11 @@ class ViewportController {
 
     // A slide's camera is not the 2D zoom: no slider or displayed size for it (Fit and 1x act on the slide).
     const slide = !!(this.slideViewport && this.slideViewport.active);
+    const pdf = this.isPdfSelected();
     $("#viewer-zoom-range-row").css("display", slide ? "none" : "flex");
+    $("#viewer-zoom-image-row").css("display", pdf ? "none" : "flex");
+    $("#viewer-zoom-pdf-row").css("display", pdf ? "flex" : "none");
+    if (pdf) return void this._updatePdfZoomControls();
     $("#viewer-zoom-displayed-size").toggle(!slide);
     const zoomPercent = Math.round(this.zoomToNativePercent(this.viewerImageState.zoom, nativeInfo));
     $("#viewer-zoom-range").val(zoomPercent);
@@ -3035,12 +3053,25 @@ class ViewportController {
     $("#viewer-invert-toggle").prop("checked", this.isViewInverted());
   }
 
+  _updatePdfZoomControls() {
+    if (!this._isPdfShown()) return;
+    const { zoom, bounds, how } = this._pdfView;
+    const percent = Math.round(zoom * 100);
+    $("#viewer-zoom-range").attr({ min: Math.floor(bounds.min * 100), max: Math.round(bounds.max * 100) }).val(percent);
+    $("#viewer-zoom-value").text(`${percent}%`);
+    $("#viewer-zoom-pdf-row [data-pdf-zoom]").each((_, button) => {
+      const wanted = button.getAttribute("data-pdf-zoom");
+      button.classList.toggle("active", wanted !== "auto" && wanted === String(how));
+    });
+  }
+
   // True once zoom, pan, or window/level has drifted from the plain default view - with a display rule, from
   // the view the rule gave (what Reset goes back to).
   isViewNonDefault() {
     // A slide: its own camera, level pin, window and invert (SlideViewport.resetView's defaults).
     const slide = this._openSlideViewport();
     if (slide) return !slide.isDefaultView;
+    if (this._isPdfShown()) return this._pdfView.how !== "auto";
     const base = (this.displayRule && this._displayView) || { zoom: 1, panX: 0, panY: 0, rotation: 0, flipH: false, flipV: false };
     const state = this.viewerImageState;
     const zoomIsDefault = Math.abs(state.zoom - base.zoom) < 0.005;
@@ -3057,7 +3088,7 @@ class ViewportController {
   // make sense - so this always updates, not gated on isActivePane.
   updateResetViewButton() {
     if (this._paneWindowGone()) return;
-    this.$root.find(".btn-reset-view").toggle(this.isImageSelectionActive() && this.isViewNonDefault());
+    this.$root.find(".btn-reset-view").toggle((this.isImageSelectionActive() || this._isPdfShown()) && this.isViewNonDefault());
   }
 
   // Resets this pane's zoom/pan/rotation/flip/invert and any manual Window/Level override back
@@ -3070,6 +3101,7 @@ class ViewportController {
       this.mprController.resetVolumeView();
       return;
     }
+    if (this._isPdfShown()) return void this.setPdfZoom("auto");
     // A slide: fitted, auto level, no rotation, flips or invert, and its first tile's window again.
     const slide = this._openSlideViewport();
     if (slide) {
@@ -3599,6 +3631,8 @@ class ViewportController {
       // (a single PDF/SR/KOS/PR/other instance).
       this.showMetadataOnlyToolbar();
       $("#btn-tool-scroll").toggleClass("active", this.viewerToolMode === "scroll");
+      $("#btn-tool-zoom").toggleClass("active", this.viewerToolMode === "zoom");
+      $("#btn-tool-pan").toggleClass("active", this.viewerToolMode === "pan");
       return;
     }
 
@@ -3732,8 +3766,8 @@ class ViewportController {
     $("#multiframe-controls").hide();
     $("#btn-tool-scroll").prop("disabled", !this.isScrollToolAvailable());
     $("#btn-tool-mpr-rotate").hide();
-    $("#btn-tool-zoom-group").hide();
-    $("#btn-tool-pan").hide();
+    $("#btn-tool-zoom-group").toggle(this.isPdfSelected());
+    $("#btn-tool-pan").toggle(this.isPdfSelected());
     $("#btn-transform-select").hide();
     $("#btn-mpr-select").hide();
     $("#btn-tool-mpr").removeClass("active mpr-3d");
@@ -5049,7 +5083,7 @@ class ViewportController {
       gpuUpgradeEligible &&
       !this._freshSeriesSelection &&
       DV.getFrameCountForInstance(selected) <= 1 &&
-      !(residentCheckSeriesInfo && DV.MprController.isSeriesEligible(residentCheckSeriesInfo))
+      !(residentCheckSeriesInfo && DV.MprController.drawsImagesFromVolume(residentCheckSeriesInfo))
     ) {
       const handledFromCache = await this._performGpuUpgrade(
         selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, lossySourceSyntax, { cacheOnly: true }
@@ -5335,7 +5369,7 @@ class ViewportController {
   _hasSeriesTexture(selected) {
     const seriesInfo = this._resolveGpuTierSeriesInfo(selected);
     if (!seriesInfo || !this._seriesTextureArrived(selected, seriesInfo)) return false;
-    if (DV.MprController.isSeriesEligible(seriesInfo)) return true;
+    if (DV.MprController.drawsImagesFromVolume(seriesInfo)) return true;
     if (DV.getFrameCountForInstance(selected) > 1) return true;
     return DV.getSeriesImageInstances(seriesInfo).length > 1 && seriesInfo.stackEligible !== false;
   }
@@ -5415,9 +5449,11 @@ class ViewportController {
     // marks the series non-volumetric and falls through to the frame-stack tier below in the same
     // attempt, instead of leaving the pane lossy.
     let volumeRejected = false;
-    if (whole && seriesInfo && DV.MprController.isSeriesEligible(seriesInfo)) {
+    if (whole && seriesInfo && DV.MprController.drawsImagesFromVolume(seriesInfo)) {
       try {
-        return await this._performVolumeUpgrade(seriesInfo, effectiveWindowCenter, effectiveWindowWidth, cacheOnly);
+        const isDrawn = await this._performVolumeUpgrade(seriesInfo, effectiveWindowCenter, effectiveWindowWidth, cacheOnly);
+        // A volume whose layers aren't the images: they are drawn from the tiers below.
+        if (DV.MprController.drawsImagesFromVolume(seriesInfo)) return isDrawn;
       } catch (error) {
         if (!error || error.code !== "VOLUME_UNSUPPORTED") throw error;
         this.studyStore.markVolumeUnsupported(this.studyEntry, seriesInfo, (this.studyEntry.seriesList || []).indexOf(seriesInfo));
@@ -6193,12 +6229,18 @@ class ViewportController {
   async _showPdfDocument(bytes) {
     const box = this.$root.find(".viewer-pdf");
     if (!this._pdfView) {
-      this._pdfView = new DVPdfDocument.PdfView({ container: box[0], doc: this.doc, win: this.win });
+      this._pdfView = new DVPdfDocument.PdfView({
+        container: box[0], doc: this.doc, win: this.win,
+        // A wheel that the host's config gives something to do still scrolls the pages: they have no other scroll.
+        wheelZooms: () => this.viewerToolMode === "zoom" && !(DV.viewerConfig && DV.viewerConfig.wheel()),
+        onZoom: () => this.updateViewerToolControls(),
+      });
     }
     box.removeClass("viewer-pdf-failed").show();
     const request = this._pdfRequest;
     try {
       await this._pdfView.open(bytes);
+      if (this._pdfRequest === request) this.updateToolSettingsVisibility();
       if (this.onPainted) this.onPainted();
     } catch (error) {
       if (this._pdfRequest !== request) return; // closed while it opened: the pane shows something else
@@ -6209,13 +6251,18 @@ class ViewportController {
 
   _hidePdfDocument() {
     this._pdfRequest = null;
+    if (this._isPdfShown()) {
+      this.$root.find(".hud-zoom").text("");
+      this.$root.find(".viewport-hud-bottom-right").removeClass("has-content");
+      this.$root.find(".btn-reset-view").hide();
+    }
     if (this._pdfView) this._pdfView.close();
     this.$root.find(".viewer-pdf").hide();
   }
 
+  // Hiding the box closes the view, so one with pages is on the pane.
   _isPdfShown() {
-    const box = this.$root.find(".viewer-pdf")[0];
-    return !!(box && box.style.display !== "none" && this._pdfView && this._pdfView.pageCount() > 0);
+    return !!this._pdfView && this._pdfView.pageCount() > 0;
   }
 
   async renderFirstSeriesPdf() {
@@ -7705,7 +7752,8 @@ class ViewportController {
       if (!this.selectedSeries) return;
       if (this.segmentTool && this.segmentTool.onWheel(event.originalEvent || event)) return void event.preventDefault();
       if (this.slideViewport && this.slideViewport.active) return; // the slide viewport's own listener zooms
-      // Over a PDF the wheel scrolls its pages (the box's own scrolling); ←/→ and the steppers go to the next PDF.
+      // Over a PDF the wheel scrolls its pages (the box's own scrolling) or zooms them (pdf-document.js); ←/→ and the
+      // steppers go to the next PDF.
       if (event.target && event.target.closest && event.target.closest(".viewer-pdf")) return;
       const deltaY = event.originalEvent && event.originalEvent.deltaY ? event.originalEvent.deltaY : 0;
       if (!deltaY) return; // a horizontal swipe or Shift+wheel: no vertical movement, nothing steps, rotates or zooms
@@ -7757,8 +7805,14 @@ class ViewportController {
       const mode = given || this.viewerToolMode;
       // A slide takes its own drags (slide-viewport.js); a measuring tool is the overlay's and one that draws segments its own, as on any image.
       if (this.slideViewport && this.slideViewport.active && (given || !(this.isMeasureToolMode() || String(mode).startsWith("segment-")))) return;
-      // A PDF's pages take no tool: a drag there must not step through the series' documents.
-      if (event.target && event.target.closest && event.target.closest(".viewer-pdf")) return;
+      // A PDF's pages take Zoom and Pan, and no other tool: a drag there must not step through the series' documents.
+      if (event.target && event.target.closest && event.target.closest(".viewer-pdf")) {
+        if ((mode !== "zoom" && mode !== "pan") || !this._isPdfShown() || !this._pdfView.pointIn(event)) return;
+        const from = DV.ownPoint(event, this.doc);
+        this.dragState = { mode: `pdf-${mode}`, startX: from.x, startY: from.y, at: { clientX: event.clientX, clientY: event.clientY } };
+        event.preventDefault();
+        return;
+      }
       // A measuring tool takes the press: draw, select, move or edit (src/viewer/measurements.js).
       if (this.measureOverlay && this.measureOverlay.onMouseDown(event.originalEvent || event)) return;
       // So does one that draws segments (src/viewer/segmentation-tools.js).
@@ -7864,6 +7918,12 @@ class ViewportController {
         this.dragState.startY = at.y;
         if (this.dragState.mode === "vr-pan") this.mprController.panVolume(deltaX, deltaY);
         else this.mprController.zoomVolumeBy(Math.exp(-deltaY / 200));
+      } else if (this.dragState.mode === "pdf-pan" || this.dragState.mode === "pdf-zoom") {
+        this.dragState.startX = at.x;
+        this.dragState.startY = at.y;
+        if (!this._isPdfShown()) return;
+        if (this.dragState.mode === "pdf-pan") this._pdfView.panBy(deltaX, deltaY);
+        else this._pdfView.zoomBy(Math.exp(deltaY / 200), this.dragState.at);
       } else if (this.dragState.mode === "scroll") {
         // Same incremental-since-last-move tracking as MPR rotation above (not a fixed-origin
         // recompute like pan/zoom/window), so a drag that overshoots a step boundary carries its

@@ -623,6 +623,13 @@ body {
   line-height: 20px;
 }
 
+.viewer-tool-settings .btn-group > .btn.active,
+#viewer-zoom-pdf-row .btn.active {
+  background: color-mix(in srgb, var(--primary-color) 25%, transparent);
+  border-color: var(--primary-color);
+  color: #fff;
+}
+
 .viewer-tool-settings .viewer-tool-muted {
   font-size: 13px;
   color: var(--text-muted);
@@ -2022,6 +2029,7 @@ body.dv-opening .thumb-progress {
    each pane's cursor always reflects its own tool even when the shared toolbar is driving a
    different pane. "browse"/unset intentionally falls back to the default cursor below. */
 .viewport-area[data-tool-cursor="scroll"] { cursor: ns-resize; }
+.viewport-area[data-tool-cursor="scroll"] .viewer-pdf { cursor: default; }
 .viewport-area[data-tool-cursor="zoom"] { cursor: zoom-in; }
 .viewport-area[data-tool-cursor="pan"] { cursor: grab; }
 .viewport-area[data-tool-cursor="window"] { cursor: crosshair; }
@@ -3044,13 +3052,14 @@ body.dv-opening .thumb-progress {
   width: 100%;
   height: 100%;
   display: none;
-  overflow-x: hidden;
-  overflow-y: auto;
-  /* The scrollbar's width is taken before the pages are laid out, so they never get a horizontal scrollbar. */
+  overflow: auto;
+  /* The scrollbar's width is taken before the pages are laid out, so fitted ones never get a horizontal scrollbar. */
   scrollbar-gutter: stable;
+  /* One finger scrolls; two are the viewer's zoom (src/viewer/pdf-document.js), not the browser's. */
+  touch-action: pan-x pan-y;
   overscroll-behavior: contain;
   background: #3c3f43;
-  padding: 8px 0;
+  padding: 8px;
   box-sizing: border-box;
   user-select: none;
 }
