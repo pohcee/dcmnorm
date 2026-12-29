@@ -9,7 +9,7 @@
 //! One OS thread per accepted connection (matching the fully-synchronous style the rest of this
 //! crate's DIMSE code already uses - see `dimse.rs`'s SCU functions and their mock-SCP tests).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Read, Write};
@@ -124,7 +124,7 @@ pub trait ScpHandlers: Send + Sync {
         self.on_find_from(request.association, request.sop_class_uid, request.filter)
             .map(|matches| FindPage {
                 matches,
-                next: None,
+                ..FindPage::default()
             })
     }
 
@@ -171,6 +171,10 @@ pub struct FindPageRequest<'a> {
     pub association: &'a AssociationInfo<'a>,
     /// Affected SOP Class UID of the C-FIND-RQ (one of [`ScpOptions::find_sop_classes`]).
     pub sop_class_uid: &'a str,
+    /// Query/Retrieve Level (0008,0052) of the request's Identifier, in capitals (`PATIENT`, `STUDY`, ...); empty when
+    /// the requestor sent none. Whatever it is, a handler may return studies: at PATIENT level the SCP makes one
+    /// response per patient of them (see [`FindPage::matches`] and [`FindPage::as_given`]).
+    pub level: &'a str,
     /// The request's Identifier, as [`ScpHandlers::on_find`] gets it. The same for every page.
     pub filter: &'a HashMap<String, String>,
     /// `None` for the first page, then the previous page's [`FindPage::next`].
@@ -180,11 +184,21 @@ pub struct FindPageRequest<'a> {
 /// One page of matches from [`ScpHandlers::on_find_page`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FindPage {
-    /// The matched studies, as [`ScpHandlers::on_find`] returns them. May be empty while there is a next page.
+    /// The matched studies, as [`ScpHandlers::on_find`] returns them, sent in this order. May be empty while there is a
+    /// next page.
+    ///
+    /// A Patient Root C-FIND at PATIENT level asks for patients, and gets one response for each (PS3.4 C.4.1.3.1): of
+    /// the studies with the same Patient ID, the level's unique key, only the first is sent, with its patient attributes
+    /// alone, however many studies and pages the patient is in. A match may have an `IssuerOfPatientID`: the same
+    /// Patient ID from two issuers is two patients. Studies without a Patient ID are sent one by one, as nothing says
+    /// whose they are.
     pub matches: Vec<HashMap<String, String>>,
     /// Where the next page starts, in whatever form the handler likes (an offset, a key); `None` on the last page.
     /// The same value as the page's own cursor is refused (0xC000), as it would never end.
     pub next: Option<String>,
+    /// Send this page's matches as they are, also at PATIENT level: for a handler that decides itself what is one
+    /// patient and which attributes a response has.
+    pub as_given: bool,
 }
 
 /// An [`AssociationInfo`] as a JSON object for a binding's callback: `{"callingAeTitle","calledAeTitle","peer"}`
@@ -1539,6 +1553,7 @@ const FIND_RESPONSE_FIELDS: &[(&str, dcmnorm_core::Tag, VR)] = &[
     ("StudyInstanceUID", tags::STUDY_INSTANCE_UID, VR::UI),
     ("AccessionNumber", tags::ACCESSION_NUMBER, VR::SH),
     ("PatientID", tags::PATIENT_ID, VR::LO),
+    ("IssuerOfPatientID", tags::ISSUER_OF_PATIENT_ID, VR::LO),
     ("PatientName", tags::PATIENT_NAME, VR::PN),
     ("PatientBirthDate", tags::PATIENT_BIRTH_DATE, VR::DA),
     ("StudyDate", tags::STUDY_DATE, VR::DA),
@@ -1804,6 +1819,12 @@ fn handle_find(
         )
     });
 
+    let level = element_str(&identifier, tags::QUERY_RETRIEVE_LEVEL)
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    let mut patients = (level == "PATIENT"
+        && affected_sop_class_uid == uids::PATIENT_ROOT_QUERY_RETRIEVE_INFORMATION_MODEL_FIND)
+        .then(HashSet::new);
     let mut match_count = 0usize;
     let mut cursor: Option<String> = None;
     let final_status = 'pages: loop {
@@ -1811,6 +1832,7 @@ fn handle_find(
             .on_find_page(&FindPageRequest {
                 association: association_info,
                 sop_class_uid: &affected_sop_class_uid,
+                level: &level,
                 filter: &filter,
                 cursor: cursor.as_deref(),
             })
@@ -1831,7 +1853,15 @@ fn handle_find(
                 break 0xC000u16;
             }
         };
+        let by_patient = patients.is_some() && !page.as_given;
         for study in &page.matches {
+            if by_patient
+                && patients
+                    .as_mut()
+                    .is_some_and(|sent| !is_new_patient(study, sent))
+            {
+                continue;
+            }
             // A C-CANCEL-RQ may arrive at any time before the final response (PS3.4 C.4.1.3.1): stop sending
             // matches and answer 0xFE00. Checked before each match (the handler may have taken a while).
             if find_interrupted(
@@ -1844,7 +1874,7 @@ fn handle_find(
             )? {
                 break 'pages 0xFE00u16;
             }
-            let match_bytes = find_match_bytes(study, negotiated_ts)?;
+            let match_bytes = find_match_bytes(study, by_patient, negotiated_ts)?;
             // 0xFF00: Pending, matches follow (PS3.7 C.4.1) - the standard "another match
             // is coming next" status for a C-FIND-RSP.
             send_command(
@@ -1912,9 +1942,32 @@ fn find_interrupted(
     Ok(cancelled)
 }
 
-/// The Identifier of one Pending C-FIND-RSP: `study`'s fields, encoded in the negotiated transfer syntax.
+/// The attributes of a match that are the patient's: a PATIENT level response has no others.
+const FIND_PATIENT_FIELDS: &[&str] = &[
+    "PatientID",
+    "IssuerOfPatientID",
+    "PatientName",
+    "PatientBirthDate",
+];
+
+/// Whether the patient of `study` is not in `sent` yet; adds them. The Patient ID is what identifies a patient (the
+/// unique key of the PATIENT level, PS3.4 C.6.1.1.2), within its issuer if the match has one: name and birth date only
+/// describe them, and may be written differently from study to study. Without a Patient ID always true.
+fn is_new_patient(study: &HashMap<String, String>, sent: &mut HashSet<[String; 2]>) -> bool {
+    let key = ["PatientID", "IssuerOfPatientID"].map(|keyword| {
+        study
+            .get(keyword)
+            .map(|value| value.trim().to_owned())
+            .unwrap_or_default()
+    });
+    key[0].is_empty() || sent.insert(key)
+}
+
+/// The Identifier of one Pending C-FIND-RSP: `study`'s fields (`patient_level`: only its patient's, and the level),
+/// encoded in the negotiated transfer syntax.
 fn find_match_bytes(
     study: &HashMap<String, String>,
+    patient_level: bool,
     negotiated_ts: &TransferSyntax,
 ) -> Result<Vec<u8>, ()> {
     // SpecificCharacterSet is declared unconditionally (not just when a value
@@ -1930,9 +1983,17 @@ fn find_match_bytes(
         VR::CS,
         dicom_value!(Str, "ISO_IR 192"),
     )];
+    if patient_level {
+        elements.push(DataElement::new(
+            tags::QUERY_RETRIEVE_LEVEL,
+            VR::CS,
+            dicom_value!(Str, "PATIENT"),
+        ));
+    }
     elements.extend(
         FIND_RESPONSE_FIELDS
             .iter()
+            .filter(|(keyword, ..)| !patient_level || FIND_PATIENT_FIELDS.contains(keyword))
             .filter_map(|(keyword, tag, vr)| {
                 study
                     .get(*keyword)

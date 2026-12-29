@@ -12748,6 +12748,7 @@ impl ScpHandlers for PagedFindHandlers {
         Ok(super::FindPage {
             matches: vec![study_match(&format!("1.2.{}", page + 1))],
             next: (page + 1 < self.pages).then(|| (page + 1).to_string()),
+            as_given: false,
         })
     }
 
@@ -12934,4 +12935,192 @@ fn scp_log_says_when_the_requestor_left_during_a_find() {
             "no page is asked for once the requestor is gone"
         );
     }
+}
+
+/// Two pages of made-up studies; records the level it was asked for.
+struct PatientFindHandlers {
+    as_given: bool,
+    levels: std::sync::Mutex<Vec<String>>,
+}
+
+impl ScpHandlers for PatientFindHandlers {
+    fn on_find(
+        &self,
+        _filter: &std::collections::HashMap<String, String>,
+    ) -> Result<Vec<std::collections::HashMap<String, String>>, String> {
+        panic!("the SCP calls on_find_page");
+    }
+
+    fn on_find_page(
+        &self,
+        request: &super::FindPageRequest<'_>,
+    ) -> Result<super::FindPage, String> {
+        self.levels.lock().unwrap().push(request.level.to_owned());
+        let study = |uid: &str, id: &str, name: &str, born: &str| {
+            [
+                ("StudyInstanceUID", uid),
+                ("StudyDate", "20200101"),
+                ("PatientID", id),
+                ("PatientName", name),
+                ("PatientBirthDate", born),
+            ]
+            .map(|(key, value)| (key.to_owned(), value.to_owned()))
+            .into_iter()
+            .collect()
+        };
+        let first = request.cursor.is_none();
+        let mut other_issuer: std::collections::HashMap<String, String> =
+            study("1.2.8", "P1", "TEST^ELSEWHERE", "19900101");
+        other_issuer.insert("IssuerOfPatientID".to_owned(), "SITE-B".to_owned());
+        Ok(super::FindPage {
+            matches: if first {
+                vec![
+                    study("1.2.1", "P1", "TEST^ONE", "19700101"),
+                    study("1.2.2", "P1", "Test^One^^", "19700101"),
+                    study("1.2.3", "P2", "TEST^TWO", "19800101"),
+                    study("1.2.4", "", "TEST^NOID", ""),
+                ]
+            } else {
+                vec![
+                    study("1.2.5", "P1", "TEST^ONE", "19700101"),
+                    study("1.2.6", "P1", "TEST^MARRIED", "19700101"),
+                    study("1.2.7", "", "TEST^NOID", ""),
+                    other_issuer,
+                ]
+            },
+            next: first.then(|| "1".to_owned()),
+            as_given: self.as_given,
+        })
+    }
+
+    fn on_move(&self, _study: &str, _destination: &str) -> Result<bool, String> {
+        Ok(false)
+    }
+
+    fn on_association_complete(&self, _stored: &std::collections::HashMap<String, Vec<String>>) {}
+}
+
+/// The matches and the final response of one C-FIND of `sop_class` at `level`, and the levels the handler was given.
+fn patient_find(
+    sop_class: &str,
+    level: Option<&str>,
+    as_given: bool,
+) -> (Vec<InMemDicomObject>, InMemDicomObject, Vec<String>) {
+    let cache_dir = std::env::temp_dir().join(format!(
+        "dcmnorm-scp-patient-find-test-{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir_all(&cache_dir).unwrap();
+    let handlers = std::sync::Arc::new(PatientFindHandlers {
+        as_given,
+        levels: std::sync::Mutex::new(Vec::new()),
+    });
+    let scp = start_scp(
+        0,
+        cache_dir.clone(),
+        handlers.clone(),
+        ScpOptions::default(),
+    )
+    .unwrap();
+    let mut association = dcmnorm_dimse::association::client::ClientAssociationOptions::new()
+        .calling_ae_title("ARCHIVE")
+        .with_presentation_context(sop_class, vec![uids::IMPLICIT_VR_LITTLE_ENDIAN.to_owned()])
+        .read_timeout(std::time::Duration::from_secs(10))
+        .establish_with(&format!("127.0.0.1:{}", scp.local_port()))
+        .unwrap();
+    let pc_id = context_id(&association, sop_class);
+    let mut identifier = InMemDicomObject::new_empty();
+    if let Some(level) = level {
+        identifier.put_str(tags::QUERY_RETRIEVE_LEVEL, VR::CS, level);
+    }
+    identifier.put_str(tags::PATIENT_ID, VR::LO, "*");
+    send_raw_find(&mut association, pc_id, sop_class, 1, &identifier);
+    let mut matches = Vec::new();
+    let last = loop {
+        let response = receive_raw_command(&mut association);
+        if response_status(&response) != 0xFF00 {
+            break response;
+        }
+        let data = association.receive_data_set().unwrap();
+        matches.push(
+            InMemDicomObject::read_dataset_with_ts(data.as_slice(), dimse_implicit_vr_le())
+                .unwrap(),
+        );
+    };
+    association.release().unwrap();
+    scp.stop();
+    fs::remove_dir_all(&cache_dir).unwrap();
+    let levels = handlers.levels.lock().unwrap().clone();
+    (matches, last, levels)
+}
+
+#[test]
+fn scp_sends_each_patient_once_at_patient_level() {
+    let patient_root = uids::PATIENT_ROOT_QUERY_RETRIEVE_INFORMATION_MODEL_FIND;
+    let (matches, last, levels) = patient_find(patient_root, Some("PATIENT"), false);
+    assert_eq!(response_status(&last), 0x0000);
+    assert_eq!(levels, ["PATIENT", "PATIENT"]);
+    let names: Vec<String> = matches
+        .iter()
+        .map(|found| {
+            let name = found.element(tags::PATIENT_NAME).unwrap();
+            name.to_str().unwrap().trim().to_owned()
+        })
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "TEST^ONE",
+            "TEST^TWO",
+            "TEST^NOID",
+            "TEST^NOID",
+            "TEST^ELSEWHERE"
+        ]
+    );
+    for found in &matches {
+        let level = found.element(tags::QUERY_RETRIEVE_LEVEL).unwrap();
+        assert_eq!(level.to_str().unwrap().trim(), "PATIENT");
+        assert!(found.element(tags::STUDY_INSTANCE_UID).is_err());
+        assert!(found.element(tags::STUDY_DATE).is_err());
+    }
+}
+
+#[test]
+fn scp_sends_every_study_at_any_other_level() {
+    let patient_root = uids::PATIENT_ROOT_QUERY_RETRIEVE_INFORMATION_MODEL_FIND;
+    let study_root = uids::STUDY_ROOT_QUERY_RETRIEVE_INFORMATION_MODEL_FIND;
+    for (sop_class, level) in [
+        (patient_root, Some("STUDY")),
+        (patient_root, None),
+        (study_root, Some("STUDY")),
+        // Study Root has no PATIENT level.
+        (study_root, Some("PATIENT")),
+    ] {
+        let (matches, last, levels) = patient_find(sop_class, level, false);
+        assert_eq!(response_status(&last), 0x0000);
+        assert_eq!(levels[0], level.unwrap_or_default());
+        assert_eq!(matches.len(), 8, "{sop_class} {level:?}");
+        assert!(matches
+            .iter()
+            .all(|found| found.element(tags::STUDY_INSTANCE_UID).is_ok()));
+    }
+}
+
+#[test]
+fn scp_sends_a_page_as_given_when_the_handler_says_so() {
+    let patient_root = uids::PATIENT_ROOT_QUERY_RETRIEVE_INFORMATION_MODEL_FIND;
+    let (matches, last, _) = patient_find(patient_root, Some("PATIENT"), true);
+    assert_eq!(response_status(&last), 0x0000);
+    let studies: Vec<String> = matches
+        .iter()
+        .map(|found| {
+            let uid = found.element(tags::STUDY_INSTANCE_UID).unwrap();
+            uid.to_str().unwrap().trim_end_matches('\0').to_owned()
+        })
+        .collect();
+    let given: Vec<String> = (1..=8).map(|i| format!("1.2.{i}")).collect();
+    assert_eq!(studies, given);
 }

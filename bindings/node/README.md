@@ -305,7 +305,7 @@ instead of `onFind`) to answer a page at a time, each sent as soon as it is ther
 const server = dcmnorm.startDicomServer(104, cacheDir, "MY-SCP", null, null,
   onFind, onMove, onAssociationComplete, onLog, null, null, null, null,
   async (err, pageJson, associationJson) => {
-    const { filter, cursor } = JSON.parse(pageJson); // cursor: null for the first page
+    const { filter, level, cursor } = JSON.parse(pageJson); // cursor: null for the first page
     const { studies, more, last } = await searchStudies(filter, { after: cursor, limit: 500 });
     return JSON.stringify({ matches: studies, next: more ? last : null });
   });
@@ -314,6 +314,11 @@ const server = dcmnorm.startDicomServer(104, cacheDir, "MY-SCP", null, null,
 `next` is any string (an offset, a key). It isn't called again once the requestor has cancelled the
 search or gone away; `onLog` then says how many matches had been sent. `supportsFindPages()` tells
 whether the installed version has it.
+
+Matches are sent in the order given. `level` is the request's Query/Retrieve Level. The callbacks
+may always give studies: a Patient Root search at `PATIENT` level is answered with one response per
+patient (PS3.4 C.4.1.3.1), known by Patient ID, within `IssuerOfPatientID` if the matches have one. To
+decide that yourself, add `asGiven: true` to the page and its matches are sent as they are.
 
 ### Modality Worklist
 

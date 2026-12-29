@@ -30,7 +30,8 @@ async function main() {
   const calls = [];
   await search(
     async (err, pageJson, associationJson) => {
-      const { filter, cursor } = JSON.parse(pageJson);
+      const { filter, level, cursor } = JSON.parse(pageJson);
+      assert.equal(level, "STUDY");
       assert.equal(filter.PatientID, "A*");
       assert.match(filter.AffectedSOPClassUID, /^1\.2\.840\.10008\.5\.1\.4\.1\.2\./);
       assert.equal(JSON.parse(associationJson).callingAeTitle, "PAGE-SCU");
@@ -52,6 +53,7 @@ async function main() {
   for (const answer of [
     async () => JSON.stringify([{ StudyInstanceUID: "1.2.3" }]),
     async () => JSON.stringify({ matches: [], next: 7 }),
+    async () => JSON.stringify({ matches: [], asGiven: 7 }),
     async () => JSON.stringify({ matches: [], next: "same" }),
     async () => {
       throw new Error("index unavailable");

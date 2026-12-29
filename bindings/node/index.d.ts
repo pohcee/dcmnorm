@@ -1495,10 +1495,15 @@ export declare function singleFrameObject(header: Uint8Array, frameIndex: number
  * `onFindPage(pageJson, associationJson)`, if given, answers study-level C-FINDs instead of `onFind`, a page at a
  * time, each page sent to the requestor as soon as it is there: for searches that can match so many studies that
  * collecting them all first would keep the requestor waiting too long. `pageJson` is
- * `{"filter":{...},"cursor":null}`, `filter` as `onFind` gets it. It must resolve to a JSON string
- * `{"matches":[...],"next"?:"..."}`, `matches` as `onFind`'s; while there is a `next` (any string but the page's own
- * cursor), it is called again with it as `cursor`. It isn't called again once the requestor has cancelled the C-FIND
- * or gone away. A throw, rejection, or a resolution that isn't that shape answers 0xC000, also after earlier pages.
+ * `{"filter":{...},"level":"STUDY","cursor":null}`, `filter` as `onFind` gets it, `level` the Query/Retrieve Level
+ * ("" if none was sent). It must resolve to a JSON string `{"matches":[...],"next"?:"..."}`, `matches` as `onFind`'s;
+ * while there is a `next` (any string but the page's own cursor), it is called again with it as `cursor`. It isn't
+ * called again once the requestor has cancelled the C-FIND or gone away. A throw, rejection, or a resolution that isn't
+ * of this shape answers 0xC000, also after earlier pages.
+ *
+ * A Patient Root C-FIND at PATIENT level is answered with each patient (Patient ID, within `IssuerOfPatientID` if the
+ * matches have one) once, in the order given, whichever callback gives the studies. An `onFindPage` that decides itself
+ * what is one patient adds `"asGiven":true` to its page, and its matches are sent as they are.
  *
  * Accepts every proposed presentation context regardless of abstract syntax (but the MPPS and storage commitment SOP
  * classes, unless listed in `normalizedSopClasses`) - this is a permissive "accept anything a real sender proposes" SCP, not a

@@ -4611,7 +4611,7 @@ struct NapiScpHandlers {
     on_find_page: Option<TwoStringCallback>,
 }
 
-/// What `onFindPage` resolved to: `{"matches":[...],"next"?:"..."|null}`.
+/// What `onFindPage` resolved to: `{"matches":[...],"next"?:"..."|null,"asGiven"?:true}`.
 fn find_page_from_json(response: &str) -> std::result::Result<DcmFindPage, String> {
     let mut page: serde_json::Value =
         serde_json::from_str(response).map_err(|e| format!("onFindPage: {e}"))?;
@@ -4622,7 +4622,13 @@ fn find_page_from_json(response: &str) -> std::result::Result<DcmFindPage, Strin
         .map_err(|e| format!("onFindPage: matches: {e}"))?;
     let next = serde_json::from_value(page["next"].take())
         .map_err(|e| format!("onFindPage: next: {e}"))?;
-    Ok(DcmFindPage { matches, next })
+    let as_given: Option<bool> = serde_json::from_value(page["asGiven"].take())
+        .map_err(|e| format!("onFindPage: asGiven: {e}"))?;
+    Ok(DcmFindPage {
+        matches,
+        next,
+        as_given: as_given.unwrap_or(false),
+    })
 }
 
 impl DcmScpHandlers for NapiScpHandlers {
@@ -4660,7 +4666,7 @@ impl DcmScpHandlers for NapiScpHandlers {
                 .on_find_from(request.association, request.sop_class_uid, request.filter)
                 .map(|matches| DcmFindPage {
                     matches,
-                    next: None,
+                    ..DcmFindPage::default()
                 });
         };
         let mut filter = request.filter.clone();
@@ -4668,7 +4674,12 @@ impl DcmScpHandlers for NapiScpHandlers {
             "AffectedSOPClassUID".to_owned(),
             request.sop_class_uid.to_owned(),
         );
-        let payload = serde_json::json!({ "filter": filter, "cursor": request.cursor }).to_string();
+        let payload = serde_json::json!({
+            "filter": filter,
+            "level": request.level,
+            "cursor": request.cursor,
+        })
+        .to_string();
         let association =
             dcm_association_info_json(request.association, DcmFindJsonNaming::CamelCase);
         let response = call_two_string_callback(callback, (payload, association))?;
@@ -4870,10 +4881,15 @@ impl DicomServerHandle {
 /// `onFindPage(pageJson, associationJson)`, if given, answers study-level C-FINDs instead of `onFind`, a page at a
 /// time, each page sent to the requestor as soon as it is there: for searches that can match so many studies that
 /// collecting them all first would keep the requestor waiting too long. `pageJson` is
-/// `{"filter":{...},"cursor":null}`, `filter` as `onFind` gets it. It must resolve to a JSON string
-/// `{"matches":[...],"next"?:"..."}`, `matches` as `onFind`'s; while there is a `next` (any string but the page's own
-/// cursor), it is called again with it as `cursor`. It isn't called again once the requestor has cancelled the C-FIND
-/// or gone away. A throw, rejection, or a resolution that isn't that shape answers 0xC000, also after earlier pages.
+/// `{"filter":{...},"level":"STUDY","cursor":null}`, `filter` as `onFind` gets it, `level` the Query/Retrieve Level
+/// ("" if none was sent). It must resolve to a JSON string `{"matches":[...],"next"?:"..."}`, `matches` as `onFind`'s;
+/// while there is a `next` (any string but the page's own cursor), it is called again with it as `cursor`. It isn't
+/// called again once the requestor has cancelled the C-FIND or gone away. A throw, rejection, or a resolution that isn't
+/// of this shape answers 0xC000, also after earlier pages.
+///
+/// A Patient Root C-FIND at PATIENT level is answered with each patient (Patient ID, within `IssuerOfPatientID` if the
+/// matches have one) once, in the order given, whichever callback gives the studies. An `onFindPage` that decides itself
+/// what is one patient adds `"asGiven":true` to its page, and its matches are sent as they are.
 ///
 /// Accepts every proposed presentation context regardless of abstract syntax (but the MPPS and storage commitment SOP
 /// classes, unless listed in `normalizedSopClasses`) - this is a permissive "accept anything a real sender proposes" SCP, not a
