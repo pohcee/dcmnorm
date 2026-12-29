@@ -435,6 +435,10 @@ re-indexing can't help).
   writes a parametric map of a description ([its members](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#write-a-parametric-map-with---pm-create)), the
   images that it is of and the values in the map's unit, one frame after the other. The JSON of
   `readParametricMap` is such a description. `outputPath` may be `null`.
+- `readCadReport(String filePath | Path) -> String` - a Mammography CAD report as JSON: what an algorithm marked, on which
+  image and where, and what it looked for. The form is that of [`dcmnorm --cad-info`](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#cad-reports).
+- `writeCadReport(String specJson, List<String> sourcePaths, String outputPath) -> WrittenObject` - writes one of such a
+  description and of the mammograms that it is of. `outputPath` may be `null`.
 - `readStructureSet(String filePath | Path) -> PointObject` - an RT Structure Set: `getJson()` is
   [its description](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#structure-sets)
   (the regions, and the type and the image of every contour), `getPoints()` x, y and z of all points (mm in the

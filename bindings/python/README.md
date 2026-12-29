@@ -428,6 +428,10 @@ bytes, so a header claiming e.g. 65535 x 65535 RGB is refused before anything is
   of a description (a dict or JSON, [its members](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#write-a-parametric-map-with---pm-create)), the images
   that it is of and the values in the map's unit, one frame after the other: a numpy array (`float32` or
   `float64`), an array or a list. What `read_parametric_map` returns is such a description.
+- `read_cad_report(path) -> str` - a Mammography CAD report as JSON: what an algorithm marked, on which image and where,
+  and what it looked for. The form is that of [`dcmnorm --cad-info`](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#cad-reports).
+- `write_cad_report(spec, source_paths, output_path=None) -> WrittenObject` - writes one of such a description (a dict or
+  JSON) and of the mammograms that it is of.
 - `read_structure_set(path) -> PointObject` - an RT Structure Set: `json` is [its description](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#structure-sets)
   (the regions, and the type and the image of every contour), `points` an `array.array` of x, y and z of all
   points (mm in the patient), `offsets` one of where each contour begins, counted in points, and where the

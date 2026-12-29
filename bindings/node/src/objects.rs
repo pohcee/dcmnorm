@@ -5,8 +5,9 @@
 use std::path::PathBuf;
 
 use dcmnorm::dicom_io::{
-    build_annotations, build_parametric_map_of_values, build_segmentation_of_bytes,
-    build_structure_set, build_surface_segmentation, read_annotations as dcm_read_annotations,
+    build_annotations, build_cad_report, build_parametric_map_of_values,
+    build_segmentation_of_bytes, build_structure_set, build_surface_segmentation,
+    read_annotations as dcm_read_annotations, read_cad_report as dcm_read_cad_report,
     read_dicom_file, read_source_header, read_structure_set as dcm_read_structure_set,
     read_surface_segmentation as dcm_read_surface_segmentation, write_new_object, ObjectBuildEnv,
     PointObjectError, SurfaceSegmentation, WrittenObject as DcmWrittenObject,
@@ -137,6 +138,52 @@ pub fn write_parametric_map(
             .map_err(to_napi_err)
         },
     )
+}
+
+pub struct ReadCadReportTask {
+    file_path: PathBuf,
+}
+
+impl Task for ReadCadReportTask {
+    type Output = String;
+    type JsValue = String;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        guarded(|| {
+            let object = read_dicom_file(&self.file_path).map_err(to_napi_err)?;
+            let report = dcm_read_cad_report(&object).map_err(to_napi_err)?;
+            serde_json::to_string(&report).map_err(to_napi_err)
+        })
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output)
+    }
+}
+
+/// Describes a Mammography CAD report (1.2.840.10008.5.1.4.1.1.88.50) as a JSON string: what an algorithm
+/// marked, where, and what it looked for. The same JSON as `dcmnorm --cad-info` (docs/cli.md, "CAD
+/// reports"). Rejects any other object.
+#[napi(ts_return_type = "Promise<string>")]
+pub fn read_cad_report(file_path: String) -> AsyncTask<ReadCadReportTask> {
+    AsyncTask::new(ReadCadReportTask {
+        file_path: PathBuf::from(file_path),
+    })
+}
+
+/// Writes a Mammography CAD report to `outputPath`, or resolves with its bytes as `data` without one.
+/// `specJson` says what it is in the words of `readCadReport` (docs/cli.md, "CAD reports"); the patient, the
+/// study and what the report says of each image come from the mammograms `sourcePaths`, of which only the
+/// headers are read. UIDs that the description doesn't have are made up.
+#[napi(ts_return_type = "Promise<WrittenObject>")]
+pub fn write_cad_report(
+    spec_json: String,
+    source_paths: Vec<String>,
+    output_path: Option<String>,
+) -> AsyncTask<WriteObjectTask> {
+    WriteObjectTask::new(spec_json, source_paths, output_path, |spec, sources| {
+        build_cad_report(spec, sources, &ObjectBuildEnv::system()).map_err(to_napi_err)
+    })
 }
 
 /// An object made of points: its description and all points in one list.

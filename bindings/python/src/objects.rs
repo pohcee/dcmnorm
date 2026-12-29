@@ -5,8 +5,9 @@
 use std::path::PathBuf;
 
 use ::dcmnorm::dicom_io::{
-    build_annotations, build_parametric_map_of_values, build_segmentation_of_bytes,
-    build_structure_set, build_surface_segmentation, read_annotations as dcm_read_annotations,
+    build_annotations, build_cad_report, build_parametric_map_of_values,
+    build_segmentation_of_bytes, build_structure_set, build_surface_segmentation,
+    read_annotations as dcm_read_annotations, read_cad_report as dcm_read_cad_report,
     read_dicom_file, read_source_header, read_structure_set as dcm_read_structure_set,
     read_surface_segmentation as dcm_read_surface_segmentation, write_new_object, ObjectBuildEnv,
     PointObjectError,
@@ -119,6 +120,37 @@ fn write_parametric_map(
             })
         }
         .map_err(to_py_err)
+    })
+}
+
+/// Describes a Mammography CAD report (1.2.840.10008.5.1.4.1.1.88.50) as a JSON string: what an algorithm
+/// marked, where, and what it looked for. The same JSON as `dcmnorm --cad-info` (docs/cli.md, "CAD
+/// reports"). Raises `DcmnormError` for any other object.
+#[pyfunction]
+fn read_cad_report(py: Python<'_>, path: PathBuf) -> PyResult<String> {
+    py.allow_threads(|| {
+        guarded(|| {
+            let object = read_dicom_file(&path).map_err(to_py_err)?;
+            let report = dcm_read_cad_report(&object).map_err(to_py_err)?;
+            serde_json::to_string(&report).map_err(to_py_err)
+        })
+    })
+}
+
+/// Writes a Mammography CAD report to `output_path`, or returns its bytes as `data` without one. `spec` (a
+/// JSON string or a dict) says what it is in the words of `read_cad_report` (docs/cli.md, "CAD reports");
+/// the patient, the study and what the report says of each image come from the mammograms `source_paths`,
+/// of which only the headers are read. UIDs that the description doesn't have are made up.
+#[pyfunction]
+#[pyo3(signature = (spec, source_paths, output_path=None))]
+fn write_cad_report(
+    py: Python<'_>,
+    spec: &Bound<'_, PyAny>,
+    source_paths: Vec<PathBuf>,
+    output_path: Option<PathBuf>,
+) -> PyResult<WrittenObject> {
+    write_object(py, spec, source_paths, output_path, |spec, sources| {
+        build_cad_report(spec, sources, &ObjectBuildEnv::system()).map_err(to_py_err)
     })
 }
 
@@ -340,6 +372,8 @@ pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(write_surface_segmentation, module)?)?;
     module.add_function(wrap_pyfunction!(write_segmentation, module)?)?;
     module.add_function(wrap_pyfunction!(write_parametric_map, module)?)?;
+    module.add_function(wrap_pyfunction!(read_cad_report, module)?)?;
+    module.add_function(wrap_pyfunction!(write_cad_report, module)?)?;
     module.add_function(wrap_pyfunction!(read_annotations, module)?)?;
     module.add_function(wrap_pyfunction!(write_annotations, module)?)?;
     module.add_function(wrap_pyfunction!(read_structure_set, module)?)?;

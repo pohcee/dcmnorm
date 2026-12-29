@@ -541,6 +541,13 @@ in [the CLI docs](../../docs/cli.md#register-two-volumes).
   - What it does: writes a parametric map of a description ([its members](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#write-a-parametric-map-with---pm-create)),
     the images that it is of (only their headers are read) and the values in the map's unit, one frame after
     the other. The JSON of `readParametricMap` is such a description.
+- `readCadReport(filePath): Promise<string>`
+  - What it does: describes a Mammography CAD report as a JSON string: what an algorithm marked, on which image and
+    where, and what it looked for. The form is that of [`dcmnorm --cad-info`](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#cad-reports).
+  - Rejects any other SOP Class.
+- `writeCadReport(specJson: string, sourcePaths: string[], outputPath?): Promise<{ sopInstanceUid, seriesInstanceUid, data? }>`
+  - What it does: writes one of [such a description](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#cad-reports) and of the mammograms that it is of (only their headers are
+    read).
 - `readStructureSet(filePath): Promise<{ json, points, offsets }>`
   - What it does: reads an RT Structure Set. `json` is [its description](https://github.com/pohcee/dcmnorm/blob/main/docs/cli.md#structure-sets):
     the regions, and the type and the image of every contour. `points` is a `Float64Array` with x, y and z of

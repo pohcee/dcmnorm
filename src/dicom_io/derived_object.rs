@@ -24,7 +24,7 @@ use super::types::ReadError;
 /// The date (`YYYYMMDD`), the time (`HHMMSS`) and the maker of UIDs for what a description leaves out.
 pub type ObjectBuildEnv<'a> = RegistrationBuildEnv<'a>;
 
-/// Why an object made of points (a structure set, annotations, surfaces) can't be read or written.
+/// Why an object made of points (a structure set, annotations, surfaces, a CAD report's marks) can't be read or written.
 #[derive(Debug)]
 pub enum PointObjectError {
     /// Another SOP class.
@@ -117,7 +117,8 @@ impl References {
         Some(self.list.len() - 1)
     }
 
-    /// The series of the images, from the Common Instance Reference.
+    /// The series of the images, from the Common Instance Reference, or from a study of the evidence of a
+    /// structured report.
     pub fn find_series(&mut self, object: &Item) {
         let others = items_of(
             object,
@@ -128,10 +129,31 @@ impl References {
             .flat_map(|study| items_of(study, tags::REFERENCED_SERIES_SEQUENCE));
         for series in series {
             let uid = text_of(series, tags::SERIES_INSTANCE_UID);
-            for instance in items_of(series, tags::REFERENCED_INSTANCE_SEQUENCE) {
+            let instances = [
+                tags::REFERENCED_INSTANCE_SEQUENCE,
+                tags::REFERENCED_SOP_SEQUENCE,
+            ];
+            for instance in instances.iter().flat_map(|&tag| items_of(series, tag)) {
                 let sop = text_of(instance, tags::REFERENCED_SOP_INSTANCE_UID);
                 if let Some(&at) = sop.and_then(|sop| self.known.get(&sop)) {
                     self.list[at]["seriesInstanceUid"] = json!(uid);
+                }
+            }
+        }
+    }
+}
+
+impl References {
+    /// The study of the images that `study`, an item of the evidence of a structured report, has.
+    pub fn find_study(&mut self, study: &Item) {
+        let Some(uid) = text_of(study, tags::STUDY_INSTANCE_UID) else {
+            return;
+        };
+        for series in items_of(study, tags::REFERENCED_SERIES_SEQUENCE) {
+            for instance in items_of(series, tags::REFERENCED_SOP_SEQUENCE) {
+                let sop = text_of(instance, tags::REFERENCED_SOP_INSTANCE_UID);
+                if let Some(&at) = sop.and_then(|sop| self.known.get(&sop)) {
+                    self.list[at]["studyInstanceUid"] = json!(uid);
                 }
             }
         }
@@ -862,8 +884,14 @@ pub fn read_source_header(
     });
     let mut object = match from_header {
         Some(object) => object,
-        // Without File Meta Information, deflated, ...
-        None => crate::dicom_io::read_dicom_file(path)?,
+        // Deflated, ...: up to the pixels. Without File Meta Information, ...: the whole file.
+        None => match OpenFileOptions::new()
+            .read_until(tags::PIXEL_DATA)
+            .open_file(path)
+        {
+            Ok(object) => object,
+            Err(_) => crate::dicom_io::read_dicom_file(path)?,
+        },
     };
     object.remove_element(tags::PIXEL_DATA);
     Ok(object.into_inner())

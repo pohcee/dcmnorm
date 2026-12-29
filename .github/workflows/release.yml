@@ -1494,10 +1494,11 @@ jobs:
     # over its download size limit). Point it at this release's plugin/, whose version pins
     # release-tag.sh just set; see scripts/update-plugin-branch.sh, which leaves the branch alone when
     # only those version pins changed (the directory reviews every commit on it). The skill needs that
-    # version from PyPI, so this waits for everything PyPI publishing waits for. A pre-release
-    # tag (with "-") leaves the branch where it is.
+    # version from PyPI, so this runs only once PyPI has it: a failed upload leaves the branch at the
+    # last version that installs, and re-running the failed jobs moves it. A pre-release tag (with
+    # "-") leaves the branch where it is.
     if: startsWith(github.ref, 'refs/tags/') && !contains(github.ref_name, '-')
-    needs: [test, packages, crates, cli, macos, build-node, build-python, build-java]
+    needs: [pypi]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

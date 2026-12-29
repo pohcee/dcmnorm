@@ -331,6 +331,17 @@ dcmnorm --pm-create fat.nii.gz dixon-series/ fat.dcm --pm-description fat.json
 
 `fat.json` says what the values are, in the words of `--pm-info`: `{"maps": [{"name": "Fat fraction", "unit": {"codeValue": "%", "codingSchemeDesignator": "UCUM", "codeMeaning": "percent"}, "range": [0, 50]}]}`. Always give the unit when it is known, and ask when it isn't: a map without one is written as having none. NaN is no value.
 
+## CAD reports (`--cad-info`, `--cad-create`)
+
+A Mammography CAD SR says what an algorithm marked on mammograms and what it looked for. `--cad-info` describes one as JSON; `--cad-create` writes one from JSON in the same words and the images that it is of:
+
+```bash
+dcmnorm --cad-info cad.dcm                              # findings, images, what was looked for
+dcmnorm --cad-create result.json left.dcm right.dcm cad.dcm
+```
+
+`detections` has to say what was looked for, also when nothing was found. Don't make up a certainty, an algorithm version or a finding: ask when the source doesn't have it.
+
 ## DICOM media (DICOMDIR)
 
 To put studies on a CD/DVD/USB stick that other viewers can open, files need PS3.10 File IDs (folders and names of 1-8 characters `A-Z 0-9 _`, no extension) and a `DICOMDIR` at the root:

@@ -109,6 +109,7 @@
    *   fusion: null | { items: [same shape] } (fusion.js PaneFusion.menuState)
    *   pdf: null | { how, page, pages }: a PDF is shown, zoomed as PdfView.how says, at that page (from 0)
    *   fusionLayer: null | { items: [same shape, `items` = a submenu] } (PaneFusion.layerMenuState: the fusion line's menu)
+   *   cad: null | { items: [same shape] } (cad-marks.js menuState)
    * }
    * -> [{ type: "item", id, label, key, icon, checkable, checked, disabled, action } | { type: "separator" }
    *     | { type: "submenu", id, label, icon, disabled, items }]
@@ -197,6 +198,7 @@
     if (!s.pdf && s.fusion && s.fusion.items && s.fusion.items.length) {
       extra.push({ type: "submenu", id: "fusion", label: t("Fusion & colour"), icon: "tint", disabled: false, items: fusionItems(s.fusion) });
     }
+    if (s.cad && s.cad.items.length) extra.push({ type: "submenu", id: "cad", label: t("CAD results"), icon: "screenshot", disabled: false, items: cadItems(s.cad) });
     const link = linkItems(s, { aspects: true });
     if (link.length) extra.push({ type: "submenu", id: "link", label: t("Link group"), icon: "link", disabled: false, items: link });
     // MPR / 3D: the views (3D included, V), and on an MPR or 3D pane its settings - the same items as its HUD
@@ -244,6 +246,11 @@
       type: "item", id: `fusion-${r.id}`, label: r.label, key: r.key || "", icon: null, checkable: !!r.checkable, checked: !!r.checked,
       disabled: !!r.disabled, action: { fusion: r.id },
     }));
+  }
+
+  // The pane's CAD menu (DV.cadMarks.menuState): action { cad: id }.
+  function cadItems(cad) {
+    return cad.items.map((r) => (r.separator ? { type: "separator" } : item(`cad-${r.id}`, r.label, { checkable: r.checkable, checked: r.checked, disabled: r.disabled, action: { cad: r.id } })));
   }
 
   // ---- HUD value menus ----
@@ -675,6 +682,7 @@
     mpr: (state) => mprItems(state, { hud: true }),
     link: (state) => linkItems(state, { aspects: true }),
     fusion: (state) => (state.fusionLayer ? fusionItems(state.fusionLayer) : []),
+    cad: (state) => (state.cad ? cadItems(state.cad) : []),
     slideLevel: slideLevelItems,
     slideFocal: slideFocalItems,
     slidePath: slidePathItems,
@@ -854,6 +862,7 @@
       registration,
       fusion,
       fusionLayer,
+      cad: DV.cadMarks ? DV.cadMarks.menuState(controller) : null,
       link,
       mpr: readMpr(controller),
       windowLevel: readWindowLevel(controller),
@@ -1021,6 +1030,8 @@
       if (typeof DV.PaneFusion !== "undefined") {
         Promise.resolve(DV.PaneFusion.perform(action.fusion, grid, controller)).catch((error) => console.error(error));
       }
+    } else if (action.cad) {
+      Promise.resolve(DV.cadMarks.perform(action.cad, controller)).catch((error) => console.error(error));
     } else if (action.wlPreset != null) {
       controller.selectWindowLevelPreset(action.wlPreset);
     } else if (action.run === "invert") {

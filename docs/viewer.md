@@ -1275,7 +1275,7 @@ config: {
   `measure-count`; `segment` (all that draws segments) or one of `segment-brush`, `segment-eraser`, `segment-freehand`,
   `segment-polygon`, `segment-grow`, `segment-shape` (shapes on a slide), `segment-range` (the brush within a range of values), `segment-interpolate` (fill between slices),
   `segment-cleanup` (largest piece, holes, smooth), `segment-copy` (to the next image), `segment-undo`; `navigate`, `cine`, `time` (the bar of a [scan over time](#scans-over-time); the images then go in the series' order), `sets` ([b-values and echoes as their own series](#sets-of-one-series)),
-  `transform`, `mpr`, `link`, `fusion`, `overlay`, `tiles`, `metadata`, `histogram`, `save-image`, `save-image-dicom`,
+  `transform`, `mpr`, `link`, `fusion`, `cad`, `overlay`, `tiles`, `metadata`, `histogram`, `save-image`, `save-image-dicom`,
   `save-movie`, `layout`, `protocol`. The keys that move through the images stay.
 - **`tools.mouse`**: `left` is the tool a pane starts with and goes back to (a drag tool, `measure`, `segment`, or a tool of either);
   `middle` and `right` are a drag tool (`scroll`, `window`, `zoom`, `pan`, `rotate`, `crosshair`); `wheel` is `scroll` or
@@ -1330,6 +1330,7 @@ config: {
 - **`theme`**: the colours `primary`, `background`, `backgroundDeep`, `text`, `textMuted`, `border`, `card` and `bar`, and
   `font`, each a CSS value. A `text` or `textMuted` that can't be seen on `bar`, `background` or `card` is refused.
 - **`measurementReport`**: `true` writes a [measurement report](#measurement-report) with the measurements, `false` never does. Without it, one is written unless the host has its own `reporting`.
+- **`cadMarks`**: `true` shows [what CAD reports marked](#cad-marks) from the start. Without it the reader turns it on.
 - **`segmentation`**, how the reader [draws segments](#drawing-segments):
   - `labels`: the segments that they can make, `[{ id, name, color, type?, category?, anatomicRegion?, laterality? }]`, with colors as `"#rrggbb"`
     and codes as `{ value, scheme, meaning }`. They pick one and can't rename or recolor it. Without a list the names are free. Segments that are
@@ -1354,7 +1355,7 @@ patient's ID or date of birth out (`patientBar`) says them in a line of its own.
 `protocol` takes the menu away, not `session.layout` or a layout that is there.
 
 **What a hidden tool leaves.** Hiding a tool never hides what a pane is, or a warning: the fusion line with its colour bar
-("Fused: PT", "not aligned"), the link group, the window and the zoom stay as text, without their menus.
+("Fused: PT", "not aligned"), the line of CAD results, the link group, the window and the zoom stay as text, without their menus.
 
 **Switched off while it is in use.** `allow.<name>: false` counts at once, also for a dialog that is open and for work under
 way, until something has been handed to the sink or the store: the name dialog, Save Movie, the organisation's part of the
@@ -2509,6 +2510,18 @@ and, of a fusion, both series with the opacity.
   colours show in MPR only (several images at one position, uneven spacing, a tilted gantry), the pane says "only on planes", and MPR has them.
 - They are saved where the sink takes `"gsps"`. A storage that takes objects by their SOP class has to take `1.2.840.10008.5.1.4.1.1.11.3` and
   `1.2.840.10008.5.1.4.1.1.11.4`. (Feature `colour-states`.)
+
+<a id="cad-marks"></a>**CAD marks.** When a study has a Mammography CAD SR, a line on each pane whose image it is about says "CAD results: off". A click on it, or
+"CAD results" in the pane's menu, shows what the algorithm marked: the outline or centre of each finding with its name and certainty, in every pane of the study.
+- They are off at first, and the line gives nothing of them away, so that the images can be read before. `config.cadMarks: true` has them on from the start.
+- Then the line says how many marks the image has, or which frames of a tomosynthesis have them (the menu goes there). "Nothing marked", a detection that failed and
+  an image that wasn't analysed are different things, and are said as such. The menu has the algorithm and what it looked for.
+- Marks that the report calls optional are dashed, and are shown on request. Those that it calls not for presentation are never shown, nor counted.
+- Algorithms often read the image as the detector gave it, of which the one on the screen was made. Its marks are shown on that one where the header says that
+  places stayed the same (Spatial Locations Preserved) or how the image was turned over, or where the first is in the study with the same size, directions,
+  pixel spacing and field of view. A mark on one frame is shown on the frame that was made of it. Otherwise the line says that they can't be placed.
+- They are on 2D images and tiles, not on MPR planes, and in a picture saved while they are on. A report that a later one replaces (Predecessor Documents) isn't read.
+- The viewer doesn't make such reports: [`dcmnorm --cad-create`](cli.md#cad-reports) and the libraries do. (Feature `cad-marks`.)
 
 **What can't be saved.** Measurements on an MPR or 3D view (no source image), on an image of unknown SOP class, and on an image whose size (Rows, Columns) is unknown stay in the draft.
 So do a slide's when the sink takes no SR (its capabilities have no `"sr"`): "on a slide: this storage takes no SR".

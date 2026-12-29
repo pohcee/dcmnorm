@@ -792,6 +792,8 @@ class ViewportController {
     this.measureOverlay = typeof DVMeasurements !== "undefined" ? new DVMeasurements.MeasurementOverlay(this) : null;
     // The segments over the image (src/viewer/segmentation-layer.js).
     this.segmentationLayer = DV.SegmentationLayer ? new DV.SegmentationLayer(this) : null;
+    // What CAD reports of the study marked (src/viewer/cad-marks.js).
+    this.cadLayer = DV.cadMarks ? new DV.cadMarks.CadLayer(this) : null;
     this.segmentPanelOpen = false;
     this.segmentTool = DV.SegmentTool ? new DV.SegmentTool(this) : null;
     // The whole slide viewport (src/viewer/slide-viewport.js), made when this pane first opens a slide.
@@ -1587,6 +1589,7 @@ class ViewportController {
     if (this.time && this.time.curve) this.time.curve.destroy();
     if (this.segmentTool) this.segmentTool.destroy();
     if (this.segmentationLayer) this.segmentationLayer.destroy();
+    if (this.cadLayer) this.cadLayer.destroy();
     if (this._touchInput) this._touchInput.destroy();
     $(this.win).off(this._eventNamespace);
     if (this.orientationCube) this.orientationCube.destroy();
@@ -1658,6 +1661,7 @@ class ViewportController {
 
   _renderMeasurements() {
     if (this.segmentationLayer) this.segmentationLayer.render({ fromView: true });
+    if (this.cadLayer) this.cadLayer.render();
     if (this.measureOverlay) this.measureOverlay.render();
     if (this.segmentTool) this.segmentTool.render();
   }
@@ -3978,7 +3982,8 @@ class ViewportController {
   }
 
   // What the pane shows, composited into one PNG: the image (img or GPU canvas) with this pane's
-  // zoom/pan/rotation/flip/invert, plus the Presentation State graphics (.viewer-pr-annotations).
+  // zoom/pan/rotation/flip/invert, plus the Presentation State graphics (.viewer-pr-annotations), segments, CAD marks that
+  // are on, and measurements.
   // Nothing else in .viewport-area is drawn: the HUD text (series description, image/frame
   // position, W/L and zoom readouts, orientation letters, the "PRIOR <date>" label, the quality
   // badge), the cross-pane crosshair overlay, the hover probe, the orientation cube, the KOS
@@ -4042,10 +4047,13 @@ class ViewportController {
     const annotationsSvg = this.$root.find(".viewer-pr-annotations")[0];
     if (annotationsSvg && annotationsSvg.childElementCount > 0 && this.win.getComputedStyle(annotationsSvg).display !== "none") {
       const drawn = JSON.stringify(this.shownContent());
+      const view = JSON.stringify(this.viewerImageState);
       try {
         const annotationsImg = await this.rasterizeAnnotationsSvg(annotationsSvg, Math.round(finalWidth * pixelScale), Math.round(finalHeight * pixelScale));
         // Another image's measurements would come over this one, and a caller would name that one.
         if (JSON.stringify(this.shownContent()) !== drawn) return null;
+        // Zoomed or moved meanwhile: what is drawn below would lie elsewhere than on this picture.
+        if (JSON.stringify(this.viewerImageState) !== view) return this._composeViewportCanvas({ scale });
         ctx.drawImage(annotationsImg, -fitWidth / 2, -fitHeight / 2, fitWidth, fitHeight);
       } catch (error) {
         console.error(error);
@@ -4054,6 +4062,7 @@ class ViewportController {
     ctx.restore();
 
     if (this.segmentationLayer) this.segmentationLayer.drawToCanvas(ctx);
+    if (this.cadLayer) this.cadLayer.drawToCanvas(ctx);
     // Measurements and annotations - drawn in pane pixels exactly as on screen (shapes and their values;
     // never selection handles or a half-drawn shape). Still no HUD text.
     if (this.measureOverlay) {

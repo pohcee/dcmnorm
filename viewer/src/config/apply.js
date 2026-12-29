@@ -62,6 +62,7 @@ const PANE_LINES = {
   ".hud-link": ["link"],
   ".hud-fusion": ["fusion"],
   ".fusion-colorbar": ["fusion"],
+  ".hud-cad": ["cad"],
   ".hud-windowlevel": ["window"],
   ".hud-zoom": ["zoom", "pan", "transform"],
 };
@@ -76,6 +77,7 @@ const ENTRIES = [
   [/^tiles-/, "tiles"],
   [/^(link-.*|wl-linked|zoom-linked)$/, "link"],
   [/^fusion-/, "fusion"],
+  [/^cad-/, "cad"],
 ];
 
 // The element whose text or title names a key, and the command it is the key of.
@@ -513,6 +515,9 @@ const api = {
 
   /** Whether a save of measurements writes a measurement report too; undefined: unless the host has its own reporting. */
   measurementReport: () => config.measurementReport,
+
+  /** Whether marks of CAD reports are on before the reader says anything. */
+  cadMarks: () => !!config.cadMarks,
 
   /** What the host says of segments: { labels, overlap, encoding }. */
   segmentation: () => config.segmentation || {},

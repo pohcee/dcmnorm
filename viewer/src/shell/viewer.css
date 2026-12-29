@@ -2971,8 +2971,12 @@
 .dv-viewer:not(#_) .viewport-hud .hud-registration[data-tone="warn"] { color: #ffb547; }
 .dv-viewer:not(#_) .viewport-hud .hud-registration[data-tone="edit"] { color: #ffd54a; font-weight: 600; }
 .dv-viewer:not(#_) .viewport-hud .hud-registration[data-tone="edit"], .dv-viewer:not(#_) .viewport-hud .hud-registration[data-tone="warn"] { white-space: normal; }
-.dv-viewer:not(#_) .viewport-hud .hud-fusion { pointer-events: auto; display: flex; max-width: 100%; margin-top: 2px; padding: 0; border: none; background: none; color: #cfd8e6; font: inherit; text-align: left; text-shadow: inherit; white-space: nowrap; cursor: pointer; }
-.dv-viewer:not(#_) .viewport-hud .hud-fusion.hidden { display: none; }
+.dv-viewer:not(#_) .viewport-hud .hud-cad, .dv-viewer:not(#_) .viewport-hud .hud-fusion { pointer-events: auto; display: flex; max-width: 100%; margin-top: 2px; padding: 0; border: none; background: none; color: #cfd8e6; font: inherit; text-align: left; text-shadow: inherit; white-space: nowrap; cursor: pointer; }
+.dv-viewer:not(#_) .viewport-hud .hud-cad { white-space: normal; }
+.dv-viewer:not(#_) .viewport-hud .hud-cad:hover, .dv-viewer:not(#_) .viewport-hud .hud-cad:focus-visible { text-decoration: underline; }
+.dv-viewer:not(#_) .viewport-hud .hud-cad[data-tone="warn"] { color: #ffb547; }
+.dv-viewer:not(#_) .viewport-hud .hud-cad[data-tone="muted"] { color: #8b949e; }
+.dv-viewer:not(#_) .viewport-hud .hud-cad.hidden, .dv-viewer:not(#_) .viewport-hud .hud-fusion.hidden { display: none; }
 .dv-viewer:not(#_) .viewport-hud .hud-fusion .hud-fusion-key { flex: 0 0 auto; }
 .dv-viewer:not(#_) .viewport-hud .hud-fusion .hud-fusion-rest { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; opacity: 0.85; }
 .dv-viewer:not(#_) .viewport-hud .hud-fusion:hover .hud-fusion-key, .dv-viewer:not(#_) .viewport-hud .hud-fusion:focus-visible .hud-fusion-key { text-decoration: underline; }
@@ -3006,7 +3010,8 @@
 .dv-viewer:not(#_) .viewer-pr-annotations { position: absolute; top: 0; left: 0; width: 100%; height: 100%; display: none; transform-origin: center center; transition: transform 90ms linear; pointer-events: none; overflow: visible; }
 .dv-viewer:not(#_) .viewport-crosshair-overlay { position: absolute; top: 0; left: 0; width: 100%; height: 100%; transform-origin: center center; transition: transform 90ms linear; pointer-events: none; overflow: visible; }
 .dv-viewer:not(#_) .viewer-measurements { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; z-index: 5; }
-.dv-viewer:not(#_) .viewer-measurements .measure-label { font-family: -apple-system, "Segoe UI", Roboto, Arial, sans-serif; font-variant-numeric: tabular-nums; }
+.dv-viewer:not(#_) .viewer-cad-marks { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; z-index: 4; }
+.dv-viewer:not(#_) .viewer-cad-marks .measure-label, .dv-viewer:not(#_) .viewer-measurements .measure-label { font-family: -apple-system, "Segoe UI", Roboto, Arial, sans-serif; font-variant-numeric: tabular-nums; }
 .dv-viewer:not(#_) .viewer-measure-text-input { position: absolute; z-index: 7; width: 180px; padding: 2px 6px; font-size: 12px; color: #fff; background: rgba(0, 0, 0, 0.85); border: 1px solid #ffb347; border-radius: 3px; transform: translateY(-50%); }
 .dv-viewer:not(#_) #measure-tool-panel { flex-direction: column; align-items: stretch; }
 .dv-viewer:not(#_) .measure-tool-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 4px; margin-top: 4px; }
@@ -3052,7 +3057,7 @@
 .dv-viewer:not(#_) .pr-annotation-text { font-size: 11px; font-family: monospace; paint-order: stroke; stroke: rgba(0, 0, 0, 0.85); stroke-width: 2px; stroke-linejoin: round; }
 .dv-viewer:not(#_) .pr-annotation-line { fill: none; stroke-width: 1.5px; vector-effect: non-scaling-stroke; }
 .dv-viewer:not(#_) .viewer-placeholder { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); width: 100%; max-height: 100%; overflow: hidden; color: var(--text-muted); font-size: 16px; text-align: center; padding: 20px; overflow-wrap: anywhere; }
-.dv-viewer:not(#_) .mpr-awaiting-plane .viewer-image, .dv-viewer:not(#_) .mpr-awaiting-plane .viewer-gpu-canvas, .dv-viewer:not(#_) .mpr-awaiting-plane .viewer-pr-annotations, .dv-viewer:not(#_) .mpr-awaiting-plane .viewer-measurements, .dv-viewer:not(#_) .mpr-awaiting-plane .viewport-hud-orientation { visibility: hidden; }
+.dv-viewer:not(#_) .mpr-awaiting-plane .viewer-image, .dv-viewer:not(#_) .mpr-awaiting-plane .viewer-gpu-canvas, .dv-viewer:not(#_) .mpr-awaiting-plane .viewer-pr-annotations, .dv-viewer:not(#_) .mpr-awaiting-plane .viewer-cad-marks, .dv-viewer:not(#_) .mpr-awaiting-plane .viewer-measurements, .dv-viewer:not(#_) .mpr-awaiting-plane .viewport-hud-orientation { visibility: hidden; }
 .dv-viewer:not(#_) .viewer-mpr-building { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 7; display: flex; flex-direction: column; align-items: center; gap: 10px; color: #fff; pointer-events: none; }
 .dv-viewer:not(#_) .viewer-mpr-building-spinner { width: 32px; height: 32px; border-radius: 50%; border: 3px solid rgba(255, 255, 255, 0.25); border-top-color: #fff; animation: dv-viewer-mpr-building-spin 0.8s linear infinite; }
 .dv-viewer:not(#_) .viewer-mpr-building-label { font-size: 14px; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8); }
@@ -3077,7 +3082,7 @@
 .dv-viewer:not(#_) .viewer-not-here { color: #c9d1d9; font-size: 14px; line-height: 1.5; text-align: center; }
 .dv-viewer:not(#_) .viewer-not-here[data-state="failed"] { color: #ff8f85; }
 .dv-viewer:not(#_) .viewer-not-here[hidden] { display: none; }
-.dv-viewer:not(#_) .nothing-shown .viewer-measurements, .dv-viewer:not(#_) .nothing-shown .viewport-crosshair-overlay, .dv-viewer:not(#_) .nothing-shown .viewport-hud-orientation { visibility: hidden; }
+.dv-viewer:not(#_) .nothing-shown .viewer-cad-marks, .dv-viewer:not(#_) .nothing-shown .hud-cad, .dv-viewer:not(#_) .nothing-shown .viewer-measurements, .dv-viewer:not(#_) .nothing-shown .viewport-crosshair-overlay, .dv-viewer:not(#_) .nothing-shown .viewport-hud-orientation { visibility: hidden; }
 @container dv-viewer (min-width: 768px) {
   .dv-viewer:not(#_) .movie-save-dialog { width: 440px; }
 }
