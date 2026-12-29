@@ -2332,6 +2332,9 @@ body.dv-opening .thumb-progress {
 .viewport-hud .hud-link[data-group="none"] { color: #8b949e; font-weight: 400; border-style: dashed; }
 
 /* A pane showing another study than the one opened (a prior) - same amber as a warn notice. */
+.viewport-hud .hud-study-date { color: #cfd8e6; }
+/* A host whose overlay has the date itself. */
+.viewport-area:has(.hud-field[data-field="studyDate"]) .hud-study-date { display: none; }
 .viewport-hud .hud-prior {
   color: #ffb547;
   font-weight: 600;

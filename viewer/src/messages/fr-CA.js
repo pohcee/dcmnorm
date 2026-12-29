@@ -1533,6 +1533,7 @@ globalThis.DVI18n.add("fr-CA", {
   "Overlay: {line}": "Superposition\u00a0: {line}",
   "Issuer: {issuer}": "Émetteur\u00a0: {issuer}",
   "OTHER STUDY": "AUTRE EXAMEN",
+  "OTHER STUDY {date}": "AUTRE EXAMEN {date}",
   "PRIOR {date}": "ANTÉRIEUR {date}",
   "Not shown: this window is not the viewer's any more": "Non affiché\u00a0: cette fenêtre n'appartient plus à la visionneuse",
   // src/viewer/volume-panel.js
