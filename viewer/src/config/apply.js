@@ -56,7 +56,7 @@ const TOOL_PARTS = {
   protocol: ["#btn-protocol-select"],
 };
 // A pane's lines that open the menu of these tools, and say what the pane is or warn of something: the link group, the
-// fused series and whether it is aligned, the window, the zoom. The others (a prior's date, the registration, the display
+// fused series and whether it is aligned, the window, the zoom. The others (the study's date, the registration, the display
 // notes, the orientation) are no tool's.
 const PANE_LINES = {
   ".hud-link": ["link"],
@@ -274,7 +274,7 @@ const TEXTS = {
 };
 
 // The pane's text as config.overlay says: the pane's own values moved to their corner, the others as lines of their own.
-// The notes a reader must not miss (a prior's date, the registration, the fusion) and the link chip stay where they are.
+// The notes a reader must not miss (which study it is, the registration, the fusion) and the link chip stay where they are.
 function paintOverlay(pane, metadata) {
   const overlay = config.overlay;
   const corner = (id) => pane.querySelector(`.viewport-hud-${CORNER[id]}`);

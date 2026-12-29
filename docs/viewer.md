@@ -1323,8 +1323,8 @@ config: {
   attributes of the image on screen), which can be opened by touch and from the keyboard too.
 - **`overlay`** replaces the text of all four corners (`tl`, `tr`, `bl`, `br`): `series`, `image`, `window`, `zoom` (a
   click on them still opens their menu), `patientName`, `patientId`, `patientBirthDate`, `studyDate`,
-  `studyDescription`, `accession`. A prior's date, the registration, the link group, the fusion note and what is missing
-  or failed always stay, and so does "Lossy".
+  `studyDescription`, `accession`. The study's date (once, where `studyDate` is among the fields), a prior's label, the
+  registration, the link group, the fusion note and what is missing or failed always stay, and so does "Lossy".
 - **`dateFormat`**: `YYYYMMDD`, `YYYY-MM-DD` (the default), `MM/DD/YYYY` or `DD/MM/YYYY`.
 - **`language`** is the language of the viewer's words, a BCP 47 tag; English when there is none. See [Languages](#languages).
 - **`messages`**: the host's own words, English text -> its translation, before those of the language's catalog. See
@@ -3602,6 +3602,10 @@ out), and the file's for everything else (group 0028, transfer syntax, functiona
 the decode worker's `header` op takes one too (`dicom`): its answer then has the two merged.
 
 ## Dates and the documents window
+
+**The study's date in a pane.** Every pane says the date of the study it shows. That of the open study is plain; any other
+study's stands out in amber and starts with a word: `PRIOR 2024-03-05` for an earlier one, `OTHER STUDY 2024-03-05` for one of the same day
+or later. A study without a usable date has no line, or only `OTHER STUDY`.
 
 **Dates.** Every date the viewer writes (the patient bar's birth date, the series list, a prior's label such as `PRIOR 2024-03-05`,
 the documents window, the study picker) goes through `DVDateFormat` (`src/viewer/date-format.js`):

@@ -1545,6 +1545,7 @@ globalThis.DVI18n.add("es-419", {
   "Overlay: {line}": "Superposición: {line}",
   "Issuer: {issuer}": "Emisor: {issuer}",
   "OTHER STUDY": "OTRO ESTUDIO",
+  "OTHER STUDY {date}": "OTRO ESTUDIO {date}",
   "PRIOR {date}": "PREVIO {date}",
   "Not shown: this window is not the viewer's any more": "No se muestra: esta ventana ya no pertenece al visor",
   // src/viewer/volume-panel.js

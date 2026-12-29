@@ -272,6 +272,57 @@ test.describe("config", () => {
     await expect(pane(page).locator(".hud-title")).toBeHidden();
   });
 
+  test("every pane says the date of its study: the open study's plainly, another's with a word", async ({ page }) => {
+    await hostPage(page);
+    await page.evaluate((studyUid) => window.__host.open({ studyUid }), FIRST);
+    await twoStudies(page);
+    const own = (i) => pane(page, i).locator(".hud-study-date");
+    const other = (i) => pane(page, i).locator(".hud-prior");
+    // The dates of the two studies, "" for none, as if their files had said so.
+    const dated = (current, second) =>
+      page.evaluate((dates) => {
+        const { viewportGrid: grid } = globalThis.DV;
+        dates.forEach((date, i) => {
+          grid.controllers[i].studyEntry.metadata.StudyDate = date;
+        });
+        grid.refreshStudyText();
+      }, [current, second]);
+    await expect(own(0)).toHaveText("2026-11-01");
+    await expect(other(0)).toBeHidden();
+    await expect(own(1)).toBeHidden();
+
+    await dated("20261101", "20250301");
+    await expect(other(1)).toHaveText("PRIOR 2025-03-01");
+    const colour = (line) => line.evaluate((el) => getComputedStyle(el).color);
+    expect(await colour(own(0))).not.toBe(await colour(other(1)));
+    // A date alone would look like the open study's.
+    for (const date of ["20261101", "20261201"]) {
+      await dated("20261101", date);
+      await expect(other(1)).toHaveText(/^OTHER STUDY 2026-1[12]-01$/);
+    }
+    // No date, or none that can be used: no line, and no room left for one.
+    const height = () => pane(page).locator(".viewport-hud-top-left").evaluate((el) => el.offsetHeight);
+    const withDate = await height();
+    for (const none of ["", "2026"]) {
+      await dated(none, "");
+      await expect(own(0)).toBeHidden();
+      await expect(other(1)).toHaveText("OTHER STUDY");
+      expect(await height()).toBeLessThan(withDate);
+    }
+    // A host that places the date has it once; one that doesn't still has it.
+    await dated("20261101", "20250301");
+    await configure(page, { overlay: [{ corner: "br", fields: ["studyDate"] }] });
+    await expect(pane(page).locator(".hud-field")).toHaveText("2026-11-01");
+    await expect(own(0)).toBeHidden();
+    await configure(page, { overlay: [{ corner: "br", fields: ["image"] }], dateFormat: "DD/MM/YYYY" });
+    await expect(own(0)).toHaveText("01/11/2026");
+    await expect(own(0)).toBeVisible();
+    // A pane that shows nothing says no date.
+    await page.evaluate(() => globalThis.DV.viewportGrid.controllers[0].showReserved("Looking for prior..."));
+    await page.evaluate(() => globalThis.DV.viewportGrid.refreshStudyText());
+    await expect(own(0)).toBeHidden();
+  });
+
   test("dateFormat: every date there is, also when it changes", async ({ page }) => {
     await open(page, {
       config: { dateFormat: "MM/DD/YYYY", overlay: [{ corner: "br", fields: ["studyDate", "patientBirthDate"] }] },
