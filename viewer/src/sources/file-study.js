@@ -155,8 +155,10 @@ class FileStudy {
 
   // Which series are listed, and which are held back.
   choose(all) {
-    for (const series of all) {
-      this.series.set(series.uid, series);
+    for (const series of all) this.series.set(series.uid, series);
+    // The one that is asked for counts before the others.
+    const isAsked = ({ uid }) => uid === this.asked;
+    for (const series of [...all].sort((a, b) => isAsked(b) - isAsked(a))) {
       if (this.isLarge(series, series.objects ? series.bytes / series.objects : 0, series.bytes || 0)) this.held.set(series.uid, series);
     }
     const rank = ({ uid, modality }) => (uid === this.asked ? 0 : DERIVED.has(modality) ? 2 : 1);
@@ -165,8 +167,12 @@ class FileStudy {
 
   // each: bytes of its largest object, as far as that is known. all: of the series. One that isn't too large counts from now on.
   isLarge({ uid, modality }, each, all) {
-    if (uid === this.asked || this.loaded.has(uid)) return false;
+    if (this.loaded.has(uid)) return false;
     const { limits } = this;
+    if (uid === this.asked) {
+      if (DERIVED.has(modality)) this.derived += all;
+      return false;
+    }
     if (!DERIVED.has(modality)) return each > limits.image && (modality !== "SM" || !!this.archive.whole);
     if (each > limits.derived || this.derived + all > limits.derivedAll) return true;
     this.derived += all;

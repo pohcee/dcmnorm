@@ -183,6 +183,13 @@ test("many derived objects: only as many as are small together", async () => {
   assert.deepEqual(s.states.at(-1).held.map((h) => h.series), [derived[2].series]);
 });
 
+test("a derived series that was asked for counts with the others, wherever it is in the list", async () => {
+  const derived = [2, 3, 4].map((n) => Archive.asModality(Archive.image(1, n, 1), "SEG"));
+  const sizes = Object.fromEntries(derived.map((o) => [o.series, 40e6]));
+  const s = await opened({ studyUid: Kit.uid(1), objects: [Archive.image(1, 1, 1), ...derived] }, { archive: { sizes }, asked: derived[2].series });
+  assert.deepEqual(s.states.at(-1).held.map((h) => h.series), [derived[1].series]);
+});
+
 test("the series that was asked for is never held back, and neither is the only thing there is", async () => {
   const [ct, large] = [Archive.image(1, 1, 1), Archive.asModality(Archive.image(1, 2, 1), "SEG")];
   const sizes = { [ct.series]: 400e6, [large.series]: 90e6 };

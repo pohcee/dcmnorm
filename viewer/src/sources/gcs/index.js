@@ -13,7 +13,12 @@ const MOST = 5000; // files of a folder that are looked at: each is a request
 
 /** "gs://bucket/folder", "bucket/folder", or the console's address of one -> {bucket, prefix}, null: it is none. */
 export function placeOf(text) {
-  const own = text.trim().replace(/^https:\/\/console\.cloud\.google\.com\/storage\/browser\/(?:_details\/)?([^?;#]+).*$/, (_, path) => decodeURIComponent(path)).replace(/^gs:\/\//, "");
+  let own;
+  try {
+    own = text.trim().replace(/^https:\/\/console\.cloud\.google\.com\/storage\/browser\/(?:_details\/)?([^?;#]+).*$/, (_, path) => decodeURIComponent(path)).replace(/^gs:\/\//, "");
+  } catch {
+    return null; // a "%" that escapes nothing
+  }
   const [, bucket, path = ""] = /^([a-z0-9][a-z0-9._-]{1,220}[a-z0-9])(?:\/(.*))?$/.exec(own) || [];
   if (!bucket) return null;
   return { bucket, prefix: path.replace(/^\/+/, "") };
@@ -135,9 +140,10 @@ function renderBucket(panel, ctx, { root, retryMs }) {
     actions.append(back);
     status.textContent = t("Searching...");
     try {
-      const listed = files || (await listFiles(place, { ...options, signal, most: MOST })).filter(({ name }) => !name.endsWith("/"));
+      const listed = files || await listFiles(place, { ...options, signal, most: MOST });
       const all = listed.slice(0, MOST);
       const wasm = await loadWasmModule();
+      signal.throwIfAborted();
       const { studies, other } = await studiesIn(all, {
         ...options, signal, wasm, onRead: (n) => (status.textContent = t("Reading file {n} of {count}...", { n, count: all.length })),
       });

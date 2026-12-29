@@ -3,15 +3,18 @@
 const valueOf = (header, tag) => String(header[tag]?.Value?.[0]?.Alphabetic ?? header[tag]?.Value?.[0] ?? "");
 
 /**
- * root: its address. isClosed: it asks for a sign-in. onePart: answers a file only as application/dicom.
+ * root: its address. isClosed: it asks for a sign-in. onePart: answers a file only as application/dicom. most: matches in one
+ * answer, however many are asked for.
  * -> {asked: ["GET <path and query>"], answer(url, headers) -> {status, type, body}}
  */
-export function dicomwebServer(studies, { root = "https://pacs.example/dicom-web", isClosed = false, onePart = false, changed = (dicom) => dicom } = {}) {
+export function dicomwebServer(studies, { root = "https://pacs.example/dicom-web", isClosed = false, onePart = false, most = 100, changed = (dicom) => dicom } = {}) {
   const objects = studies.flatMap((study) => study.objects);
   const server = { asked: [], answer };
   const json = (value) => (value.length ? { status: 200, type: "application/dicom+json", body: JSON.stringify(value) } : { status: 204, type: "", body: null });
   const pick = (header, tags) => Object.fromEntries(tags.filter((tag) => header[tag]).map((tag) => [tag, header[tag]]));
   const first = (key) => [...Map.groupBy(objects, (object) => object[key]).values()].map(([one]) => one);
+
+  const page = (query, found) => found.slice(Number(query.get("offset") || 0)).slice(0, Math.min(most, Number(query.get("limit") || 100)));
 
   function answer(address, headers = {}) {
     const url = new URL(address);
@@ -25,10 +28,9 @@ export function dicomwebServer(studies, { root = "https://pacs.example/dicom-web
       const q = url.searchParams;
       const name = (q.get("PatientName") || "").replace(/\*$/, "").toLowerCase();
       const found = first("study").filter(({ header }) => valueOf(header, "00100010").toLowerCase().startsWith(name) && (!q.get("PatientID") || valueOf(header, "00100020") === q.get("PatientID")));
-      const from = Number(q.get("offset") || 0);
-      return json(found.slice(from, from + Number(q.get("limit") || 100)).map(({ header }) => pick(header, ["00080020", "00080050", "00081030", "00100010", "00100020", "0020000D"])));
+      return json(page(q, found).map(({ header }) => pick(header, ["00080020", "00080050", "00081030", "00100010", "00100020", "0020000D"])));
     }
-    if (!sop && !isMetadata) return json(first("series").filter((o) => o.study === study).map(({ header }) => pick(header, ["00080060", "0008103E", "0020000E"])));
+    if (!sop && !isMetadata) return json(page(url.searchParams, first("series").filter((o) => o.study === study)).map(({ header }) => pick(header, ["00080060", "0008103E", "0020000E"])));
     if (isMetadata) {
       return json(objects.filter((o) => o.series === series).map((o) => changed({
         "00020010": { vr: "UI", Value: [o.transferSyntax] }, ...o.header, "7FE00010": { vr: "OW", BulkDataURI: `${root}/bulk` },

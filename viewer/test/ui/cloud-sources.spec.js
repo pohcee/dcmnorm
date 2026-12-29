@@ -104,6 +104,9 @@ test("Cloud Storage: a public bucket's folders, and the study in one of them", a
   await address.fill("not a bucket");
   await page.keyboard.press("Enter");
   await expect(status(page)).toHaveText("That is no address of a bucket");
+  await address.fill("https://console.cloud.google.com/storage/browser/open-bucket/ct%");
+  await page.keyboard.press("Enter");
+  await expect(status(page)).toHaveText("That is no address of a bucket");
   await address.fill("gs://other-bucket");
   await page.keyboard.press("Enter");
   await expect(status(page)).toHaveText("There is no such bucket (HTTP 404)");

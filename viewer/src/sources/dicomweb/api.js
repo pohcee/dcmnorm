@@ -2,6 +2,7 @@
 import { ServiceError, json, request } from "../requests.js";
 
 export const PAGE = 25;
+const MOST_SERIES = 5000;
 const JSON_TYPE = "application/dicom+json";
 // The server's own file, as it is stored. Asked in one part as well: a few servers know only that.
 const FILE_TYPES = ['multipart/related; type="application/dicom"; transfer-syntax=*', "application/dicom; transfer-syntax=*"];
@@ -21,6 +22,21 @@ const numberOf = (dicom, tag) => Number(textOf(dicom, tag)) || 0;
 const listed = async (response) => (response.status === 204 ? [] : json(response));
 const ask = (server, path, options) => request(`${server.url}${path}`, { signal: options.signal, retryMs: server.retryMs, headers: { Accept: JSON_TYPE }, read: listed });
 
+// Up to `count` matches from `offset` on. A server may give fewer at a time than it is asked for, and needn't say so: only an answer with nothing new is the end.
+async function matches(server, path, query, key, count, { offset = 0, ...options }) {
+  const found = new Map();
+  for (let at = offset; found.size < count; ) {
+    query.set("limit", String(count - found.size));
+    if (at) query.set("offset", String(at));
+    const some = await ask(server, `${path}?${query}`, options);
+    const before = found.size;
+    for (const dicom of some) if (!found.has(textOf(dicom, key))) found.set(textOf(dicom, key), dicom);
+    if (found.size === before) break;
+    at += some.length;
+  }
+  return [...found.values()].slice(0, count);
+}
+
 /**
  * given: {name, patient, accession, from, to}: the patient's name by its beginning, the dates as DICOM DA. -> {studies: [{study, date, description, modalities,
  * patient, name, images}], more}
@@ -36,9 +52,7 @@ export async function findStudies(server, given, { offset = 0, ...options } = {}
   if (given.accession) query.set("AccessionNumber", given.accession);
   if (given.from || given.to) query.set("StudyDate", given.from === given.to ? given.from : `${given.from || ""}-${given.to || ""}`);
   for (const tag of Object.values(FIELDS)) query.append("includefield", tag);
-  query.set("limit", String(PAGE + 1));
-  if (offset) query.set("offset", String(offset));
-  const found = await ask(server, `/studies?${query}`, options);
+  const found = await matches(server, "/studies", query, "0020000D", PAGE + 1, { offset, ...options });
   return {
     more: found.length > PAGE,
     studies: found.slice(0, PAGE).map((dicom) => ({
@@ -53,7 +67,7 @@ export async function studyOf(server, study, options) {
   const path = `/studies/${encodeURIComponent(study)}`;
   let all;
   try {
-    all = await ask(server, `${path}/series?includefield=0008103E&includefield=00201209&limit=5000`, options);
+    all = await matches(server, `${path}/series`, new URLSearchParams([["includefield", "0008103E"], ["includefield", "00201209"]]), "0020000E", MOST_SERIES, options);
   } catch (error) {
     if (error instanceof ServiceError && error.status === 404) return null;
     throw error;

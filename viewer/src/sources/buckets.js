@@ -6,15 +6,16 @@ const at = (bucket) => `${STORAGE}/storage/v1/b/${encodeURIComponent(bucket)}/o`
 
 const fileOf = (bucket, { name, size, md5Hash, crc32c }) => ({ bucket, name, size: Number(size), content: md5Hash || crc32c });
 
-/** The files under a prefix -> [{bucket, name, size, content}]. content: their fingerprint. most: no further than that many. */
+/** The files under a prefix -> [{bucket, name, size, content}]. content: their fingerprint. most: more than that many are not looked for; more than `most` come when there are. */
 export async function listFiles({ bucket, prefix }, { signal, retryMs, most = Infinity } = {}) {
   const files = [];
   for (let page = ""; ; ) {
     const query = new URLSearchParams({ prefix, fields: "items(name,size,md5Hash,crc32c),nextPageToken", ...(page ? { pageToken: page } : {}) });
     const answer = await request(`${at(bucket)}?${query}`, { signal, retryMs, read: json });
-    files.push(...(answer.items || []).map((item) => fileOf(bucket, item)));
+    // A folder itself may be there as an empty file.
+    files.push(...(answer.items || []).map((item) => fileOf(bucket, item)).filter(({ name }) => !name.endsWith("/")));
     page = answer.nextPageToken;
-    if (!page || files.length >= most) return files;
+    if (!page || files.length > most) return files;
   }
 }
 

@@ -33,16 +33,20 @@ async function knownOf(wasm, file, options) {
 
 /**
  * -> {studies: [{study, date, description, patient, name, modalities, images, bytes, series: as file-study.js takes them}], other: how many files are no DICOM
- * image or report}. onRead(n): how many files have been read.
+ * image or report}. onRead(n): how many files have been read; it isn't called any more once
+ * `signal` aborts or a file can't be read, which ends the others.
  */
-export async function studiesIn(files, { wasm, onRead = () => {}, ...options }) {
+export async function studiesIn(files, { wasm, onRead = () => {}, signal, ...options }) {
+  const failure = new AbortController();
+  const ended = signal ? AbortSignal.any([signal, failure.signal]) : failure.signal;
   const studies = new Map();
   let other = 0;
   let read = 0;
   const left = [...files];
   const work = async () => {
     for (let file = left.shift(); file; file = left.shift()) {
-      const known = await knownOf(wasm, file, options);
+      const known = await knownOf(wasm, file, { ...options, signal: ended });
+      ended.throwIfAborted();
       onRead((read += 1));
       const study = known && textOf(known.dicom, "0020000D");
       if (!study) {
@@ -64,7 +68,12 @@ export async function studiesIn(files, { wasm, onRead = () => {}, ...options }) 
       one.own.push({ ...file, known });
     }
   };
-  await Promise.all(Array.from({ length: Math.min(REQUESTS, files.length) }, work));
+  try {
+    await Promise.all(Array.from({ length: Math.min(REQUESTS, files.length) }, work));
+  } catch (error) {
+    failure.abort();
+    throw error;
+  }
   return {
     other,
     studies: [...studies.values()].map((found) => {

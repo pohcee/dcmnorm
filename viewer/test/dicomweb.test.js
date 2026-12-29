@@ -133,6 +133,19 @@ test("a search asks for names by their beginning, and for a page at a time", asy
   assert.deepEqual(["PatientName", "fuzzymatching", "PatientID", "StudyDate"].map((name) => query.get(name)), ["A*", "true", "7", "20260101-"]);
 });
 
+test("a server that gives fewer matches at a time than it is asked for: none is left out", async () => {
+  const studies = Array.from({ length: 30 }, (_, i) => Kit.syntheticStudy(i + 1));
+  serve(Server.dicomwebServer(studies, { most: 10 }));
+  const first = await Api.findStudies(serverAt(), {});
+  assert.deepEqual([first.studies.length, first.more], [Api.PAGE, true]);
+  const rest = await Api.findStudies(serverAt(), {}, { offset: Api.PAGE });
+  assert.deepEqual([rest.studies.length, rest.more], [30 - Api.PAGE, false]);
+  assert.equal(new Set([...first.studies, ...rest.studies].map(({ study }) => study)).size, 30);
+  serve(Server.dicomwebServer(studies, { most: 1 }));
+  const { series } = await Api.studyOf(serverAt(), studies[0].studyUid, {});
+  assert.deepEqual(series.map(({ uid }) => uid).sort(), [...new Set(studies[0].objects.map((o) => o.series))].sort());
+});
+
 test("the first part of an answer: with its length or without, and one that was cut short", async () => {
   const text = (blob) => blob.text();
   const type = 'multipart/related; boundary=b1; type="application/dicom"';
@@ -173,4 +186,37 @@ test("files of a bucket: their studies, without what is no DICOM file, and nothi
     all.sort((a, b) => a[1] - b[1]).reduce((at, [, from, to]) => (assert.equal(from, at, name), to + 1), 0);
   }
   handle.close();
+});
+
+test("files of a bucket: one that can't be read ends the others, and nothing is said of them after that", async () => {
+  const wasm = await Fixtures.loadWasm();
+  const files = Array.from({ length: 40 }, (_, i) => ({ bucket: "b", name: `${i}`, size: 500, content: `${i}` }));
+  let asked = 0;
+  globalThis.fetch = async (url, { signal }) => {
+    asked += 1;
+    const isFirst = url.includes("/o/0?");
+    await new Promise((resolve) => setTimeout(resolve, isFirst ? 1 : 20));
+    signal?.throwIfAborted();
+    return new Response(new Uint8Array(500), { status: isFirst ? 403 : 206 });
+  };
+  const said = [];
+  await assert.rejects(Bucket.studiesIn(files, { wasm, onRead: (n) => said.push(n) }), { status: 403 });
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.deepEqual([said, asked], [[], 16]);
+  const stop = new AbortController();
+  stop.abort();
+  await assert.rejects(Bucket.studiesIn([{ ...files[0], size: 3 }], { wasm, signal: stop.signal, onRead: (n) => said.push(n) }), { name: "AbortError" });
+  assert.deepEqual(said, []);
+});
+
+test("a bucket's files are listed to more than the most that is wanted, when there are more", async () => {
+  const Buckets = await import("../src/sources/buckets.js");
+  const pages = { "": { items: ["f/", "f/1"], next: "2" }, 2: { items: ["f/2"], next: "3" }, 3: { items: ["f/3"], next: "4" }, 4: { items: ["f/4"] } };
+  globalThis.fetch = async (url) => {
+    const { items, next } = pages[new URL(url).searchParams.get("pageToken") || ""];
+    return new Response(JSON.stringify({ items: items.map((name) => ({ name, size: "1" })), nextPageToken: next }), { status: 200 });
+  };
+  const names = async (most) => (await Buckets.listFiles({ bucket: "b", prefix: "f/" }, { most })).map(({ name }) => name);
+  assert.deepEqual(await names(2), ["f/1", "f/2", "f/3"]);
+  assert.deepEqual(await names(), ["f/1", "f/2", "f/3", "f/4"]);
 });
