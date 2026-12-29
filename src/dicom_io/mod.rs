@@ -17,6 +17,7 @@ mod dicomdir;
 #[cfg(not(target_arch = "wasm32"))]
 mod dimse;
 mod filter;
+mod find_keys;
 mod find_matching;
 mod flat_json;
 mod frame_decoder;
@@ -160,6 +161,9 @@ pub use filter::{
     apply_filter_to_object, next_tag, parse_filter_requests, read_dcmnorm_bytes_for_filter,
     read_dcmnorm_object_for_filter, FilterRequest,
 };
+pub use find_keys::{
+    find_keys, find_keys_json, find_keys_value, FindKey, FindKeyMatch, FindNegotiation,
+};
 pub use find_matching::{
     dataset_from_standard_json, dataset_to_standard_json, find_matches, find_matches_json,
     find_query_key_paths, identifier_from_query_keys, identifier_matches, prune_to_requested_keys,
@@ -235,10 +239,11 @@ pub use render::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use scp::{
-    association_info_json, find_outcome_from_json, find_request_json, normalized_outcome_from_json,
-    normalized_request_json, start_scp, AssociationInfo, DicomScp, FindJsonNaming, FindOutcome,
-    FindPage, FindPageRequest, FindRequest, FindRequestEnded, NormalizedOutcome, NormalizedRequest,
-    ScpError, ScpHandlers, ScpOptions, DEFAULT_MAX_NORMALIZED_DATA_SET_BYTES, MPPS_SOP_CLASSES,
+    association_info_json, find_outcome_from_json, find_page_from_json, find_page_request_json,
+    find_request_json, normalized_outcome_from_json, normalized_request_json, start_scp,
+    AssociationInfo, DicomScp, FindFailure, FindJsonNaming, FindOutcome, FindPage, FindPageRequest,
+    FindRequest, FindRequestEnded, NormalizedOutcome, NormalizedRequest, ScpError, ScpHandlers,
+    ScpOptions, DEFAULT_MAX_NORMALIZED_DATA_SET_BYTES, MPPS_SOP_CLASSES,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use secondary_capture::{write_reformatted_dicom_slice, SecondaryCaptureError, SliceGeometry};

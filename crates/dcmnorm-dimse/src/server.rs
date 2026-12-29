@@ -16,7 +16,7 @@ use dcmnorm_transcode::TransferSyntaxRegistry;
 use crate::conn;
 use crate::error::{Error, Result};
 use crate::pdu::{
-    AbortRQSource, AssociationAC, AssociationRJ, AssociationRJResult, Pdu,
+    AbortRQSource, AssociationAC, AssociationRJ, AssociationRJResult, ExtendedNegotiation, Pdu,
     PresentationContextNegotiated, PresentationContextResult, PresentationContextResultReason,
     RoleSelection, UserVariableItem, DEFAULT_IO_TIMEOUT, DEFAULT_MAX_PDU, MAX_PDU_LENGTH_CEILING,
 };
@@ -44,6 +44,8 @@ pub struct ServerAssociationOptions {
     /// SOP classes whose proposed SCP/SCU roles are accepted, whichever they are. For any other
     /// the proposal is left unanswered, which keeps the default roles (PS3.7 D.3.3.4).
     role_selection_uids: std::collections::HashSet<String>,
+    /// What this side does of each SOP class's extended negotiation, a byte (0 or 1) for each option.
+    extended_negotiation: std::collections::HashMap<String, Vec<u8>>,
     promiscuous: bool,
     /// Allow-listed transfer syntaxes. Empty (production `scp.rs`'s mode - never configured)
     /// accepts the first transfer syntax per context the registry supports. Non-empty (the
@@ -61,6 +63,7 @@ impl Default for ServerAssociationOptions {
             abstract_syntax_uids: std::collections::HashSet::new(),
             refused_abstract_syntax_uids: std::collections::HashSet::new(),
             role_selection_uids: std::collections::HashSet::new(),
+            extended_negotiation: std::collections::HashMap::new(),
             promiscuous: false,
             transfer_syntax_uids: std::collections::HashSet::new(),
         }
@@ -98,6 +101,19 @@ impl ServerAssociationOptions {
     /// they are: this side can act as either.
     pub fn accept_role_selection(mut self, sop_class_uid: impl Into<String>) -> Self {
         self.role_selection_uids.insert(sop_class_uid.into());
+        self
+    }
+
+    /// The options of this SOP class's extended negotiation that this side does, a byte of 1 or 0 for
+    /// each: a requestor gets a 1 for the ones it proposes that are 1 here, and a 0 for its others. For
+    /// a SOP class without this a proposal is left unanswered, which means none of them.
+    pub fn accept_extended_negotiation(
+        mut self,
+        sop_class_uid: impl Into<String>,
+        application_info: impl Into<Vec<u8>>,
+    ) -> Self {
+        self.extended_negotiation
+            .insert(sop_class_uid.into(), application_info.into());
         self
     }
 
@@ -284,6 +300,37 @@ impl ServerAssociationOptions {
             }
         }
 
+        let mut extended_negotiations: Vec<ExtendedNegotiation> = Vec::new();
+        for item in &rq.user_variables {
+            let UserVariableItem::ExtendedNegotiation(proposal) = item else {
+                continue;
+            };
+            let Some(supported) = self.extended_negotiation.get(&proposal.sop_class_uid) else {
+                continue;
+            };
+            let accepted = presentation_contexts.iter().any(|pc| {
+                pc.reason == PresentationContextResultReason::Acceptance
+                    && pc.abstract_syntax.trim_end_matches(['\0', ' ']) == proposal.sop_class_uid
+            });
+            let answered = extended_negotiations
+                .iter()
+                .any(|answer| answer.sop_class_uid == proposal.sop_class_uid);
+            if accepted && !answered {
+                // As many bytes as were proposed: an old requestor may know only the first (PS3.4 C.5.1.1).
+                extended_negotiations.push(ExtendedNegotiation {
+                    sop_class_uid: proposal.sop_class_uid.clone(),
+                    application_info: proposal
+                        .application_info
+                        .iter()
+                        .enumerate()
+                        .map(|(index, proposed)| {
+                            u8::from(*proposed == 1 && supported.get(index) == Some(&1))
+                        })
+                        .collect(),
+                });
+            }
+        }
+
         let ac = Pdu::AssociationAC(AssociationAC {
             protocol_version: PROTOCOL_VERSION,
             calling_ae_title: rq.calling_ae_title.clone(),
@@ -310,6 +357,12 @@ impl ServerAssociationOptions {
                     .cloned()
                     .map(UserVariableItem::RoleSelection),
             )
+            .chain(
+                extended_negotiations
+                    .iter()
+                    .cloned()
+                    .map(UserVariableItem::ExtendedNegotiation),
+            )
             .chain([UserVariableItem::ImplementationVersionName(
                 crate::IMPLEMENTATION_VERSION_NAME.to_owned(),
             )])
@@ -324,6 +377,7 @@ impl ServerAssociationOptions {
             acceptor_max_pdu_length: self.max_pdu_length,
             presentation_contexts,
             role_selections,
+            extended_negotiations,
             peer_ae_title: rq.calling_ae_title,
         })
     }
@@ -341,6 +395,7 @@ pub struct ServerAssociation<S> {
     /// `scp.rs`'s own comment about production incident 2026-07-28).
     presentation_contexts: Vec<PresentationContextNegotiated>,
     role_selections: Vec<RoleSelection>,
+    extended_negotiations: Vec<ExtendedNegotiation>,
     peer_ae_title: String,
 }
 
@@ -353,6 +408,12 @@ impl<S: std::io::Read + std::io::Write> ServerAssociation<S> {
     /// [`ServerAssociationOptions::accept_role_selection`]).
     pub fn role_selections(&self) -> &[RoleSelection] {
         &self.role_selections
+    }
+
+    /// The answers given to the proposed extended negotiations (see
+    /// [`ServerAssociationOptions::accept_extended_negotiation`]).
+    pub fn extended_negotiations(&self) -> &[ExtendedNegotiation] {
+        &self.extended_negotiations
     }
 
     pub fn peer_ae_title(&self) -> &str {
@@ -484,6 +545,50 @@ mod tests {
         assert_eq!(client.role_selections(), expected);
         client.release().unwrap();
         assert_eq!(server.join().unwrap(), expected);
+    }
+
+    #[test]
+    fn an_extended_negotiation_is_answered_with_what_both_sides_have() {
+        const FIND: &str = "1.2.840.10008.5.1.4.1.2.2.1";
+        const UNLISTED: &str = "1.2.840.10008.5.1.4.1.2.1.1";
+        let item = |uid: &str, info: &[u8]| ExtendedNegotiation {
+            sop_class_uid: uid.to_owned(),
+            application_info: info.to_vec(),
+        };
+        // Proposed, and what comes back when this side does the first, second and sixth.
+        for (proposed, answer) in [
+            (&[1u8, 0, 1, 0, 0, 1, 1][..], &[1u8, 0, 0, 0, 0, 1, 0][..]),
+            (&[1], &[1]),
+            (&[0, 1, 0, 0, 0, 0, 0, 1], &[0, 1, 0, 0, 0, 0, 0, 0]),
+            (&[], &[]),
+        ] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap().to_string();
+            let server = std::thread::spawn(move || {
+                let (stream, _) = listener.accept().unwrap();
+                let mut association = ServerAssociationOptions::new()
+                    .promiscuous(true)
+                    .accept_extended_negotiation(FIND, [1, 1, 0, 0, 0, 1, 0])
+                    .establish(stream)
+                    .unwrap();
+                let answered = association.extended_negotiations().to_vec();
+                assert_eq!(association.receive().unwrap(), Pdu::ReleaseRQ);
+                association.send(&Pdu::ReleaseRP).unwrap();
+                answered
+            });
+            let client = crate::ClientAssociationOptions::new()
+                .with_presentation_context(FIND, vec![IMPLICIT_VR_LE.to_owned()])
+                .with_presentation_context(UNLISTED, vec![IMPLICIT_VR_LE.to_owned()])
+                .with_extended_negotiation(item(FIND, proposed))
+                .with_extended_negotiation(item(UNLISTED, proposed))
+                .with_extended_negotiation(item(FIND, &[1, 1]))
+                .establish_with(&address)
+                .unwrap();
+            let expected = [item(FIND, answer)];
+            assert_eq!(client.extended_negotiations(), expected);
+            client.release().unwrap();
+            assert_eq!(server.join().unwrap(), expected);
+        }
     }
 
     #[test]
