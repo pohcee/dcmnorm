@@ -41,6 +41,8 @@ public final class TextureExportResult {
     private final double[] layerWindowWidths;
     private final boolean[] layerWindowFromRange;
     private final boolean[] layerInvert;
+    private final String warning;
+    private final List<String> layerWarnings;
     private final int nativeWidth;
     private final int nativeHeight;
     private final int nativeDepth;
@@ -75,6 +77,8 @@ public final class TextureExportResult {
         this.layerWindowWidths = Json.asDoubleArray(meta.get("layerWindowWidths"));
         this.layerWindowFromRange = Json.asBooleanArray(meta.get("layerWindowFromRange"));
         this.layerInvert = Json.asBooleanArray(meta.get("layerInvert"));
+        this.warning = Json.asString(meta.get("warning"));
+        this.layerWarnings = Json.asStringList(meta.get("layerWarnings"));
 
         List<Object> nativeDims = Json.asList(meta.get("nativeDims"));
         this.nativeWidth = Json.asInt(nativeDims.get(0));
@@ -201,6 +205,19 @@ public final class TextureExportResult {
 
     public boolean[] getLayerInvert() {
         return layerInvert;
+    }
+
+    /** What was wrong with a source frame that was decoded nevertheless, as {@link
+     * FrameDecoder#getWarning()} (the worst, if there are several: {@code "image_data_missing"}
+     * before {@code "end_marker_missing"}); null if nothing. */
+    public String getWarning() {
+        return warning;
+    }
+
+    /** {@code contentKind: "framestack"} only: {@link #getWarning()} of each layer, null for one
+     * without. Empty if none has one. */
+    public List<String> getLayerWarnings() {
+        return layerWarnings;
     }
 
     /** {@code (width, height, depth)} before any capability/progressive-driven downsampling. */

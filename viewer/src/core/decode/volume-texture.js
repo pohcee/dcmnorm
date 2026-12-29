@@ -4,7 +4,7 @@
 // (volumeFinish).
 
 import viewerCore from "../viewer-core/index.js";
-import { assembleInTurns, volumeMeta, withPlanGeometry } from "./frame-texture.js";
+import { assembleInTurns, volumeMeta, warningsOf, withPlanGeometry } from "./frame-texture.js";
 import { coded, frameCountOf, layerValues, sharedStored, storedLayerOf, storedLayers } from "./frame-jobs.js";
 
 const VC = viewerCore;
@@ -45,9 +45,16 @@ export function needsResample(plan, targetMaxDim) {
 /**
  * {texture, dataBytes} or {texture, dataParts} (the slices in order) of `plan`'s slices: `layers` ({record,
  * frameIndex}) with their `frame` results (output "pixels"), both in plan order. opts: {window, targetMaxDim?,
- * maxBytes, job(op, msg, {transfer}) -> Promise (a worker job)}.
+ * maxBytes, job(op, msg, {transfer}) -> Promise (a worker job)}. The texture says what is wrong with slices that were
+ * decoded nevertheless: `warning`, the worst, and `sliceWarnings`, each one's or null in plan order.
  */
-export async function volumeTexture(plan, layers, results, { window, targetMaxDim, maxBytes, job }) {
+export async function volumeTexture(plan, layers, results, opts) {
+  const volume = await volumeOf(plan, layers, results, opts);
+  const wrong = warningsOf(results);
+  return wrong ? { ...volume, texture: { ...volume.texture, warning: wrong.warning, sliceWarnings: wrong.warnings } } : volume;
+}
+
+async function volumeOf(plan, layers, results, { window, targetMaxDim, maxBytes, job }) {
   const bad = results.find((r) => r.sampleFormat !== "uint16" && r.sampleFormat !== "int16");
   if (bad) {
     const slice = `a ${bad.sampleFormat} slice ${ONLY_GREY}`;

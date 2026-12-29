@@ -845,6 +845,17 @@ the lossless-only JPEG 2000, JPEG XL and HTJ2K syntaxes, RLE, deflate, uncompres
 their series has, tiles when any that is shown has. Another image has no such word. A fused series isn't looked at: the word is about
 the pane's own.
 
+<a id="image-data-missing"></a>**Image data missing.** A JPEG 2000 or HTJ2K image whose file lacks part of its data (tile-parts that were lost before it was
+stored) is shown, as what is left may be needed, with **Image data missing** near the top of the pane. The words' tooltip, and a
+click on them, say more: areas may be blurred or blank, and detail may be lost. A frame has them when that frame lacks data, a
+plane and a 3D view when any image of their series does, tiles and a slide when any that is shown does. Nothing turns them off. An
+image that lacks only its end marker is whole and has no such words. A fused series isn't looked at.
+`source.frameWarnings(studyUid, sopUid)` gives `[{frameIndex, warning}]` for the frames decoded so far, or null: `warning` is
+`"image_data_missing"` or `"end_marker_missing"`, as dcmnorm's `FrameDecoder.warning`. A source of a host's own that has this
+method (it is optional) gets the words too. The textures of the source say the same: `texture.warning`, a stack's
+`texture.layerWarnings`, and a volume's `texture.sliceWarnings` in the order of its slices. Assets that were
+[prepared](viewer-host-contract.md) with an earlier version say nothing of it: prepare those of JPEG 2000 images again.
+
 **Diagnostics.** For whoever looks into a slow study, **Info > Diagnostics** opens a row above the status bar: how long
 the start, the headers and the last image took, how many frames came out of prepared assets and how many out of files,
 and how much of each series can be shown at once. In a viewer narrower than 900 px or lower than 560 px (the element's
@@ -1324,7 +1335,8 @@ config: {
 - **`overlay`** replaces the text of all four corners (`tl`, `tr`, `bl`, `br`): `series`, `image`, `window`, `zoom` (a
   click on them still opens their menu), `patientName`, `patientId`, `patientBirthDate`, `studyDate`,
   `studyDescription`, `accession`. The study's date (once, where `studyDate` is among the fields), a prior's label, the
-  registration, the link group, the fusion note and what is missing or failed always stay, and so does "Lossy".
+  registration, the link group, the fusion note and what is missing or failed always stay, and so do
+  "Lossy" and "Image data missing".
 - **`dateFormat`**: `YYYYMMDD`, `YYYY-MM-DD` (the default), `MM/DD/YYYY` or `DD/MM/YYYY`.
 - **`language`** is the language of the viewer's words, a BCP 47 tag; English when there is none. See [Languages](#languages).
 - **`messages`**: the host's own words, English text -> its translation, before those of the language's catalog. See

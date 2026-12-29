@@ -269,6 +269,8 @@ pub struct NativeFramesResult {
     pub sample_format: Option<String>,
     pub width: Option<u32>,
     pub height: Option<u32>,
+    /// `framesDecode`: `FrameDecoder.warning` for the frame.
+    pub warning: Option<String>,
 }
 
 fn method_name(method: FrameIndexMethod) -> &'static str {
@@ -410,6 +412,7 @@ pub enum Output {
         format: FrameSampleFormat,
         width: u32,
         height: u32,
+        warning: Option<&'static str>,
     },
 }
 
@@ -438,6 +441,7 @@ impl Task for FramesTask {
             sample_format: None,
             width: None,
             height: None,
+            warning: None,
         };
         match output {
             Err(error) => {
@@ -452,11 +456,13 @@ impl Task for FramesTask {
                 format,
                 width,
                 height,
+                warning,
             }) => {
                 result.data = Some(Buffer::from(data));
                 result.sample_format = Some(format_name(format).to_owned());
                 result.width = Some(width);
                 result.height = Some(height);
+                result.warning = warning.map(str::to_owned);
             }
         }
         Ok(result)
@@ -528,6 +534,7 @@ pub fn frames_decode(
             format: decoder.sample_format(),
             width: u32::from(facts.columns),
             height: u32::from(facts.rows),
+            warning: decoder.warning(),
         })
     })
 }
@@ -607,6 +614,15 @@ impl FrameDecoder {
     #[napi(getter)]
     pub fn frame_bytes(&self) -> f64 {
         self.inner.frame_bytes() as f64
+    }
+
+    /// What was wrong with the last frame decoded, which was decoded nevertheless; null if nothing.
+    /// `'end_marker_missing'`: its JPEG 2000 codestream lacks only the end marker (EOC), and its samples are right.
+    /// `'image_data_missing'`: part of its JPEG 2000 image data isn't there, so it has less detail than it should or
+    /// blank parts. Say so wherever it is shown.
+    #[napi(getter)]
+    pub fn warning(&self) -> Option<String> {
+        self.inner.warning().map(str::to_owned)
     }
 
     /// Decodes one frame's `span` (as `indexFrames` gives it, read from the source) into `out`.

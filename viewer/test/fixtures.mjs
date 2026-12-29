@@ -535,6 +535,28 @@ export function repoFile(name) {
   return new Uint8Array(readFileSync(path));
 }
 
+/**
+ * An MR series of `count` slices, stored as JPEG 2000: [{path, bytes, sop}] in order, with `study` and `series`. Those whose
+ * index is in `lacking` lack most of their image data, those in `endless` only their end marker.
+ */
+export function missingDataSeries(wasm, { count = 6, lacking = [2], endless = [] } = {}) {
+  const file = repoFile("jpeg2000_missing_data.dcm"); // its frames: whole, without most of its data, without its end marker
+  const index = wasm.indexFrames(file);
+  const [study, series] = ["2.25.4001", "2.25.4002"];
+  const files = Array.from({ length: count }, (_, i) => {
+    const frame = lacking.includes(i) ? 1 : endless.includes(i) ? 2 : 0;
+    const [offset, length] = [index.spans[frame * 2], index.spans[frame * 2 + 1]];
+    const one = wasm.singleFrameObject(file.subarray(0, index.pixelDataOffset), frame, file.subarray(offset, offset + length), index.pixel);
+    const sop = `2.25.41${String(i).padStart(2, "0")}`;
+    const set = {
+      SOPClassUID: "1.2.840.10008.5.1.4.1.1.4", SOPInstanceUID: sop, StudyInstanceUID: study, SeriesInstanceUID: series, Modality: "MR",
+      InstanceNumber: String(i + 1), PixelSpacing: "1\\1", SliceThickness: "2", ImageOrientationPatient: "1\\0\\0\\0\\1\\0", ImagePositionPatient: `0\\0\\${i * 2}`,
+    };
+    return { path: `MR/${i + 1}.dcm`, sop, bytes: wasm.editTags(one, { set, remove: ["FrameIncrementPointer", "FrameTime", "NumberOfFrames"] }) };
+  });
+  return Object.assign(files, { study, series });
+}
+
 const explicit = (group, element, vr, value) => {
   const long = vr === "OB" || vr === "OW";
   const head = new Uint8Array(long ? 12 : 8);

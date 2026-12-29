@@ -75,6 +75,7 @@ public final class FramesTest {
         testErrors();
         testLimits();
         testSingleFrameObject();
+        testWarnings();
         testSpatialRegistration();
         testSegmentations();
         testParametricMaps();
@@ -84,6 +85,28 @@ public final class FramesTest {
         testSurfaceSegmentations();
         testDescribeWsiLayout();
         System.out.println("frame, registration, segmentation, parametric map and WSI layout tests passed");
+    }
+
+    /** A whole frame, one without most of its image data, and one that lacks only its end marker: all are decoded. */
+    private static void testWarnings() throws Exception {
+        Path file = fixture("jpeg2000_missing_data.dcm");
+        String[] wanted = {null, "image_data_missing", "end_marker_missing"};
+        FrameIndex index = Dcmnorm.indexFrames(file);
+        byte[] data = Files.readAllBytes(file);
+        try (FrameDecoder decoder = new FrameDecoder(index.getPixel())) {
+            check(decoder.getWarning() == null, "no warning before a frame");
+            for (int frame = 0; frame < wanted.length; frame++) {
+                int offset = (int) index.getSpanOffset(frame);
+                decoder.decode(java.util.Arrays.copyOfRange(data, offset, offset + (int) index.getSpanLength(frame)));
+                check(java.util.Objects.equals(wanted[frame], decoder.getWarning()), "warning of frame " + frame);
+                check(java.util.Objects.equals(wanted[frame], Dcmnorm.decodeFrame(file, frame, index).getWarning()),
+                    "decodeFrame's warning of frame " + frame);
+            }
+        }
+        TextureExportResult stack = Dcmnorm.exportFrameStackTexture(
+            List.of(new FrameStackSource(file.toString(), List.of(0, 1, 2))));
+        check("image_data_missing".equals(stack.getWarning()), "the stack's worst warning");
+        check(java.util.Arrays.asList(wanted).equals(stack.getLayerWarnings()), "each layer's warning");
     }
 
     /**

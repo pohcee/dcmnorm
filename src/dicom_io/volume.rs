@@ -12,9 +12,11 @@ use std::error::Error;
 use std::fmt;
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
+use std::sync::Mutex;
 
 use dcmnorm_core::Tag;
 use dcmnorm_dictionary::tags;
+use dcmnorm_jpeg2000::codestream::Defect;
 use dcmnorm_object::DefaultDicomObject;
 #[cfg(not(target_arch = "wasm32"))]
 use rayon::prelude::*;
@@ -26,7 +28,7 @@ use super::io::{read_dicom_file, read_dicom_file_deferring_bulk_data};
 use super::render::RenderMetadata;
 use super::render::{
     apply_explicit_window, decode_frame_grayscale_values, encode_rendered_frame,
-    ensure_native_render_object, RenderedFramePixels,
+    ensure_native_render_object, jpeg2000_frame_defect, RenderedFramePixels,
 };
 pub use super::render::{RenderFrameOutput, RenderOutputFormat};
 use super::types::{ReadError, RenderError};
@@ -223,6 +225,8 @@ pub struct Volume {
     /// orthogonal grid, which may be larger than the source images (`rows`/`cols` cover the union
     /// of every slice's footprint).
     pub desheared: bool,
+    /// What was wrong with a source frame that was decoded nevertheless, as in `TextureMeta::warning`.
+    pub warning: Option<&'static str>,
 }
 
 impl fmt::Debug for Volume {
@@ -242,6 +246,7 @@ impl fmt::Debug for Volume {
             .field("modality", &self.modality)
             .field("gantry_tilt_deg", &self.gantry_tilt_deg)
             .field("desheared", &self.desheared)
+            .field("warning", &self.warning)
             .field("samples_len", &self.samples.len())
             .finish()
     }
@@ -476,6 +481,7 @@ struct SourceSlice {
     frame_of_reference_uid: Option<String>,
     series_instance_uid: Option<String>,
     study_instance_uid: Option<String>,
+    defect: Option<Defect>,
 }
 
 fn read_optional_str(object: &DefaultDicomObject, tag: Tag) -> Option<String> {
@@ -545,6 +551,7 @@ fn read_source_slice(path: &Path) -> Result<(SourceSlice, Vec<f32>), VolumeError
     let series_instance_uid = read_optional_str(&object, tags::SERIES_INSTANCE_UID);
     let study_instance_uid = read_optional_str(&object, tags::STUDY_INSTANCE_UID);
     let (metadata, values) = decode_frame_grayscale_values(&object, 0)?;
+    let defect = jpeg2000_frame_defect(&object, 0);
     drop(object);
     if !matches!(
         metadata.photometric_interpretation.as_str(),
@@ -568,9 +575,31 @@ fn read_source_slice(path: &Path) -> Result<(SourceSlice, Vec<f32>), VolumeError
             frame_of_reference_uid,
             series_instance_uid,
             study_instance_uid,
+            defect,
         },
         values,
     ))
+}
+
+/// Adds what is wrong with the frames of `object` that `planes` are to be filled from.
+fn note_defects(
+    object: &DefaultDicomObject,
+    planes: &[(usize, &mut [f32])],
+    defects: &Mutex<Vec<Option<Defect>>>,
+) {
+    let found = planes
+        .iter()
+        .map(|(frame, _)| jpeg2000_frame_defect(object, *frame))
+        .filter(Option::is_some)
+        .collect::<Vec<_>>();
+    if let (false, Ok(mut defects)) = (found.is_empty(), defects.lock()) {
+        defects.extend(found);
+    }
+}
+
+/// The worst of `defects`, by its name.
+fn worst(defects: impl IntoIterator<Item = Option<Defect>>) -> Option<&'static str> {
+    defects.into_iter().flatten().max().map(Defect::as_str)
 }
 
 /// Reorders `samples`' planes in place so that plane `k` holds what was plane `order[k]`, with one
@@ -755,6 +784,7 @@ fn build_volume_from_single_frame_files<P: AsRef<Path> + Sync>(
         study_instance_uid: first.study_instance_uid.clone(),
         gantry_tilt_deg: 0.0,
         desheared: false,
+        warning: worst(order.iter().map(|&i| slices[i].defect)),
     };
     deshear_if_needed(&mut volume, &positions)?;
     Ok(volume)
@@ -1126,6 +1156,7 @@ pub fn build_volume_from_objects(objects: &[&DefaultDicomObject]) -> Result<Volu
         .collect::<Result<_, _>>()?;
     let plan = plan_volume_from_headers(&headers)?;
 
+    let defects = Mutex::new(Vec::new());
     let plane_len = plan.rows as usize * plan.cols as usize;
     let mut samples = vec![0f32; plane_len * plan.kept.len()];
     {
@@ -1137,6 +1168,7 @@ pub fn build_volume_from_objects(objects: &[&DefaultDicomObject]) -> Result<Volu
 
         let decode_file =
             |(file, planes): (usize, Vec<(usize, &mut [f32])>)| -> Result<(), VolumeError> {
+                note_defects(objects[file], &planes, &defects);
                 let object = if planes.len() > 1 {
                     ensure_native_render_object(objects[file])?
                 } else {
@@ -1215,6 +1247,7 @@ pub fn build_volume_from_objects(objects: &[&DefaultDicomObject]) -> Result<Volu
         study_instance_uid: header.study_instance_uid.clone(),
         gantry_tilt_deg: 0.0,
         desheared: false,
+        warning: worst(defects.into_inner().unwrap_or_default()),
     };
     deshear_if_needed(&mut volume, &positions)?;
     Ok(volume)
@@ -1302,6 +1335,7 @@ fn build_volume_from_frames<P: AsRef<Path> + Sync>(
         ));
     }
 
+    let defects = Mutex::new(Vec::new());
     let plane_len = rows as usize * cols as usize;
     let mut samples = vec![0f32; plane_len * kept.len()];
     {
@@ -1317,6 +1351,7 @@ fn build_volume_from_frames<P: AsRef<Path> + Sync>(
             .filter(|(_, planes)| !planes.is_empty())
             .try_for_each(|(file, planes)| -> Result<(), VolumeError> {
                 let object = read_dicom_file(file_paths[file].as_ref())?;
+                note_defects(&object, &planes, &defects);
                 // A compressed multi-frame object is decompressed once, not once per frame.
                 let object = if planes.len() > 1 {
                     ensure_native_render_object(&object)?
@@ -1368,6 +1403,7 @@ fn build_volume_from_frames<P: AsRef<Path> + Sync>(
         study_instance_uid: header.study_instance_uid.clone(),
         gantry_tilt_deg: 0.0,
         desheared: false,
+        warning: worst(defects.into_inner().unwrap_or_default()),
     };
     deshear_if_needed(&mut volume, &positions)?;
     Ok(volume)
@@ -2035,6 +2071,7 @@ mod tests {
             study_instance_uid: None,
             gantry_tilt_deg: 0.0,
             desheared: false,
+            warning: None,
         }
     }
 

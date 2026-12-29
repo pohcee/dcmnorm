@@ -57,6 +57,9 @@
  *   frameDamage(studyUid, sopUid)    optional (the WasmSource has it): frames of a multiframe image shown black -> {damagedFrames
  *                                    (their bytes, for the session), unshownFrames (another reason, tried again later)}, each
  *                                    [{frameIndex, reason}], or null (docs/viewer.md "Cine")
+ *   frameWarnings(studyUid, sopUid)  optional (the WasmSource has it): frames that are shown although something is wrong with
+ *                                    them, of those decoded so far -> [{frameIndex, warning}] or null. "image_data_missing"
+ *                                    puts "Image data missing" on their pictures (docs/viewer.md)
  *   samePatient(openStudyUid, studyUid)
  *                                    optional -> boolean, at once: the source knows which studies are one patient's
  *                                    (the host named them). true: that study may be shown beside the open one, whatever

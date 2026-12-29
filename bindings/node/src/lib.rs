@@ -4082,6 +4082,11 @@ pub struct TextureExportResult {
     pub layer_window_widths: Vec<f64>,
     pub layer_window_from_range: Vec<bool>,
     pub layer_invert: Vec<bool>,
+    /// What was wrong with a source frame that was decoded nevertheless, as `FrameDecoder.warning` (the worst, if there
+    /// are several: `'image_data_missing'` before `'end_marker_missing'`). Absent if nothing.
+    pub warning: Option<String>,
+    /// `framestack` only: `warning` of each layer. Empty if none has one.
+    pub layer_warnings: Vec<Option<String>>,
     pub native_width: u32,
     pub native_height: u32,
     pub native_depth: u32,
@@ -4155,6 +4160,12 @@ fn texture_export_result(meta: &DcmTextureMeta, payload: Vec<u8>) -> TextureExpo
             .collect(),
         layer_window_from_range: meta.layer_window_from_range.clone(),
         layer_invert: meta.layer_invert.clone(),
+        warning: meta.warning.map(str::to_owned),
+        layer_warnings: meta
+            .layer_warnings
+            .iter()
+            .map(|warning| warning.map(str::to_owned))
+            .collect(),
         native_width: meta.native_dims.0,
         native_height: meta.native_dims.1,
         native_depth: meta.native_dims.2,

@@ -180,7 +180,33 @@ async function wsiLayout() {
   return layoutCases.length;
 }
 
+// Frames that are decoded although something is wrong with them: a whole one, one without most of its image data, and
+// one that lacks only its end marker.
+async function warnings() {
+  const file = fixture("jpeg2000_missing_data.dcm");
+  const wanted = [null, "image_data_missing", "end_marker_missing"];
+  const index = await d.indexFrames(file);
+  const decoder = new d.FrameDecoder(index.pixel);
+  assert.strictEqual(decoder.warning, null);
+  const bytes = fs.readFileSync(file);
+  const decoded = [];
+  for (const [frame, warning] of wanted.entries()) {
+    const [offset, length] = [index.spans[frame * 2], index.spans[frame * 2 + 1]];
+    decoded.push(sha256(decoder.decode(bytes.subarray(offset, offset + length))));
+    assert.strictEqual(decoder.warning, warning, `frame ${frame}`);
+    assert.strictEqual((await d.decodeFrame(file, frame, { index })).warning, warning, `decodeFrame ${frame}`);
+    const texture = await d.exportFrameTexture(file, { frameIndex: frame });
+    assert.strictEqual(texture.warning ?? null, warning, `texture ${frame}`);
+  }
+  assert.strictEqual(decoded[2], decoded[0]);
+  assert.notStrictEqual(decoded[1], decoded[0]);
+  const stack = await d.exportFrameStackTexture([{ filePath: file, frameIndices: [0, 1, 2] }]);
+  assert.strictEqual(stack.warning, "image_data_missing");
+  assert.deepStrictEqual(stack.layerWarnings.map((warning) => warning ?? null), wanted);
+}
+
 (async () => {
+  await warnings();
   await expectedFiles();
   await options();
   await errors();

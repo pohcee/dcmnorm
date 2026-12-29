@@ -21,9 +21,11 @@ use flate2::Compression;
 use rayon::prelude::*;
 use serde_json::json;
 
+use dcmnorm_jpeg2000::codestream::Defect;
+
 use super::render::{
-    decode_frame_grayscale_values, decode_frame_texture_rgb_values, resolve_default_window,
-    resolve_grayscale_invert,
+    decode_frame_grayscale_values, decode_frame_texture_rgb_values, jpeg2000_frame_defect,
+    resolve_default_window, resolve_grayscale_invert,
 };
 use super::types::RenderError;
 use super::volume::{resample_volume, Interpolation, Volume};
@@ -210,6 +212,12 @@ pub struct TextureMeta {
     /// `default_window_from_range` for each of `layer_default_windows`.
     pub layer_window_from_range: Vec<bool>,
     pub layer_invert: Vec<bool>,
+    /// What was wrong with a source frame that was decoded nevertheless, as `FrameDecoder::warning` says it; the worst
+    /// of them if there are several (`"image_data_missing"` before `"end_marker_missing"`). `None` where only samples
+    /// were given to pack, not DICOM objects.
+    pub warning: Option<&'static str>,
+    /// `ContentKind::FrameStack` only: `warning` of each layer, index-aligned with the layers. Empty if none has one.
+    pub layer_warnings: Vec<Option<&'static str>>,
     /// `(width, height, depth)` before any capability/progressive-driven downsampling.
     pub native_dims: (u32, u32, u32),
     pub downsampled: bool,
@@ -245,6 +253,8 @@ impl TextureMeta {
             "layerWindowWidths": self.layer_default_windows.iter().map(|(_, width)| *width).collect::<Vec<_>>(),
             "layerWindowFromRange": self.layer_window_from_range,
             "layerInvert": self.layer_invert,
+            "warning": self.warning,
+            "layerWarnings": self.layer_warnings,
             "nativeDims": [self.native_dims.0, self.native_dims.1, self.native_dims.2],
             "downsampled": self.downsampled,
             "payloadBytesRaw": self.payload_bytes_raw,
@@ -659,6 +669,8 @@ pub fn pack_volume_texture(
         layer_default_windows: Vec::new(),
         layer_window_from_range: Vec::new(),
         layer_invert: Vec::new(),
+        warning: volume.warning,
+        layer_warnings: Vec::new(),
         native_dims,
         downsampled,
         payload_bytes_raw,
@@ -799,6 +811,8 @@ pub fn pack_frame_texture(
         layer_default_windows: Vec::new(),
         layer_window_from_range: Vec::new(),
         layer_invert: Vec::new(),
+        warning: None,
+        layer_warnings: Vec::new(),
         native_dims,
         downsampled,
         payload_bytes_raw,
@@ -833,7 +847,7 @@ pub fn pack_dicom_frame_texture(
     let (metadata, values) = decode_frame_grayscale_values(object, frame_index)?;
     let invert = resolve_grayscale_invert(object, &metadata.photometric_interpretation);
     let raw: Vec<f32> = values.into_iter().map(|value| value as f32).collect();
-    pack_frame_texture(
+    let mut packed = pack_frame_texture(
         &raw,
         metadata.cols as u32,
         metadata.rows as u32,
@@ -841,7 +855,27 @@ pub fn pack_dicom_frame_texture(
         target_max_dim,
         compression,
         invert,
-    )
+    )?;
+    packed.meta.warning = jpeg2000_frame_defect(object, frame_index).map(Defect::as_str);
+    Ok(packed)
+}
+
+impl TextureMeta {
+    /// `warning` and `layer_warnings` of a stack made of `sources`.
+    fn set_layer_warnings(&mut self, sources: &[(&dcmnorm_object::DefaultDicomObject, usize)]) {
+        let defects: Vec<Option<Defect>> = sources
+            .iter()
+            .map(|(object, frame_index)| jpeg2000_frame_defect(object, *frame_index))
+            .collect();
+        let worst = defects.iter().flatten().max();
+        self.warning = worst.map(|defect| defect.as_str());
+        if worst.is_some() {
+            self.layer_warnings = defects
+                .iter()
+                .map(|defect| defect.map(Defect::as_str))
+                .collect();
+        }
+    }
 }
 
 /// One already-decoded 2D frame, as input to `pack_frame_stack_texture` - the frame-stack analog
@@ -941,6 +975,8 @@ pub fn pack_frame_stack_texture(
         layer_default_windows: Vec::new(),
         layer_window_from_range: Vec::new(),
         layer_invert: Vec::new(),
+        warning: None,
+        layer_warnings: Vec::new(),
         native_dims,
         downsampled: false,
         payload_bytes_raw,
@@ -1017,6 +1053,7 @@ pub fn pack_dicom_frame_stack_texture(
     packed.meta.layer_default_windows = layer_default_windows;
     packed.meta.layer_window_from_range = layer_window_from_range;
     packed.meta.layer_invert = layer_invert;
+    packed.meta.set_layer_warnings(sources);
     Ok(packed)
 }
 
@@ -1149,6 +1186,8 @@ pub fn pack_rgb_frame_texture(
         layer_default_windows: Vec::new(),
         layer_window_from_range: Vec::new(),
         layer_invert: Vec::new(),
+        warning: None,
+        layer_warnings: Vec::new(),
         native_dims,
         downsampled,
         payload_bytes_raw,
@@ -1168,13 +1207,15 @@ pub fn pack_dicom_rgb_frame_texture(
     compression: TextureCompression,
 ) -> Result<PackedTexture, TextureExportError> {
     let (metadata, rgb) = decode_frame_texture_rgb_values(object, frame_index)?;
-    pack_rgb_frame_texture(
+    let mut packed = pack_rgb_frame_texture(
         &rgb,
         metadata.cols as u32,
         metadata.rows as u32,
         target_max_dim,
         compression,
-    )
+    )?;
+    packed.meta.warning = jpeg2000_frame_defect(object, frame_index).map(Defect::as_str);
+    Ok(packed)
 }
 
 /// One already-decoded RGB8 frame, as input to `pack_rgb_frame_stack_texture` - the color analog
@@ -1248,6 +1289,8 @@ pub fn pack_rgb_frame_stack_texture(
         layer_default_windows: Vec::new(),
         layer_window_from_range: Vec::new(),
         layer_invert: Vec::new(),
+        warning: None,
+        layer_warnings: Vec::new(),
         native_dims,
         downsampled: false,
         payload_bytes_raw,
@@ -1272,7 +1315,9 @@ pub fn pack_dicom_rgb_frame_stack_texture(
             height: metadata.rows as u32,
         });
     }
-    pack_rgb_frame_stack_texture(&decoded, compression)
+    let mut packed = pack_rgb_frame_stack_texture(&decoded, compression)?;
+    packed.meta.set_layer_warnings(sources);
+    Ok(packed)
 }
 
 #[cfg(test)]
@@ -1304,6 +1349,7 @@ mod tests {
             study_instance_uid: None,
             gantry_tilt_deg: 0.0,
             desheared: false,
+            warning: None,
         }
     }
 

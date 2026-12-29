@@ -14,6 +14,7 @@
 
 use dcmnorm_core::Tag;
 use dcmnorm_dictionary::{tags, uids};
+use dcmnorm_jpeg2000::codestream::{defect, Defect};
 use dcmnorm_object::DefaultDicomObject;
 
 use super::io::{
@@ -314,11 +315,6 @@ fn encapsulated_fragment_looks_valid(transfer_syntax_uid: &str, fragment: &[u8])
     None
 }
 
-/// Whether a JPEG 2000 frame is whole but for its end marker.
-fn lacks_only_end_marker(frame: &[u8]) -> bool {
-    dcmnorm_jpeg2000::codestream::missing_end_marker(frame).is_some()
-}
-
 fn check_pixel_structure(object: &DefaultDicomObject, findings: &mut Vec<ConsistencyFinding>) {
     let Some(pixel_data) = object.get(tags::PIXEL_DATA) else {
         // No classic PixelData element - either a non-image SOP class (SR, RTSTRUCT, ...) or one
@@ -548,14 +544,28 @@ fn check_pixel_structure(object: &DefaultDicomObject, findings: &mut Vec<Consist
                 }
             }
             if is_jpeg2000_transfer_syntax(transfer_syntax_uid) {
-                let without = if number_of_frames == 1 {
-                    usize::from(lacks_only_end_marker(&fragments.concat()))
+                let defects: Vec<Defect> = if number_of_frames == 1 {
+                    defect(&fragments.concat()).into_iter().collect()
                 } else if fragments.len() == number_of_frames {
-                    let lacking = |fragment: &&Vec<u8>| lacks_only_end_marker(fragment);
-                    fragments.iter().filter(lacking).count()
+                    fragments.iter().filter_map(|frame| defect(frame)).collect()
                 } else {
-                    0 // several fragments per frame: which are whose isn't worked out here
+                    Vec::new() // several fragments per frame: which are whose isn't worked out here
                 };
+                let count = |kind| defects.iter().filter(|&&defect| defect == kind).count();
+                let incomplete = count(Defect::ImageDataMissing);
+                if incomplete > 0 {
+                    push(
+                        findings,
+                        Severity::Warning,
+                        "pixel/jpeg2000-image-data-missing",
+                        format!(
+                            "{incomplete} of {number_of_frames} JPEG 2000 frame(s) lack part of their image data; dcmnorm \
+                             decodes what is there, with less detail than the image had or with blank parts"
+                        ),
+                        vec![tags::PIXEL_DATA],
+                    );
+                }
+                let without = count(Defect::EndMarkerMissing);
                 if without > 0 {
                     push(
                         findings,

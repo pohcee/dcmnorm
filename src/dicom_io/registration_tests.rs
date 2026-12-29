@@ -271,6 +271,7 @@ fn synthetic_volume(modality: Modality, grid: &Grid, moving_to_fixed: &Mat4, see
         study_instance_uid: None,
         gantry_tilt_deg: 0.0,
         desheared: false,
+        warning: None,
     }
 }
 

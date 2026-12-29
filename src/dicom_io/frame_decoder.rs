@@ -19,7 +19,7 @@ use dcmnorm_core::{DataElement, PrimitiveValue, Tag, VR};
 use dcmnorm_dictionary::tags;
 use dcmnorm_encoding::adapters::{PixelDataObject, PixelDataReader, RawPixelData};
 use dcmnorm_encoding::transfer_syntax::{Codec, Endianness, TransferSyntaxIndex};
-use dcmnorm_jpeg2000::codestream as j2k_codestream;
+use dcmnorm_jpeg2000::codestream::{self as j2k_codestream, Defect};
 use dcmnorm_jpeg2000::htj2k::{self, DecodeIntoError};
 use dcmnorm_object::{OpenFileOptions, ReadPreamble};
 use dcmnorm_transcode::TransferSyntaxRegistry;
@@ -395,8 +395,10 @@ impl FrameDecoder {
         })
     }
 
-    /// What was wrong with the last frame given to [`Self::decode_into`] that didn't keep it from being decoded in
-    /// full: `"end_marker_missing"` for a JPEG 2000 codestream that lacks only its end marker (EOC).
+    /// What was wrong with the last frame given to [`Self::decode_into`], which decoded it nevertheless:
+    /// - `"end_marker_missing"`: its JPEG 2000 codestream lacks only the end marker (EOC). Its samples are right.
+    /// - `"image_data_missing"`: part of its JPEG 2000 image data isn't there. It has less detail than it should, or
+    ///   blank parts, and nothing in the samples tells: say so wherever it is shown.
     pub fn warning(&self) -> Option<&'static str> {
         self.warning
     }
@@ -517,15 +519,16 @@ impl FrameDecoder {
                     }
                 }
                 uses_mct = j2k_codestream::uses_mct(located.codestream);
-                if j2k_codestream::missing_end_marker(located.codestream).is_some() {
-                    self.warning = Some("end_marker_missing");
-                }
+                self.warning = j2k_codestream::defect(located.codestream).map(Defect::as_str);
             }
         }
 
         let mut scratch = std::mem::take(&mut self.scratch);
         let result = self.decode_codestream(&codestream, uses_mct, &mut scratch, out);
         self.scratch = scratch;
+        if result.is_err() {
+            self.warning = None;
+        }
         result
     }
 

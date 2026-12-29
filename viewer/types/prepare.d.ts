@@ -165,6 +165,8 @@ export function decodeFrame(
   dataBytes: Uint8Array;
   storedMin?: number;
   storedMax?: number;
+  /** What is wrong with the frame, which was decoded nevertheless: "image_data_missing" or "end_marker_missing". */
+  warning?: string;
   texture: object;
 };
 

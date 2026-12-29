@@ -442,6 +442,8 @@ pub struct DecodedFrame {
     sample_format: String,
     /// width * height * (2 | 4) bytes.
     data: Py<PyBytes>,
+    /// As `FrameDecoder.warning`: what was wrong with the frame, which was decoded nevertheless; None if nothing.
+    warning: Option<String>,
 }
 
 #[pymethods]
@@ -604,7 +606,7 @@ fn pick_frame(
 fn decode_span(
     source: &Source,
     (facts, offset, length): (DcmPixelFacts, u64, u64),
-) -> Result<(Vec<u8>, FrameSampleFormat, u32, u32), Coded> {
+) -> Result<(Vec<u8>, FrameSampleFormat, u32, u32, Option<&'static str>), Coded> {
     caught("codec", || {
         let mut decoder = new_decoder(&facts)?;
         let span = source.read_span(offset, length)?;
@@ -617,6 +619,7 @@ fn decode_span(
             decoder.sample_format(),
             u32::from(facts.columns),
             u32::from(facts.rows),
+            decoder.warning(),
         ))
     })
 }
@@ -671,12 +674,13 @@ fn decode_frame(
             }
         }
     });
-    let (data, format, width, height) = result.map_err(|e| e.into_py(py))?;
+    let (data, format, width, height, warning) = result.map_err(|e| e.into_py(py))?;
     Ok(DecodedFrame {
         width,
         height,
         sample_format: format_name(format).to_owned(),
         data: PyBytes::new(py, &data).unbind(),
+        warning: warning.map(str::to_owned),
     })
 }
 
@@ -733,6 +737,15 @@ impl FrameDecoder {
     #[getter]
     fn frame_bytes(&self) -> usize {
         self.inner.frame_bytes()
+    }
+
+    /// What was wrong with the last frame decoded, which was decoded nevertheless; None if nothing.
+    /// 'end_marker_missing': its JPEG 2000 codestream lacks only the end marker (EOC), and its samples are right.
+    /// 'image_data_missing': part of its JPEG 2000 image data isn't there, so it has less detail than it should or
+    /// blank parts. Say so wherever it is shown.
+    #[getter]
+    fn warning(&self) -> Option<&'static str> {
+        self.inner.warning()
     }
 
     /// One frame's `span` (the bytes of one `FrameIndex.spans` entry) decoded, as bytes of

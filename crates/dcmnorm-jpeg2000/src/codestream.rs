@@ -10,6 +10,8 @@
 
 use std::borrow::Cow;
 
+use j2k::{DecodeSettings, J2kDecoder, J2kView};
+
 /// The JP2 signature box: length 12, type `jP  `, content `0D0A870A`.
 pub const JP2_SIGNATURE: [u8; 12] = [
     0x00, 0x00, 0x00, 0x0C, 0x6A, 0x50, 0x20, 0x20, 0x0D, 0x0A, 0x87, 0x0A,
@@ -255,6 +257,53 @@ pub(crate) fn with_end_marker(codestream: &[u8]) -> Cow<'_, [u8]> {
         }
         None => Cow::Borrowed(codestream),
     }
+}
+
+/// What is wrong with a codestream that is decoded nevertheless, the worst last.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Defect {
+    /// It lacks its end marker (EOC) and nothing else, so its samples are right: see [`missing_end_marker`].
+    EndMarkerMissing,
+    /// Part of the image isn't there, although it has an end marker: see [`lacks_image_data`]. Its samples are not
+    /// those of the image that was encoded.
+    ImageDataMissing,
+}
+
+impl Defect {
+    /// `"end_marker_missing"` or `"image_data_missing"`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::EndMarkerMissing => "end_marker_missing",
+            Self::ImageDataMissing => "image_data_missing",
+        }
+    }
+}
+
+/// The [`Defect`] of a raw codestream, or of the one in a JP2 file. Decodes no samples.
+pub fn defect(fragment: &[u8]) -> Option<Defect> {
+    if missing_end_marker(fragment).is_some() {
+        return Some(Defect::EndMarkerMissing);
+    }
+    let codestream = locate(fragment)?.codestream;
+    lacks_image_data(codestream).then_some(Defect::ImageDataMissing)
+}
+
+/// Whether a raw codestream that has its end marker lacks some of its packets: a decoder takes what is there for the
+/// whole image then, and shows it at a lower quality or with parts of it blank.
+///
+/// This reads the packet headers. The tile-part headers alone don't tell: a tile-part needn't say how many its tile
+/// has (`TNsot` 0). `false` for a codestream that can't be read, which is for the decoder to refuse.
+pub fn lacks_image_data(codestream: &[u8]) -> bool {
+    // FFD9 can't be inside packet data, whose FFs are followed by at most 8F.
+    let Some(end) = codestream.windows(2).rposition(|marker| marker == EOC) else {
+        return false;
+    };
+    // With the end marker `j2k` takes missing packets for empty ones.
+    let settings = DecodeSettings::strict().with_partial_codestream(true);
+    J2kView::parse_with_settings(&codestream[..end], settings)
+        .and_then(J2kDecoder::from_view)
+        .and_then(|mut decoder| decoder.codestream_completeness())
+        .is_ok_and(|completeness| !completeness.is_complete())
 }
 
 #[cfg(test)]

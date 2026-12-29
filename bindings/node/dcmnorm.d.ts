@@ -230,6 +230,8 @@ export interface DecodedFrame {
   sampleFormat: "uint16" | "int16" | "rgba8";
   /** width * height * (2 | 4) bytes. */
   data: Buffer;
+  /** As `FrameDecoder.warning`: what was wrong with the frame, which was decoded nevertheless; null if nothing. */
+  warning: "end_marker_missing" | "image_data_missing" | null;
 }
 
 /**

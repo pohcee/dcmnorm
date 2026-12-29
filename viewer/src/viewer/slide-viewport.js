@@ -342,6 +342,10 @@
     get nativeScale() { return 1 / this._dpr(); }
     /** The zoom as a multiple of 1:1 (1 is 100%), or null when no slide is open. */
     get nativeMultiple() { return this._active && this._camera ? this._camera.scale / this.nativeScale : null; }
+    /** The tiles of the last draw: [{sop, frame}]. */
+    get shownTiles() {
+      return (this._active && this._shownTiles) || [];
+    }
     /** The level drawn: the coarsest whose pixels are no larger than a DEVICE pixel (camera.scale is per CSS px), or the pin. */
     get levelIndex() {
       if (!this._slide) return null;
@@ -1129,6 +1133,7 @@
       const chosen = this.levelIndex;
       const quads = [{ fill: WHITE, matrix: T.quadMatrix({ x: 0, y: 0, w: slide.base.columns, h: slide.base.rows }, view), uv: [1, 1] }];
       const drawn = [];
+      const tiles = [];
       const failed = [];
       // A failed tile: an outline over its area, whatever coarser level shows through underneath. Pushed right after its
       // own level's tiles, so a finer level's tiles drawn later cover the outline of a failed coarser (fallback) tile.
@@ -1150,6 +1155,7 @@
           }
           quads.push({ key: entry.gpuKey, matrix: T.quadMatrix(t.baseRect, view), uv: t.uv });
           drawn.push(key);
+          tiles.push({ sop: t.sop, frame: t.frame });
         }
         levelFailed.forEach(outline);
         failed.push(...levelFailed);
@@ -1160,6 +1166,7 @@
       }
       addLevel(chosen);
       this._failedRects = failed.map((r) => ({ ...r }));
+      this._shownTiles = tiles;
       pinFor(this.cache, this, drawn);
       const drawWindow = this.monochrome ? this._window || this._firstWindow : null;
       this._layer.draw({

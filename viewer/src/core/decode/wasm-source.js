@@ -339,6 +339,8 @@ export class WasmStudySource {
     this._damaged = new Map();
     // file id -> Map(frameIndex -> reason): frames of a stack that couldn't be decoded the last time, for a passing reason.
     this._unshown = new Map();
+    // file id -> Map(frameIndex -> warning): frames that were decoded although something is wrong with them (frameWarnings).
+    this._warned = new Map();
     this._listeners = new Map();
     this._observers = [];
     this._pending = new Map();
@@ -710,6 +712,7 @@ export class WasmStudySource {
           forget();
           if (result && Object.hasOwn(this.stats.routes, result.route)) this.stats.routes[result.route] += 1;
           this._countWholeReads(result);
+          this._noteWarning(record.id, k, result.warning);
           return result;
         },
         (error) => {
@@ -1011,6 +1014,7 @@ export class WasmStudySource {
     // The one frame as its own object (only the header and its span read); no frame index: the file read whole.
     const record = this._recordOf(file.id);
     const rendered = video ? await this._renderVideoFrame(entry, record, frameIndex, options) : await this._renderFrame(entry, record, frameIndex, options);
+    if (rendered.warning) this._noteWarning(file.id, frameIndex, rendered.warning);
     return {
       mimeType: rendered.mimeType,
       dataBytes: rendered.dataBytes,
@@ -1302,6 +1306,34 @@ export class WasmStudySource {
     const damagedFrames = listed(this._damaged.get(id)?.frames);
     const unshownFrames = listed(this._unshown.get(id));
     return damagedFrames.length || unshownFrames.length ? { damagedFrames, unshownFrames } : null;
+  }
+
+  // What the decoder said of frame `frameIndex` of file `id`, which it decoded nevertheless; nothing: it is whole.
+  _noteWarning(id, frameIndex, warning) {
+    if (!warning) {
+      this._warned.get(id)?.delete(frameIndex);
+      return;
+    }
+    if (!this._warned.has(id)) this._warned.set(id, new Map());
+    this._warned.get(id).set(frameIndex, warning);
+  }
+
+  /**
+   * Frames of an instance that are shown although something is wrong with them, of those that were decoded so far:
+   * [{frameIndex, warning}] (FrameDecoder.warning: "image_data_missing" | "end_marker_missing"), or null when there is none.
+   */
+  frameWarnings(studyUid, sopUid) {
+    const loaded = this._loaded.get(studyUid);
+    const instance = loaded && loaded.bySop.get(sopUid);
+    if (!instance || !this._warned.size) return null;
+    let id;
+    try {
+      id = this._file(loaded, instance.filePath).id;
+    } catch {
+      return null;
+    }
+    const frames = [...(this._warned.get(id) || [])].map(([frameIndex, warning]) => ({ frameIndex, warning })).sort((a, b) => a.frameIndex - b.frameIndex);
+    return frames.length ? frames : null;
   }
 
   /**

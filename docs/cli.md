@@ -352,7 +352,10 @@ mismatched UIDs, and (checked but non-fatal by default) suspect geometry/window/
 metadata. No pixel codec ever runs, so it stays cheap enough for a full-archive batch scan.
 
 JPEG 2000 frames that are whole but for their end marker (EOC) are a warning
-(`pixel/jpeg2000-end-marker-missing`): dcmnorm decodes them, other software may not.
+(`pixel/jpeg2000-end-marker-missing`): dcmnorm decodes them, other software may not. So are those
+that lack part of their image data although they have an end marker
+(`pixel/jpeg2000-image-data-missing`): dcmnorm decodes what is there, with less detail than the image
+had or with blank parts.
 
 For video it also compares `NumberOfFrames` with the pictures in the stream (an error), and the
 length of `FrameTimeVector` and `PerFrameFunctionalGroupsSequence` (a warning). It doesn't decode
@@ -1573,7 +1576,8 @@ that frame, as the CLI renders it, so the brightness can vary between the frames
 window. `defaultWindowCenter`/`Width` is one window for the whole stack. `defaultWindowFromRange` and
 `layerWindowFromRange` (each layer's) say that a window is such a range, as neither the file nor the
 caller gave one. It is a DICOM linear window, except one narrower than 1, which is `LINEAR_EXACT`
-(PS3.3 C.11.2.1.3.2): the linear function has no window for a range below 1. This kind has no CLI
+(PS3.3 C.11.2.1.3.2): the linear function has no window for a range below 1. `layerWarnings` has each
+layer's `warning`, and is empty if none has one. This kind has no CLI
 invocation today; it's exposed only via each binding's own `exportFrameStackTexture`/
 `export_frame_stack_texture` — see [`bindings/node`](../bindings/node/)'s,
 [`bindings/python`](../bindings/python/)'s, or [`bindings/java`](../bindings/java/)'s own README.

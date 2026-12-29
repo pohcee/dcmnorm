@@ -758,9 +758,13 @@ Buffer.
   `indexFrames` of the same source) to decode many frames without re-indexing; without it, a
   `bad_span` from offset-table spans re-indexes by scanning once.
 - `new FrameDecoder(pixel: PixelFacts)` — synchronous: `width`, `height`, `sampleFormat`,
-  `frameBytes`, `decodeInto(span, out)` (into a `Uint8Array` of `frameBytes`) and
+  `frameBytes`, `warning`, `decodeInto(span, out)` (into a `Uint8Array` of `frameBytes`) and
   `decode(span): Buffer`, `span` being the bytes of one `spans` entry. Keeps its scratch buffer
-  between frames.
+  between frames. `warning` says what was wrong with the last frame, which was decoded nevertheless,
+  and is null if nothing was: `"end_marker_missing"` (a JPEG 2000 codestream that lacks only its end marker; the samples are right) or
+  `"image_data_missing"` (part of the JPEG 2000 image data isn't there: less detail than there should be, or blank
+  parts, so say so wherever it is shown).
+  `decodeFrame`'s result has it too, and so have the texture exports (`layerWarnings` for each layer).
 - `frameDecoderSupport(pixel): { supported, reason }` — whether `FrameDecoder` handles the layout
   (`reason`: `'bits_allocated'`, `'samples_per_pixel'`, `'photometric'`, `'transfer_syntax'`).
 - `singleFrameObject(header, frameIndex, span, pixel): Buffer` — one frame as its own 1-frame
