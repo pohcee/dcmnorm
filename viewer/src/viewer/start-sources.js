@@ -52,7 +52,9 @@
       button.classList.toggle("btn-default", i > 0);
       actions.append(button);
     });
-    for (const [id, name] of Object.entries(BUILT_IN)) byId(name).hidden = !ids.includes(id);
+    // Only what isn't offered: the page's branding may have hidden one that is (an empty text).
+    const notOffered = Object.keys(BUILT_IN).filter((id) => !ids.includes(id)).map((id) => byId(BUILT_IN[id])).filter((element) => !element.hidden);
+    for (const element of notOffered) element.hidden = true;
     actions.hidden = !buttons.length;
 
     function buttonOf(source) {
@@ -143,6 +145,7 @@
         byId("local-source-panel").hidden = true;
         byId("local-start").classList.remove("has-source");
         for (const button of made.splice(0)) button.remove();
+        for (const element of notOffered) element.hidden = false;
       },
     };
   }

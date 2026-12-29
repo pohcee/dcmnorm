@@ -124,6 +124,7 @@ const NOT_ASKED = [
   [/^src\/hanging\/vectors\.json$/, "the test vectors of a host's own tests"],
   [/^src\/messages\/[\w-]+\.js$/, "a language's catalog, loaded only for that language (language.spec.js)"],
   [/^((src\/)?(labeling|model)(\/[\w-]+)?\.js)$/, "for labeling, and a host that asks a model (labeling.spec.js)"],
+  [/^(src\/)?sources(\/[\w-]+)*\.js$/, "for a page whose start screen has more than the files of this computer (idc.spec.js)"],
   [/^surface\.js$/, "for a page of the host's own on a second screen"],
   [/^src\/core\/movie\/movie-(worker|writer)\.js$/, "the worker of Save movie (movie.spec.js)"],
   [/^src\/core\/decode\/registration-(worker|match|volume)\.js$/, "the worker that registers a prior (registration.spec.js)"],
