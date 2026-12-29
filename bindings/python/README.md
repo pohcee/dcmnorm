@@ -37,6 +37,7 @@ python test/smoke.py         # core / render / MPR / texture-export / frames smo
 python test/smoke_dimse.py   # DIMSE SCU + SCP smoke test (echo/store/find/move, callbacks)
 python test/smoke_worklist.py  # Modality Worklist C-FIND (on_find_dataset + find_scu)
 python test/smoke_mpps.py      # MPPS N-CREATE / N-SET (on_normalized_request + normalized_scu)
+python test/smoke_find_pages.py  # study C-FIND a page at a time, and one response per patient (on_find_page)
 python test/smoke_storage_commitment.py  # storage commitment N-ACTION / N-EVENT-REPORT, both roles
 python test/smoke_association.py  # on_find/on_move/on_association_complete told the association (with_association)
 ```
@@ -552,7 +553,7 @@ long-running `move` can't starve an unrelated concurrent `abort()`/`release()`; 
 
 ### DICOM SCP (server)
 
-- `start_dicom_server(port, cache_path, ae_title, on_find, on_move, on_association_complete, max_pdu_length=None, idle_timeout_ms=None, on_log=None, on_find_dataset=None, dataset_find_sop_classes=None, on_normalized_request=None, normalized_sop_classes=None, with_association=False) -> DicomServerHandle`
+- `start_dicom_server(port, cache_path, ae_title, on_find, on_move, on_association_complete, max_pdu_length=None, idle_timeout_ms=None, on_log=None, on_find_dataset=None, dataset_find_sop_classes=None, on_normalized_request=None, normalized_sop_classes=None, with_association=False, on_find_page=None) -> DicomServerHandle`
   - starts a DICOM SCP (association acceptor) on `port` (`0` picks an ephemeral port - see the
   returned handle's `local_port`), answering C-ECHO, C-STORE, C-FIND, and C-MOVE. C-ECHO and
   C-STORE are handled entirely natively (C-STORE writes each received instance under `cache_path`
@@ -593,6 +594,28 @@ long-running `move` can't starve an unrelated concurrent `abort()`/`release()`; 
         matches = dcmnorm.find_matches(json.dumps(request["identifier"]), items)
         return {"status": 0, "matches": [json.loads(m) for m in matches]}
     ```
+
+  - `on_find_page(request: dict) -> dict` (optional) - answers study-level C-FINDs instead of
+    `on_find`, a page at a time, each sent as soon as it is there, so a search with a great many
+    matches doesn't keep the requestor waiting for the last one. `request` has `filter` (as
+    `on_find` gets it), `level` (the Query/Retrieve Level), `cursor` (`None` for the first page),
+    `sop_class_uid`, `calling_ae_title`, `called_ae_title` and `peer`. Return `{"matches": [...],
+    "next": ...}`: `matches` as `on_find`'s, `next` any string to be called again with as `cursor`,
+    or `None` on the last page. It isn't called again once the requestor has cancelled or gone.
+    An exception or any other shape answers 0xC000. `supports_find_pages()` is `True` in a build
+    that has it.
+
+    ```python
+    def on_find_page(request):
+        studies, last, more = search_studies(request["filter"], after=request["cursor"], limit=500)
+        return {"matches": studies, "next": last if more else None}
+    ```
+
+    `on_find` and `on_find_page` may always give studies: a Patient Root search at `PATIENT` level
+    is answered with one response per patient (PS3.4 C.4.1.3.1), known by Patient ID, within
+    `IssuerOfPatientID` if the matches have one. To decide that yourself, add `"as_given": True` to
+    the page and its matches are sent as they are; give each a `QueryRetrieveLevel` of `"PATIENT"`
+    then.
 
   - `on_normalized_request(request: dict) -> dict` (optional) - answers N-CREATE, N-SET, N-ACTION
     and N-EVENT-REPORT for the SOP classes in `normalized_sop_classes` (default: Modality Performed

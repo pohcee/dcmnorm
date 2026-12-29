@@ -4889,7 +4889,8 @@ impl DicomServerHandle {
 ///
 /// A Patient Root C-FIND at PATIENT level is answered with each patient (Patient ID, within `IssuerOfPatientID` if the
 /// matches have one) once, in the order given, whichever callback gives the studies. An `onFindPage` that decides itself
-/// what is one patient adds `"asGiven":true` to its page, and its matches are sent as they are.
+/// what is one patient adds `"asGiven":true` to its page, and its matches are sent as they are (give each
+/// a `QueryRetrieveLevel` then).
 ///
 /// Accepts every proposed presentation context regardless of abstract syntax (but the MPPS and storage commitment SOP
 /// classes, unless listed in `normalizedSopClasses`) - this is a permissive "accept anything a real sender proposes" SCP, not a

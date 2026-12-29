@@ -197,7 +197,8 @@ pub struct FindPage {
     /// The same value as the page's own cursor is refused (0xC000), as it would never end.
     pub next: Option<String>,
     /// Send this page's matches as they are, also at PATIENT level: for a handler that decides itself what is one
-    /// patient and which attributes a response has.
+    /// patient and which attributes a response has. Such a match should say its level itself, with a
+    /// `QueryRetrieveLevel` of `PATIENT`.
     pub as_given: bool,
 }
 
@@ -1550,6 +1551,7 @@ const FIND_IDENTIFIER_KEYS: &[(&str, dcmnorm_core::Tag)] = &[
 ];
 
 const FIND_RESPONSE_FIELDS: &[(&str, dcmnorm_core::Tag, VR)] = &[
+    ("QueryRetrieveLevel", tags::QUERY_RETRIEVE_LEVEL, VR::CS),
     ("StudyInstanceUID", tags::STUDY_INSTANCE_UID, VR::UI),
     ("AccessionNumber", tags::ACCESSION_NUMBER, VR::SH),
     ("PatientID", tags::PATIENT_ID, VR::LO),

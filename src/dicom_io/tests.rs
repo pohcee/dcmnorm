@@ -12958,6 +12958,7 @@ impl ScpHandlers for PatientFindHandlers {
         self.levels.lock().unwrap().push(request.level.to_owned());
         let study = |uid: &str, id: &str, name: &str, born: &str| {
             [
+                ("QueryRetrieveLevel", "STUDY"),
                 ("StudyInstanceUID", uid),
                 ("StudyDate", "20200101"),
                 ("PatientID", id),
@@ -13123,4 +13124,9 @@ fn scp_sends_a_page_as_given_when_the_handler_says_so() {
         .collect();
     let given: Vec<String> = (1..=8).map(|i| format!("1.2.{i}")).collect();
     assert_eq!(studies, given);
+    // The handler's own level, not one the SCP adds.
+    for found in &matches {
+        let level = found.element(tags::QUERY_RETRIEVE_LEVEL).unwrap();
+        assert_eq!(level.to_str().unwrap().trim(), "STUDY");
+    }
 }

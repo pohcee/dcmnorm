@@ -5,7 +5,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use pyo3::create_exception;
-use pyo3::exceptions::PyException;
+use pyo3::exceptions::{PyException, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict};
 
@@ -35,16 +35,16 @@ use ::dcmnorm::dicom_io::{
     DicomdirOptions as DcmDicomdirOptions, DimseLogger, EchoScuOptions as DcmEchoScuOptions,
     FindInformationModel as DcmFindInformationModel, FindJsonNaming as DcmFindJsonNaming,
     FindMatchOptions as DcmFindMatchOptions, FindOutcome as DcmFindOutcome,
-    FindRequest as DcmFindRequest, FindScuOptions as DcmFindScuOptions,
-    Interpolation as DcmInterpolation, MoveScuOptions as DcmMoveScuOptions,
-    NormalizedOutcome as DcmNormalizedOutcome, NormalizedRequest as DcmNormalizedRequest,
-    NormalizedScuOptions as DcmNormalizedScuOptions, OverlaySummary as DcmOverlaySummary,
-    PlaneParams as DcmPlaneParams, QueryRetrieveLevel as DcmQueryRetrieveLevel,
-    RenderOutputFormat as DcmRenderOutputFormat, RenderPipelineOptions as DcmRenderPipelineOptions,
-    ScpHandlers as DcmScpHandlers, ScpOptions as DcmScpOptions,
-    SlabProjection as DcmSlabProjection, StoreScuOptions as DcmStoreScuOptions,
-    TextureCompression as DcmTextureCompression, TextureMeta as DcmTextureMeta,
-    Volume as DcmVolume,
+    FindPage as DcmFindPage, FindPageRequest as DcmFindPageRequest, FindRequest as DcmFindRequest,
+    FindScuOptions as DcmFindScuOptions, Interpolation as DcmInterpolation,
+    MoveScuOptions as DcmMoveScuOptions, NormalizedOutcome as DcmNormalizedOutcome,
+    NormalizedRequest as DcmNormalizedRequest, NormalizedScuOptions as DcmNormalizedScuOptions,
+    OverlaySummary as DcmOverlaySummary, PlaneParams as DcmPlaneParams,
+    QueryRetrieveLevel as DcmQueryRetrieveLevel, RenderOutputFormat as DcmRenderOutputFormat,
+    RenderPipelineOptions as DcmRenderPipelineOptions, ScpHandlers as DcmScpHandlers,
+    ScpOptions as DcmScpOptions, SlabProjection as DcmSlabProjection,
+    StoreScuOptions as DcmStoreScuOptions, TextureCompression as DcmTextureCompression,
+    TextureMeta as DcmTextureMeta, Volume as DcmVolume,
 };
 // Volume rendering (render_volume / render_volume_pixels), kept in its own import list.
 use ::dcmnorm::dicom_io::{
@@ -2549,6 +2549,7 @@ struct PyScpHandlers {
     on_association_complete: Py<PyAny>,
     on_find_dataset: Option<Py<PyAny>>,
     on_normalized_request: Option<Py<PyAny>>,
+    on_find_page: Option<Py<PyAny>>,
     /// Whether `on_find`, `on_move` and `on_association_complete` get the association as a last argument
     /// (`start_dicom_server(..., with_association=True)`).
     with_association: bool,
@@ -2648,6 +2649,47 @@ impl DcmScpHandlers for PyScpHandlers {
         filter: &HashMap<String, String>,
     ) -> std::result::Result<Vec<HashMap<String, String>>, String> {
         self.find(Some(association), filter)
+    }
+
+    fn on_find_page(
+        &self,
+        request: &DcmFindPageRequest<'_>,
+    ) -> std::result::Result<DcmFindPage, String> {
+        let Some(callback) = &self.on_find_page else {
+            return self
+                .on_find_from(request.association, request.sop_class_uid, request.filter)
+                .map(|matches| DcmFindPage {
+                    matches,
+                    ..DcmFindPage::default()
+                });
+        };
+        Python::with_gil(|py| -> PyResult<DcmFindPage> {
+            let argument = association_dict(py, request.association)?;
+            argument.set_item("sop_class_uid", request.sop_class_uid)?;
+            argument.set_item("level", request.level)?;
+            argument.set_item("filter", request.filter.clone())?;
+            argument.set_item("cursor", request.cursor)?;
+            let result = callback.call1(py, (argument,))?;
+            let page = result.bind(py).downcast::<PyDict>()?;
+            let matches = page
+                .get_item("matches")?
+                .ok_or_else(|| PyValueError::new_err("the page has no \"matches\""))?
+                .extract()?;
+            let next = match page.get_item("next")? {
+                Some(next) => next.extract()?,
+                None => None,
+            };
+            let as_given: Option<bool> = match page.get_item("as_given")? {
+                Some(as_given) => as_given.extract()?,
+                None => None,
+            };
+            Ok(DcmFindPage {
+                matches,
+                next,
+                as_given: as_given.unwrap_or(false),
+            })
+        })
+        .map_err(|error| format!("on_find_page: {error}"))
     }
 
     fn on_find_dataset(
@@ -2799,6 +2841,20 @@ impl DicomServerHandle {
 /// 0x0211 (a data set the callback won't get is dropped as it arrives). The callback decides who may change a step: a UID
 /// is no authority (remember who created it, check that at N-SET).
 ///
+/// `on_find_page(request: dict) -> dict`, if given, answers study-level C-FINDs instead of `on_find`, a page at a
+/// time, each page sent to the requestor as soon as it is there: for searches that can match so many studies that
+/// collecting them all first would keep the requestor waiting too long. `request` has `filter` (as `on_find` gets it),
+/// `level` (the Query/Retrieve Level, `""` if none was sent), `cursor` (`None` for the first page), `sop_class_uid`,
+/// `calling_ae_title`, `called_ae_title` and `peer`. It must return `{"matches": [...], "next"?: "..."}`, `matches` as
+/// `on_find`'s; while there is a `next` (any string but the page's own cursor), it is called again with it as `cursor`,
+/// but not once the requestor has cancelled the C-FIND or gone away. An exception, or a return value of another shape,
+/// answers 0xC000, also after earlier pages.
+///
+/// A Patient Root C-FIND at PATIENT level is answered with each patient (Patient ID, within `IssuerOfPatientID` if the
+/// matches have one) once, in the order given, whichever callable gives the studies. An `on_find_page` that decides
+/// itself what is one patient adds `"as_given": True` to its page, and its matches are sent as they are (give each a
+/// `QueryRetrieveLevel` then).
+///
 /// Accepts every proposed presentation context regardless of abstract syntax (but the MPPS and
 /// storage commitment SOP classes, unless listed in `normalized_sop_classes`) - this is a permissive "accept anything a
 /// real sender proposes" SCP, not a curated allow-list. A C-CANCEL-RQ during a C-FIND stops the
@@ -2809,6 +2865,7 @@ impl DicomServerHandle {
     max_pdu_length=None, idle_timeout_ms=None, on_log=None,
     on_find_dataset=None, dataset_find_sop_classes=None,
     on_normalized_request=None, normalized_sop_classes=None, with_association=false,
+    on_find_page=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 fn start_dicom_server(
@@ -2827,6 +2884,7 @@ fn start_dicom_server(
     on_normalized_request: Option<Py<PyAny>>,
     normalized_sop_classes: Option<Vec<String>>,
     with_association: bool,
+    on_find_page: Option<Py<PyAny>>,
 ) -> PyResult<DicomServerHandle> {
     let dataset_find_sop_classes = match (&on_find_dataset, dataset_find_sop_classes) {
         (None, _) => Vec::new(),
@@ -2844,6 +2902,7 @@ fn start_dicom_server(
         on_association_complete,
         on_find_dataset,
         on_normalized_request,
+        on_find_page,
         with_association,
     });
     let options = DcmScpOptions {
@@ -2879,6 +2938,12 @@ const MODALITY_PERFORMED_PROCEDURE_STEP: &str = "1.2.840.10008.3.1.2.3.3";
 /// has `normalized_scu`. Always `True` here.
 #[pyfunction]
 fn supports_normalized_services() -> bool {
+    true
+}
+
+/// Whether this build's `start_dicom_server` takes `on_find_page`. Always `True` here.
+#[pyfunction]
+fn supports_find_pages() -> bool {
     true
 }
 
@@ -2978,6 +3043,7 @@ fn dcmnorm(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(normalized_scu, module)?)?;
     module.add_function(wrap_pyfunction!(supports_normalized_services, module)?)?;
     module.add_function(wrap_pyfunction!(supports_storage_commitment, module)?)?;
+    module.add_function(wrap_pyfunction!(supports_find_pages, module)?)?;
     module.add_function(wrap_pyfunction!(move_scu, module)?)?;
     module.add_class::<EchoScuHandle>()?;
     module.add_class::<StoreScuHandle>()?;

@@ -318,7 +318,8 @@ whether the installed version has it.
 Matches are sent in the order given. `level` is the request's Query/Retrieve Level. The callbacks
 may always give studies: a Patient Root search at `PATIENT` level is answered with one response per
 patient (PS3.4 C.4.1.3.1), known by Patient ID, within `IssuerOfPatientID` if the matches have one. To
-decide that yourself, add `asGiven: true` to the page and its matches are sent as they are.
+decide that yourself, add `asGiven: true` to the page and its matches are sent as they are; give each a
+`QueryRetrieveLevel: "PATIENT"` then.
 
 ### Modality Worklist
 

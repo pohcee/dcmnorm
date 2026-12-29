@@ -22,6 +22,14 @@ async function search(onFindPage, run) {
   }
 }
 
+// The log comes on a queue of its own, so its last lines may arrive after the search has resolved.
+async function waitForLine(log, matches) {
+  for (const end = Date.now() + 5000; !log.some(matches) && Date.now() < end; ) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.ok(log.some(matches), log.join("\n"));
+}
+
 const options = { callingAeTitle: "PAGE-SCU", calledAeTitle: "PAGE-SCP" };
 
 async function main() {
@@ -45,7 +53,7 @@ async function main() {
       assert.equal(matches.length, 1500);
       assert.equal(JSON.parse(matches[1499])["0020000D"], "1.2.1500");
       assert.deepEqual(calls, [null, "1", "2"]);
-      assert.ok(log.includes("sending C-FIND-RSP: 1500 match(es), final status=0x0000"));
+      await waitForLine(log, (line) => line === "sending C-FIND-RSP: 1500 match(es), final status=0x0000");
     },
   );
 
@@ -61,7 +69,7 @@ async function main() {
   ]) {
     await search(answer, async (destination, log) => {
       await dcmnorm.findScu(destination, { PatientID: "A*" }, options).catch(() => {});
-      assert.ok(log.some((line) => line.endsWith("final status=0xC000")), log.join("\n"));
+      await waitForLine(log, (line) => line.endsWith("final status=0xC000"));
     });
   }
 
