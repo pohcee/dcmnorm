@@ -2813,6 +2813,11 @@
 .dv-viewer:not(#_) .thumb-pr-icon { background: rgba(45, 140, 130, 0.8); border-color: rgba(95, 220, 200, 0.4); width: 18px; height: 18px; display: flex; align-items: center; justify-content: center; font-size: 10px; padding: 0; }
 .dv-viewer:not(#_) .thumb-reg-icon { background: rgba(60, 110, 190, 0.8); border-color: rgba(140, 190, 255, 0.4); width: 18px; height: 18px; display: flex; align-items: center; justify-content: center; font-size: 10px; padding: 0; }
 .dv-viewer:not(#_) .thumb-slide-icon { background: rgba(40, 60, 90, 0.9); border-color: rgba(150, 185, 225, 0.5); width: 18px; height: 18px; display: flex; align-items: center; justify-content: center; padding: 0; }
+.dv-viewer:not(#_) .thumb-set { position: relative; margin-inline-start: 8px; }
+.dv-viewer:not(#_) .thumb-set::before { content: ""; position: absolute; inset-block: -8px; inset-inline-start: -9px; width: 3px; background: var(--primary-color); }
+.dv-viewer:not(#_) .thumb-set-first::before { inset-block-start: 0; border-start-start-radius: 3px; border-start-end-radius: 3px; }
+.dv-viewer:not(#_) .thumb-set-last::before { inset-block-end: 0; border-end-start-radius: 3px; border-end-end-radius: 3px; }
+.dv-viewer:not(#_) .thumb-set-badge { background: color-mix(in srgb, var(--primary-color) 75%, #000); color: #fff; }
 .dv-viewer:not(#_) .thumb-virtual-icon { background: rgba(70, 90, 110, 0.85); border-color: rgba(170, 190, 210, 0.4); width: 18px; height: 18px; display: flex; align-items: center; justify-content: center; font-size: 10px; padding: 0; }
 .dv-viewer:not(#_) .thumb-bottom-info { position: absolute; bottom: 4px; left: 4px; right: 4px; display: flex; justify-content: space-between; align-items: center; pointer-events: none; z-index: 2; }
 .dv-viewer:not(#_) .thumb-instance-count { background: rgba(0, 0, 0, 0.65); border-radius: 3px; padding: 2px 4px; font-size: 9px; font-weight: 600; color: #c8d9fa; border: 1px solid rgba(255, 255, 255, 0.2); }

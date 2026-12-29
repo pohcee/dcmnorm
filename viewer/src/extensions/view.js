@@ -26,11 +26,17 @@ const isWindow = (w) => !!w && Number.isFinite(w.center) && Number.isFinite(w.wi
  * What the pane of `controller` shows: the instance and its frame (1-based) when there is one image,
  * null for both in a plane, a volume or a grid of tiles.
  */
+// Of an entry of the series list that is a set of its series: which one, { set: { index, count, label, sop } }.
+export function setOf(series) {
+  const of = series.virtual && series.virtual.set;
+  return of ? { set: { index: of.index, count: of.count, label: series.virtual.label, sop: series.volumeSlices[0].sop } } : {};
+}
+
 export function placeIn(DV, controller) {
   const series = controller && !controller.destroyed && controller.studyEntry && controller.selectedSeries;
   if (!series) return null;
   const study = controller.studyEntry.studyInstanceUID;
-  const at = { study, series: series.seriesInstanceUID, sop: null, frame: null };
+  const at = { study, series: series.seriesInstanceUID, sop: null, frame: null, ...setOf(series) };
   if (series.slide) {
     const base = controller.slideBaseInstance() || controller.getSelectedImageInstance();
     return { ...at, sop: (base && base.sopInstanceUID) || null };
@@ -173,7 +179,7 @@ export function createView({ DV, placeOf, live }) {
     const grid = gridOf();
     if (!grid || !grid.activeController) return false;
     const wanted = () => gridOf() === grid && !(signal && signal.aborted);
-    if ([study, series, sop, measurement].some((uid) => uid != null && typeof uid !== "string")) return false;
+    if ([study, series, sop, measurement, reference && reference.set ? reference.set.sop : null].some((uid) => uid != null && typeof uid !== "string")) return false;
     if ((frame != null && !isCount(frame)) || (window != null && !isWindow(window))) return false;
     if (measurement && globalThis.DVMeasurementSave.studyRecords().some((r) => r.id === measurement)) {
       return !!(await globalThis.DVFindingsPanel.open(measurement, wanted));
@@ -188,7 +194,9 @@ export function createView({ DV, placeOf, live }) {
   async function show(reference, saved, lacks, wanted) {
     const grid = gridOf();
     const { window } = reference;
-    const place = placeOfBoth(reference, saved, lacks);
+    // A set of a series without an image, as a plane's place has it, is named by its first image.
+    const ofSet = !saved && !reference.sop && reference.set ? { sop: reference.set.sop } : null;
+    const place = placeOfBoth({ ...reference, ...ofSet }, saved, lacks);
     if (!place) return false;
     const { study, series, sop, frame } = place;
     if (!study && !series && !sop) return false;
@@ -289,7 +297,8 @@ export function createView({ DV, placeOf, live }) {
     const said = placeOf(controller);
     const next = placeIn(DV, controller);
     const same = (name) => said[name] === next[name] && (place[name] === undefined || place[name] === said[name]);
-    return !!said && !!next && ["study", "series", "sop", "frame"].every(same);
+    const setIn = (at) => (at.set ? at.set.sop : null);
+    return !!said && !!next && ["study", "series", "sop", "frame"].every(same) && setIn(said) === setIn(next) && (!place.set || setIn(place) === setIn(said));
   }
 
   async function capture(pane) {

@@ -14,6 +14,8 @@ function loadMpr() {
       purgeLossyFramesForSeries() {},
       classifyDisplayQuality: () => ({}),
       setStatusText() {},
+      volumeSlicesMark: () => "",
+      volumeSlicesPayload: () => ({}),
     },
   });
   vm.runInContext(fs.readFileSync(path.join(__dirname, file), "utf8"), context, { filename: file });

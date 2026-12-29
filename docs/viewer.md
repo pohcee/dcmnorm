@@ -1274,7 +1274,7 @@ config: {
   `measure-ellipse`, `measure-rect`, `measure-freehand`, `measure-polygon`, `measure-arrow`, `measure-text`,
   `measure-count`; `segment` (all that draws segments) or one of `segment-brush`, `segment-eraser`, `segment-freehand`,
   `segment-polygon`, `segment-grow`, `segment-shape` (shapes on a slide), `segment-range` (the brush within a range of values), `segment-interpolate` (fill between slices),
-  `segment-cleanup` (largest piece, holes, smooth), `segment-copy` (to the next image), `segment-undo`; `navigate`, `cine`, `time` (the bar of a [scan over time](#scans-over-time); the images then go in the series' order),
+  `segment-cleanup` (largest piece, holes, smooth), `segment-copy` (to the next image), `segment-undo`; `navigate`, `cine`, `time` (the bar of a [scan over time](#scans-over-time); the images then go in the series' order), `sets` ([b-values and echoes as their own series](#sets-of-one-series)),
   `transform`, `mpr`, `link`, `fusion`, `cad`, `overlay`, `tiles`, `metadata`, `histogram`, `save-image`, `save-image-dicom`,
   `save-movie`, `layout`, `protocol`. The keys that move through the images stay.
 - **`tools.mouse`**: `left` is the tool a pane starts with and goes back to (a drag tool, `measure`, `segment`, or a tool of either);
@@ -1549,7 +1549,7 @@ and open `examples/extension/`.
 | `toolbar.add({ command, group, order? })` | A button for it, after the viewer's own; those of the same `group` are together. A title without an icon is cut at 160 px, the whole is in its tooltip. Where there is no room beside the patient's details, all of the extensions' buttons go into "More tools". |
 | `paneMenu.add({ command, order? })` | An entry at the end of a pane's menu. |
 | `panels.add({ id, title, side, mount(el), unmount(), resizable? })` | A place at the `"left"`, `"right"` or `"top"` of the images, which get smaller by it. |
-| `badges.add({ target, text(ref) })` | A short text at a `"series"` (`{ study, series }`) or a `"study"` (`{ study }`) of the series list, or at a `"pane"`. `null`: none. |
+| `badges.add({ target, text(ref) })` | A short text at a `"series"` (`{ study, series }`, with `set` for a [set of it](#sets-of-one-series)) or a `"study"` (`{ study }`) of the series list, or at a `"pane"`. `null`: none. |
 | `overlay.add({ corner, text(pane) })` | Text in a corner of every pane (`"tl"`, `"tr"`, `"bl"`, `"br"`), past the viewer's own there; `\n` starts another line. |
 | `view.state(pane?)` | What a pane shows, the active one or the one that is named as for `view.capture`, `null` when there is no such pane or it shows something else now: `{ pane, study, series, sop, frame, window, layout, view, region?, level? }`. `region` is the part of a slide that is in the pane, `[x, y, width, height]` in pixels of its largest level, whose instance `sop` is. `level` is the level that is drawn at this zoom, `{ sop, index, count, columns, rows }`: its `sop` has the header of what is on the screen (feature `slide-levels`). `view` is how it shows it, to keep ([below](#extensions-keep-a-view)). |
 | `view.open(reference, { onMissing? })` | Shows it again in the active pane: any of `study`, `series`, `sop`, `frame`, `window`, a `view` that was kept, or a `measurement` by its id. Resolves with whether it is shown. |
@@ -3072,12 +3072,32 @@ once and at least three quarters of all slices there at all time points. The tim
 series of its own: of the same frame of reference, slices, technique and name, but for words such as "arterial", "delayed" or "2nd pass" (just two series have to have such a word).
 What says the order is the first of these that tells all images at a position apart: Temporal Position Index or Identifier, Nominal Percentage of
 Cardiac Phase, Trigger Time, Frame Reference Time, Acquisition Number, Acquisition Date and Time, Content Date and Time. A series whose images differ in something else at one
-position, as b-values, echoes, inversion times or kernels, isn't one, and is shown as before.
+position, as b-values, echoes, inversion times or kernels, isn't one: its [sets](#sets-of-one-series) are listed apart.
 
 A host's metadata has to have those attributes for it, and a source that makes the volumes itself says whether it can make one of some of a series' images: the capability
 `mprVolumeSlices`. Its `studies.mprVolumeTexture` (and `studies.mprReformat`) then gets `slices`, `[{ sopInstanceUID, frame? }]` with `frame` from 0, where the volume
 isn't of the whole series. Without it MPR and 3D show what the source makes of the series, and the bar says "MPR and 3D show the first time point". A `storage` and local files need nothing.
 `tools.hide: ["time"]` turns all of it off. Feature `time-points`.
+
+## Sets of one series
+
+A diffusion scan with its b-values, a scan of several echoes, inversion times or flip angles, a dual-energy CT, magnitude beside phase: one series often
+holds the same slices several times. The series list then has an entry for each set, named by what tells it from the others: "DWI · b 0", "DWI · b 1000",
+"T2 map · TE 20 ms". A bar beside the entries holds the sets of one series together, and each has its place among them, "2/4".
+
+- **A set is like a series of its own**: it's scrolled, played, hung in a pane, linked with the others at the same slice, and has its own MPR and 3D view.
+  Its image line says the place in the set and the number that the image has in the series: "Image 17/24 (no. 41)".
+- **Nothing is changed in the study.** Measurements, key images and saved objects are of the same images and series as before.
+- **As one series.** "Show as one series" in the menu of the image line lists the series whole until the study is closed, and "Show as 4 sets" lists its sets again. The pane stays at its image.
+
+A series is listed so only where its headers leave no doubt (`src/core/viewer-core/series-sets.js`): CT or MR images of one frame each, of one size and orientation, at
+three positions or more, with every set there at every position exactly once, and named by one or two of b-value, echo time, inversion time, flip angle, tube voltage,
+kernel and image type. Everything else stays as it is: a [scan over time](#scans-over-time), many diffusion directions, a set with a missing slice, an enhanced multi-frame object.
+
+For a host: the UIDs are the series' own, and `set` says which set is meant, `{ index, count, label, sop }`: in `view.state()`, `view-changed` and what `text(place)` gets,
+and in the `{ study, series, set }` of a badge at a `"series"`. `sop` is the set's first image: `view.open({ study, series, sop })` opens that set, and a series' UID alone the
+first one. A source that makes the volumes itself needs the capability `mprVolumeSlices` (above); without it series are listed whole.
+`tools.hide: ["sets"]` turns it off. Feature `series-sets`.
 
 ## Segmentations
 

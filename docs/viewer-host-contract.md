@@ -212,6 +212,7 @@ session.features             // FEATURES of the package: see Versions
   | `colour-marks` | marks on colour images are saved: `kind: "gsps"`, SOP class `1.2.840.10008.5.1.4.1.1.11.2` (Color Softcopy Presentation State) |
   | `all-frame-marks` | `allFrames: true`, without `frame`, in `annotations.list()`: a mark on every frame of its image |
   | `start-sources` | `mount`'s `startScreen.sources` ([docs/viewer.md](viewer.md#the-start-screens-sources)), `sources.js`, and `rest: false` of a handle's `onDemand` (§3.5) |
+  | `series-sets` | a series of several b-values, echoes and the like is listed as its sets, and `set` in `view.state()`, in `view-changed` and in a series badge's reference says which (§9.3, [docs/viewer.md](viewer.md#sets-of-one-series)); a viewer without it lists the series once |
   | `measurement-reports` | measurements for reports: `annotations.toDicom()` and `trackingUid` of an annotation (§9.3), and a measurement report (SR, TID 1500) that is saved with them, unless the host has `reporting`; `config.measurementReport` decides otherwise (§9.1) |
   | `colour-states` | a pane's colour map and a fusion are saved, and shown again: `kind: "gsps"`, SOP classes `1.2.840.10008.5.1.4.1.1.11.3` (Pseudo-Color Softcopy Presentation State) and `1.2.840.10008.5.1.4.1.1.11.4` (Blending Softcopy Presentation State) ([docs/viewer.md](viewer.md#colour-states)) |
   | `cad-marks` | what Mammography CAD SRs of the study marked is shown over the images ([docs/viewer.md](viewer.md#cad-marks)); `config.cadMarks` has it on from the start (§9.1), `tools.hide: ["cad"]` leaves its line without a menu |
@@ -952,6 +953,8 @@ before("close" | "change-study", async () => boolean | string);   // false or a 
   the one that is drawn at this zoom: `{ sop, index, count, columns, rows }`. A header to show beside the picture is `level.sop`'s.
 - `view.state(pane)` is of the pane that `view.capture(pane)` would take a picture of, and null where that gives none because the pane isn't
   there or shows something else.
+- Where a series is listed as its sets, `set` is the one that is shown, `{ index, count, label, sop }`, in every place that names
+  the series. `sop` is its first image, also when the place has no image of its own (a plane, a volume, a grid of tiles).
 - `view.state().view` is plain JSON with a `version` of its own. A host may read version 1: `SavedView` in the types, and the table in
   [docs/viewer.md](viewer.md#saved-view-1). Taking a member away or giving it another meaning makes version 2; members may be added. With `view.open({ view })` the series and the image, the window,
   zoom, pan, rotation and flips, a plane with its slab, a 3D view with its camera, preset and crop, a slide's view, and the colour map
