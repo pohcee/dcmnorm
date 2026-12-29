@@ -39,7 +39,7 @@ The request keeps `filter`, `level` and `cursor`, and gains:
     {"keyword":"StudyDescription","tag":"00081030","vr":"LO","match":"universal"},
     {"keyword":"ProcedureCodeSequence","tag":"00081032","vr":"SQ","match":"sequence","keys":[ ... ]}
   ],
-  "negotiated": {"relational":false,"combinedDateTime":false,"fuzzyNames":false,"timezone":false,"emptyValue":false,"multipleValue":false},
+  "negotiated": {"relational":false,"combinedDateTime":false,"fuzzyNames":false,"timezone":false,"enhancedMultiFrame":false,"emptyValue":false,"multipleValue":false},
   "timezoneOffset": "-0600"
 }
 ```
@@ -102,9 +102,9 @@ answered, which means baseline behavior, as now.
 Missing, and added:
 
 - `FindScuOptions::negotiation`: propose extended negotiation; what was accepted goes to the log.
-- 0xFF01 answers: `on_log` says that the peer did not support some keys, and `dcmtalk findscu` warns on stderr, since the
+- 0xFF01 answers: `on_log` (and `on_warning`, in Rust) says that the peer did not support some keys, and `dcmtalk findscu` warns on stderr, since the
   matches may be more than was asked for.
-- `dcmtalk findscu --model study|patient|worklist` (`-W` stays) and `--combined-datetime`, `--relational`, `--fuzzy-names`.
+- `dcmtalk findscu --model study|patient|worklist` (`-W` stays) and `--negotiate OPTION`, repeatable.
 
 ## Approaches
 
@@ -118,4 +118,4 @@ Missing, and added:
 
 Each matching type through a real association at each level; every Required key alone; private and unknown keys;
 invalid values; `unsupportedKeys` gives 0xFF01; negotiation accepted, refused and absent; an old four-key handler
-unchanged; the same from Node and Python; client flags against the server, and against another DICOM toolkit if there is one.
+unchanged; the same from Node and Python; client flags against the server.

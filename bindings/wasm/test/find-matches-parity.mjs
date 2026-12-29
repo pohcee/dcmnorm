@@ -102,6 +102,29 @@ const cases = [
   { what: "no match", identifier: query({ modality: "US" }) },
 ];
 
+// Study date and time ranges are matched separately unless asked otherwise; the other options likewise.
+const study = (date, time, modalities) => ({
+  "00080020": str("DA", date),
+  "00080030": time ? str("TM", time) : empty("TM"),
+  "00080061": { vr: "CS", Value: modalities },
+});
+const studies = [study("20261202", "0900", ["CT", "PT"]), study("20261203", null, ["CT"])].map((s) => JSON.stringify(s));
+const ranges = study("20261201-20261203", "1000-1800", ["CT", "PT"]);
+const noTime = study("20261201-", '""', ["CT"]);
+for (const [identifier, options, count] of [
+  [ranges, undefined, 0],
+  [ranges, { combinedDateTime: true }, 1],
+  [ranges, { matchMissingValues: true }, 1],
+  [study("20261201-", null, ["CT", "PT"]), undefined, 2],
+  [study("20261201-", null, ["CT", "PT"]), { multipleValue: true }, 1],
+  [noTime, { emptyValue: true }, 1],
+]) {
+  const json = JSON.stringify(identifier);
+  const matches = findMatches(json, studies, options);
+  assert.strictEqual(matches.length, count, `${json} with ${JSON.stringify(options)}`);
+  assert.deepStrictEqual(matches, node.findMatches(json, studies, options));
+}
+
 for (const { what, identifier, options } of cases) {
   const json = JSON.stringify(identifier);
   const wasm = findMatches(json, items, options);

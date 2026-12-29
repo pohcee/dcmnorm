@@ -386,6 +386,8 @@ Query a peer's studies (C-FIND) — keys are DICOM keywords, `KEY=VALUE` to matc
 dcmtalk findscu pacs:11112 -k PatientID=12345 -k StudyDate
 ```
 
+A value can have wildcards (`-k "PatientName=SMI*"`), be a date or time range (`-k StudyDate=20261201-20261203`, `20261201-`, `-20261203`) or a list (`-k 'ModalitiesInStudy=CT\PT'`). `--model patient` queries Patient Root; `-k QueryRetrieveLevel=PATIENT` (or `SERIES`, `IMAGE`) another level. A warning on stderr that the peer did not support every key means the matches may be more than was asked for: check them.
+
 Ask a peer to push a study to another AE title it already knows (C-MOVE):
 
 ```bash

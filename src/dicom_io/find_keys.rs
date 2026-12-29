@@ -84,11 +84,12 @@ impl FindNegotiation {
         negotiation
     }
 
-    /// From the options' names, as the bindings take them: `combinedDateTime` or `combined_date_time`.
+    /// From the options' names, as the bindings and `dcmtalk` take them: `combinedDateTime`, `combined_date_time` or
+    /// `combined-date-time`.
     pub fn from_names<S: AsRef<str>>(names: &[S]) -> Result<Self, String> {
         let mut negotiation = Self::default();
         for name in names {
-            let name = name.as_ref();
+            let name = name.as_ref().replace('-', "_");
             let index = NEGOTIATION_NAMES
                 .iter()
                 .position(|(camel, snake)| name == *camel || name == *snake)
