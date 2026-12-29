@@ -321,6 +321,7 @@
     this.container.scrollLeft = after.left + fx * after.width - to.x;
     this.container.scrollTop = after.top + fy * after.height + gap - to.y;
     this._zoomChanged();
+    this._pageMayHaveChanged(); // the middle moved, perhaps without a scroll
   };
 
   // Where a page's frame is in what the box scrolls.

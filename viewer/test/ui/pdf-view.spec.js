@@ -173,6 +173,16 @@ test("pages of very different sizes: the readout follows the page in the middle,
   expect((await frames(page))[0][0]).toBeLessThanOrEqual(width);
 });
 
+test("a pane that gets higher without scrolling says the page in its new middle", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 560 });
+  await openPdf(page, [CARD, CARD, CARD, CARD]);
+  const read = page.getByText(/Page \d of 4/).first();
+  await expect(read).toContainText("Page 1 of 4");
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await expect(read).toContainText("Page 2 of 4");
+  expect((await scroll(page))[1]).toBe(0);
+});
+
 test("a pane that changes size fits its PDF again, and keeps a zoom the reader chose", async ({ page }) => {
   await openPdf(page, [LETTER]);
   await page.setViewportSize({ width: 900, height: 700 });
