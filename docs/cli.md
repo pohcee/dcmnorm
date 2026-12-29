@@ -189,6 +189,11 @@ Parametric maps (see [Describe a parametric map](#describe-a-parametric-map-with
 - `--pm-create`
 - `--pm-description <JSON_FILE>`
 
+CAD reports (see [CAD reports](#cad-reports)):
+
+- `--cad-info`
+- `--cad-create`
+
 Vendor slide files (see [Vendor slide files](#vendor-slide-files-svs-tiff-ome-tiff-scn-bif-ndpi)):
 
 - `dcmnorm wsi convert SLIDE -o DIR [--attrs FILE|JSON] [--raw-encoding native|jpeg2000|htj2k] [--no-extras]`
@@ -996,6 +1001,124 @@ description has the members above and those that say where the frames lie, as fo
 - NaN stands for no value. Infinity is refused: `decodeFrame` gives it for a number that 32 bits have no room for,
   and `decodeFrameF64` has the number.
 - The values are stored as they are, with a slope of 1. Whole numbers of a file that was read become 32-bit ones.
+
+### CAD reports
+
+A Mammography CAD report (Mammography CAD SR, `1.2.840.10008.5.1.4.1.1.88.50`, PS3.16 TID 4000) is a DICOM structured
+report of what an algorithm marked on mammograms, and of what it looked for. It holds no pixels: it names the images that
+it is of.
+
+#### Describe one with `--cad-info`
+
+`dcmnorm --cad-info INPUT [OUTPUT]` describes one as JSON, to `OUTPUT` or stdout. Any other object is refused.
+
+```bash
+dcmnorm --cad-info cad.dcm
+```
+
+Cut short:
+
+```json
+{
+  "summary": { "codeValue": "111242", "codingSchemeDesignator": "DCM", "codeMeaning": "All algorithms succeeded; with findings" },
+  "references": [{
+    "sopClassUid": "1.2.840.10008.5.1.4.1.1.1.2", "sopInstanceUid": "1.2.9.1.1", "seriesInstanceUid": "1.2.9.1",
+    "laterality": { "codeValue": "80248007", "codingSchemeDesignator": "SCT", "codeMeaning": "Left breast" },
+    "view": { "codeValue": "399368009", "codingSchemeDesignator": "SCT", "codeMeaning": "medio-lateral oblique" },
+    "pixelSpacing": [0.07, 0.07]
+  }],
+  "detectionStatus": "succeeded",
+  "detections": [{
+    "finding": { "codeValue": "129769006", "codingSchemeDesignator": "SCT", "codeMeaning": "Calcification Cluster" },
+    "succeeded": true, "algorithm": { "name": "Finder", "version": "2.1" }, "images": [0]
+  }],
+  "analysisStatus": "not-attempted", "analyses": [],
+  "findings": [{
+    "kind": "single",
+    "finding": { "codeValue": "129769006", "codingSchemeDesignator": "SCT", "codeMeaning": "Calcification Cluster" },
+    "intent": "required", "algorithm": { "name": "Finder", "version": "2.1" }, "certainty": 87,
+    "image": 0, "center": [1210.5, 1804],
+    "outline": { "type": "POLYLINE", "points": [[1180, 1770], [1240, 1770], [1240, 1840], [1180, 1840], [1180, 1770]] },
+    "properties": [{
+      "name": { "codeValue": "111038", "codingSchemeDesignator": "DCM", "codeMeaning": "Number of calcifications" },
+      "number": 7, "unit": { "codeValue": "1", "codingSchemeDesignator": "UCUM", "codeMeaning": "no units" }
+    }]
+  }],
+  "warnings": []
+}
+```
+
+A member that the report has nothing for is left out, except at the top. Images and frames count from 0; `image` and
+`images` are places in `references`.
+
+- `references[]`: the images, with what the report says of each: `laterality`, `view`, `viewModifiers`,
+  `patientOrientation`, `pixelSpacing` (down a column, along a row, in mm), `studyDate`, `studyTime`, `contentDate` and
+  `contentTime`.
+- `detections[]`: what was looked for, each with its `finding`, the `algorithm`, the `images`, and whether it `succeeded`.
+  This is where a report says that nothing was found, and that something failed. `maximumOperatingPoint` and
+  `recommendedOperatingPoint` are there for an algorithm that has several.
+- `analyses[]`: the same of what was computed from detections, with `analysis` instead of `finding`.
+- `detectionStatus` and `analysisStatus`: `succeeded`, `partially-succeeded`, `failed` or `not-attempted`.
+- `findings[]`: what was found.
+  - `kind`: `single` is on one image. `composite` is made of others, its `parts`, that belong together by their
+    `relation` (`spatial`, `temporal`, `contralateral`); its `scope` is `only-image`, `one-of-several`, `several-images` or
+    `several-modalities`.
+  - `intent`: `required`, `optional` or `not-for-presentation`: whether a display should show it. `operatingPoint` is there
+    for some that are optional.
+  - `center`, `outline` and `shapes[]` (each with a `name`): column and row in pixels of the image, from the top left
+    corner of its first pixel, so that the middle of the first pixel is 0.5, 0.5. `frame` is there when the mark is on one
+    frame of the image. A type is that of a DICOM SCOORD: `POINT`, `MULTIPOINT`, `POLYLINE`, `CIRCLE` (centre, a point on
+    it) or `ELLIPSE` (the ends of the long axis, then of the short one).
+  - `certainty` and `probabilityOfCancer`: in percent, as the algorithm gives them.
+  - `properties[]`: what else it says of it, each a `name` with a `code`, a `number` and its `unit`, or a `text`.
+  - `parts` of a calcification cluster are its individual calcifications.
+  - `trackingId`, `trackingUid`, `impression`.
+- `impression`: an overall one, such as an assessment category: its `algorithm` and its `properties`.
+- `warnings`: what is in the report and not in the description.
+
+#### Write one with `--cad-create`
+
+`dcmnorm --cad-create DESCRIPTION IMAGES... OUTPUT` writes a report of a JSON file in the same words:
+
+```bash
+dcmnorm --cad-create result.json mammograms/ cad.dcm
+```
+
+```json
+{
+  "algorithm": { "name": "Finder", "version": "2.1", "manufacturer": "Example" },
+  "detections": [
+    { "finding": { "codeValue": "129769006", "codingSchemeDesignator": "SCT", "codeMeaning": "Calcification Cluster" } },
+    { "finding": { "codeValue": "129793001", "codingSchemeDesignator": "SCT", "codeMeaning": "Mammography breast density" }, "images": [0, 1] }
+  ],
+  "findings": [{
+    "finding": { "codeValue": "129769006", "codingSchemeDesignator": "SCT", "codeMeaning": "Calcification Cluster" },
+    "image": 0, "center": [1210.5, 1804], "certainty": 87
+  }]
+}
+```
+
+- `IMAGES` are the mammograms, files or folders, also of several series; all of one study. Their order is that of `image`
+  and `images`, unless the description has `references`, which names them by `sopInstanceUid`: do that for a folder. The
+  patient, the study, and what the report says of each image come from their headers.
+- `detections` or `analyses` is needed, also without a finding: a report that only lists findings can't say that
+  nothing was found. Without `images` a detection is of all of them; `succeeded` is true unless it says false. Each image
+  has to be in one. The summary and the two statuses follow from this, and are not read from the description.
+- `algorithm`, with a `name` and a `version`, goes for everything that has none of its own.
+- A finding needs its `image` and its `center`, but for a composite one, a breast composition, a breast geometry and an
+  image quality. A mark that isn't on its image is refused, and so is a number out of its range.
+- `finding` is a code of [CID 6014](https://dicom.nema.org/medical/dicom/current/output/chtml/part16/sect_CID_6014.html),
+  for a composite one of [CID 6016](https://dicom.nema.org/medical/dicom/current/output/chtml/part16/sect_CID_6016.html);
+  `analysis` one of [CID 6043](https://dicom.nema.org/medical/dicom/current/output/chtml/part16/sect_CID_6043.html). Codes
+  aren't checked against these lists.
+- `intent` is `required` unless it says otherwise.
+- `seriesDescription`, `seriesNumber` (9917), `contentDate`, the UIDs, `manufacturer` and `attributes` are as for
+  [`--seg-description`](#write-a-segmentation-with---seg-create). The report is complete and unverified: no person has
+  checked it.
+- Not written: a change between two values, where a value was measured, and the table of operating points.
+
+The bindings have both: `readCadReport` and `writeCadReport` (Node, Java), `read_cad_report` and `write_cad_report`
+(Python). The [viewer](viewer.md#cad-marks) shows the marks on the images.
 
 ### Vendor slide files (SVS, TIFF, OME-TIFF, SCN, BIF, NDPI)
 
