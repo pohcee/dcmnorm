@@ -20,6 +20,8 @@ import {
   mergeConfig,
   readConfig,
 } from "./schema.js";
+import { protocolChecks } from "../hanging/checks.js";
+import { putSettings, takeSettings } from "./settings.js";
 import { adaptStores } from "./stores.js";
 
 const DV = (globalThis.DV = globalThis.DV || {});
@@ -48,6 +50,7 @@ const TOOL_PARTS = {
   link: ["#btn-link-select", "#link-tool-panel"],
   overlay: ["#btn-overlay-select"],
   metadata: ["li:has(> #btn-show-metadata)"],
+  settings: ["li:has(> #btn-settings-export)", "li:has(> #btn-settings-import)"],
   histogram: ["li:has(> #btn-tool-histogram)"],
   "save-image": ["#btn-save-image"],
   "save-image-dicom": ["#btn-save-image-dicom"],
@@ -437,6 +440,20 @@ const api = {
   /** Where the viewer keeps the reader's own settings: the host's preferences, else this browser. */
   storage: () => (stores && stores.preferences) || globalThis.localStorage,
 
+  /** The reader's settings that go to another computer (settings.js), once the host's are there. */
+  async settings() {
+    if (stores && stores.preferences) await stores.preferences.ready();
+    return takeSettings(api.storage());
+  },
+  /** Takes them over, on the screen too -> { used, unused }: names. */
+  putSettings(given) {
+    const done = putSettings(api.storage(), given);
+    if (done.used.length) api.repaint();
+    return done;
+  },
+  /** What is wrong with a protocol that a file has: texts, none when it can be used. */
+  protocolErrors: (protocol) => protocolChecks(DV.hangingRules).validate(protocol).errors,
+
   /** The notice: the host's, "" for none, undefined to leave it to the branding. */
   notice: () => (config.notice === undefined ? undefined : config.notice || ""),
 
@@ -594,6 +611,7 @@ function storeDeps() {
     },
     storeRegistration: (record, instances) => globalThis.DVStudySave.storeRegistration(record, instances),
     onPreferences: () => api.repaint(),
+    onUnsaved: () => DV.setStatusText && DV.setStatusText(globalThis.DVI18n.t("Your settings could not be saved. They count until the viewer is closed.")),
   };
 }
 

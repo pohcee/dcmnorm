@@ -466,11 +466,19 @@
       this._tell("tool");
     }
 
+    /** As SegmentationStore.settingsChanged. */
+    settingsChanged() {
+      const next = { ...this.tool, ...this._readTool() };
+      if (["size", "ball", "spread", "through"].every((name) => next[name] === this.tool[name])) return;
+      this.tool = next;
+      this._tell("tool");
+    }
+
     _readTool() {
       try {
         const kept = this.storage && JSON.parse(this.storage().getItem(TOOL_KEY) || "null");
         if (!kept || typeof kept !== "object") return {};
-        return { ...(kept.size > 0 && kept.size <= 1 ? { size: kept.size } : {}), ...(kept.spread >= 0 && kept.spread <= 1 ? { spread: kept.spread } : {}), ball: kept.ball === true, through: kept.through === true };
+        return { ...(kept.size > 0 && kept.size <= 1 ? { size: kept.size } : {}), ...(kept.spread >= 0 && kept.spread <= 1 ? { spread: kept.spread } : {}), ...(typeof kept.ball === "boolean" ? { ball: kept.ball } : {}), ...(typeof kept.through === "boolean" ? { through: kept.through } : {}) };
       } catch {
         return {};
       }

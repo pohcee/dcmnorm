@@ -6,7 +6,7 @@
  *   fromFile(bytes)             -> Promise of { protocol, notes }: notes, for the reader, of what the file asks for and
  *                                  isn't used. Rejects with an Error whose code is "not-a-protocol" or "no-panes"
  *   keep(store, read, scope)    -> Promise of { protocol, notes }: saved, under a name that is free
- *   download({ name, bytes })
+ *   download({ name, bytes, type? })
  *
  * Global `DVHangingFiles` (classic script); module.exports for node tests.
  */
@@ -68,8 +68,8 @@
     return { protocol: await store.save({ ...protocol, name, scope }), notes };
   }
 
-  function download({ name, bytes }) {
-    const url = URL.createObjectURL(new Blob([bytes], { type: "application/dicom" }));
+  function download({ name, bytes, type = "application/dicom" }) {
+    const url = URL.createObjectURL(new Blob([bytes], { type }));
     const anchor = document.createElement("a");
     anchor.href = url;
     anchor.download = name;

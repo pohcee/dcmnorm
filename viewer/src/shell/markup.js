@@ -308,6 +308,8 @@ export const MARKUP = `
                 <li><a href="#" id="btn-tool-histogram"><span class="glyphicon glyphicon-stats"></span> Histogram</a></li>
                 <li class="divider" role="separator"></li>
                 <li><a href="#" id="btn-diagnostics" role="menuitemcheckbox" aria-checked="false"><span class="glyphicon glyphicon-dashboard"></span> Diagnostics</a></li>
+                <li><a href="#" id="btn-settings-export" title="Your settings and hanging protocols as a file, for another computer"><span class="glyphicon glyphicon-export"></span> Export my settings</a></li>
+                <li><a href="#" id="btn-settings-import"><span class="glyphicon glyphicon-import"></span> Import my settings...</a></li>
               </ul>
             </div>
             <button class="btn btn-default btn-sm" id="btn-save-image" title="Save Image">

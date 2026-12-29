@@ -47,6 +47,7 @@ export const TOOL_IDS = frozen([
   "tiles",
   "metadata",
   "histogram",
+  "settings",
   "save-image",
   "save-image-dicom",
   "save-movie",

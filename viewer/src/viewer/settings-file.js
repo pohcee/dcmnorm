@@ -1,0 +1,145 @@
+/**
+ * The reader's settings and own hanging protocols as one JSON file, to have them on another computer.
+ *
+ *   make(store)        -> Promise of the file's content (SettingsFile in types/contract.d.ts)
+ *   read(given)        -> it, checked: an object or its text. Throws an Error whose code is "not-settings" or "newer-settings"
+ *   take(given, store) -> Promise of { settings, protocols, skipped }: what was used of it, and a line for each thing that wasn't
+ *   menu({ store, setStatus }) -> { close() }: the two lines of the Info menu
+ *
+ * store: the reader's protocols (hanging-protocol-client.js). The settings are DV.viewerConfig's (src/config/settings.js).
+ * Never in it: the reader's name, saved states, drafts, or anything else of a patient.
+ *
+ * Global `DVSettingsFile` (classic script); module.exports for node tests.
+ */
+(function (root, factory) {
+  if (typeof module === "object" && module.exports) module.exports = factory();
+  else root.DVSettingsFile = factory();
+})(typeof globalThis !== "undefined" ? globalThis : this, function () {
+  "use strict";
+  const DV = (globalThis.DV = globalThis.DV || {});
+  const $ = DV.$;
+  const { t, tn } = typeof DVI18n !== "undefined" ? DVI18n : require("./i18n.js");
+  const TYPE = "dcmnorm-viewer-settings";
+  const VERSION = 1;
+  const MOST_BYTES = 4 * 1024 * 1024;
+  // Of a protocol: what the reader made of it. Its id, version and place are the store's.
+  const MEMBERS = ["name", "enabled", "auto", "match", "studies", "layout", "link", "panes", "screens", "fold"];
+
+  const isObject = (value) => !!value && typeof value === "object" && !Array.isArray(value);
+  const contentOf = (protocol) => Object.fromEntries(MEMBERS.filter((key) => protocol[key] !== undefined).map((key) => [key, protocol[key]]));
+  // The same rules, in whatever order a server gives the members back.
+  const sorted = (value) => {
+    if (Array.isArray(value)) return value.map(sorted);
+    if (!isObject(value)) return value;
+    return Object.fromEntries(Object.keys(value).sort().map((key) => [key, sorted(value[key])]));
+  };
+  const rulesOf = ({ name, ...rest }) => JSON.stringify(sorted({ enabled: true, auto: true, link: false, match: {}, ...contentOf(rest) }));
+  const mineOf = (store) => store.list().filter((p) => p && p.scope === "personal");
+
+  async function make(store) {
+    const settings = await DV.viewerConfig.settings();
+    return { type: TYPE, version: VERSION, settings, protocols: structuredClone(mineOf(store).map(contentOf)) };
+  }
+
+  const refuse = (code) => {
+    throw Object.assign(new Error(code === "newer-settings" ? "the settings are of a newer viewer" : "these are no settings of this viewer"), { code });
+  };
+  function read(given) {
+    let file = given;
+    if (typeof given === "string") {
+      try {
+        file = JSON.parse(given);
+      } catch {
+        refuse("not-settings");
+      }
+    }
+    if (!isObject(file) || file.type !== TYPE || !Number.isInteger(file.version) || file.version < 1) refuse("not-settings");
+    if (file.version > VERSION) refuse("newer-settings");
+    return { settings: isObject(file.settings) ? file.settings : {}, protocols: Array.isArray(file.protocols) ? file.protocols : [] };
+  }
+
+  async function take(given, store) {
+    const file = read(given);
+    const skipped = [];
+    const { used, unused } = DV.viewerConfig.putSettings(file.settings);
+    for (const name of unused) skipped.push(t("The setting {name} can't be used.", { name: name.slice(0, 100) }));
+    const protocols = [];
+    // The last one first: a store puts a new one at the top, and their order breaks ties.
+    for (const listed of file.protocols.slice().reverse()) {
+      const protocol = isObject(listed) ? contentOf(listed) : {};
+      const name = typeof protocol.name === "string" && protocol.name.trim() ? protocol.name.slice(0, 200) : t("without a name");
+      const errors = DV.viewerConfig.protocolErrors(protocol);
+      if (errors.length) {
+        skipped.push(t("The protocol {name} can't be used: {why}", { name, why: errors.slice(0, 3).join("; ") }));
+        continue;
+      }
+      if (mineOf(store).some((held) => rulesOf(held) === rulesOf(protocol))) continue; // there already, perhaps under another name
+      try {
+        protocols.unshift((await DVHangingFiles.keep(store, { protocol, notes: [] })).protocol); // eslint-disable-line no-undef
+      } catch (error) {
+        skipped.push(t("The protocol {name} was not saved: {why}", { name, why: DVHangingProtocols.errorMessage(error) })); // eslint-disable-line no-undef
+      }
+    }
+    return { settings: used, protocols, skipped };
+  }
+
+  function said({ settings, protocols, skipped }) {
+    const parts = [];
+    if (settings.length || protocols.length) parts.push(t("Your settings were imported."));
+    else if (!skipped.length) parts.push(t("You have these settings already."));
+    if (protocols.length) parts.push(tn("{n} hanging protocol was added.", "{n} hanging protocols were added.", protocols.length));
+    return [...parts, ...skipped].join(" ");
+  }
+  const errorText = (error) => ({
+    "not-settings": () => t("This file has no settings of this viewer."),
+    "newer-settings": () => t("These settings are of a newer version of the viewer."),
+  }[error && error.code] || (() => t("That did not work. Try again.")))();
+
+  function menu({ store, setStatus }) {
+    const $export = $("#btn-settings-export");
+    const $import = $("#btn-settings-import");
+    const $file = $("<input type='file' id='settings-import-file' accept='.json,application/json'>").css("display", "none").insertAfter($import);
+    let closed = false;
+    const say = (text) => closed || setStatus(text);
+    $export.on("click.settings", async (event) => {
+      event.preventDefault();
+      try {
+        const text = JSON.stringify(await make(store), null, 2);
+        if (closed) return;
+        const name = "viewer-settings.json";
+        DVHangingFiles.download({ name, bytes: text, type: "application/json" }); // eslint-disable-line no-undef
+        say(t("Your settings were exported: {name}", { name }));
+      } catch (error) {
+        console.warn("[viewer] the settings could not be exported:", error && error.message ? error.message : error);
+        say(errorText(error));
+      }
+    });
+    $import.on("click.settings", (event) => {
+      event.preventDefault();
+      $file[0].click();
+    });
+    $file.on("click", (event) => event.stopPropagation()); // the menu's line is not clicked again
+    $file.on("change", async () => {
+      const [file] = $file[0].files;
+      $file.val("");
+      if (!file) return;
+      try {
+        if (file.size > MOST_BYTES) refuse("not-settings");
+        const text = await file.text();
+        if (!closed) say(said(await take(text, store)));
+      } catch (error) {
+        console.warn("[viewer] the settings could not be imported:", error && error.message ? error.message : error);
+        say(errorText(error));
+      }
+    });
+    return {
+      close() {
+        closed = true;
+        $export.add($import).off(".settings");
+        $file.remove();
+      },
+    };
+  }
+
+  return { make, read, take, said, menu };
+});

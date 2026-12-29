@@ -316,6 +316,73 @@ test("preferences: what the reader chose meanwhile stands; only the viewer's own
   assert.deepEqual(said, ["loaded"]);
 });
 
+test("preferences: objects go to the host and come back as such, without what can't be used", async () => {
+  const saved = [];
+  const stored = { segmentLook: { mode: "fill", width: 99, opacity: 0.5 }, brush: "large", later: { keep: 1 } };
+  const { preferences } = await adapt({ preferences: { load: async () => stored, save: async (partial) => void saved.push(partial) } });
+  await preferences.ready();
+  assert.deepEqual(JSON.parse(preferences.getItem("dv-viewer-segments")), { mode: "fill", opacity: 0.5 });
+  assert.equal(preferences.getItem("dv-viewer-segment-tool"), null);
+  preferences.setItem("dv-viewer-segment-tool", JSON.stringify({ size: 0.1, ball: true, spread: 0.2, through: false }));
+  assert.deepEqual(saved, [{ brush: { size: 0.1, ball: true, spread: 0.2, through: false } }]);
+});
+
+test("preferences: one save at a time, the newest value last, also after the viewer closed", async () => {
+  const calls = [];
+  const save = (partial) => {
+    const answer = deferred();
+    calls.push({ partial, answer });
+    return answer.promise;
+  };
+  const { preferences } = await adapt({ preferences: { load: async () => null, save } }, { deadlines: { open: 20, answer: 1000 } });
+  for (const tab of ["findings", "series", "report"]) preferences.setItem("dv-viewer-sidebar-tab", tab);
+  assert.deepEqual(calls.map((c) => c.partial), [{ sidebarTab: "findings" }]);
+  preferences.close();
+  calls[0].answer.resolve();
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.deepEqual(calls.map((c) => c.partial), [{ sidebarTab: "findings" }, { sidebarTab: "report" }]);
+});
+
+test("preferences: the reader is told once that saving fails, and the next save has what is missing", async () => {
+  const saved = [];
+  let works = false;
+  const save = async (partial) => {
+    if (!works) throw new Error("full");
+    saved.push(partial);
+  };
+  let told = 0;
+  const { preferences, said } = await adapt({ preferences: { load: async () => null, save } }, { onUnsaved: () => told++ });
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
+  preferences.setItem("dv-viewer-sidebar-tab", "findings");
+  await settle();
+  preferences.setItem("dv-viewer-sidebar-tab", "report");
+  await settle();
+  assert.equal(told, 1);
+  assert.equal(said.filter((line) => line === "stores.preferences.save() failed: full").length, 2);
+  works = true;
+  preferences.setItem("dv-identity-name", "Ana");
+  await settle();
+  assert.deepEqual(saved, [{ sidebarTab: "report", readerName: "Ana" }]);
+});
+
+test("preferences: changed elsewhere they are loaded again, but not over what the reader just set", async () => {
+  let stored = { sidebarTab: "series", segmentLook: { width: 2 } };
+  let listener = null;
+  let ended = 0;
+  const { preferences } = await adapt({
+    preferences: { load: async () => stored, save: () => new Promise(() => {}), onChange: (fn) => ((listener = fn), () => ended++) },
+  });
+  await preferences.loading;
+  preferences.setItem("dv-viewer-sidebar-tab", "report");
+  stored = { sidebarTab: "findings", segmentLook: { width: 4 } };
+  listener();
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal(preferences.getItem("dv-viewer-sidebar-tab"), "report");
+  assert.deepEqual(JSON.parse(preferences.getItem("dv-viewer-segments")), { width: 4 });
+  preferences.close();
+  assert.equal(ended, 1);
+});
+
 test("identity: the host's reader; without one only the name given in this session, and the reader is told", async () => {
   let who = { name: "Host Reader", id: "r7" };
   const { plugins } = await adapt({

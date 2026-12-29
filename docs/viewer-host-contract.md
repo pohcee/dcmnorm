@@ -212,6 +212,7 @@ session.features             // FEATURES of the package: see Versions
   | `colour-marks` | marks on colour images are saved: `kind: "gsps"`, SOP class `1.2.840.10008.5.1.4.1.1.11.2` (Color Softcopy Presentation State) |
   | `all-frame-marks` | `allFrames: true`, without `frame`, in `annotations.list()`: a mark on every frame of its image |
   | `start-sources` | `mount`'s `startScreen.sources` ([docs/viewer.md](viewer.md#the-start-screens-sources)), `sources.js`, and `rest: false` of a handle's `onDemand` (§3.5) |
+  | `settings-file` | `session.settings.export()` and `import(file)`: the reader's settings and own protocols as one JSON object ([docs/viewer.md](viewer.md#settings-that-travel)), the tool ID `settings`; `segmentLook` and `brush` in `stores.preferences` and its `onChange` (§9.2) |
   | `series-sets` | a series of several b-values, echoes and the like is listed as its sets, and `set` in `view.state()`, in `view-changed` and in a series badge's reference says which (§9.3, [docs/viewer.md](viewer.md#sets-of-one-series)); a viewer without it lists the series once |
   | `measurement-reports` | measurements for reports: `annotations.toDicom()` and `trackingUid` of an annotation (§9.3), and a measurement report (SR, TID 1500) that is saved with them, unless the host has `reporting`; `config.measurementReport` decides otherwise (§9.1) |
   | `colour-states` | a pane's colour map and a fusion are saved, and shown again: `kind: "gsps"`, SOP classes `1.2.840.10008.5.1.4.1.1.11.3` (Pseudo-Color Softcopy Presentation State) and `1.2.840.10008.5.1.4.1.1.11.4` (Blending Softcopy Presentation State) ([docs/viewer.md](viewer.md#colour-states)) |
@@ -878,7 +879,8 @@ stores: {
                     onChange?(listener: () => void): () => void },                                        // onChange: 1.3
   states?:        { list(studyUids: string[]): Promise<SavedState[]>; save(state); remove(id) },          // 1.3
   registrations?: { list(studyUids: string[]); put(r); remove(id, version?); storeToStudy?(id) },
-  preferences?:   { load(): Promise<object>; save(partial): Promise<void> },
+  preferences?:   { load(): Promise<object>; save(partial): Promise<void>;
+                    onChange?(listener: () => void): () => void },                                        // onChange: 1.4
   identity?:      { current(): { name: string; id?: string } | null },
 }
 ```
@@ -905,7 +907,13 @@ stores: {
 - The headless module `dcmnorm-viewer/hanging` has the same rules without a viewer: `validate`, `describe`, `selectProtocol`,
   `selectPrior`, `planOpen` (§6). A server MAY accept or refuse protocols by `validate`; it calls members that it doesn't know wrong, so
   it has to be at least of the viewer's version. It comes with its test vectors, since a host's server picks priors by the same rules.
-- `preferences` holds the reader's own settings. Without it they're kept in the browser. Never patient data.
+- `preferences` holds the reader's own settings: `sidebarTab`, `readerName`, and since 1.4 `segmentLook` and `brush`, which are objects.
+  Without it they're kept in the browser. Never patient data. A host MUST keep members that it doesn't know and give all of them back. `save(partial)`
+  merges the top level only: a member replaces the stored one whole, also an object, and the viewer always sends it whole. The viewer
+  calls `save` again only after the last call was answered (or 10 s). `save` SHOULD reject when the settings could not be
+  kept (a browser's storage that is full, say): the reader is told. With `onChange` the viewer loads them again when they were changed elsewhere;
+  of two windows that change the same member, the last save stands. A host that keeps them in the browser keeps them on that computer: only a store at a
+  server takes them to another workstation.
 
 ### 9.3 Extensions
 
