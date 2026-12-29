@@ -141,9 +141,9 @@ test("saved as a reference to the whole image, and on every frame again when the
   await use(page, "length");
   await drag(page, [0.2, 0.45], [0.3, 0.55]);
   await page.locator("#dv-btn-save").click();
-  await expect(page.locator("#status-text")).toContainText("Saved 1 object");
-  const [file] = await opfsFiles(page, FOLDER);
-  const stored = await readStored(page, FOLDER, file);
+  await expect(page.locator("#status-text")).toContainText("Saved 2 objects"); // the presentation state and the measurement report
+  const files = await Promise.all((await opfsFiles(page, FOLDER)).map((file) => readStored(page, FOLDER, file)));
+  const stored = files.find((json) => json["00080060"].Value[0] === "PR");
   const frameOf = (ref) => (ref["00081160"] ? [].concat(ref["00081160"].Value).map(Number) : null);
   expect(stored["00700001"].Value.map((a) => frameOf(a["00081140"].Value[0]))).toEqual([null, [7]]);
   expect(frameOf(stored["00081115"].Value[0]["00081140"].Value[0])).toBe(null);
