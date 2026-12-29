@@ -15,6 +15,7 @@ const NOTHING_OF_A_STUDY = {
 };
 // Canvases, pictures, drawings, dialogs and windows that a script makes: how many places of that file, and who is told for them.
 const MADE_BY_SCRIPTS = {
+  "cad-marks.js": [1, "CAD marks"],
   "documents-window.js": [2, "the documents window"],
   "gpu-volume-renderer.js": [1, "the panes"], // drawn in the pane's canvas
   "hanging-dialogs.js": [1, null], // protocols: no study
