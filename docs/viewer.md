@@ -45,6 +45,7 @@ not `viewer/app/`.
 
 `node scripts/build-site.mjs --out dist/site` builds the static site as it is published: the page, the manifest, a
 service worker and a content-hashed copy of every file the page loads. Serve `dist/site/` and open `index.html`.
+With `--idc` the page also opens the [studies of the Imaging Data Commons](#embedding-the-host-api).
 `--page examples/labeling/index.html` builds the [labeling](#labeling) demo that way, into `dist/labeling/`.
 
 Tests:
@@ -449,6 +450,16 @@ shown on a slice, in two planes and in 3D; on a computer without a graphics card
 [slide](#segmentations-on-slides) with a tiled segmentation and its nuclei as [annotations](#shapes-on-slides-annotations)). A bar above the viewer says what to try. Drawing works as on
 any study, and Save downloads what was drawn. The studies are made in the browser by `viewer/app/samples/`, so nothing but that code is loaded for them. They aren't offered with a `DV_BRANDING`, on a patient disc, or
 when the page is started by `DcmnormViewer.start(options)`, and aren't a part of the npm package.
+
+**Studies of the Imaging Data Commons** (IDC), a public archive of cancer images, open on that page by their address:
+`?idc=<StudyInstanceUID>`, with `&series=<SeriesInstanceUID>` for one series on the whole screen. The start screen has a field that also takes a
+link to a study in one of IDC's viewers. This is only in a build with `node scripts/build-site.mjs --idc`, which adds IDC's two services to the page's
+`connect-src`; any other page asks no server but its own. The browser fetches the study from IDC's public DICOMweb service, by the
+[host contract](viewer-host-contract.md): the images that are waited for, and small segmentations, contours and reports. A derived object over 50 MB
+(or past 100 MB of them together) and an image over 300 MB wait for the "Load" button in the bar above the viewer, which also names the collection,
+its license and its source, as [IDC's API](https://api.imaging.datacommons.cancer.gov/v3/docs) says them. Radiology only so far: slides are left out,
+with a link to IDC's own viewer. IDC limits what an address and all of its users together take in a day; once it refuses, nothing more is asked until
+the reader presses "Try again". The code is `viewer/app/idc/`, which isn't a part of the npm package.
 
 **What to open.** Pass at most one of these:
 - `storage`: the host's studies by the [host contract](viewer-host-contract.md), also while they are still arriving; see
