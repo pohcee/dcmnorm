@@ -1382,4 +1382,4 @@ export type Feature =
   | "save" | "document-titles" | "layout-4x4" | "persistence" | "playback" | "mpr-volumes"
   | "compact-chrome" | "status-slot" | "linked-windows" | "quiet-open" | "touch-input" | "phone-layout" | "tablet-layout"
   | "languages" | "ranged-reads" | "paired-protocols" | "saved-states" | "protocol-files" | "protocol-changes"
-  | "own-annotations" | "image-renders" | "labeling" | "model-runs" | "label-reviews" | "segmentations" | "slide-regions" | "parametric-maps" | "page-view" | "slide-levels" | "all-frame-marks" | "colour-marks" | "start-sources" | "measurement-reports";
+  | "own-annotations" | "image-renders" | "labeling" | "model-runs" | "label-reviews" | "segmentations" | "slide-regions" | "parametric-maps" | "page-view" | "slide-levels" | "all-frame-marks" | "colour-marks" | "start-sources" | "measurement-reports" | "colour-states";

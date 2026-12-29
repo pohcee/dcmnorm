@@ -1226,12 +1226,12 @@ export const gridValue = (column, row, slice) => slice * 192 + row * 16 + column
  * A stack of GRID.slices images, GRID.columns x GRID.rows, for tests of which voxel is where. `value(column, row, slice)`
  * is the voxel's value (by default each voxel has its own), `rowMm` and `colMm` are the pixel's height and width, `stepMm`
  * is the slices' distance; `rowDir`, `colDir` and `origin` (the centre of the first voxel) are the patient's. The series of
- * one study share a frame of reference.
+ * one study share a frame of reference, unless `frame` says another. `slope(slice)`: each slice's own rescale slope.
  */
-export function gridStack(wasm, { series = 1, modality = "CT", rowMm = 3, colMm = 3, stepMm = 3, rowDir = [1, 0, 0], colDir = [0, 1, 0], origin = [0, 0, 0], value = gridValue } = {}) {
+export function gridStack(wasm, { series = 1, modality = "CT", rowMm = 3, colMm = 3, stepMm = 3, rowDir = [1, 0, 0], colDir = [0, 1, 0], origin = [0, 0, 0], value = gridValue, slope = null, frame = 9 } = {}) {
   const normal = [0, 1, 2].map((i) => rowDir[(i + 1) % 3] * colDir[(i + 2) % 3] - rowDir[(i + 2) % 3] * colDir[(i + 1) % 3]);
   return Array.from({ length: GRID.slices }, (_, k) => {
-    const px = Int16Array.from({ length: GRID.rows * GRID.columns }, (_v, i) => value(i % GRID.columns, Math.floor(i / GRID.columns), k) + 1024);
+    const px = Int16Array.from({ length: GRID.rows * GRID.columns }, (_v, i) => value(i % GRID.columns, Math.floor(i / GRID.columns), k) / (slope ? slope(k) : 1) + (slope ? 0 : 1024));
     const sop = `${STUDY_GRID}.${series}.${k + 1}`;
     const document = ct({
       ...ALPHA, study: STUDY_GRID, series: `${STUDY_GRID}.${series}`, sop, number: k + 1, seriesNumber: series, modality,
@@ -1242,9 +1242,10 @@ export function gridStack(wasm, { series = 1, modality = "CT", rowMm = 3, colMm 
       0x00200037: [...rowDir, ...colDir].map((v) => v.toFixed(8)),
       0x00280011: GRID.columns,
       0x00280030: [String(rowMm), String(colMm)],
+      ...(slope ? { 0x00281052: "0", 0x00281053: String(slope(k)) } : {}),
     };
     for (const element of document.dataset) if (own[element.tag] !== undefined) element.value = own[element.tag];
-    document.dataset.push(el(0x00200052, "UI", `${STUDY_GRID}.9`));
+    document.dataset.push(el(0x00200052, "UI", `${STUDY_GRID}.${frame}`));
     document.dataset.sort((a, b) => a.tag - b.tag);
     return { name: `GRID-S${series}I${String(k + 1).padStart(2, "0")}.dcm`, bytes: wasm.datasetWrite(document, {}), sop };
   });

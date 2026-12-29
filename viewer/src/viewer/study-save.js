@@ -48,6 +48,7 @@
  *     first; [] where there is no choice (one study, or a sink without `otherStudies`): the open study. Chosen without a word of
  *     the reader: the open study when it has the modality of the pane's series, else the latest that has it.
  *   chooseImageStudy(controller, studyUid)   the reader's choice, for images of the study that the pane shows, while this one is open
+ *   storeColours(look) -> Promise<boolean>   a pane's colour map or fusion as a presentation state (colour-state.js)
  *   storeRegistration(record, {fixedInstances, movingInstances}) -> Promise<boolean>   a frame pair's stored registration
  *     (registration-controller.js: {fixed, moving: {studyUid, seriesUid, forUid}, matrix, source}) as a Spatial Registration
  *     (DVObjects.buildRegistration: registrationType "manual" for a manual or captured one, "auto" for a rigid or automatic
@@ -3510,6 +3511,73 @@
     return { stored: res.stored, ...(res.queued ? { queued: res.queued } : {}), failed: res.failed, skipped: [] };
   }
 
+  // The colours of a pane as a presentation state (colour-state.js save; core/objects/colour-state.js `look`): it replaces the one that
+  // this user saved before of the same series. -> whether it was saved
+  async function storeColours(look) {
+    const c = ctx;
+    if (!c || stopped(c) || !can("gsps")) return false;
+    if (!c.saving) askPermission(c);
+    if (c.running) await c.running.catch(() => {});
+    if (ctx !== c) return false;
+    if (c.saving) {
+      setStatus(c, t("Not saved: another save is running. Try again when it is done."));
+      return false;
+    }
+    c.saving = true;
+    notify();
+    try {
+      const { who, metadata } = (await readyFor(c)) || {};
+      if (!who) return false;
+      const O = objectsApi();
+      const set = O.colourSetOf(look.base.series, look.overlay && look.overlay.series);
+      const before = O.ownInForce(metadata, who.key, set).filter((o) => o.set === set).map((o) => o.sop);
+      const key = `${who.key}\n${set}`;
+      const kept = c.coloursStored.get(key); // a host that lists nothing never has it in the study
+      const supersedes = withHidden([...before, ...(kept ? [kept] : []), ...sentSet(who.key, set).map((item) => item.sop)]);
+      const built = O.buildColourState({ facts: factsOf(metadata), metadata, ...look, by: who.name, user: who.key, supersedes, now: new Date() });
+      const res = await storeOneOffs([built], supersedes);
+      const isStored = [...res.stored, ...(res.queued || [])].includes(built.sopInstanceUid);
+      if (isStored) c.coloursStored.set(key, built.sopInstanceUid);
+      return isStored;
+    } catch (error) {
+      c.lastError = { kind: "gsps", error };
+      setStatus(c, t("Not saved: {why}", { why: shownReason(msg(error)) }));
+      return false;
+    } finally {
+      settle(c);
+      if (ctx === c) notify();
+    }
+  }
+
+  // Before a one-off save: the user's name, their objects and the study as it is now. -> {who, metadata}, or null (said why, or
+  // another study is open). `what`: as storeThrough's.
+  // `named`: called when the name is known, or isn't given.
+  async function readyFor(c, what, named = () => {}) {
+    let who;
+    try {
+      who = await identityApi().ensure(c.identity, { doc: root.document });
+    } catch (error) {
+      if (stopped(c, what)) return null;
+      if (error && error.name === "AbortError") {
+        setStatus(c, t("Not saved: no name was given"));
+        return null;
+      }
+      throw error;
+    } finally {
+      named();
+    }
+    if (ctx !== c) return null;
+    await becomeUser(c, who.key);
+    if (ctx !== c) return null;
+    await objectsReady(c);
+    const e = entry();
+    if (e && e.loadPromise) await unlessClosed(c, e.loadPromise);
+    const metadata = currentMetadata();
+    if (ctx !== c) return null;
+    if (!metadata) throw new Error("the study is not loaded yet");
+    return stopped(c, what) ? null : { who, metadata };
+  }
+
   // A frame pair's registration saved as a REG. A save that runs is waited for; another one-off save running refuses it.
   async function storeRegistration(record, { fixedInstances, movingInstances } = {}) {
     const c = ctx;
@@ -3536,30 +3604,10 @@
   }
 
   async function storeRegistrationNow(c, record, fixedInstances, movingInstances) {
-    let who;
     c.namingRegistration = true;
-    try {
-      who = await identityApi().ensure(c.identity, { doc: root.document });
-    } catch (error) {
-      if (stopped(c, REGISTRATIONS)) return false;
-      if (error && error.name === "AbortError") {
-        setStatus(c, t("Not saved: no name was given"));
-        return false;
-      }
-      throw error;
-    } finally {
-      c.namingRegistration = false;
-    }
-    if (ctx !== c) return false;
-    await becomeUser(c, who.key);
-    if (ctx !== c) return false;
-    await objectsReady(c);
-    const e = entry();
-    if (e && e.loadPromise) await unlessClosed(c, e.loadPromise);
-    const metadata = currentMetadata();
-    if (ctx !== c) return false;
-    if (!metadata) throw new Error("the study is not loaded yet");
-    if (stopped(c, REGISTRATIONS)) return false;
+    const ready = await readyFor(c, REGISTRATIONS, () => void (c.namingRegistration = false));
+    if (!ready) return false;
+    const { who, metadata } = ready;
     const O = objectsApi();
     const set = O.regSetOf(record.moving && record.moving.forUid, record.fixed && record.fixed.forUid);
     // The user's REG of the pair in the study, and the one this session stored (a host source without addObjects never lists it).
@@ -3982,6 +4030,7 @@
       toldSeveral: new Set(),
       // The registrations in force that the reader has seen, or was told of: a new one of the pair replaces them.
       regSeen: new Set(),
+      coloursStored: new Map(), // `${user}\n${set}` -> the SOP of the colours last stored (storeColours)
       waits: false, // the status line says that something is on its way
       openLine: null, // the status line as the opening left it
       sayOnceLoaded: "",
@@ -4152,6 +4201,7 @@
     imageStudies,
     chooseImageStudy,
     storeRegistration,
+    storeColours,
     user: () => (ctx ? ctx.me : ""),
     can,
     downloadInstead,

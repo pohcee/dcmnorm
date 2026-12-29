@@ -86,7 +86,7 @@ session.features             // FEATURES of the package: see Versions
   anything is drawn. A minor only adds optional things. What each minor changed is under [Versions](#versions).
 - With `storage` the source's capabilities are: `textureFirst` (the stored image is drawn first and only, never a lossy stand-in),
   `metadata`, `imageTexture`, `imageStackTexture`, `mprVolumeTexture`, `pdf`, `histogram`, `addObjects`, `wsi`, `segmentations`,
-  `parametricMaps` and `register` (§12). Never `server`, and not `movie` or `mprReformat`: the viewer does those itself. `register` reads all of both series'
+  `parametricMaps`, `palettes` and `register` (§12). Never `server`, and not `movie` or `mprReformat`: the viewer does those itself. `register` reads all of both series'
   images first (while some aren't there, both series are in the demand, §4, as `visible`), and runs again on the series as they are when an image of them comes, goes or is
   replaced while it runs, or a header is corrected so that what it says of the side is another.
 - `session.opened` resolves when the first snapshot has been laid out, not when pixels have arrived.
@@ -213,6 +213,7 @@ session.features             // FEATURES of the package: see Versions
   | `all-frame-marks` | `allFrames: true`, without `frame`, in `annotations.list()`: a mark on every frame of its image |
   | `start-sources` | `mount`'s `startScreen.sources` ([docs/viewer.md](viewer.md#the-start-screens-sources)), `sources.js`, and `rest: false` of a handle's `onDemand` (§3.5) |
   | `measurement-reports` | measurements for reports: `annotations.toDicom()` and `trackingUid` of an annotation (§9.3), and a measurement report (SR, TID 1500) that is saved with them, unless the host has `reporting`; `config.measurementReport` decides otherwise (§9.1) |
+  | `colour-states` | a pane's colour map and a fusion are saved, and shown again: `kind: "gsps"`, SOP classes `1.2.840.10008.5.1.4.1.1.11.3` (Pseudo-Color Softcopy Presentation State) and `1.2.840.10008.5.1.4.1.1.11.4` (Blending Softcopy Presentation State) ([docs/viewer.md](viewer.md#colour-states)) |
   | `mpr-volumes` | the preparer's `plan(..., { volumes })` and `planOpen`'s `volumes` (§5.1, §6): the volume of a series that will be opened in MPR or 3D is prepared also where it is its frames in order, and the viewer opens MPR on it. A viewer without it builds such a volume from the frames; a preparer without it ignores the option |
 - 1.0: never published. Everything not listed under a later minor was already in it.
 

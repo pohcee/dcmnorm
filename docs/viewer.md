@@ -2228,6 +2228,8 @@ re-opens it as editable work.
 | --- | --- | --- |
 | Measurements | Grayscale Softcopy Presentation State, ContentLabel `DV_MEASURE`; one per image series per save | 9907 "Measurements" |
 | The same measurements as numbers, for reports ([below](#measurement-report)) | Comprehensive SR (TID 1500 Imaging Measurement Report); one per study | 9915 "Measurement Report" |
+| A pane's colour map ([below](#colour-states)) | Pseudo-Color Softcopy Presentation State; one per image series | 9916 "Colour Presentation States" |
+| A fusion | Blending Softcopy Presentation State; one per pair of series | 9916 "Colour Presentation States" |
 | Measurements on a slide | Comprehensive SR (TID 1500 Imaging Measurement Report); one per slide series per save | 9909 "Slide Measurements" |
 | Key images | Key Object Selection (TID 2010) | the series of a key image object this viewer saved before (one carrying its marker), else a new 9903 "Key Images"; never another key image series of the study |
 | Save as DICOM (the shown image) | Secondary Capture, RGB | 9904 "Saved Images" |
@@ -2487,6 +2489,20 @@ save of measurements also writes one Comprehensive SR of all of yours in the stu
 - It is written when the sink takes `"sr"`, and not when the host has its own `reporting`: such a host takes the measurements into its own report
   ([Measurements for a report of your own](#measurements-for-a-report)). `config.measurementReport`, `true` or `false`, decides otherwise.
 - The [report tab's](#saving) SR has the measurements too. They have the same Tracking Unique Identifier in both, so they can be told to be the same ones.
+
+<a id="colour-states"></a>**Colours and fusions.** "Save colours to study" and "Save fusion to study", at the end of a pane's Fusion & colour menu and of the fusion line's
+menu, save what the pane shows as a presentation state that any viewer with the same standard can show: which images, their windows, the colour map as a table,
+and, of a fusion, both series with the opacity.
+- It is of the whole series, not of the slice. Saving the same series, or the same pair, again replaces the one you saved before; another reader's stays.
+- Two series in different frames of reference need a registration that is saved in the study ("Save registration to study"): the state names it. An
+  unconfirmed one, or "Use scanner coordinates", is refused, and the menu says why.
+- What the standard has no place for isn't in it: a colour map of the series underneath a fusion, an inverted picture, zoom, an MPR plane. That a PET leaves the
+  series underneath as it is where it has no uptake is kept for this viewer; another one may darken it there.
+- A state opens from its series in the panel, like any presentation state, also one that another program made, with that program's own colours. A fusion
+  opens when both series are here. Where the colours can't be drawn (a series that isn't a volume, a browser without WebGL2, the other series missing or
+  not registered), the images are shown with the state's window, and a line on the pane says "Shown without its colours" and the reason.
+- They are saved where the sink takes `"gsps"`. A storage that takes objects by their SOP class has to take `1.2.840.10008.5.1.4.1.1.11.3` and
+  `1.2.840.10008.5.1.4.1.1.11.4`. (Feature `colour-states`.)
 
 **What can't be saved.** Measurements on an MPR or 3D view (no source image), on an image of unknown SOP class, and on an image whose size (Rows, Columns) is unknown stay in the draft.
 So do a slide's when the sink takes no SR (its capabilities have no `"sr"`): "on a slide: this storage takes no SR".

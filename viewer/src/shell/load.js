@@ -56,6 +56,7 @@ const SCRIPTS = [
   "../viewer/pane-link-controller.js",
   "../viewer/pixel-probe.js",
   "../viewer/fusion.js",
+  "../viewer/colour-state.js",
   "../viewer/histogram-panel.js",
   "../viewer/view-state.js",
   "../viewer/measurements.js",

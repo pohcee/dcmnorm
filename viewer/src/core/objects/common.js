@@ -10,6 +10,8 @@ export const SOP_CLASS = Object.freeze({
   SECONDARY_CAPTURE: "1.2.840.10008.5.1.4.1.1.7",
   GSPS: "1.2.840.10008.5.1.4.1.1.11.1",
   COLOR_PS: "1.2.840.10008.5.1.4.1.1.11.2",
+  PSEUDO_COLOR_PS: "1.2.840.10008.5.1.4.1.1.11.3",
+  BLENDING_PS: "1.2.840.10008.5.1.4.1.1.11.4",
   ENCAPSULATED_PDF: "1.2.840.10008.5.1.4.1.1.104.1",
   REG: "1.2.840.10008.5.1.4.1.1.66.1",
   SEG: "1.2.840.10008.5.1.4.1.1.66.4",
@@ -35,6 +37,7 @@ export const SERIES = Object.freeze({
   ann: Object.freeze({ number: 9913, description: "Slide Annotations", modality: "ANN" }),
   pm: Object.freeze({ number: 9914, description: "Parametric Maps", modality: "OT" }),
   measurementSr: Object.freeze({ number: 9915, description: "Measurement Report", modality: "SR" }),
+  colours: Object.freeze({ number: 9916, description: "Colour Presentation States", modality: "PR" }),
 });
 
 // The private block: creator at (0099,0020), so records at (0099,2010) and the supersede marker at (0099,2011).

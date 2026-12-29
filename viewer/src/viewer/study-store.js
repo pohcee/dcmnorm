@@ -40,6 +40,8 @@ function isStructuredReportSopClassUid(uid) {
 const PRESENTATION_STATE_SOP_CLASS_UIDS = new Set([
   "1.2.840.10008.5.1.4.1.1.11.1", // Grayscale Softcopy Presentation State Storage
   "1.2.840.10008.5.1.4.1.1.11.2", // Color Softcopy Presentation State Storage
+  "1.2.840.10008.5.1.4.1.1.11.3", // Pseudo-Color Softcopy Presentation State Storage
+  "1.2.840.10008.5.1.4.1.1.11.4", // Blending Softcopy Presentation State Storage
 ]);
 function isPresentationStateSopClassUid(uid) {
   return PRESENTATION_STATE_SOP_CLASS_UIDS.has(String(uid || "").trim());
@@ -666,11 +668,17 @@ function isKosRejectionNote(kosMetadata) {
   return KOS_REJECTION_NOTE_CODES.has(title.value) && (!title.scheme || title.scheme === "DCM");
 }
 
+// ReferencedSeriesSequence of a PR. A Blending state has none of its own: that of the images underneath, which it is shown on.
+function presentationStateSeriesRefs(prMetadata) {
+  const of = DV.colourStates ? DV.colourStates.underneath(prMetadata) : prMetadata;
+  return Array.isArray(of && of.ReferencedSeriesSequence) ? of.ReferencedSeriesSequence : [];
+}
+
 // Sorted unique SeriesInstanceUIDs of the image series a PR references (PR-to-PR references,
 // a "meta" PR's bookkeeping, don't count).
 function getPresentationStateReferencedImageSeriesUids(prMetadata) {
   const uids = new Set();
-  const seriesRefs = Array.isArray(prMetadata && prMetadata.ReferencedSeriesSequence) ? prMetadata.ReferencedSeriesSequence : [];
+  const seriesRefs = presentationStateSeriesRefs(prMetadata);
   seriesRefs.forEach((seriesRef) => {
     const uid = dicomText(seriesRef && seriesRef.SeriesInstanceUID);
     const imageRefs = Array.isArray(seriesRef && seriesRef.ReferencedImageSequence) ? seriesRef.ReferencedImageSequence : [];
@@ -688,6 +696,8 @@ function getPresentationStateGroupKey(prMetadata) {
   return [
     dicomText(m.ContentLabel), dicomText(m.PresentationCreationDate), dicomText(m.PresentationCreationTime),
     dicomText(m.ContentCreatorName), getPresentationStateReferencedImageSeriesUids(m).join(","),
+    // Each state in colour is a look of its own.
+    ...(DV.colourStates && DV.colourStates.isOne(m) ? [dicomText(m.SOPInstanceUID)] : []),
   ].join("|");
 }
 
@@ -988,9 +998,7 @@ function collectSrImageReferences(nodes, out) {
 // bundling other PRs instead of referencing real images) so callers can filter those out.
 function collectPresentationStateReferencedImageRefs(prMetadata) {
   const out = [];
-  const seriesRefs = Array.isArray(prMetadata && prMetadata.ReferencedSeriesSequence)
-    ? prMetadata.ReferencedSeriesSequence
-    : [];
+  const seriesRefs = presentationStateSeriesRefs(prMetadata);
   seriesRefs.forEach((seriesRef) => {
     const imageRefs = Array.isArray(seriesRef.ReferencedImageSequence) ? seriesRef.ReferencedImageSequence : [];
     imageRefs.forEach((imgRef) => {
@@ -1269,6 +1277,7 @@ function mergePresentationStatePlans(plans) {
     plan.perImage.forEach((entry, sop) => {
       if (!merged.perImage.has(sop)) merged.perImage.set(sop, entry);
     });
+    if (!merged.colours && plan.colours) merged.colours = plan.colours;
     if (merged.seriesWindowCenter == null && plan.seriesWindowCenter != null) {
       merged.seriesWindowCenter = plan.seriesWindowCenter;
       merged.seriesWindowWidth = plan.seriesWindowWidth;
@@ -1297,6 +1306,7 @@ function tryResolvePresentationStateGroup(prInstances, seriesInfo, entry) {
     if (!prMetadata || !isDisplayablePresentationState(prMetadata)) return;
     const plan = buildPresentationStatePlan(prMetadata);
     if (plan.referencedSopSet.size === 0) return;
+    if (DV.colourStates) DV.colourStates.addTo(plan, prMetadata, (series, sop) => findInstanceMetadataInStudy(entry.metadata, series, sop));
     members.push({ prInstance, prMetadata, plan });
   });
   if (members.length === 0) return null;
@@ -1310,8 +1320,9 @@ function tryResolvePresentationStateGroup(prInstances, seriesInfo, entry) {
   if (!firstImage) return null;
 
   const contributing = findContributingSeriesForReferences(entry, plan.referencedSopSet);
+  const over = plan.colours && plan.colours.over ? findContributingSeriesForReferences(entry, new Set(plan.colours.over.images.map((i) => i.sop))) : [];
   const labelParts = [];
-  contributing.forEach(({ index }) => {
+  [...contributing, ...over].forEach(({ index }) => {
     const desc = entry.seriesList[index].seriesDescription || t("Series {number}", { number: entry.seriesList[index].seriesNumber });
     if (!labelParts.includes(desc)) labelParts.push(desc);
   });
