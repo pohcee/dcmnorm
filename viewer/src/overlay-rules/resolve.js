@@ -70,6 +70,13 @@ function calculated(id, { headers = [], frame = 0, study, values = {} }, t, date
   return read ? read() : "";
 }
 
+/** The text of one value of a rule, without its before and after; "" for none. */
+export function shownOf(value, image = {}, { t = asIs, date = (text) => text } = {}) {
+  if (value.text !== undefined) return plain(value.text);
+  if (value.tag !== undefined) return written(sharedRaw(image.headers || [], value, image.frame), value, date);
+  return calculated(value.value, image, t, date);
+}
+
 /**
  * What the corners of a pane have.
  *
@@ -81,7 +88,7 @@ function calculated(id, { headers = [], frame = 0, study, values = {} }, t, date
  * text of it; of an `own` value, which the pane itself has, only what `values` says. Lines without anything to show are left out, but
  * not those with an `own` value. A corner that no rule sets has no lines.
  */
-export function resolve(sets, image = {}, { t = asIs, date = (text) => text } = {}) {
+export function resolve(sets, image = {}, options = {}) {
   const order = fitting(sets, image);
   const taken = new Set(); // own values: each is in one place, the first corner that a rule which isn't the viewer's puts it in
   const chosen = CORNERS.map((id) => [id, order.find(({ rule }) => rule.corners[id])]);
@@ -91,18 +98,10 @@ export function resolve(sets, image = {}, { t = asIs, date = (text) => text } = 
     for (const line of found ? found.rule.corners[id] : []) {
       const values = [];
       for (const value of line) {
-        if (value.text !== undefined) {
-          values.push({ ...value, shown: plain(value.text) });
-          continue;
-        }
-        if (value.tag !== undefined) {
-          values.push({ ...value, shown: written(sharedRaw(image.headers, value, image.frame), value, date) });
-          continue;
-        }
-        const { own, slide } = VALUES[value.value];
+        const { own, slide } = value.value ? VALUES[value.value] : {};
         if (own && (taken.has(value.value) || (slide && image.view !== "slide"))) continue;
         if (own) taken.add(value.value);
-        values.push({ ...value, ...(own ? { own } : {}), shown: calculated(value.value, image, t, date) });
+        values.push({ ...value, ...(own ? { own } : {}), shown: shownOf(value, image, options) });
       }
       const says = values.filter((value) => value.text === undefined);
       if (values.length && (says.length ? says.some((value) => value.own || value.shown) : line.every((value) => value.text !== undefined))) {

@@ -309,7 +309,7 @@ export type ThemeToken =
   | "primary" | "background" | "backgroundDeep" | "text" | "textMuted" | "border" | "card" | "bar" | "font";
 export type DateFormat = "YYYYMMDD" | "YYYY-MM-DD" | "MM/DD/YYYY" | "DD/MM/YYYY";
 export type AllowId =
-  | "save" | "measure" | "segment" | "keyImages" | "registrationStore" | "editOrgProtocols" | "exportImage" | "exportMovie";
+  | "save" | "measure" | "segment" | "keyImages" | "registrationStore" | "editOrgProtocols" | "editOverlays" | "editOrgOverlays" | "exportImage" | "exportMovie";
 export type Corner = "tl" | "tr" | "bl" | "br";
 /** A value, or `null` for the viewer's own again. */
 type OrOwn<T> = { [K in keyof T]?: T[K] | null };
@@ -335,7 +335,11 @@ export interface ViewerConfig {
   panels?: OrOwn<{ hide: PanelId[]; open: Exclude<PanelId, "documents">[] }> | null;
   /** In this order; the name comes first when it is left out. */
   patientBar?: PatientField[] | null;
-  overlay?: { corner: Corner; fields: OverlayField[] }[] | null;
+  /**
+   * The text on the images: rules, the organisation's and the reader's (their `scope`) in one set, instead of the kept ones of
+   * that scope; or, as before the rules, what each of the four corners has.
+   */
+  overlay?: OverlaySet | { corner: Corner; fields: OverlayField[] }[] | null;
   dateFormat?: DateFormat | null;
   /**
    * The language of the viewer's words, a BCP 47 tag ("es-419", "es-MX", "es"): the package's catalog of that tag, else
@@ -373,7 +377,10 @@ export interface ViewerConfig {
    */
   cadMarks?: boolean | null;
   notice?: string | null;
-  /** `false` hides the feature. It is no access control: that is the host's, behind its sink and stores. */
+  /**
+   * `false` hides the feature. It is no access control: that is the host's, behind its sink and stores. `editOrgOverlays` alone
+   * is off unless it is `true`, and needs `stores.overlays`.
+   */
   allow?: OrOwn<Record<AllowId, boolean>> | null;
 }
 
@@ -430,6 +437,21 @@ export interface ViewerStores {
     /** The host calls `listener` when they were changed elsewhere: they are loaded again. -> a function that ends it. */
     onChange?(listener: () => void): () => void;
   };
+  /**
+   * The rules of the text on the images, the organisation's and the reader's. Without this store the reader's are among
+   * their settings (`preferences`, else the browser). Feature "overlay-rules".
+   */
+  overlays?: {
+    /** `set: null`, or nothing for a scope: none are kept. `version` is the host's own, and comes back with `save`. */
+    load(): Promise<Partial<Record<OverlayRuleScope, StoredOverlaySet | null>> | null | void>;
+    /**
+     * The whole set of a scope -> its new version. Reject with `status: 409` when the stored one isn't of `version` any more: the
+     * viewer loads it, puts the change into it and saves again. Refuse "org" for whoever may not change it.
+     */
+    save(scope: OverlayRuleScope, set: OverlaySet, version: StoredOverlaySet["version"]): Promise<StoredOverlaySet["version"] | void>;
+    /** The host calls `listener` when they were changed elsewhere: they are loaded again. -> a function that ends it. */
+    onChange?(listener: () => void): (() => void) | void;
+  };
   identity?: { current(): Identity | null | Promise<Identity | null> };
 }
 
@@ -442,11 +464,97 @@ export interface ReaderSettings {
   segmentLook?: { mode?: "both" | "outline" | "fill"; width?: number; opacity?: number };
   /** The brush for segments: `size` and `spread` from 0 to 1. */
   brush?: { size?: number; ball?: boolean; spread?: number; through?: boolean };
+  /** The reader's rules of the text on the images; not with `stores.overlays`. */
+  overlays?: OverlaySet;
   /**
    * What suits the screens it was set on, such as a panel's width; everything else is the reader's on any workstation. A host may
    * keep it for each set of monitors, and give the one for those of now. Not in a SettingsFile.
    */
   screen?: object;
+}
+
+// The rules of the text on the images (docs/viewer.md "Text on the images").
+
+/** "org": the organisation's. */
+export type OverlayRuleScope = "org" | "personal";
+export interface OverlaySet {
+  version: 1;
+  /** `false`: the viewer's own rules are not asked after these. */
+  defaults?: boolean;
+  /** At most 100. The first that fits and sets a corner gives it. */
+  rules: OverlayRule[];
+}
+export interface OverlayRule {
+  /** Unique in its set. */
+  id: string;
+  name?: string;
+  /** Whose it is, in `config.overlay`; "org" without it. In a store its place says so. */
+  scope?: OverlayRuleScope;
+  /** Of an organisation's rule: it goes before the reader's. */
+  locked?: boolean;
+  /** Without it, or `{}`: every pane. */
+  match?: OverlayMatch;
+  /** The corners it sets, others are left to the rules after it. `[]`: empty on purpose. A corner is a list of lines (at most 8), a line of values (at most 6). */
+  corners: Partial<Record<Corner, OverlayValue[][]>>;
+}
+/** All that are given have to fit; of a list any one, but of `imageTypes` and `attributes` all. */
+export interface OverlayMatch {
+  modalities?: string[];
+  sopClassUids?: string[];
+  views?: OverlayView[];
+  /** What the study is beside the open one. `{ prior: 1 }`: the most recent of the comparable priors. Any other word is the host's (`studyRoles`). */
+  study?: (StudyRole | { prior: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | "oldest" } | (string & {}))[];
+  /** Part of Body Part Examined. */
+  bodyParts?: string[];
+  /** Part of Series Description or Protocol Name. */
+  descriptions?: string[];
+  imageTypes?: string[];
+  attributes?: { tag: string; creator?: string; in?: string[]; contains?: string[]; exists?: boolean; min?: number; max?: number }[];
+}
+export type OverlayView = "stack" | "tiles" | "plane" | "3d" | "slide" | "document";
+export type StudyRole = "current" | "prior" | "sameDay" | "later" | "undated";
+/** By Study Instance UID. */
+export type StudyRoleWords = Record<string, string | string[]>;
+/** What the viewer calculates: those a pane has a menu or a warning for first, then plain text. */
+export type OverlayValueId =
+  | "series" | "image" | "link" | "study" | "notes" | "window" | "zoom" | "lossy" | "magnification" | "slide" | "level" | "focalPlane"
+  | "opticalPath" | "count" | "studyDate" | "studyRole" | "studyAge" | "studyDescription" | "accession" | "patientName" | "patientId"
+  | "patientBirthDate";
+export type OverlayValue =
+  | { value: OverlayValueId; before?: string; after?: string }
+  /**
+   * An attribute: a keyword, "(0018,0050)", a path into a sequence ("RadiopharmaceuticalInformationSequence.Radiopharmaceutical"), or a list, of
+   * which the first with a value is taken. A private one needs its `creator`. `max`: characters.
+   */
+  | { tag: string | string[]; creator?: string; before?: string; after?: string; decimals?: number; max?: number }
+  | { text: string };
+export interface StoredOverlaySet {
+  set: OverlaySet | null;
+  version?: string | number | null;
+}
+/** The session's "overlay-rules-changed" event. */
+export interface OverlayRulesChange {
+  scope: OverlayRuleScope;
+  source: "viewer" | "store";
+  /** All of that scope now; `null`: none are kept. */
+  set: OverlaySet | null;
+}
+/** What a study is beside the open one: `place` of `of` comparable priors, the most recent first; `marks`: the host's words. */
+export interface StudyPlace {
+  role: StudyRole;
+  place: number | null;
+  of: number | null;
+  /** From the open study. */
+  age: { n: number; unit: "day" | "month" | "year"; isLater: boolean } | null;
+  marks: string[];
+}
+export interface OverlayExplanation {
+  view: OverlayView;
+  study: StudyPlace;
+  /** `null`: no rule sets it. "builtin": the viewer's own. */
+  corners: Record<Corner, { rule: string | null; scope: OverlayRuleScope | "builtin" | null }>;
+  /** Every rule that fits the pane, in order. */
+  fits: { rule: string; scope: OverlayRuleScope | "builtin" }[];
 }
 
 /** The file of "Export my settings": without the reader's name, and never patient data. */
@@ -1441,4 +1549,4 @@ export type Feature =
   | "save" | "document-titles" | "layout-4x4" | "persistence" | "playback" | "mpr-volumes"
   | "compact-chrome" | "status-slot" | "linked-windows" | "quiet-open" | "touch-input" | "phone-layout" | "tablet-layout"
   | "languages" | "ranged-reads" | "paired-protocols" | "saved-states" | "protocol-files" | "protocol-changes"
-  | "own-annotations" | "image-renders" | "labeling" | "model-runs" | "label-reviews" | "segmentations" | "slide-regions" | "parametric-maps" | "page-view" | "slide-levels" | "all-frame-marks" | "colour-marks" | "start-sources" | "time-points" | "series-sets" | "measurement-reports" | "colour-states" | "cad-marks" | "settings-file";
+  | "own-annotations" | "image-renders" | "labeling" | "model-runs" | "label-reviews" | "segmentations" | "slide-regions" | "parametric-maps" | "page-view" | "slide-levels" | "all-frame-marks" | "colour-marks" | "start-sources" | "time-points" | "series-sets" | "measurement-reports" | "colour-states" | "cad-marks" | "settings-file" | "overlay-rules";

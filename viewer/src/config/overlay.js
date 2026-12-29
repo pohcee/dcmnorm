@@ -170,4 +170,12 @@ export function paintCorners(pane, corners, view) {
   }
 }
 
+/** What a part of the pane says now, for the editor's picture of it; "" for nothing. */
+export const partText = (pane, id) =>
+  partsOf(pane, id)
+    .filter((el) => !el.matches(`.hidden, [hidden], [${OFF}]`))
+    .map((el) => el.textContent.trim())
+    .filter(Boolean)
+    .join(" ");
+
 export { resolve };

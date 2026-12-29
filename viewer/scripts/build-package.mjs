@@ -26,6 +26,7 @@ const ENTRIES = [
   { name: "index", module: "src/index.js" },
   { name: "prepare", module: "src/prepare/index.js" },
   { name: "hanging", module: "src/hanging/index.js", data: ["src/hanging/vectors.json"] },
+  { name: "overlay-rules", module: "src/overlay-rules/index.js" },
   { name: "testing", module: "src/testing/index.js" },
   { name: "labeling", module: "src/labeling/index.js" },
   { name: "model", module: "src/model/index.js" },

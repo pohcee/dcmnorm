@@ -24,6 +24,11 @@ import type {
   ViewerConfig,
   ViewerExtension,
   SettingsFile,
+  OverlayExplanation,
+  OverlayRule,
+  OverlayRuleScope,
+  OverlayRulesChange,
+  StudyRoleWords,
   ViewerStores,
   ViewPlace,
   WorkerReadable,
@@ -95,6 +100,12 @@ export interface MountOptions {
    * Anything but an object with a boolean `linked` rejects with a TypeError.
    */
   windows?: { linked?: boolean };
+  /**
+   * What the host calls the patient's studies, by Study Instance UID ("baseline", "nadir"), for the text on the images and
+   * its rules: at most 40 characters, none of the viewer's own words (`StudyRole`). Of the study that is opened with it only:
+   * `openStudy` takes others. Feature "overlay-rules".
+   */
+  studyRoles?: StudyRoleWords;
   /** The largest file that is read whole, where a file has to be (default 1 GiB). */
   wholeReadMaxBytes?: number;
 }
@@ -170,6 +181,11 @@ export interface ViewerSession {
    * Only differences are told, so what a host passes on and gets back isn't told again. -> takes the listener off.
    */
   on(event: "protocols-changed", listener: (event: ProtocolsChange) => void): () => void;
+  /**
+   * The kept rules of the text on the images are others now: saved here ("viewer"), or by anyone else ("store"). -> takes the
+   * listener off. Feature "overlay-rules".
+   */
+  on(event: "overlay-rules-changed", listener: (event: OverlayRulesChange) => void): () => void;
   /** `set` and `applyProtocol` wait for a study that is being opened, and answer with what was applied. */
   readonly layout: {
     get(): LayoutState;
@@ -205,6 +221,17 @@ export interface ViewerSession {
      */
     import(file: SettingsFile | string): Promise<{ settings: string[]; protocols: Protocol[]; skipped: string[] }>;
   };
+  /** The rules of the text on the images (docs/viewer.md "Text on the images"). Feature "overlay-rules". */
+  readonly overlayRules: {
+    /** Those that count, in the order they are asked: the first that fits a pane and sets a corner gives it. */
+    get(): { rule: OverlayRule; scope: OverlayRuleScope }[];
+    /** Which rule gave each corner of a pane (its number, the active one without); `null` when it shows no study. */
+    explain(pane?: number): OverlayExplanation | null;
+    /** Shows the editor; `false` where `config.allow.editOverlays` is `false` or no study is open. */
+    edit(): boolean;
+  };
+  /** As `MountOptions.studyRoles`, for the study that is open: replaces all of them. */
+  setStudyRoles(roles: StudyRoleWords | null): void;
   readonly hanging: {
     /** Shows a protocol in "Manage my protocols"; whether there is one. */
     edit(id: string): boolean;
@@ -244,7 +271,7 @@ export interface ViewerSession {
    * AbortError when it was called again (whatever the reader answered) or the session was closed meanwhile. For the
    * study that is open already nothing changes.
    */
-  openStudy(studyUid: string, options?: { ask?: boolean }): Promise<boolean>;
+  openStudy(studyUid: string, options?: { ask?: boolean; studyRoles?: StudyRoleWords }): Promise<boolean>;
   /**
    * Closes the viewer and leaves the element empty. The windows on other screens stay open, blank. -> `false`: work
    * would be lost (no draft can keep it) or an extension objected, and the reader stays; the viewer goes on. Work that

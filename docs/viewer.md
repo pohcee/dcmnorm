@@ -2034,8 +2034,8 @@ before are still listed). When the browser refuses to store a state, the viewer 
 
 - **Use when a patient has:** the modalities, the body part and, if the reader types them, words of the study's description.
   With more studies on the screen (up to four) there is a rule for each: another kind of study by its own modalities, an
-  earlier one of the same kind by its place, as the most recent, the second or third most recent, or the oldest (the
-  baseline). A study has to have all the modalities of its rule, so a protocol made of a PET/CT isn't hung for a CT alone.
+  earlier one of the same kind by its place, as the most recent, the second or third most recent, or the
+  oldest. A study has to have all the modalities of its rule, so a protocol made of a PET/CT isn't hung for a CT alone.
 - **Panes:** a line for each, with the shortest rule that finds its series among those of the study: the modality alone where
   that is enough, else a plane, an image type or a word of the description. The list beside it has the other rules that find it.
   A pane can be left empty.
@@ -2048,9 +2048,9 @@ window in HU, a PET's range in SUV, the colour map, an inverted picture, the sla
 opacity, and the link groups. It leaves out an MR's window (the values differ between scanners), the range of a PET without
 SUV, the slice, zoom, pan, crops, and the place and magnification on a slide.
 
-**A protocol for several studies** (current, prior and baseline of a mammogram; a PET/CT and slides) hangs from any of those
+**A protocol for several studies** (current, latest and oldest prior of a mammogram; a PET/CT and slides) hangs from any of those
 that it has a rule of modalities for, whichever is older, and is applied by itself only for a patient who has all of them.
-From the menu it hangs what there is, and the other panes say which study is missing. "Mammography: with baseline" in the
+From the menu it hangs what there is, and the other panes say which study is missing. "Mammography: with oldest prior" in the
 menu is one: a screen for each study, or the three above each other on one window, the oldest on top. The patient's other studies are often
 known only a moment after the first images: the viewer changes to such a protocol by itself within 15 seconds of the opening, and
 only while the reader hasn't changed anything on the screen. After that a line of text says that it is in the menu. Of several

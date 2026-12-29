@@ -25,6 +25,7 @@ import { SETTINGS, putSettings, takeSettings } from "./settings.js";
 import { isHostRole } from "../overlay-rules/check.js";
 import { fitting, rulesInOrder, setOfList } from "../overlay-rules/resolve.js";
 import { OFF, imageOf, paintCorners, placeKey, resolve } from "./overlay.js";
+import { closeOverlayEditor, openOverlayEditor } from "./overlay-editor.js";
 import { overlayStore } from "./overlay-store.js";
 import { adaptStores } from "./stores.js";
 
@@ -162,6 +163,7 @@ function setOff(selector, off) {
 
 function paintHidden() {
   for (const id of TOOL_IDS) for (const selector of TOOL_PARTS[id] || []) setOff(selector, toolOff(id));
+  setOff("li:has(> #btn-overlay-rules)", !allowed("editOverlays"));
   setOff("#btn-info-select", toolOff("metadata") && toolOff("histogram"));
   for (const id of PANEL_IDS) {
     const part = id === "documents" ? "#btn-documents" : `#sidebar-tab-${id}, #sidebar-pane-${id}`;
@@ -295,7 +297,7 @@ function setsOf(overlay) {
     ...(personal.length ? { personal: { version: 1, rules: personal } } : {}),
   };
 }
-const words = { t: (...args) => globalThis.DVI18n.t(...args), date };
+const words = { get t() { return globalThis.DVI18n.t; }, date };
 const shownBy = (controller) =>
   imageOf(
     controller,
@@ -342,6 +344,12 @@ const api = {
   open(element, { config: given, stores: givenStores, studyRoles: roles } = {}) {
     api.close();
     root = element;
+    // Of the element, which stays when its markup is made anew.
+    root.addEventListener("click", (event) => {
+      if (!event.target.closest || !event.target.closest("#btn-overlay-rules")) return;
+      event.preventDefault();
+      api.overlays.edit();
+    });
     studyRoles = rolesFrom(roles);
     const format = globalThis.DVDateFormat;
     dateFormat = format ? format.get() : null;
@@ -398,6 +406,7 @@ const api = {
 
   /** The markup is another one, as new: a study is opened in place of another. */
   renew() {
+    closeOverlayEditor();
     titles = new Map();
     api.paint();
   },
@@ -420,6 +429,7 @@ const api = {
   },
 
   close() {
+    closeOverlayEditor();
     if (stores) stores.close();
     if (overlays) overlays.close();
     overlays = null;
@@ -635,6 +645,23 @@ const api = {
     of(controller, sets = overlaySets()) {
       const image = shownBy(controller);
       return image && { image, corners: resolve(sets, image, words), fits: fitting(sets, image) };
+    },
+    /** Shows the editor -> whether it did. */
+    edit() {
+      const grid = DV.viewportGrid;
+      if (!root || !grid || !grid.activeController || !allowed("editOverlays")) return false;
+      openOverlayEditor({ overlays: api.overlays, controller: grid.activeController, words, onChange: api.onChange });
+      return true;
+    },
+    /** For a host: which rule gave each corner of a pane (its number; the active one without), and what the study is. */
+    explain(pane) {
+      const grid = DV.viewportGrid;
+      const controller = grid && (pane == null || pane === grid.activeIndex ? grid.activeController : grid.controllers[pane]);
+      const made = controller && api.overlays.of(controller);
+      if (!made) return null;
+      const { view, study } = made.image;
+      const corners = Object.fromEntries(Object.entries(made.corners).map(([id, { rule, scope }]) => [id, { rule, scope }]));
+      return structuredClone({ view, study, corners, fits: made.fits.map(({ rule, scope }) => ({ rule: rule.id, scope })) });
     },
     on(listener) {
       const mine = overlayListeners;
