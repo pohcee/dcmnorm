@@ -283,16 +283,17 @@ function scanWithin(measured) {
 const nameWithoutPhase = (name) => name.replace(PHASE, " ").replace(OTHER_WORDS, " ").replace(/[\d.]+(?:(?:st|nd|rd|th)(?![a-z]))?/gi, " ").replace(/[^a-z]+/gi, " ").trim().toLowerCase();
 const isPhase = (name) => new RegExp(PHASE.source, "i").test(name);
 
-// The phases of a cycle that only the series' names tell: each name has one percentage and is otherwise the same, and they are a whole
+// The phases of a cycle that only the series' names tell: each name has a word for it and one percentage, and is otherwise the same, and they are a whole
 // cycle in even steps, from 0% and without 100% (that is 0% again). A few percentages of anything else, as of a reconstruction
 // ("ASIR 20%", "ASIR 40%"), are none. [[member, percent]...] by cycle, each in order.
 const MIN_NAMED_PHASES = 4;
-const RECONSTRUCTION = /asi|(?<![a-z])(?:as|dr)(?![a-z])|idose|admire|safire|blend|dose/i;
+const GATED = /gat(?:ed|ing)|phase|(?<![a-z])ph(?![a-z])|resp|breath|cardiac|cycle|(?<!\d)4 ?d(?:ct)?(?![a-z])|(?<![a-z])t ?= ?\d/i;
+const RECONSTRUCTION = /(?<![a-z])(?:asir|(?:as|dr)(?![a-z]))|idose|admire|safire|iterat|recon|strength|blend|dose/i;
 function cyclesByName(members) {
   const cycles = new Map();
   for (const member of members) {
     const found = [...(member.series.seriesDescription || "").matchAll(/(\d+(?:\.\d+)?) ?%/g)];
-    if (found.length !== 1 || RECONSTRUCTION.test(member.series.seriesDescription)) continue;
+    if (found.length !== 1 || !GATED.test(member.series.seriesDescription) || RECONSTRUCTION.test(member.series.seriesDescription)) continue;
     const name = member.series.seriesDescription.replace(found[0][0], "%");
     if (!cycles.has(name)) cycles.set(name, []);
     cycles.get(name).push([member, Number(found[0][1])]);
@@ -322,23 +323,30 @@ function scansAcross(measured) {
       return Math.abs(f.along - of.along) <= SAME_PLACE_MM && f.across.every((v, i) => Math.abs(v - of.across[i]) <= SAME_PLACE_PX);
     });
     const phases = members.filter(isSame);
-    if (phases.length < 2 || (phases.length === 2 && !phases.some(({ series }) => isPhase(series.seriesDescription || "")))) continue;
+    const isEnough = (some) => some.length > 2 || (some.length === 2 && some.some(({ series }) => isPhase(series.seriesDescription || "")));
+    if (!isEnough(phases)) continue;
     for (const { frames } of phases) for (const f of frames) f.times = timesOf(f.r);
     const gridOf = (ordered) => first.positions.map((_, p) => new Map(ordered.map((phase, t) => [t, phase.positions[p][0]])));
-    const cycles = phases.every(({ frames }) => frames.every((f) => f.times.percent === null)) ? cyclesByName(phases) : [];
-    for (const cycle of cycles) {
+    const signature = signatureOf(first.frames[0].r);
+    const isNamed = ({ frames }) => frames.every((f) => f.times.percent === null && signatureOf(f.r) === signature);
+    const named = new Set();
+    for (const cycle of cyclesByName(phases.filter(isNamed))) {
       for (const [{ frames }, percent] of cycle) for (const f of frames) f.times.percent = percent;
       const scan = new TimeScan(gridOf(cycle.map(([phase]) => phase)), cycle.length, "percent", true);
-      for (const [{ series }] of cycle) out.set(series, scan);
+      for (const [phase] of cycle) {
+        out.set(phase.series, scan);
+        named.add(phase);
+      }
     }
-    if (cycles.length) continue;
+    const others = phases.filter((phase) => !named.has(phase));
+    if (!isEnough(others)) continue;
     // Of a whole series: the earliest of its images.
     for (const name of ["percent", "at"]) {
-      const values = phases.map(({ frames }) => (frames.every((f) => f.times[name] !== null) ? frames.reduce((least, f) => Math.min(least, f.times[name]), Infinity) : null));
+      const values = others.map(({ frames }) => (frames.every((f) => f.times[name] !== null) ? frames.reduce((least, f) => Math.min(least, f.times[name]), Infinity) : null));
       if (values.includes(null) || new Set(values).size !== values.length) continue;
-      const order = phases.map((_, i) => i).sort((a, b) => values[a] - values[b]);
-      const scan = new TimeScan(gridOf(order.map((i) => phases[i])), phases.length, name === "percent" ? "percent" : "time", true);
-      for (const { series } of phases) out.set(series, scan);
+      const order = others.map((_, i) => i).sort((a, b) => values[a] - values[b]);
+      const scan = new TimeScan(gridOf(order.map((i) => others[i])), others.length, name === "percent" ? "percent" : "time", true);
+      for (const { series } of others) out.set(series, scan);
       break;
     }
   }

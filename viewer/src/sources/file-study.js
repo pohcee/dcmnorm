@@ -494,7 +494,8 @@ class FileStudy {
     }
     this.run(sop, async (signal) => {
       const whole = this.archive.whole ? await this.archive.whole(file, signal) : new Blob([blob, await this.archive.read(file, blob.size, file.size, signal)]);
-      await whole.slice(-1).arrayBuffer(); // a Blob that the browser had no room for is made all the same, and can't be read
+      // A Blob that the browser had no room for is made all the same, and can't be read. One of which only no slice can be made is (worker-readable.js).
+      await whole.slice(-1).arrayBuffer().catch(() => whole.arrayBuffer());
       return whole;
     }, (whole) => {
       this.done(sop);

@@ -61,11 +61,17 @@ test("a breathing-gated CT whose phases only the series' names tell, and percent
   assert.deepEqual(scan(entry, 10).at("1.13.4"), { t: 3, k: 4 });
   assert.equal(scan(study(...cycle(8, (p) => `4D CT ${Math.round(p)} %`))).points.length, 8, "phases of 12.5% that are rounded");
   const not = (name, ...series) => assert.equal(scan(study(...series)), null, name);
-  not("strengths of a reconstruction", phase("ASIR 20%"), phase("ASIR 40%"), phase("ASIR 60%"), phase("ASIR 80%"));
-  not("a reconstruction in quarters", ...[0, 25, 50, 75].map((p) => phase(`LUNG A${p}% ASiR`)));
-  not("all of them, to 100%", ...[0, 20, 40, 60, 80, 100].map((p) => phase(`Mix ${p}%`)));
-  not("three", phase("DR 0%"), phase("DR 33%"), phase("DR 67%"));
+  not("strengths of a reconstruction", ...[0, 25, 50, 75].map((p) => phase(`Gated LUNG A${p}% ASiR`)));
+  not("the same in words", ...[0, 25, 50, 75].map((p) => phase(`Phase 1 iterative ${p}%`)));
+  not("nothing that says it is a cycle", ...[0, 25, 50, 75].map((p) => phase(`Mix ${p}%`)));
+  not("all of them, to 100%", ...[0, 20, 40, 60, 80, 100].map((p) => phase(`Gated ${p}%`)));
+  not("three", phase("Gated 0%"), phase("Gated 33%"), phase("Gated 67%"));
+  not("other places", ...[0, 25, 50, 75].map((p) => phase(`Gated ${p}%`, { FrameOfReferenceUID: `9.${p}` })));
+  not("another kernel in one image", ...[0, 25, 50, 75].map((p) => ({ description: `Gated ${p}%`, images: grid(1, 5, (t, k) => ({ AcquisitionTime: clock(0), AcquisitionNumber: 1, ConvolutionKernel: p === 50 && k === 3 ? "B70" : "B30" })) })));
   not("breathing out and in", ...[0, 25, 50, 75].map((p, i) => phase(`Resp ${p}% ${i % 2 ? "Ex" : "In"}`)));
+  for (const name of ["Basic Gated 0%", "4DCT T=0%", "Resp 0%"]) assert.equal(scan(study(...cycle(4, (p) => name.replace("0%", `${p}%`)))).points.length, 4, name);
+  const both = study(...cycle(4, (p) => `S1 Gated ${p}%`), ...[0, 50].map((p, i) => phase(`S2 Gated ${p}% arterial`, { AcquisitionTime: clock(30 * (i + 1)) })));
+  assert.deepEqual([scan(both, 0).points.length, scan(both, 4)?.points.map((p) => p.label)], [4, ["0 s", "30 s"]], "the others by their times");
   not("a cycle with a phase missing", ...[0, 10, 20, 40, 50, 60, 70, 80, 90].map((p) => phase(`Gated ${p}%`)));
 });
 

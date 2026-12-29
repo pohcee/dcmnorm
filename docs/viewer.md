@@ -3061,7 +3061,8 @@ once and at least three quarters of all slices there at all time points. The tim
 series of its own: of the same frame of reference, slices, technique and name, but for words such as "arterial", "delayed" or "2nd pass" (just two series have to have such a word).
 What says the order is the first of these that tells all images at a position apart: Temporal Position Index or Identifier, Nominal Percentage of
 Cardiac Phase (or `TP80PC` in a CT's Scan Options), Trigger Time, Frame Reference Time, Acquisition Number, Acquisition Date and Time, Content Date and Time. Where each time point is a series, also
-the percentage in the series' names, if they are otherwise the same and make a whole cycle in even steps ("Gated, 0%" to "Gated, 90%", as of a breathing-gated CT). A series whose images differ in something else at one
+the percentage in the series' names, if no image has another one, a word such as "gated", "phase" or "4D" is in them, they are otherwise the same, and at least four make a whole
+cycle in even steps ("Gated, 0%" to "Gated, 90%", as of a breathing-gated CT). A series whose images differ in something else at one
 position, as b-values, echoes, inversion times or kernels, isn't one: its [sets](#sets-of-one-series) are listed apart.
 
 A host's metadata has to have those attributes for it, and a source that makes the volumes itself says whether it can make one of some of a series' images: the capability

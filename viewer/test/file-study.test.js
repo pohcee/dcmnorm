@@ -293,7 +293,8 @@ test("a browser that has no room for more files: what can't come is failed with 
   globalThis.Blob = class extends RealBlob {
     slice(...range) {
       if (range[0] !== -1 || !isFull || left-- > 0) return super.slice(...range);
-      return { arrayBuffer: async () => { throw new DOMException("The requested file could not be read", "NotReadableError"); } };
+      this.arrayBuffer = async () => { throw new DOMException("The requested file could not be read", "NotReadableError"); };
+      return this;
     }
   };
   try {
