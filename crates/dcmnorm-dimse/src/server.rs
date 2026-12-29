@@ -18,7 +18,7 @@ use crate::error::{Error, Result};
 use crate::pdu::{
     AbortRQSource, AssociationAC, AssociationRJ, AssociationRJResult, Pdu,
     PresentationContextNegotiated, PresentationContextResult, PresentationContextResultReason,
-    UserVariableItem, DEFAULT_IO_TIMEOUT, DEFAULT_MAX_PDU, MAX_PDU_LENGTH_CEILING,
+    RoleSelection, UserVariableItem, DEFAULT_IO_TIMEOUT, DEFAULT_MAX_PDU, MAX_PDU_LENGTH_CEILING,
 };
 
 const APPLICATION_CONTEXT_NAME: &str = "1.2.840.10008.3.1.1.1";
@@ -41,6 +41,9 @@ pub struct ServerAssociationOptions {
     /// allow-list and `promiscuous`: lets a promiscuous acceptor still turn down a service it
     /// can't provide, so the requestor knows before it sends anything.
     refused_abstract_syntax_uids: std::collections::HashSet<String>,
+    /// SOP classes whose proposed SCP/SCU roles are accepted, whichever they are. For any other
+    /// the proposal is left unanswered, which keeps the default roles (PS3.7 D.3.3.4).
+    role_selection_uids: std::collections::HashSet<String>,
     promiscuous: bool,
     /// Allow-listed transfer syntaxes. Empty (production `scp.rs`'s mode - never configured)
     /// accepts the first transfer syntax per context the registry supports. Non-empty (the
@@ -57,6 +60,7 @@ impl Default for ServerAssociationOptions {
             write_timeout: Some(DEFAULT_IO_TIMEOUT),
             abstract_syntax_uids: std::collections::HashSet::new(),
             refused_abstract_syntax_uids: std::collections::HashSet::new(),
+            role_selection_uids: std::collections::HashSet::new(),
             promiscuous: false,
             transfer_syntax_uids: std::collections::HashSet::new(),
         }
@@ -87,6 +91,13 @@ impl ServerAssociationOptions {
     pub fn refuse_abstract_syntax(mut self, abstract_syntax_uid: impl Into<String>) -> Self {
         self.refused_abstract_syntax_uids
             .insert(abstract_syntax_uid.into());
+        self
+    }
+
+    /// Accept the SCP/SCU roles a requestor proposes for this SOP class (repeatable), whichever
+    /// they are: this side can act as either.
+    pub fn accept_role_selection(mut self, sop_class_uid: impl Into<String>) -> Self {
+        self.role_selection_uids.insert(sop_class_uid.into());
         self
     }
 
@@ -253,6 +264,26 @@ impl ServerAssociationOptions {
             })
             .collect();
 
+        // Accepted as proposed, for the listed SOP classes that have an accepted context; one answer
+        // for each class, whatever the requestor repeated.
+        let mut role_selections: Vec<RoleSelection> = Vec::new();
+        for item in &rq.user_variables {
+            let UserVariableItem::RoleSelection(role) = item else {
+                continue;
+            };
+            let accepted = self.role_selection_uids.contains(&role.sop_class_uid)
+                && presentation_contexts.iter().any(|pc| {
+                    pc.reason == PresentationContextResultReason::Acceptance
+                        && pc.abstract_syntax.trim_end_matches(['\0', ' ']) == role.sop_class_uid
+                });
+            let answered = role_selections
+                .iter()
+                .any(|answer| answer.sop_class_uid == role.sop_class_uid);
+            if accepted && !answered {
+                role_selections.push(role.clone());
+            }
+        }
+
         let ac = Pdu::AssociationAC(AssociationAC {
             protocol_version: PROTOCOL_VERSION,
             calling_ae_title: rq.calling_ae_title.clone(),
@@ -266,15 +297,23 @@ impl ServerAssociationOptions {
                     transfer_syntax: pc.transfer_syntax.clone(),
                 })
                 .collect(),
-            user_variables: vec![
+            user_variables: [
                 UserVariableItem::MaxLength(self.max_pdu_length),
                 UserVariableItem::ImplementationClassUID(
                     crate::IMPLEMENTATION_CLASS_UID.to_owned(),
                 ),
-                UserVariableItem::ImplementationVersionName(
-                    crate::IMPLEMENTATION_VERSION_NAME.to_owned(),
-                ),
-            ],
+            ]
+            .into_iter()
+            .chain(
+                role_selections
+                    .iter()
+                    .cloned()
+                    .map(UserVariableItem::RoleSelection),
+            )
+            .chain([UserVariableItem::ImplementationVersionName(
+                crate::IMPLEMENTATION_VERSION_NAME.to_owned(),
+            )])
+            .collect(),
         });
         conn::send_pdu(&mut stream, &ac)?;
 
@@ -284,6 +323,7 @@ impl ServerAssociationOptions {
             requestor_max_pdu_length,
             acceptor_max_pdu_length: self.max_pdu_length,
             presentation_contexts,
+            role_selections,
             peer_ae_title: rq.calling_ae_title,
         })
     }
@@ -300,12 +340,19 @@ pub struct ServerAssociation<S> {
     /// full so a caller can log why a context wasn't usable (see this crate's module doc and
     /// `scp.rs`'s own comment about production incident 2026-07-28).
     presentation_contexts: Vec<PresentationContextNegotiated>,
+    role_selections: Vec<RoleSelection>,
     peer_ae_title: String,
 }
 
 impl<S: std::io::Read + std::io::Write> ServerAssociation<S> {
     pub fn presentation_contexts(&self) -> &[PresentationContextNegotiated] {
         &self.presentation_contexts
+    }
+
+    /// The role selections that were proposed and accepted (see
+    /// [`ServerAssociationOptions::accept_role_selection`]).
+    pub fn role_selections(&self) -> &[RoleSelection] {
+        &self.role_selections
     }
 
     pub fn peer_ae_title(&self) -> &str {
@@ -393,6 +440,50 @@ mod tests {
     fn max_pdu_length_is_clamped_to_the_ceiling_regardless_of_request() {
         let opts = ServerAssociationOptions::new().max_pdu_length(u32::MAX);
         assert_eq!(opts.max_pdu_length, MAX_PDU_LENGTH_CEILING);
+    }
+
+    /// The requestor's proposal comes back for a listed SOP class with an accepted context, once;
+    /// for the rest there is no answer, and so the default roles.
+    #[test]
+    fn a_role_selection_is_answered_only_for_a_listed_and_accepted_sop_class() {
+        const LISTED: &str = "1.2.840.10008.1.20.1";
+        const UNLISTED: &str = "1.2.840.10008.5.1.4.1.1.2";
+        const REFUSED: &str = "1.2.840.10008.3.1.2.3.3";
+        let role = |uid: &str, scu_role, scp_role| RoleSelection {
+            sop_class_uid: uid.to_owned(),
+            scu_role,
+            scp_role,
+        };
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut association = ServerAssociationOptions::new()
+                .promiscuous(true)
+                .refuse_abstract_syntax(REFUSED)
+                .accept_role_selection(LISTED)
+                .accept_role_selection(REFUSED)
+                .establish(stream)
+                .unwrap();
+            let roles = association.role_selections().to_vec();
+            assert_eq!(association.receive().unwrap(), Pdu::ReleaseRQ);
+            association.send(&Pdu::ReleaseRP).unwrap();
+            roles
+        });
+        let mut options = crate::ClientAssociationOptions::new();
+        for uid in [LISTED, UNLISTED, REFUSED] {
+            options = options
+                .with_presentation_context(uid, vec![IMPLICIT_VR_LE.to_owned()])
+                .with_role_selection(role(uid, false, true));
+        }
+        let client = options
+            .with_role_selection(role(LISTED, true, true))
+            .establish_with(&address)
+            .unwrap();
+        let expected = [role(LISTED, false, true)];
+        assert_eq!(client.role_selections(), expected);
+        client.release().unwrap();
+        assert_eq!(server.join().unwrap(), expected);
     }
 
     #[test]

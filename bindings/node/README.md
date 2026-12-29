@@ -370,10 +370,12 @@ Statuses the SCP sends itself: 0x0122 for an N-CREATE/N-SET of a SOP class not i
 presentation context not accepted for that SOP class, 0x0117 for an N-SET without a Requested SOP
 Instance UID, 0x0110 for a data set that cannot be decoded, 0x0213 for a data set over 4 MiB or
 when too many callbacks are still running, and 0x0211 (unrecognized operation) for N-GET,
-N-ACTION, N-DELETE and N-EVENT-REPORT. A data set the callback won't get is read and dropped as it
+N-DELETE, N-ACTION and N-EVENT-REPORT (the last two reach the callback for a listed SOP class other
+than MPPS, see [storage commitment](#storage-commitment-n-action--n-event-report)). A data set the callback won't get is read and dropped as it
 arrives, never held in memory. The association stays usable after each.
 
-`normalizedScu(destination, requestJson, options?, onLog?)` sends one N-CREATE or N-SET on an
+`normalizedScu(destination, requestJson, options?, onLog?)` sends one N-CREATE or N-SET (or
+N-ACTION or N-EVENT-REPORT) on an
 association of its own: `requestJson` is `{command, sopClassUid, sopInstanceUid?, dataset?}`
 (`dataset` standard DICOM JSON; absent or `null` sends none; an N-SET needs `sopInstanceUid`).
 `options` are `{callingAeTitle?, calledAeTitle?, maxPduLength?, timeoutMs?, transferSyntaxes?}`.
@@ -391,6 +393,63 @@ const { status, sopInstanceUid } = await dcmnorm.normalizedScu("ris:104",
 await dcmnorm.normalizedScu("ris:104",
   JSON.stringify({ command: "N-SET", sopClassUid: "1.2.840.10008.3.1.2.3.3", sopInstanceUid, dataset: completed }), ris);
 ```
+
+### Storage commitment (N-ACTION / N-EVENT-REPORT)
+
+Storage Commitment Push Model (`1.2.840.10008.1.20.1`, PS3.4 J.3) is one N-ACTION, "will you keep
+these instances?", and later one N-EVENT-REPORT with the answer, usually on an association that the
+provider opens. Both go through the two functions above; `supportsStorageCommitment()` returns
+`true` in a build that has them. List the SOP class in `normalizedSopClasses`, next to MPPS if you
+take that too. Unlisted, it is refused at association negotiation.
+
+`onNormalizedRequest` then gets `command: "N-ACTION"` with `actionTypeId` (1), or `command:
+"N-EVENT-REPORT"` with `eventTypeId` (1 all committed, 2 failures exist), `dataset` being the Action
+or Event Information. `sopInstanceUid` is the same for every request, `1.2.840.10008.1.20.1.1`; the
+Transaction UID (0008,1195) tells requests apart. `normalizedScu` takes the same `command`,
+`sopInstanceUid` and `actionTypeId` or `eventTypeId`, and rejects without them.
+
+A provider answers the N-ACTION at once and sends the result when it has it, under the AE title the
+request was sent to:
+
+```js
+const COMMITMENT = "1.2.840.10008.1.20.1";
+const server = dcmnorm.startDicomServer(104, cacheDir, "ARCHIVE", null, null,
+  onFind, onMove, onAssociationComplete, onLog, null, null,
+  async (err, requestJson) => {
+    const { command, callingAeTitle, dataset } = JSON.parse(requestJson);
+    if (command !== "N-ACTION") return JSON.stringify({ status: 0x0211 });
+    const address = addressOf(callingAeTitle); // your own list: the request doesn't say where to answer
+    if (!address) return JSON.stringify({ status: 0x0110, errorComment: "unknown AE title" });
+    queue.add(() => report(address, callingAeTitle, dataset));
+    return JSON.stringify({ status: 0 });
+  }, [COMMITMENT]);
+
+async function report(address, calledAeTitle, asked) {
+  const { kept, failed } = await check(asked["00081199"].Value); // items with 00081150 and 00081155
+  const dataset = { "00081195": asked["00081195"] };
+  if (kept.length) dataset["00081199"] = { vr: "SQ", Value: kept };
+  if (failed.length) dataset["00081198"] = { vr: "SQ", Value: failed }; // each with a 00081197 reason
+  await dcmnorm.normalizedScu(address, JSON.stringify({
+    command: "N-EVENT-REPORT", sopClassUid: COMMITMENT, sopInstanceUid: "1.2.840.10008.1.20.1.1",
+    eventTypeId: failed.length ? 2 : 1, dataset,
+  }), { callingAeTitle: "ARCHIVE", calledAeTitle, timeoutMs: 30000 });
+}
+```
+
+A sender does the reverse: `normalizedScu` with the N-ACTION, and a server whose
+`onNormalizedRequest` takes the N-EVENT-REPORT.
+
+- Roles (PS3.7 D.3.3.4): an N-EVENT-REPORT comes from the provider, so `normalizedScu` proposes the
+  SCP role for its side. It rejects if the peer refuses that. If the peer accepts the SOP class but
+  doesn't answer the proposal, the report is sent all the same, and `onLog` says so. The server
+  accepts whichever roles are proposed for a listed SOP class.
+- `normalizedScu` ends its association after the response, so it doesn't take a result that the
+  provider tries to send on the association of the N-ACTION. A provider has to be able to use
+  another one.
+- Statuses the server sends itself, besides those above: 0x0117 for a request without a SOP Instance
+  UID, 0x0123 for an N-ACTION without an Action Type ID, 0x0113 for an N-EVENT-REPORT without an
+  Event Type ID, and 0x0211 for an N-CREATE or N-SET of this SOP class. The 4 MiB limit leaves room
+  for some 30,000 instances in one request.
 
 ### MPR (Multiplanar Reformation)
 

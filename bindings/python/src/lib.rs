@@ -2782,22 +2782,25 @@ impl DicomServerHandle {
 /// "..."}` for a failure status. An exception, or a return value that isn't that shape, answers
 /// 0xC000. Other C-FINDs still go to `on_find`.
 ///
-/// `on_normalized_request(request: dict) -> dict`, if given, answers N-CREATE and N-SET (DIMSE-N)
-/// for the SOP classes in `normalized_sop_classes` (default: Modality Performed Procedure Step,
-/// `1.2.840.10008.3.1.2.3.3`), which are then accepted at association negotiation. `request` has
-/// `command` (`"N-CREATE"` or `"N-SET"`), `sop_class_uid`, `sop_instance_uid` (generated as
+/// `on_normalized_request(request: dict) -> dict`, if given, answers N-CREATE, N-SET, N-ACTION and
+/// N-EVENT-REPORT (DIMSE-N) for the SOP classes in `normalized_sop_classes` (default: Modality
+/// Performed Procedure Step, `1.2.840.10008.3.1.2.3.3`; Storage Commitment Push Model,
+/// `1.2.840.10008.1.20.1`, has to be listed), which are then accepted at association negotiation,
+/// with the SCP/SCU roles the requestor proposes. `request` has `command`, `action_type_id` (an
+/// N-ACTION) or `event_type_id` (an N-EVENT-REPORT), `sop_class_uid`, `sop_instance_uid` (generated as
 /// `2.25.<decimal>` for an N-CREATE without one, and returned in the response),
 /// `calling_ae_title`, `called_ae_title`, `peer` and `dataset` (standard DICOM JSON, `{}` if none).
 /// It must return `{"status": 0, "sop_instance_uid"?: ..., "dataset"?: {...}, "error_comment"?:
-/// ...}`; an exception, or a return value that isn't that shape, answers 0x0110. Without it the
-/// MPPS SOP classes are refused at negotiation; an N-CREATE/N-SET for an unlisted SOP class, or
-/// on a presentation context not accepted for its SOP class, is answered 0x0122, one with a data
-/// set over 4 MiB 0x0213, and N-GET/N-ACTION/N-DELETE/N-EVENT-REPORT 0x0211 (a data set the
-/// callback won't get is dropped as it arrives). The callback decides who may change a step: a UID
+/// ...}`; an exception, or a return value that isn't that shape, answers 0x0110. The MPPS
+/// and storage commitment SOP classes are refused at negotiation unless listed; an N-CREATE/N-SET
+/// for an unlisted SOP class, or a request on a presentation context not accepted for its SOP
+/// class, is answered 0x0122, one with a data set over 4 MiB 0x0213, and N-GET, N-DELETE, an
+/// N-ACTION/N-EVENT-REPORT for an unlisted SOP class and an operation the SOP class doesn't have
+/// 0x0211 (a data set the callback won't get is dropped as it arrives). The callback decides who may change a step: a UID
 /// is no authority (remember who created it, check that at N-SET).
 ///
-/// Accepts every proposed presentation context regardless of abstract syntax (but the MPPS SOP
-/// classes, unless listed in `normalized_sop_classes`) - this is a permissive "accept anything a
+/// Accepts every proposed presentation context regardless of abstract syntax (but the MPPS and
+/// storage commitment SOP classes, unless listed in `normalized_sop_classes`) - this is a permissive "accept anything a
 /// real sender proposes" SCP, not a curated allow-list. A C-CANCEL-RQ during a C-FIND stops the
 /// matches and answers 0xFE00.
 #[pyfunction]
@@ -2879,12 +2882,22 @@ fn supports_normalized_services() -> bool {
     true
 }
 
+/// Whether this build takes and sends N-ACTION and N-EVENT-REPORT (`on_normalized_request`,
+/// `normalized_scu`), as storage commitment needs. Always `True` here.
+#[pyfunction]
+fn supports_storage_commitment() -> bool {
+    true
+}
+
 /// Sends one DIMSE-N request - N-CREATE or N-SET, e.g. a Modality Performed Procedure Step created
-/// IN PROGRESS and later set COMPLETED - to `destination` ("host:port") on an association of its
-/// own. `request` is a dict (or its JSON string): `{"command": "N-CREATE" | "N-SET",
-/// "sop_class_uid": "1.2.840.10008.3.1.2.3.3", "sop_instance_uid"?: ..., "dataset"?: {...}}`
-/// (`dataset` standard DICOM JSON; absent or `None` sends no data set; an N-CREATE without
-/// `sop_instance_uid` lets the SCP assign one; an N-SET needs it). Returns `{"status",
+/// IN PROGRESS and later set COMPLETED, or N-ACTION or N-EVENT-REPORT, e.g. a storage commitment
+/// request or result - to `destination` ("host:port") on an association of its own. `request` is a
+/// dict (or its JSON string): `{"command": "N-CREATE" | "N-SET" | "N-ACTION" | "N-EVENT-REPORT",
+/// "sop_class_uid": "1.2.840.10008.3.1.2.3.3", "sop_instance_uid"?: ..., "action_type_id"?: 1,
+/// "event_type_id"?: 1, "dataset"?: {...}}` (`dataset` standard DICOM JSON; absent or `None` sends
+/// no data set; an N-CREATE without `sop_instance_uid` lets the SCP assign one, the others need it;
+/// an N-ACTION needs `action_type_id`, an N-EVENT-REPORT `event_type_id`). An N-EVENT-REPORT
+/// proposes the SCP role for this side, and raises if the peer refuses it. Returns `{"status",
 /// "sop_instance_uid", "dataset", "error_comment"}`: every status is a result (check `status`),
 /// `dataset` is `{}` when the response had none, `sop_instance_uid` the request's when the
 /// response leaves it out. Raises `DcmnormError` for a bad request, a failed exchange (no
@@ -2964,6 +2977,7 @@ fn dcmnorm(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(find_matches, module)?)?;
     module.add_function(wrap_pyfunction!(normalized_scu, module)?)?;
     module.add_function(wrap_pyfunction!(supports_normalized_services, module)?)?;
+    module.add_function(wrap_pyfunction!(supports_storage_commitment, module)?)?;
     module.add_function(wrap_pyfunction!(move_scu, module)?)?;
     module.add_class::<EchoScuHandle>()?;
     module.add_class::<StoreScuHandle>()?;

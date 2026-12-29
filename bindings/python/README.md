@@ -37,6 +37,7 @@ python test/smoke.py         # core / render / MPR / texture-export / frames smo
 python test/smoke_dimse.py   # DIMSE SCU + SCP smoke test (echo/store/find/move, callbacks)
 python test/smoke_worklist.py  # Modality Worklist C-FIND (on_find_dataset + find_scu)
 python test/smoke_mpps.py      # MPPS N-CREATE / N-SET (on_normalized_request + normalized_scu)
+python test/smoke_storage_commitment.py  # storage commitment N-ACTION / N-EVENT-REPORT, both roles
 python test/smoke_association.py  # on_find/on_move/on_association_complete told the association (with_association)
 ```
 
@@ -530,16 +531,20 @@ event - association open/close, each request/response, release/abort). `destinat
   instances instead of the whole study.
 - `normalized_scu(destination, request: dict | str, calling_ae_title=None, called_ae_title=None, max_pdu_length=None, timeout_ms=None, on_log=None, transfer_syntaxes=None) -> dict`
   - one DIMSE-N request on an association of its own: N-CREATE or N-SET, e.g. a Modality Performed
-  Procedure Step created `IN PROGRESS` and later set `COMPLETED` (PS3.4 F.7). `request` is
-  `{"command": "N-CREATE" | "N-SET", "sop_class_uid": "1.2.840.10008.3.1.2.3.3",
-  "sop_instance_uid"?: ..., "dataset"?: {...}}` (`dataset` standard DICOM JSON; absent or `None`
-  sends no data set; an N-CREATE without `sop_instance_uid` lets the SCP assign one, an N-SET
-  needs it). Returns `{"status", "sop_instance_uid", "dataset", "error_comment"}` - every status
+  Procedure Step created `IN PROGRESS` and later set `COMPLETED` (PS3.4 F.7), or N-ACTION or
+  N-EVENT-REPORT, e.g. a storage commitment request or result (PS3.4 J.3). `request` is
+  `{"command": "N-CREATE" | "N-SET" | "N-ACTION" | "N-EVENT-REPORT", "sop_class_uid":
+  "1.2.840.10008.3.1.2.3.3", "sop_instance_uid"?: ..., "action_type_id"?: 1, "event_type_id"?: 1,
+  "dataset"?: {...}}` (`dataset` standard DICOM JSON; absent or `None` sends no data set; an
+  N-CREATE without `sop_instance_uid` lets the SCP assign one, the others need it; an N-ACTION
+  needs `action_type_id`, an N-EVENT-REPORT `event_type_id`). An N-EVENT-REPORT proposes the SCP
+  role for this side and raises if the peer refuses it. Returns `{"status", "sop_instance_uid", "dataset", "error_comment"}` - every status
   the SCP answers is a result, so check `status`; `dataset` is `{}` when the response had none.
   Raises `DcmnormError` for a bad request, a failed exchange (no association, the SOP class not
   accepted, a timeout) or a response about another SOP class or instance (or a successful N-CREATE
   that doesn't name the instance it created); a late or failed release after the response is only
-  logged. `supports_normalized_services()` is `True` in a build that has it.
+  logged. `supports_normalized_services()` is `True` in a build that has it, and
+  `supports_storage_commitment()` in one that has N-ACTION and N-EVENT-REPORT.
 
 Every `*ScuHandle`'s background call runs on its own OS thread (not a shared pool) so a
 long-running `move` can't starve an unrelated concurrent `abort()`/`release()`; `.result()` /
@@ -589,10 +594,12 @@ long-running `move` can't starve an unrelated concurrent `abort()`/`release()`; 
         return {"status": 0, "matches": [json.loads(m) for m in matches]}
     ```
 
-  - `on_normalized_request(request: dict) -> dict` (optional) - answers N-CREATE and N-SET for the
-    SOP classes in `normalized_sop_classes` (default: Modality Performed Procedure Step,
-    `1.2.840.10008.3.1.2.3.3`), which are then accepted at association negotiation (without it the
-    MPPS SOP classes are refused there). `request` has `command` (`"N-CREATE"`/`"N-SET"`),
+  - `on_normalized_request(request: dict) -> dict` (optional) - answers N-CREATE, N-SET, N-ACTION
+    and N-EVENT-REPORT for the SOP classes in `normalized_sop_classes` (default: Modality Performed
+    Procedure Step, `1.2.840.10008.3.1.2.3.3`; Storage Commitment Push Model,
+    `1.2.840.10008.1.20.1`, has to be listed), which are then accepted at association negotiation
+    (the MPPS and storage commitment SOP classes are refused there unless listed). `request` has
+    `command`, `action_type_id` (an N-ACTION) or `event_type_id` (an N-EVENT-REPORT),
     `sop_class_uid`, `sop_instance_uid` (for an N-CREATE without one, a generated
     `2.25.<decimal>` UID that the response returns), `calling_ae_title`, `called_ae_title`, `peer`
     and `dataset` (standard DICOM JSON, `{}` if none). Return `{"status": 0, "dataset"?: {...},
@@ -603,8 +610,10 @@ long-running `move` can't starve an unrelated concurrent `abort()`/`release()`; 
     who created it (`calling_ae_title`, `peer`) and check it at each N-SET; the calling AE title is
     only what the sender says, so where that matters, restrict who can reach the SCP. An
     N-CREATE/N-SET for an unlisted SOP class, or on a presentation context not accepted for its SOP
-    class, is answered 0x0122, one with a data set over 4 MiB 0x0213, and N-GET, N-ACTION,
-    N-DELETE and N-EVENT-REPORT 0x0211; a data set the callback won't get is dropped as it arrives.
+    class, is answered 0x0122, one with a data set over 4 MiB 0x0213, and N-GET, N-DELETE, an
+    N-ACTION/N-EVENT-REPORT for an unlisted SOP class and an operation the SOP class doesn't have
+    0x0211; a data set the callback won't get is dropped as it arrives. For how storage commitment
+    works with this, see the [Node README](../node/README.md#storage-commitment-n-action--n-event-report).
 
   Unlike the Node bindings (whose JS callbacks are inherently async and need a
   `ThreadsafeFunction`/Promise/oneshot-channel bridge - see that crate's own comment on

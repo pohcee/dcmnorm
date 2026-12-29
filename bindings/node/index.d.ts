@@ -894,10 +894,13 @@ export interface NativeResult {
 
 /**
  * Sends one DIMSE-N request - N-CREATE or N-SET, e.g. a Modality Performed Procedure Step created IN PROGRESS and
- * later set COMPLETED - to `destination` ("host:port") on an association of its own. `requestJson` is
- * `{"command":"N-CREATE"|"N-SET","sopClassUid":"1.2.840.10008.3.1.2.3.3","sopInstanceUid"?:"...","dataset"?:{...}}`
- * (`dataset` standard DICOM JSON; absent or `null` sends no data set; an N-CREATE without `sopInstanceUid` lets the
- * SCP assign one; an N-SET needs it). Resolves `{status, sopInstanceUid, dataset, errorComment}`: every status the
+ * later set COMPLETED, or N-ACTION or N-EVENT-REPORT, e.g. a storage commitment request or result - to `destination`
+ * ("host:port") on an association of its own. `requestJson` is `{"command":"N-CREATE"|"N-SET"|"N-ACTION"|
+ * "N-EVENT-REPORT","sopClassUid":"1.2.840.10008.3.1.2.3.3","sopInstanceUid"?:"...","actionTypeId"?:1,"eventTypeId"?:1,
+ * "dataset"?:{...}}` (`dataset` standard DICOM JSON; absent or `null` sends no data set; an N-CREATE without
+ * `sopInstanceUid` lets the SCP assign one, the others need it; an N-ACTION needs `actionTypeId`, an N-EVENT-REPORT
+ * `eventTypeId`). An N-EVENT-REPORT proposes the SCP role for this side, and rejects if the peer refuses it; a peer
+ * that leaves the proposal unanswered still gets the request. Resolves `{status, sopInstanceUid, dataset, errorComment}`: every status the
  * SCP answers is a result (check `status`), `sopInstanceUid` the response's Affected SOP Instance UID (the
  * request's when the response leaves it out, or `null`), `dataset` the response's data set as standard DICOM JSON
  * (`{}` if none), `errorComment` its Error Comment (or `null`). Rejects for a bad request, a failed exchange (no
@@ -1472,22 +1475,25 @@ export declare function singleFrameObject(header: Uint8Array, frameIndex: number
  * and pruned - `findMatches` does both) or `{"status":49152,"errorComment":"..."}` for a failure status.
  * A rejection, or a resolution that isn't that shape, answers 0xC000.
  *
- * `onNormalizedRequest(requestJson)`, if given, answers N-CREATE and N-SET (DIMSE-N) for the SOP classes in
- * `normalizedSopClasses` (default: Modality Performed Procedure Step, `1.2.840.10008.3.1.2.3.3`), which are then
- * accepted at association negotiation. `requestJson` is `{"command":"N-CREATE"|"N-SET","sopClassUid",
- * "sopInstanceUid","callingAeTitle","calledAeTitle","peer","dataset"}`, `dataset` being the request's data set as
+ * `onNormalizedRequest(requestJson)`, if given, answers N-CREATE, N-SET, N-ACTION and N-EVENT-REPORT (DIMSE-N) for
+ * the SOP classes in `normalizedSopClasses` (default: Modality Performed Procedure Step, `1.2.840.10008.3.1.2.3.3`;
+ * Storage Commitment Push Model, `1.2.840.10008.1.20.1`, has to be listed), which are then accepted at association
+ * negotiation, with the SCP/SCU roles the requestor proposes. `requestJson` is `{"command":"N-CREATE"|"N-SET"|
+ * "N-ACTION"|"N-EVENT-REPORT","sopClassUid","sopInstanceUid","actionTypeId"?,"eventTypeId"?,"callingAeTitle",
+ * "calledAeTitle","peer","dataset"}`: `actionTypeId` for an N-ACTION, `eventTypeId` for an N-EVENT-REPORT, `dataset` being the request's data set as
  * standard DICOM JSON (`{}` if none); an N-CREATE without an Affected SOP Instance UID gets a generated
  * `2.25.<decimal>` UID here, returned as the response's Affected SOP Instance UID. It must resolve to a JSON string
  * `{"status":0,"sopInstanceUid"?:"...","dataset"?:{...},"errorComment"?:"..."}` (`sopInstanceUid` only replaces a
  * generated UID; `dataset` is returned in the response). A throw, rejection, or a resolution that isn't that shape
- * answers 0x0110 (processing failure). Without `onNormalizedRequest` the MPPS SOP classes are refused at
- * negotiation. Any N-CREATE/N-SET for an unlisted SOP class, or on a presentation context not accepted for its SOP
- * class, is answered 0x0122, one whose data set is over 4 MiB 0x0213, and N-GET, N-ACTION, N-DELETE and
- * N-EVENT-REPORT 0x0211; a data set the callback won't get is dropped as it arrives, and the association stays usable.
+ * answers 0x0110 (processing failure). The MPPS and storage commitment SOP classes are refused at negotiation unless
+ * listed. Any N-CREATE/N-SET for an unlisted SOP class, or a request on a presentation context not accepted for its
+ * SOP class, is answered 0x0122 and one whose data set is over 4 MiB 0x0213. N-GET, N-DELETE, an
+ * N-ACTION/N-EVENT-REPORT for an unlisted SOP class, and an operation the SOP class doesn't have (N-ACTION for MPPS,
+ * N-CREATE for storage commitment) are answered 0x0211; a data set the callback won't get is dropped as it arrives, and the association stays usable.
  * The callback decides who may change a step: a UID is no authority (remember the creator, check it at N-SET).
  *
- * Accepts every proposed presentation context regardless of abstract syntax (but the MPPS SOP classes, unless
- * listed in `normalizedSopClasses`) - this is a permissive "accept anything a real sender proposes" SCP, not a
+ * Accepts every proposed presentation context regardless of abstract syntax (but the MPPS and storage commitment SOP
+ * classes, unless listed in `normalizedSopClasses`) - this is a permissive "accept anything a real sender proposes" SCP, not a
  * curated allow-list. A C-CANCEL-RQ during a C-FIND stops the matches and answers 0xFE00.
  */
 export declare function startDicomServer(port: number, cachePath: string, aeTitle: string, maxPduLength: number | undefined | null, idleTimeoutMs: number | undefined | null, onFind: TwoStringCallback, onMove: MoveCallback, onAssociationComplete: TwoStringCallback, onLog?: (((err: Error | null, arg: string) => any)) | undefined | null, onFindDataset?: JsonCallback | undefined | null, datasetFindSopClasses?: Array<string> | undefined | null, onNormalizedRequest?: JsonCallback | undefined | null, normalizedSopClasses?: Array<string> | undefined | null): DicomServerHandle
@@ -1545,6 +1551,12 @@ export interface StoreScuResult {
  * lets a caller detect the feature before relying on it. Always `true` here.
  */
 export declare function supportsNormalizedServices(): boolean
+
+/**
+ * Whether this build takes and sends N-ACTION and N-EVENT-REPORT (`onNormalizedRequest`, `normalizedScu`), as storage
+ * commitment needs: lets a caller detect the feature before relying on it. Always `true` here.
+ */
+export declare function supportsStorageCommitment(): boolean
 
 /** Surfaces of triangles: their description, and all points and triangles in one list each. */
 export interface SurfaceObject {
