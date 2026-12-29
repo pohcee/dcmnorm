@@ -602,11 +602,14 @@ fn pick_frame(
     Ok((pixel, offset, length))
 }
 
+/// The samples of a frame, their format, its columns and rows, and what is wrong with it.
+type DecodedSpan = (Vec<u8>, FrameSampleFormat, u32, u32, Option<&'static str>);
+
 /// Reads `[offset, offset + length)` of `source` and decodes it.
 fn decode_span(
     source: &Source,
     (facts, offset, length): (DcmPixelFacts, u64, u64),
-) -> Result<(Vec<u8>, FrameSampleFormat, u32, u32, Option<&'static str>), Coded> {
+) -> Result<DecodedSpan, Coded> {
     caught("codec", || {
         let mut decoder = new_decoder(&facts)?;
         let span = source.read_span(offset, length)?;
