@@ -18,7 +18,7 @@
 export const VERSION = 1;
 export const PARTS = Object.freeze([
   "version", "study", "series", "image", "window", "zoom", "pan", "rotation", "invert", "plane", "slab", "camera", "preset",
-  "crop", "presentation", "fusion", "tiles", "slide",
+  "crop", "presentation", "fusion", "tiles", "slide", "time",
 ]);
 
 const PLANES = ["axial", "coronal", "sagittal", "oblique", "3d"];
@@ -93,6 +93,9 @@ function readPlane(mpr, lacks) {
   }
   const out = { plane: mpr.plane, slabMm: 0, projection: "mip" };
   if (isUid(mpr.seriesUid)) out.seriesUid = mpr.seriesUid;
+  const { timePoint } = mpr;
+  if (isObject(timePoint) && isUid(timePoint.sop)) out.timePoint = { sop: timePoint.sop, ...(Number.isInteger(timePoint.frame) && timePoint.frame > 0 ? { frame: timePoint.frame } : {}) };
+  else if (timePoint) lacks.add("time");
   if (isBasis(mpr.basis) && areNumbers(mpr.origin, 3) && mpr.origin.every((x) => Math.abs(x) <= MAX_MM)) {
     out.basis = mpr.basis;
     out.origin = mpr.origin;
@@ -204,6 +207,8 @@ export function lacking(wanted, now) {
   const [plane, shown] = [wanted.mpr, now.mpr];
   if (!plane) return lacks;
   const isThere = !!shown && shown.plane === plane.plane;
+  const at = (isThere && shown.timePoint) || {};
+  need("time", !plane.timePoint || (plane.timePoint.sop === at.sop && plane.timePoint.frame === at.frame));
   if (plane.plane !== "3d") {
     need("plane", isThere && (!plane.basis || isSamePlace(plane, shown)));
     need("slab", isThere ? near(plane.slabMm, shown.slabMm, 0.01) && plane.projection === shown.projection : !plane.slabMm);

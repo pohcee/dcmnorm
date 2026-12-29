@@ -261,6 +261,17 @@ pub fn plan_volume_from_geometry(
 /// distinct positions, a deshear that fits. A header that names a colour
 /// PhotometricInterpretation is refused as the decode would refuse it.
 pub fn plan_volume_from_headers_bytes(headers: &[&[u8]]) -> Result<VolumeFramePlan, VolumeError> {
+    plan_volume_of_frames_from_headers_bytes(headers, &[])
+}
+
+/// [`plan_volume_from_headers_bytes`] of some of the frames: `frames[file]` holds the indices
+/// (from 0) of that file's frames that are slices of the volume, `None` (or no entry) all of
+/// them. For an object that holds several volumes, such as the time points of a perfusion scan.
+/// An index past the file's frames is refused.
+pub fn plan_volume_of_frames_from_headers_bytes(
+    headers: &[&[u8]],
+    frames: &[Option<Vec<usize>>],
+) -> Result<VolumeFramePlan, VolumeError> {
     if headers.is_empty() {
         return Err(VolumeError::Empty);
     }
@@ -271,8 +282,20 @@ pub fn plan_volume_from_headers_bytes(headers: &[&[u8]]) -> Result<VolumeFramePl
     let file_headers = objects
         .iter()
         .enumerate()
-        .map(|(file, object)| extract_file_header(object, file))
-        .collect::<Result<Vec<_>, _>>()?;
+        .map(|(file, object)| {
+            let mut header = extract_file_header(object, file)?;
+            if let Some(wanted) = frames.get(file).and_then(Option::as_ref) {
+                if let Some(frame) = wanted.iter().find(|&&frame| frame >= header.frames.len()) {
+                    return Err(VolumeError::InconsistentGeometry(format!(
+                        "file {file} has {} frames, no frame {frame}",
+                        header.frames.len()
+                    )));
+                }
+                header.frames.retain(|one| wanted.contains(&one.frame));
+            }
+            Ok(header)
+        })
+        .collect::<Result<Vec<_>, VolumeError>>()?;
     let plan = plan_volume_from_headers(&file_headers)?;
     for &index in &plan.kept {
         let object = &objects[plan.frames[index].file];

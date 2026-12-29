@@ -1569,6 +1569,7 @@
       const tiles = this._tiles();
       if (tiles && this.c.studyEntry && this.c.selectedSeries && this.c.isImageSelectionActive()) {
         this._renderCells(tiles);
+        this._tellCurve(null);
         return;
       }
       const ctx = this.context();
@@ -1577,6 +1578,7 @@
         this.groups = [];
         while (this.svg.firstChild) this.svg.removeChild(this.svg.firstChild);
         this._paintPanel(null, []);
+        this._tellCurve(null);
         return;
       }
       // A shape being drawn or dragged belongs to the image/plane it started on; scrolling away drops it.
@@ -1595,6 +1597,13 @@
       drawGroupsSvg(this.svg, this.groups);
       this._paintPanel(ctx, records);
       if (ctx.mode === "slide" && this.c.slideHud && typeof this.c.slideHud.updateCount === "function") this.c.slideHud.updateCount();
+      this._tellCurve(ctx);
+    }
+
+    // The regions as they are now, for their curve over time (time-curve.js).
+    _tellCurve(ctx) {
+      const { time } = this.c;
+      if (time && time.curve) time.curve.painted(ctx, this.drag ? this.drag.record : null);
     }
 
     // The lines a label gets besides its value: of a measurement in several versions, which one; of a region, the numbers of the parametric maps that are

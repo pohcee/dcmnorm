@@ -69,10 +69,14 @@
  *   capabilities / can(capability)   the frozen list of what the source can do; can of an unknown one is false
  *
  * Capabilities (DV_SOURCE_CAPABILITIES): metadata, render, imageTexture, imageStackTexture, mprVolumeTexture,
- * mprReformat, pdf, histogram, movie, register, warm, wsi, segmentations, and `server` (an API-backed feature of a host). A remote source has
+ * mprVolumeSlices, mprReformat, pdf, histogram, movie, register, warm, wsi, segmentations, and `server` (an API-backed feature of a host). A remote source has
  * the remote ones; the viewer keeps their capability-gated paths (lossy render first, studies.mprReformat, Save Movie),
  * so a host's remote source plugs straight in. `warm`: no viewer consumer — a host that sets it brings its own warmer. Callers check a capability at a feature's entry point (hide the UI
  * or skip the call), never scattered through its code.
+ * `mprVolumeSlices`: studies.mprVolumeTexture (and studies.mprReformat, where the source has it) takes `slices`:
+ * [{ sopInstanceUID, frame? (from 0; an image of several frames) }], and makes the volume of these images of the series alone:
+ * those of the time point that is shown, of a series that took its slices again and again (time-points.js). Without the
+ * capability it isn't sent, and MPR and 3D show the first time point and say so.
  * `movie`: a remote source with it answers studies.movie { studyInstanceUID, seriesInstanceUID, sopInstanceUID, viewportWidth,
  * viewportHeight, fps, windowCenter?, windowWidth? } -> { dataBytes } (an MP4). Without it the viewer draws
  * the frames and encodes them with dcmnorm-wasm (movie-save.js), as for local files.
@@ -140,6 +144,7 @@ const DV_SOURCE_CAPABILITIES = Object.freeze([
   "imageTexture",
   "imageStackTexture",
   "mprVolumeTexture",
+  "mprVolumeSlices",
   "mprReformat",
   "pdf",
   "histogram",

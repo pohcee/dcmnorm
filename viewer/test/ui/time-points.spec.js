@@ -44,7 +44,7 @@ async function eachImage(page, files, value) {
 const ORDERS = { "time point after time point": {}, "slice after slice": { order: "slice" }, "diffusion b-values": { modality: "MR", tags: (t) => ({ "00189087": { vr: "FD", bytes: new Uint8Array(Float64Array.of(500 * t).buffer) } }) } };
 
 for (const [name, options] of Object.entries(ORDERS)) {
-  test(`images at one position each show their own pixels, before and after MPR, and MPR is of the first of them: ${name}`, async ({ page }, testInfo) => {
+  test(`images at one position each show their own pixels, before and after MPR, and MPR is of one of them: ${name}`, async ({ page }, testInfo) => {
     const { timeScan, CURVE } = await kit();
     const files = timeScan(options);
     await open(page, testInfo, files);
@@ -56,13 +56,15 @@ for (const [name, options] of Object.entries(ORDERS)) {
       for (let i = 0; i < 400 && !c.mprController.gpuMode; i += 1) await new Promise((r) => setTimeout(r, 25));
     });
     expect(await inPane(page, (c) => c.mprController.gpuRenderer.volumeMeta.depth)).toBe(6);
+    // A scan over time: the time point that the pane showed, here the last. Else the first at each position.
+    const of = name === "diffusion b-values" ? 0 : files.at(-1).t;
     for (let k = 0; k < 6; k += 1) {
       const value = await inPane(page, (c, k) => {
         const { gpuRenderer: r } = c.mprController;
         const m = r.volumeMeta;
         return r.readVolumeFloats(k, 11, 11, 1, 1)[0] * m.rescaleSlope + m.effectiveIntercept;
       }, k);
-      expect(value, `the volume's slice ${k}`).toBeCloseTo(CURVE[0], 0);
+      expect(value, `the volume's slice ${k}`).toBeCloseTo(CURVE[of], 0);
     }
     await inPane(page, (c) => c.mprController.deactivate());
     await eachImage(page, files.filter((_f, i) => i % 7 === 0), (t) => CURVE[t]);

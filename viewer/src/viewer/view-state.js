@@ -6,7 +6,8 @@
  * `view` (part of the reference shape that a report keeps):
  *   { window: {center, width} | null, zoom, pan: [x, y], rotation: 0|90|180|270, flipH, flipV, invert,
  *     presentationState: "<GSPS SOP UID>" | null, layout: "<cols>x<rows>",
- *     mpr: {plane, basis: [row, col, normal], origin: [x, y, z], slabMm, projection, seriesUid, vr?} | null }
+ *     mpr: {plane, basis: [row, col, normal], origin: [x, y, z], slabMm, projection, seriesUid, timePoint?: {sop, frame?}, vr?} | null }
+ *   timePoint: of a series that holds several (time-browse.js), an image of the one that is shown; frame from 1, of an object of several.
  *   A 3D pane is plane "3d" (basis/origin = its camera) with
  *     vr: {preset, shading, spacingMm, crop?: [minX, minY, minZ, maxX, maxY, maxZ], clip?: {flip}, segments?: "only" | "off"}
  *   (crop in fractions along the volume's texel axes, clip = cut at the MPR plane of the series moved last).
@@ -61,6 +62,8 @@
   }
   const vec3 = (v) => Array.isArray(v) && v.length === 3 && v.every(isFiniteNumber);
 
+  const timePointOf = (point) => (point && isUid(point.sop) ? { sop: point.sop, ...(Number.isInteger(point.frame) && point.frame > 0 ? { frame: point.frame } : {}) } : null);
+
   // MprController state -> view.mpr (null when MPR is not active / incomplete).
   function serializeMpr(state) {
     if (!state || !vec3(state.rowDir) || !vec3(state.colDir) || !vec3(state.origin)) return null;
@@ -75,6 +78,8 @@
       projection: PROJECTIONS.includes(state.projection) ? state.projection : "mip",
     };
     if (isUid(state.seriesUid)) out.seriesUid = state.seriesUid;
+    const timePoint = timePointOf(state.timePoint);
+    if (timePoint) out.timePoint = timePoint;
     if (out.plane === "3d") {
       const vr = serializeVr(state.vr);
       if (!vr) return null;
@@ -132,6 +137,7 @@
       slabMm: Math.max(0, Math.min(50, Number(mpr.slabMm) || 0)),
       projection: PROJECTIONS.includes(mpr.projection) ? mpr.projection : "mip",
       seriesUid: isUid(mpr.seriesUid) ? mpr.seriesUid : null,
+      timePoint: timePointOf(mpr.timePoint),
       vr: plane === "3d" ? deserializeVr(mpr.vr) : null,
     };
   }

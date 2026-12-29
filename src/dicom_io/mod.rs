@@ -297,7 +297,8 @@ pub use volume_export::{
 };
 pub use volume_frames::{
     finish_volume, finished_volume_size, pack_stored_layers, plan_volume_from_geometry,
-    plan_volume_from_headers_bytes, SliceStackGeometry, StoredLayers, VolumeFramePlan,
+    plan_volume_from_headers_bytes, plan_volume_of_frames_from_headers_bytes, SliceStackGeometry,
+    StoredLayers, VolumeFramePlan,
 };
 pub use volume_render::{
     orbit_basis, orbit_basis_about, parse_on_off, render_volume, render_volume_pixels,

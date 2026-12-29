@@ -67,6 +67,17 @@ for (const type of ["binary", "labelmap"]) {
       return items.map(({ model, without }) => [...without].map((plane) => Number(model.grid.planes[plane].sources[0].sop.split(".").pop())));
     });
     expect(only).toEqual([[45, 46, 47]]);
+    // Of a volume that has the images of the second moment (time-browse.js volumeSlices) it is the others that it doesn't have.
+    const second = await c(page, (c) => {
+      const [record] = DV.segmentations.all();
+      const numberOf = (sop) => Number(sop.split(".").pop());
+      const shown = DV.getSeriesImageInstances(c.selectedSeries).map(({ sopInstanceUID: sop }) => ({ sop, frame: 0 })).filter(({ sop }) => numberOf(sop) >= 45);
+      const without = DV.segmentations.outsideVolume(record, c.studyEntry, c.selectedSeries, shown);
+      const has = record.model.grid.planes.map((p) => numberOf(p.sources[0].sop)).filter((n, plane) => !without.has(plane));
+      DV.segmentations.outsideVolume(record, c.studyEntry, c.selectedSeries);
+      return has;
+    });
+    expect(second).toEqual([45, 46, 47]);
     await page.evaluate(() => (DV.segmentations.outsideVolume = () => null));
     await c(page, (c) => c.mprController._drawGpuPlane());
     expect(both / (await red(page))).toBeCloseTo(20 / 35, 1);

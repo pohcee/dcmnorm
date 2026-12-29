@@ -783,6 +783,26 @@ export const MARKUP = `
         </div>
         <div class="viewport-probe-value" style="display:none;"></div>
       </div>
+      <!-- A scan over time (src/viewer/time-browse.js): its time points, below the image and never over it. -->
+      <div class="time-bar" role="group" aria-label="Time points of this scan" hidden>
+        <div class="time-curve" hidden>
+          <div class="time-curve-head"><span class="time-curve-title"></span><span class="time-curve-items"></span><span class="time-curve-note" role="status" hidden></span></div>
+          <div class="time-curve-hint"><span>Draw a region on the image to see its values over time.</span> <button type="button" class="time-button time-curve-draw">Draw an ellipse</button></div>
+          <div class="time-curve-plot" hidden><svg role="img"></svg><div class="time-curve-tip" hidden></div></div>
+          <table class="time-curve-table sr-only"></table>
+        </div>
+        <div class="time-row">
+          <button type="button" class="time-button time-play" aria-pressed="false"><span class="glyphicon glyphicon-play" aria-hidden="true"></span></button>
+          <span class="time-word"></span>
+          <button type="button" class="time-button time-previous" title="Previous time point (←)" aria-label="Previous time point"><span
+            class="glyphicon glyphicon-chevron-left" aria-hidden="true"></span></button>
+          <input type="range" class="time-range" min="1" step="1">
+          <button type="button" class="time-button time-next" title="Next time point (→)" aria-label="Next time point"><span
+            class="glyphicon glyphicon-chevron-right" aria-hidden="true"></span></button>
+          <span class="time-text mono"></span>
+          <button type="button" class="time-button time-curve-toggle" title="Values of a region over time" aria-pressed="false">Curve</button>
+        </div>
+      </div>
       <!-- The slide tray (src/viewer/slide-tray.js): every slide of the study, docked below the slide, never over it. -->
       <div class="slide-tray" hidden>
         <div class="slide-tray-list" role="group" aria-label="Slides of this study"></div>

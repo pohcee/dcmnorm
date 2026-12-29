@@ -3238,6 +3238,54 @@
 .dv-viewer:not(#_) .slide-tray-hide:hover, .dv-viewer:not(#_) .slide-tray-hide:focus-visible { color: #fff; }
 .dv-viewer:not(#_) .pane-low .slide-tray { height: 56px; }
 .dv-viewer:not(#_) .pane-low .slide-tray-label { display: none; }
+.dv-viewer:not(#_) .time-bar { flex: 0 0 auto; background: #14181e; border-top: 1px solid rgba(255, 255, 255, 0.18); color: #cfd8e6; font-size: 12px; cursor: default; user-select: none; }
+.dv-viewer:not(#_) .time-bar[hidden] { display: none; }
+.dv-viewer:not(#_) .time-row { display: flex; align-items: center; gap: 4px; min-height: 30px; padding: 2px 8px 2px 4px; }
+.dv-viewer:not(#_) .time-word { flex: 0 0 auto; padding: 0 2px 0 4px; font-weight: 600; }
+.dv-viewer:not(#_) .time-button { flex: 0 0 auto; min-width: 26px; height: 26px; padding: 0 5px; border: 1px solid transparent; border-radius: 3px; background: none; color: #e8edf5; font-size: 12px; line-height: 1; cursor: pointer; }
+.dv-viewer:not(#_) .time-button[hidden] { display: none; }
+.dv-viewer:not(#_) .time-button:hover:not(:disabled) { background: rgba(255, 255, 255, 0.12); }
+.dv-viewer:not(#_) .time-button:disabled { opacity: 0.35; cursor: default; }
+.dv-viewer:not(#_) .time-button[aria-pressed="true"] { border-color: #ffd54a; color: #ffd54a; }
+.dv-viewer:not(#_) .time-button:focus-visible, .dv-viewer:not(#_) .time-range:focus-visible { outline: 2px solid #ffd54a; outline-offset: 1px; }
+.dv-viewer:not(#_) .time-range { flex: 1 1 0; min-width: 40px; height: 22px; margin: 0; background: none; cursor: pointer; appearance: none; }
+.dv-viewer:not(#_) .time-range::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: linear-gradient(to right, #ffd54a var(--done, 0%), rgba(255, 255, 255, 0.28) var(--done, 0%)); }
+.dv-viewer:not(#_) .time-range::-webkit-slider-thumb { appearance: none; width: 14px; height: 14px; margin-top: -5px; border: none; border-radius: 50%; background: #ffd54a; }
+.dv-viewer:not(#_) .time-range::-moz-range-track { height: 4px; border-radius: 2px; background: rgba(255, 255, 255, 0.28); }
+.dv-viewer:not(#_) .time-range::-moz-range-progress { height: 4px; border-radius: 2px; background: #ffd54a; }
+.dv-viewer:not(#_) .time-range::-moz-range-thumb { width: 14px; height: 14px; border: none; border-radius: 50%; background: #ffd54a; }
+.dv-viewer:not(#_) .time-text { flex: 0 0 auto; min-width: 9ch; padding-left: 4px; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.dv-viewer:not(#_) .time-bar { container-type: inline-size; }
+@container (max-width: 340px) {
+  .dv-viewer:not(#_) .time-word { display: none; }
+  .dv-viewer:not(#_) .time-row { gap: 1px; }
+}
+.dv-viewer:not(#_) .time-curve { border-bottom: 1px solid rgba(255, 255, 255, 0.12); }
+.dv-viewer:not(#_) .time-curve[hidden], .dv-viewer:not(#_) .time-curve-hint[hidden], .dv-viewer:not(#_) .time-curve-plot[hidden], .dv-viewer:not(#_) .time-curve-items[hidden] { display: none; }
+.dv-viewer:not(#_) .time-curve-head { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 14px; padding: 5px 8px 0; }
+.dv-viewer:not(#_) .time-curve-title { font-weight: 600; }
+.dv-viewer:not(#_) .time-curve-items { display: flex; flex-wrap: wrap; gap: 2px 14px; }
+.dv-viewer:not(#_) .time-curve-item { white-space: nowrap; }
+.dv-viewer:not(#_) .time-curve-item b { color: #fff; font-variant-numeric: tabular-nums; }
+.dv-viewer:not(#_) .time-curve-badge { display: inline-block; min-width: 16px; padding: 0 3px; border: 2px solid; border-radius: 9px; color: #fff; font-size: 11px; line-height: 13px; text-align: center; }
+.dv-viewer:not(#_) .time-curve-note { margin-left: auto; color: #9fabbd; }
+.dv-viewer:not(#_) .time-curve-hint { padding: 12px 8px 14px; }
+.dv-viewer:not(#_) .time-curve-draw { border-color: rgba(255, 255, 255, 0.35); }
+.dv-viewer:not(#_) .time-curve-draw[hidden] { display: none; }
+.dv-viewer:not(#_) .time-curve-plot { position: relative; height: 128px; cursor: pointer; touch-action: none; }
+.dv-viewer:not(#_) .time-curve-plot svg { display: block; width: 100%; height: 100%; }
+.dv-viewer:not(#_) .time-curve-grid { stroke: rgba(255, 255, 255, 0.13); }
+.dv-viewer:not(#_) .time-curve-label { fill: #9fabbd; font-size: 11px; font-variant-numeric: tabular-nums; }
+.dv-viewer:not(#_) .time-curve-end { fill: #fff; font-size: 11px; font-weight: 600; }
+.dv-viewer:not(#_) .time-curve-now { stroke: #ffd54a; stroke-width: 1.5; }
+.dv-viewer:not(#_) .time-curve-hover { stroke: rgba(255, 255, 255, 0.5); }
+.dv-viewer:not(#_) .time-curve-line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.dv-viewer:not(#_) .time-curve-dot { stroke: #14181e; stroke-width: 2; }
+.dv-viewer:not(#_) .time-curve-tip { position: absolute; top: 8px; padding: 3px 7px; border: 1px solid rgba(255, 255, 255, 0.25); border-radius: 3px; background: #0b0e12; color: #fff; font-size: 11px; line-height: 1.45; white-space: pre; font-variant-numeric: tabular-nums; pointer-events: none; }
+.dv-viewer:not(#_) .time-curve-tip[hidden] { display: none; }
+.dv-viewer:not(#_) .time-regions { z-index: 5; position: absolute; inset: 0; width: 100%; height: 100%; overflow: hidden; pointer-events: none; }
+.dv-viewer:not(#_) .time-regions polygon { fill: none; stroke-width: 1.5; stroke-dasharray: 5 3; }
+.dv-viewer:not(#_) .time-regions text { fill: #fff; stroke: #000; stroke-width: 3px; paint-order: stroke; font-size: 13px; font-weight: 700; text-anchor: end; }
 .dv-viewer:not(#_) #dv-save-menu { max-height: 70cqh; overflow-y: auto; }
 .dv-viewer:not(#_) #dv-save-menu [data-dv-save-study] > a { max-width: 420px; overflow: hidden; text-overflow: ellipsis; }
 /* app/css/local.css */
