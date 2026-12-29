@@ -2,6 +2,10 @@
 mod annotation_tests;
 pub mod api_error;
 mod bulk_data;
+mod cad_report;
+#[cfg(test)]
+mod cad_report_tests;
+mod cad_report_write;
 mod common;
 mod consistency;
 pub mod dataset_api;
@@ -120,6 +124,8 @@ mod wsi_edit_tests;
 mod wsi_layout_tests;
 
 pub use api_error::{catch_api_panic, ApiError, ApiErrorKind};
+pub use cad_report::{read_cad_report, MAMMOGRAPHY_CAD_SR_SOP_CLASS_UID};
+pub use cad_report_write::build_cad_report;
 pub use consistency::{check_dicom_logic, ConsistencyFinding, ConsistencyReport, Severity};
 pub use dataset_api::{
     dictionary_vr, document_to_dicom_json, document_to_file_object, keyword_for_tag,

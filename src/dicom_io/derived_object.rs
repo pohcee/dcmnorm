@@ -24,7 +24,7 @@ use super::types::ReadError;
 /// The date (`YYYYMMDD`), the time (`HHMMSS`) and the maker of UIDs for what a description leaves out.
 pub type ObjectBuildEnv<'a> = RegistrationBuildEnv<'a>;
 
-/// Why an object made of points (a structure set, annotations, surfaces) can't be read or written.
+/// Why an object made of points (a structure set, annotations, surfaces, a CAD report's marks) can't be read or written.
 #[derive(Debug)]
 pub enum PointObjectError {
     /// Another SOP class.
@@ -117,7 +117,8 @@ impl References {
         Some(self.list.len() - 1)
     }
 
-    /// The series of the images, from the Common Instance Reference.
+    /// The series of the images, from the Common Instance Reference, or from a study of the evidence of a
+    /// structured report.
     pub fn find_series(&mut self, object: &Item) {
         let others = items_of(
             object,
@@ -128,7 +129,11 @@ impl References {
             .flat_map(|study| items_of(study, tags::REFERENCED_SERIES_SEQUENCE));
         for series in series {
             let uid = text_of(series, tags::SERIES_INSTANCE_UID);
-            for instance in items_of(series, tags::REFERENCED_INSTANCE_SEQUENCE) {
+            let instances = [
+                tags::REFERENCED_INSTANCE_SEQUENCE,
+                tags::REFERENCED_SOP_SEQUENCE,
+            ];
+            for instance in instances.iter().flat_map(|&tag| items_of(series, tag)) {
                 let sop = text_of(instance, tags::REFERENCED_SOP_INSTANCE_UID);
                 if let Some(&at) = sop.and_then(|sop| self.known.get(&sop)) {
                     self.list[at]["seriesInstanceUid"] = json!(uid);

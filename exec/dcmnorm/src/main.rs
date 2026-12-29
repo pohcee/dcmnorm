@@ -30,9 +30,9 @@ use dcmnorm::dicom_io::{
 };
 // Volume rendering (--vr), kept in its own import list.
 use dcmnorm::dicom_io::{
-    build_parametric_map_from_volume, build_segmentation_from_mask, convert_segmentation,
-    read_annotations, read_mask_volume, read_parametric_map, read_source_header,
-    read_structure_set, read_surface_segmentation, read_value_volume,
+    build_cad_report, build_parametric_map_from_volume, build_segmentation_from_mask,
+    convert_segmentation, read_annotations, read_cad_report, read_mask_volume, read_parametric_map,
+    read_source_header, read_structure_set, read_surface_segmentation, read_value_volume,
     segmentation_from_structure_set, structure_set_from_segmentation,
     surface_segmentation_from_segmentation, write_dicom_bytes, MapInfo, ObjectBuildEnv,
     Segmentation, SegmentationError, SegmentationKind, ANNOTATIONS_SOP_CLASS_UID,
@@ -933,6 +933,24 @@ struct Cli {
         display_order = 80
     )]
     pm_description: Option<PathBuf>,
+
+    #[arg(
+        long,
+        action = ArgAction::SetTrue,
+        help = "Describe a Mammography CAD report (a structured report of what an algorithm marked) as JSON to OUTPUT or stdout, instead of the default DICOM/JSON conversion: its findings with their image, centre, outline, certainty and algorithm, and what was looked for on which images, also where nothing was found or it failed",
+        help_heading = "CAD reports",
+        display_order = 80
+    )]
+    cad_info: bool,
+
+    #[arg(
+        long,
+        action = ArgAction::SetTrue,
+        help = "Write a Mammography CAD report: the paths are DESCRIPTION IMAGES... OUTPUT. DESCRIPTION is a JSON file with the findings and with what was looked for, in the words of --cad-info; IMAGES are the files or the folder of the mammograms that it is of, also of several series. Patient, study and what the report says of each image come from them",
+        help_heading = "CAD reports",
+        display_order = 80
+    )]
+    cad_create: bool,
 
     #[arg(
         long,
@@ -2211,6 +2229,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     if cli.pm_create {
         return run_pm_create(&cli);
+    }
+    if cli.cad_info {
+        return run_cad_info(&cli);
+    }
+    if cli.cad_create {
+        return run_cad_create(&cli);
     }
 
     if cli.check_dicom {
@@ -5427,7 +5451,8 @@ fn validate_frame_and_registration_modes(cli: &Cli) -> Result<(), Box<dyn std::e
     validate_index_frames_flags(cli)?;
     validate_wsi_layout_flags(cli)?;
     validate_segmentation_flags(cli)?;
-    validate_parametric_map_flags(cli)
+    validate_parametric_map_flags(cli)?;
+    validate_cad_flags(cli)
 }
 
 /// Whether two names are of one file: also by a symbolic or a hard link.
@@ -5738,6 +5763,51 @@ fn validate_parametric_map_flags(cli: &Cli) -> Result<(), Box<dyn std::error::Er
     Ok(())
 }
 
+fn validate_cad_flags(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
+    let invalid = |message: &str| -> Result<(), Box<dyn std::error::Error>> {
+        Err(io::Error::new(ErrorKind::InvalidInput, message.to_owned()).into())
+    };
+    if !cli.cad_info && !cli.cad_create {
+        return Ok(());
+    }
+    if (cli.cad_info && cli.cad_create)
+        || cli.pm_info
+        || cli.pm_export
+        || cli.pm_create
+        || cli.seg_info
+        || cli.seg_export
+        || cli.seg_create
+        || cli.seg_convert
+        || cli.register
+        || cli.write_registration
+        || cli.index_frames
+        || cli.wsi_layout
+        || cli.wsi
+        || cli.mpr_requested()
+        || cli.vr_requested()
+        || cli.histogram
+        || cli.check_dicom
+        || cli.check_dicom_logic
+    {
+        return invalid(
+            "--cad-info and --cad-create can't be combined with each other or with another mode",
+        );
+    }
+    if cli.output_type.is_some() {
+        return invalid(
+            "--output-type is not valid with --cad-info (always JSON) or --cad-create (always DICOM)",
+        );
+    }
+    refuse_options_of_other_modes(cli, "--cad-info and --cad-create")?;
+    if cli.cad_info && (cli.stdin_paths || !(1..=2).contains(&cli.paths.len())) {
+        return invalid("--cad-info takes INPUT [OUTPUT]");
+    }
+    if cli.cad_create && (cli.stdin_paths || cli.paths.len() < 3) {
+        return invalid("--cad-create takes DESCRIPTION IMAGES... OUTPUT");
+    }
+    Ok(())
+}
+
 /// What `--seg-info` prints of `input`: a segmentation, or an object made of points.
 fn describe_segmentation(input: &Path) -> Result<JsonValue, Box<dyn std::error::Error>> {
     let error = match read_segmentation(&mut io::BufReader::new(fs::File::open(input)?)) {
@@ -5814,13 +5884,15 @@ fn read_description(
     Ok(json)
 }
 
-/// The headers of the `images` of one series that an object is made on, for the mode `flag`: files, or
-/// folders, in which other files and objects made from images are left aside.
-fn read_images_of(
+type SourceHeader = (dcmnorm_object::InMemDicomObject, PathBuf);
+
+/// The headers of the `images` that an object is made on, for the mode `flag`: files, or folders, in which
+/// other files and objects made from images are left aside.
+fn read_images(
     flag: &str,
     images: &[PathBuf],
     output: &Path,
-) -> Result<Vec<dcmnorm_object::InMemDicomObject>, Box<dyn std::error::Error>> {
+) -> Result<Vec<SourceHeader>, Box<dyn std::error::Error>> {
     let folder = images.iter().any(|path| path.is_dir());
     let mut sources = Vec::new();
     for path in walk_files(images)? {
@@ -5831,10 +5903,7 @@ fn read_images_of(
         refuse_output_over_input(&path, output, flag)?;
         sources.push((read_source_header(&path)?, path));
     }
-    let text = |source: &dcmnorm_object::InMemDicomObject, tag| {
-        let value = source.get(tag).and_then(|element| element.to_str().ok());
-        value.map(|value| value.trim_end_matches(['\0', ' ']).to_owned())
-    };
+    let text = header_text;
     if folder {
         sources.retain(|(source, _)| {
             text(source, tags::ROWS).is_some()
@@ -5843,9 +5912,26 @@ fn read_images_of(
                     != Some(PARAMETRIC_MAP_SOP_CLASS_UID)
         });
     }
-    let Some((first, _)) = sources.first() else {
+    if sources.is_empty() {
         return Err(format!("{flag}: there are no DICOM images among IMAGES").into());
-    };
+    }
+    Ok(sources)
+}
+
+fn header_text(source: &dcmnorm_object::InMemDicomObject, tag: Tag) -> Option<String> {
+    let value = source.get(tag).and_then(|element| element.to_str().ok());
+    value.map(|value| value.trim_end_matches(['\0', ' ']).to_owned())
+}
+
+/// The headers of [`read_images`], which have to be of one series.
+fn read_images_of(
+    flag: &str,
+    images: &[PathBuf],
+    output: &Path,
+) -> Result<Vec<dcmnorm_object::InMemDicomObject>, Box<dyn std::error::Error>> {
+    let sources = read_images(flag, images, output)?;
+    let text = header_text;
+    let first = &sources[0].0;
     let series = text(first, tags::SERIES_INSTANCE_UID);
     if let Some((_, path)) = sources
         .iter()
@@ -6096,6 +6182,25 @@ fn run_pm_create(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
     let volume = read_value_volume(values)?;
     let env = ObjectBuildEnv::system();
     let object = build_parametric_map_from_volume(&volume, &sources, &changes, &env)?;
+    write_new_object(object, output)
+}
+
+fn run_cad_info(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
+    let input = &cli.paths[0];
+    if let Some(output) = cli.paths.get(1) {
+        refuse_output_over_input(input, output, "--cad-info")?;
+    }
+    let report = read_cad_report(&read_dicom_file(input)?)?;
+    write_description(&report, cli.paths.get(1))
+}
+
+fn run_cad_create(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
+    let (description, rest) = (&cli.paths[0], &cli.paths[1..]);
+    let (output, images) = (&rest[rest.len() - 1], &rest[..rest.len() - 1]);
+    let spec = read_description("--cad-create", Some(description), output)?;
+    let sources = read_images("--cad-create", images, output)?;
+    let sources: Vec<_> = sources.into_iter().map(|(source, _)| source).collect();
+    let object = build_cad_report(&spec, &sources, &ObjectBuildEnv::system())?;
     write_new_object(object, output)
 }
 
@@ -6723,6 +6828,8 @@ mod tests {
             pm_export: false,
             pm_map: None,
             pm_create: false,
+            cad_info: false,
+            cad_create: false,
             pm_description: None,
             segment: Vec::new(),
         }
@@ -9323,13 +9430,81 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_cad_report_is_written_from_json_and_described() {
+        let dir = temp_output_path("cad-report");
+        fs::create_dir_all(&dir).unwrap();
+        // Two mammograms, each a series of its own, and another file beside them.
+        for n in 1..=2 {
+            let header = serde_json::json!({
+                "SOPClassUID": "1.2.840.10008.5.1.4.1.1.1.2", "SOPInstanceUID": format!("1.2.9.{n}.1"),
+                "SeriesInstanceUID": format!("1.2.9.{n}"), "StudyInstanceUID": "1.2", "Modality": "MG",
+                "PatientName": "SYNTHETIC^CAD", "PatientID": "SYN-1", "Rows": 100, "Columns": 80, "ImageLaterality": "R",
+            });
+            let mut object = dcmnorm::dicom_io::read_dicom_json(&header.to_string()).unwrap();
+            write_dicom_file(&mut object, dir.join(format!("{n}.dcm"))).unwrap();
+        }
+        fs::write(dir.join("notes.txt"), "no image").unwrap();
+        let density = serde_json::json!({ "codeValue": "129793001", "codingSchemeDesignator": "SCT", "codeMeaning": "Mammography breast density" });
+        let spec = serde_json::json!({
+            "algorithm": { "name": "Finder", "version": "1" }, "detections": [{ "finding": density }],
+            "findings": [{ "finding": density, "image": 1, "center": [40, 50], "certainty": 80 }],
+        });
+        let path = |name: &str| dir.join(name);
+        fs::write(path("cad.json"), spec.to_string()).unwrap();
+        let run = |mode: &str, paths: Vec<PathBuf>| {
+            let args = ["dcmnorm".into(), mode.into()].into_iter().chain(paths);
+            let args = args.map(|arg: PathBuf| arg.into_os_string());
+            let cli = Cli::try_parse_from(args).unwrap().finalize();
+            super::validate_frame_and_registration_modes(&cli).unwrap();
+            let result = if cli.cad_info {
+                super::run_cad_info(&cli)
+            } else {
+                super::run_cad_create(&cli)
+            };
+            result.map_err(|error| error.to_string())
+        };
+        let images = vec![path("1.dcm"), path("2.dcm")];
+        let create = |images: Vec<PathBuf>, out: &str| {
+            run(
+                "--cad-create",
+                [vec![path("cad.json")], images, vec![path(out)]].concat(),
+            )
+        };
+        create(images, "out.sr").unwrap();
+        run("--cad-info", vec![path("out.sr"), path("info.json")]).unwrap();
+        let info: serde_json::Value =
+            serde_json::from_slice(&fs::read(path("info.json")).unwrap()).unwrap();
+        assert_eq!(info["patientId"], "SYN-1");
+        assert_eq!(
+            info["findings"][0]["center"],
+            serde_json::json!([40.0, 50.0])
+        );
+        assert_eq!(info["references"][1]["seriesInstanceUid"], "1.2.9.2");
+        assert_eq!(
+            info["references"][1]["laterality"]["codeMeaning"],
+            "Right breast"
+        );
+        // A folder: the report in it is no image.
+        create(vec![dir.clone()], "again.sr").unwrap();
+        // One image alone: the finding is on another.
+        let error = create(vec![path("1.dcm")], "x.sr").unwrap_err();
+        assert!(error.contains("which is no image"), "{error}");
+        let error = create(vec![path("1.dcm"), path("2.dcm")], "cad.json").unwrap_err();
+        assert!(error.contains("is the input"), "{error}");
+        assert!(run("--cad-info", vec![path("1.dcm")])
+            .unwrap_err()
+            .contains("not a Mammography CAD SR"));
+        fs::remove_dir_all(&dir).ok();
+    }
+
     /// Every option that there is, in every mode: taken into account, or refused.
     #[test]
     fn no_option_is_ignored_by_the_modes_of_segmentations_and_maps() {
         let command = <Cli as clap::CommandFactory>::command();
         // Of any mode, or what lists something else and ends.
         let of_all = ["verbose", "jpeg2000-codec", "list-transfer-syntaxes"];
-        let modes: [(&[&str], &[&str]); 7] = [
+        let modes: [(&[&str], &[&str]); 9] = [
             (&["--seg-info", "a", "b"], &[]),
             (&["--seg-export", "a", "b.nii"], &["segment"]),
             (
@@ -9343,6 +9518,8 @@ mod tests {
             (&["--pm-info", "a", "b"], &[]),
             (&["--pm-export", "a", "b.nii"], &["pm-map"]),
             (&["--pm-create", "a", "b", "c"], &["pm-description"]),
+            (&["--cad-info", "a", "b"], &[]),
+            (&["--cad-create", "a", "b", "c"], &[]),
         ];
         let accepts = |args: &[String]| {
             let args = std::iter::once("dcmnorm".to_owned()).chain(args.iter().cloned());
