@@ -2,39 +2,15 @@
 // the picture that stands for each. The one rule of the viewer's series list (src/viewer/study-store.js, which adds the
 // other kinds of object) and of the headless preparer (src/prepare/plan.js). Pure functions over image records:
 // {sopClassUID, InstanceNumber, numberOfFrames, imageType, totalPixelMatrixColumns, totalPixelMatrixRows, columns,
-// rows, laterality, viewPosition}, with values as the flat metadata has them.
+// rows, laterality, viewPosition, setFields (series-sets.js)}, with values as the flat metadata has them.
+
+import { dicomText, getFrameCountForInstance, parseDicomNumeric } from "./dicom-values.js";
+import { splitSets } from "./series-sets.js";
+
+export { dicomText, getFrameCountForInstance, parseDicomNumeric } from "./dicom-values.js";
+export { setFields, setLabels } from "./series-sets.js";
 
 export const WSI_SOP_CLASS_UID = "1.2.840.10008.5.1.4.1.1.77.1.6";
-
-export function parseDicomNumeric(value) {
-  if (Array.isArray(value)) {
-    if (value.length === 0) return null;
-    return parseDicomNumeric(value[0]);
-  }
-  if (value != null && typeof value === "object") {
-    if (Object.prototype.hasOwnProperty.call(value, "Value")) {
-      return parseDicomNumeric(value.Value);
-    }
-  }
-  const numeric = Number(value);
-  return Number.isFinite(numeric) ? numeric : null;
-}
-
-export function dicomText(value) {
-  if (Array.isArray(value)) return value.length > 0 ? dicomText(value[0]) : "";
-  if (value != null && typeof value === "object") {
-    if (Object.prototype.hasOwnProperty.call(value, "Alphabetic")) return dicomText(value.Alphabetic);
-    if (Object.prototype.hasOwnProperty.call(value, "Value")) return dicomText(value.Value);
-    return "";
-  }
-  return value == null ? "" : String(value).trim();
-}
-
-export function getFrameCountForInstance(instanceInfo) {
-  const count = Math.floor(parseDicomNumeric(instanceInfo && instanceInfo.numberOfFrames));
-  if (!Number.isFinite(count) || count <= 1) return 1;
-  return count;
-}
 
 /** A record's place in its series: its InstanceNumber, or `fallback`. */
 export function instanceOrderValue(instance, fallback) {
@@ -113,13 +89,15 @@ export function groupSlideSeries(images) {
 }
 
 /**
- * Which of a series' images (in display order) are listed apart: {multiframes, views, splitViews}.
+ * Which of a series' images (in display order) are listed apart: {multiframes, views, splitViews, sets}.
  *   multiframes  each is a part of its own: every multiframe image, when there are two images or more;
  *   views        Map of view label -> its stills, in order of first appearance: when the images differ in (laterality,
  *                view position), >= 2 distinct pairs among those with a value (splitViews).
+ *   sets         the sets of the same slices that the series is made of (series-sets.js splitSets), where neither of the two
+ *                above applies, or null; never with `isWhole`: the reader or the host wants them as one series.
  * The others stay together. The images of a slide are never apart.
  */
-export function splitImages(images) {
+export function splitImages(images, { isWhole = false } = {}) {
   const isSlide = groupSlideSeries(images) !== null;
   const multiframes = !isSlide && images.length >= 2 ? images.filter((i) => getFrameCountForInstance(i) > 1) : [];
   const splitViews = !isSlide && new Set(images.map(getImageViewLabel).filter(Boolean)).size >= 2;
@@ -131,14 +109,16 @@ export function splitImages(images) {
     if (!views.has(label)) views.set(label, []);
     views.get(label).push(inst);
   }
-  return { multiframes, views, splitViews };
+  const sets = isWhole || isSlide || splitViews || multiframes.length ? null : splitSets(images);
+  return { multiframes, views, splitViews, sets };
 }
 
 /** The picture of each entry that a series' images (in display order) are listed as, in the list's order. */
 export function seriesPictures(images) {
   const slide = groupSlideSeries(images);
   if (slide) return slide.thumbnail ? [slide.thumbnail] : [];
-  const { multiframes, views } = splitImages(images);
+  const { multiframes, views, sets } = splitImages(images);
+  if (sets) return sets.map((set) => set.images[0]);
   const apart = new Set(multiframes);
   for (const stills of views.values()) for (const inst of stills) apart.add(inst);
   const rest = images.find((inst) => !apart.has(inst));

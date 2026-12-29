@@ -490,15 +490,18 @@ function volumeLayersOfImages(rawInstances, imageInstances) {
 //     with a multiframe among them fire the multiframe rule too, so a multiframe is always its
 //     own clip (never split twice); clips are then labelled by their view ("L MLO" for a DBT
 //     clip, "R CC Clip" when a stills part already has that label, "Clip N" without a view).
+//   - Set rule: the images are the same slices several times, in complete sets that differ in a b-value, an echo time
+//     and the like (series-sets.js) -> every set is its own part ("b 1000"), with an MPR and a 3D view of its own. Never
+//     with one of the two rules above, and not for a series that is wanted whole (isWhole).
 //   - A series whose images are all whole slide images keeps them together (no multiframe or view rule).
 //   - Whatever is left stays together as one part, placed first (the "remainder").
-// Part order: remainder, view parts, clips, KOS, PR groups, PDFs.
-function splitIntoVirtualSeries(instances) {
+// Part order: sets, remainder, view parts, clips, KOS, PR groups, PDFs.
+function splitIntoVirtualSeries(instances, { isWhole = false } = {}) {
   const list = instances || [];
   const images = list.filter((inst) => inst.kind === "image");
   const pdfs = list.filter((inst) => inst.kind === "pdf");
   // What of the images is apart, by the multiframe rule and the view rule (series-parts.js splitImages).
-  const { multiframes, views: viewGroups, splitViews } = seriesParts().splitImages(images);
+  const { multiframes, views: viewGroups, splitViews, sets } = seriesParts().splitImages(images, { isWhole });
   const keyObjects = list.filter((inst) => inst.kind === "kos" && !inst.rejectionNote);
   const presentationStates = list.filter((inst) => inst.kind === "pr");
   const prGroups = groupPresentationStateRecords(presentationStates);
@@ -506,14 +509,19 @@ function splitIntoVirtualSeries(instances) {
   const splitMultiframes = multiframes.length > 0;
   const splitKos = keyObjects.length >= 2;
   const splitPr = prGroups.length >= 2;
-  if (!splitPdfs && !splitMultiframes && !splitKos && !splitPr && !splitViews) return [{ instances: list, kind: null, label: null }];
+  if (!splitPdfs && !splitMultiframes && !splitKos && !splitPr && !splitViews && !sets) return [{ instances: list, kind: null, label: null }];
 
   const separated = new Set([
     ...(splitPdfs ? pdfs : []), ...multiframes, ...[...viewGroups.values()].flat(),
-    ...(splitKos ? keyObjects : []), ...(splitPr ? presentationStates : []),
+    ...(splitKos ? keyObjects : []), ...(splitPr ? presentationStates : []), ...(sets ? images : []),
   ]);
   const remainder = list.filter((inst) => !separated.has(inst));
   const parts = [];
+  // First, so that the series' UID alone names the first of them.
+  if (sets) {
+    const labels = seriesParts().setLabels(sets);
+    sets.forEach((set, n) => parts.push({ instances: set.images, kind: "set", label: setLabelText(labels[n]), set: { index: n + 1, count: sets.length, values: labels[n] } }));
+  }
   if (remainder.length > 0) parts.push({ instances: remainder, ...describeRemainderPart(remainder) });
   viewGroups.forEach((group, label) => parts.push({ instances: group, kind: "images", label }));
   if (splitMultiframes) {
@@ -544,6 +552,20 @@ function splitIntoVirtualSeries(instances) {
   }
   return parts;
 }
+
+// "b 1000", "TE 90 ms", "Phase", "b 0, TE 90 ms": what a set is called (series-sets.js setLabels).
+function setLabelText(values) {
+  const texts = {
+    b: (value) => t("b {value}", { value }), te: (value) => t("TE {value} ms", { value }), ti: (value) => t("TI {value} ms", { value }),
+    fa: (value) => t("Flip angle {value}\u00b0", { value }), kv: (value) => `${value} kV`, kernel: (value) => value,
+    type: (value) => (SET_TYPES[value] ? SET_TYPES[value]() : value),
+  };
+  return values.map(({ name, value }) => texts[name](value)).join(", ");
+}
+const SET_TYPES = {
+  Magnitude: () => t("Magnitude"), Phase: () => t("Phase"), Real: () => t("Real part"), Imaginary: () => t("Imaginary part"),
+  Water: () => t("Water"), Fat: () => t("Fat"), "In phase": () => t("In phase"), "Out of phase": () => t("Out of phase"),
+};
 
 // "R CC", "L MLO", "R" or "CC" for an image record (its own laterality/viewPosition, which
 // buildSeriesList copies onto image records), "" with neither.
@@ -755,7 +777,7 @@ function formatDicomTimeShort(value) {
 function describeSplitFieldsForRecord(kind, inst, seriesLabelByUid) {
   if (kind === "image") {
     // The instance's own values only: series-level ones are one representative file's (see buildSeriesEntry).
-    return seriesParts().viewFields(inst);
+    return { ...seriesParts().viewFields(inst), setFields: seriesParts().setFields(inst) };
   }
   if (kind === "kos") {
     return { kosTitle: getKosDocumentTitle(inst).meaning, rejectionNote: isKosRejectionNote(inst) };
@@ -812,9 +834,10 @@ function buildSeriesEntry(metadata, series, sIndex, partInstances, allImageCount
     ? [...partInstances.filter((inst) => inst.kind !== "image"), ...slide.levels.slice(0, 1)]
     : partInstances;
   const imageInstances = instances.filter((inst) => inst.kind === "image");
-  // The MPR volume is built server-side from the whole series by UID (getGpuVolumeCacheKey), so
-  // only an entry holding every image of the series may use it - at most one part per series.
-  const parallelStack = !slide && imageInstances.length === allImageCount && isParallelSliceStack(series.instances || [], imageInstances);
+  // The MPR volume is built from the whole series by UID, so only an entry holding every image of the series may use it -
+  // at most one part per series. A set's is built of its own images (volumeSlices).
+  const isSet = !!(virtual && virtual.set);
+  const parallelStack = !slide && (isSet || imageInstances.length === allImageCount) && isParallelSliceStack(series.instances || [], imageInstances);
   const stackEligible = !slide && isFrameStackEligible(series.instances || [], imageInstances);
   const pdfInstances = instances.filter((inst) => inst.kind === "pdf");
   const srInstances = instances.filter((inst) => inst.kind === "sr");
@@ -862,6 +885,8 @@ function buildSeriesEntry(metadata, series, sIndex, partInstances, allImageCount
     // volume build requires (see isParallelSliceStack). MprController.isSeriesEligible gates the
     // volume/MPR path on it; set to false later if the server still rejects the volume.
     parallelStack,
+    // Of a set: the images that its volume is made of, [{sop, frame}] (getSeriesVolumeCacheKey). null: the series' images.
+    volumeSlices: isSet ? imageInstances.map((inst) => ({ sop: inst.sopInstanceUID, frame: 0 })) : null,
     // Which layer of its volume each image is, or null: then no image is drawn from the volume
     // (MprController.drawsImagesFromVolume). Null later, too, if the volume that came is another one.
     volumeLayers: parallelStack ? volumeLayersOfImages(series.instances || [], imageInstances) : null,
@@ -880,16 +905,17 @@ function buildSeriesEntry(metadata, series, sIndex, partInstances, allImageCount
     otherCount: instances.length - imageInstances.length - pdfInstances.length - srInstances.length - kosInstances.length - prInstances.length,
     representative,
     ...(slide ? { slide, slideChannels: slideChannelCount(slide, rawInstances) } : {}),
-    // { part (1-based), partCount, kind: "images"|"multiframe"|"pdf"|"kos"|"pr"|"mixed", label } for one part
-    // of a split series (see splitIntoVirtualSeries), else null.
+    // { part (1-based), partCount, kind: "images"|"multiframe"|"set"|"pdf"|"kos"|"pr"|"mixed", label } for one part
+    // of a split series (see splitIntoVirtualSeries), else null. Of a set also `set`: { index (1-based), count, values }.
     virtual: virtual || null,
   };
 }
 
 // Pure: takes a studies.metadata response's `.metadata` and returns the series array the rest of
 // the viewer works with - one entry per series, or per part of a split series (see
-// splitIntoVirtualSeries). No globals read or written.
-function buildSeriesList(metadata) {
+// splitIntoVirtualSeries). No globals read or written. isWhole(seriesUid): whether the reader wants the sets of that series as
+// one series; canSplit false: no series is split into sets.
+function buildSeriesList(metadata, { isWhole = () => false, canSplit = true } = {}) {
   const out = [];
   const superseded = supersededSopUids(metadata);
   // Without an image to lie over, a map of whole numbers is shown as the images that it has.
@@ -936,12 +962,17 @@ function buildSeriesList(metadata) {
       .sort((a, b) => instanceOrderValue(a, 0) - instanceOrderValue(b, 0));
 
     const allImageCount = instances.filter((inst) => inst.kind === "image").length;
-    const parts = splitIntoVirtualSeries(instances);
+    const asOne = canSplit && isWhole(series.SeriesInstanceUID);
+    const parts = splitIntoVirtualSeries(instances, { isWhole: asOne || !canSplit });
+    const held = asOne ? seriesParts().splitImages(instances.filter((inst) => inst.kind === "image")).sets : null;
     parts.forEach((part, partIndex) => {
       const virtual = parts.length > 1
-        ? { part: partIndex + 1, partCount: parts.length, kind: part.kind, label: part.label }
+        ? { part: partIndex + 1, partCount: parts.length, kind: part.kind, label: part.label, ...(part.set ? { set: part.set } : {}) }
         : null;
-      out.push(buildSeriesEntry(metadata, series, sIndex, part.instances, allImageCount, virtual));
+      const entry = buildSeriesEntry(metadata, series, sIndex, part.instances, allImageCount, virtual);
+      // How many sets the series has, also while the reader has them as one series; 0: none.
+      entry.setCount = virtual && virtual.set ? virtual.set.count : held ? held.length : 0;
+      out.push(entry);
     });
   });
 
@@ -1520,6 +1551,21 @@ function getGpuVolumeCacheKey(studyInstanceUID, seriesInstanceUID) {
   return `${studyInstanceUID}/${seriesInstanceUID}/volume${contentMark(studyInstanceUID, seriesInstanceUID)}`;
 }
 
+// What a volume's key ends with when it is made of some of its series' images, [{sop, frame}]; "" for null.
+function volumeSlicesMark(slices) {
+  return slices && slices.length ? `#${slices[0].sop}:${slices[0].frame}` : "";
+}
+
+// The volume of a seriesList entry: of its own images, where it is a set of the series.
+function getSeriesVolumeCacheKey(studyInstanceUID, seriesInfo) {
+  return `${getGpuVolumeCacheKey(studyInstanceUID, seriesInfo.seriesInstanceUID)}${volumeSlicesMark(seriesInfo.volumeSlices)}`;
+}
+
+// `slices` of a request for the volume of a seriesList entry, to be spread into its payload.
+function volumeSlicesPayload(slices) {
+  return slices ? { slices: slices.map(({ sop, frame }) => ({ sopInstanceUID: sop, ...(frame ? { frame } : {}) })) } : {};
+}
+
 function getGpuFrameCacheKey(studyInstanceUID, seriesInstanceUID, sopInstanceUID, frameIndex) {
   return `${studyInstanceUID}/${seriesInstanceUID}/${sopInstanceUID}/${frameIndex}${contentMark(studyInstanceUID, seriesInstanceUID, sopInstanceUID)}`;
 }
@@ -1908,6 +1954,8 @@ class StudyStore {
     // series list every time and, with only a few lanes (runLosslessQueue), measurably
     // delaying how quickly a genuinely not-yet-cached series gets its actual turn.
     this.losslessDoneKeys = new Set();
+    // SeriesInstanceUIDs that the reader wants as one series though they are sets (showSeriesWhole).
+    this.wholeSeries = new Set();
 
     // Cache keys confirmed to NEVER succeed - e.g. a multi-image series' shared frame-stack
     // texture rejected with FRAME_DIMENSION_MISMATCH (the images don't all share the same Rows/
@@ -2104,7 +2152,7 @@ class StudyStore {
       })
       .then((response) => {
         entry.metadata = this._withoutRemoved(studyInstanceUID, response.metadata);
-        entry.seriesList = buildSeriesList(entry.metadata);
+        entry.seriesList = this._seriesListOf(entry.metadata);
         entry.loaded = true;
         // Round-trip time for the whole studies.metadata request, as observed by the viewer -
         // includes network latency plus whatever the source did (getting and unpacking the
@@ -2149,17 +2197,33 @@ class StudyStore {
     return { ...metadata, series };
   }
 
+  // Sets are listed apart only where the source makes volumes of some of a series' images, and the host and the reader want it.
+  _seriesListOf(metadata) {
+    const canSplit = typeof this.source.can === "function" && this.source.can("mprVolumeSlices") && !(DV.viewerConfig && DV.viewerConfig.toolOff("sets"));
+    return buildSeriesList(metadata, { canSplit, isWhole: (uid) => this.wholeSeries.has(uid) });
+  }
+
+  // The reader wants the sets of a series as one series, or apart again. -> the study's entry
+  async showSeriesWhole(studyInstanceUID, seriesInstanceUID, isWhole) {
+    if (isWhole) this.wholeSeries.add(seriesInstanceUID);
+    else this.wholeSeries.delete(seriesInstanceUID);
+    return this.reloadStudyMetadata(studyInstanceUID, { isAgain: false });
+  }
+
   // Re-reads studies.metadata for a study already loaded (a saved object joined it: source.addObjects) and updates its
   // entry in place. The series list is rebuilt and re-sorted, so a new series can sort ahead of the one on screen:
   // an unchanged series keeps its seriesInfo object (a changed one is updated in place), and everything that names a
   // series by position - the selection, the visible-series list, queued prefetch tasks, the counts
   // of what is ready - is remapped by series id. Textures and selections otherwise stay. Then announces it: document
   // "dv:study-metadata-changed" {studyInstanceUID, seriesRemap: old index -> new index (-1: gone)}.
-  async reloadStudyMetadata(studyInstanceUID) {
+  // isAgain false: the metadata that the entry has already, only listed another way.
+  async reloadStudyMetadata(studyInstanceUID, { isAgain = true } = {}) {
     const entry = this.entries.get(studyInstanceUID);
     if (!entry) return this.getOrLoadStudy(studyInstanceUID);
     await entry.loadPromise;
-    const response = await this.source.wsRequest("studies.metadata", { studyInstanceUID, ...(this.priorityClass ? { priority: this.priorityClass } : {}) });
+    const response = isAgain
+      ? await this.source.wsRequest("studies.metadata", { studyInstanceUID, ...(this.priorityClass ? { priority: this.priorityClass } : {}) })
+      : entry;
     const metadata = this._withoutRemoved(studyInstanceUID, response.metadata);
     const oldList = entry.seriesList;
     const oldById = new Map(oldList.map((series) => [series.id, series]));
@@ -2172,7 +2236,7 @@ class StudyStore {
     const arriving = typeof this.source.studyState === "function";
     const unchanged = new Set();
     const fresh = [];
-    const newList = buildSeriesList(metadata).map((series) => {
+    const newList = this._seriesListOf(metadata).map((series) => {
       const old = oldById.get(series.id);
       if (!old) {
         fresh.push(series);
@@ -2857,7 +2921,7 @@ class StudyStore {
     const pushTask = (type, imageIndex, extra) => this._pushLosslessTask(entry, seriesInfo, seriesIndex, type, imageIndex, extra);
 
     if (typeof DV.MprController !== "undefined" && DV.MprController.drawsImagesFromVolume(seriesInfo)) {
-      pushTask("volume", 0, { cacheKey: getGpuVolumeCacheKey(entry.studyInstanceUID, seriesInfo.seriesInstanceUID) });
+      pushTask("volume", 0, { cacheKey: getSeriesVolumeCacheKey(entry.studyInstanceUID, seriesInfo) });
       return;
     }
 
@@ -2942,7 +3006,7 @@ class StudyStore {
     noteRefused(seriesInfo, "parallelStack");
     // An enhanced multi-frame volume the server could not build: no MPR for it either (as parallelStack for a stack).
     if (getSeriesImageInstances(seriesInfo).length === 1) noteRefused(seriesInfo, "enhancedVolume");
-    this.losslessUnavailableKeys.add(getGpuVolumeCacheKey(entry.studyInstanceUID, seriesInfo.seriesInstanceUID));
+    this.losslessUnavailableKeys.add(getSeriesVolumeCacheKey(entry.studyInstanceUID, seriesInfo));
     const seriesEntry = this.cacheStateBySeriesId.get(seriesInfo.id);
     // The series now tracks a stack, not a volume (see _registerStudyForCacheProgress).
     if (seriesEntry && seriesEntry.mprVolumeState && !seriesEntry.mprVolumeState.built) {
@@ -3219,6 +3283,7 @@ class StudyStore {
       clientCapabilities: { webgl2: gpuCaps.webgl2, maxTextureSize: gpuCaps.maxTextureSize, max3DTextureSize: gpuCaps.max3DTextureSize },
       targetMaxDim: gpuCaps.max3DTextureSize,
       priority: this._losslessPriority(task),
+      ...volumeSlicesPayload(task.seriesInfo.volumeSlices),
     };
     const response = await this.dedupedGpuFetch(
       task.cacheKey,
@@ -3874,7 +3939,7 @@ class StudyStore {
     if (keys.has(getGpuFrameCacheKey(task.studyInstanceUID, task.seriesInstanceUID, task.sopInstanceUID, task.frameIndex))) return true;
     if (keys.has(getGpuStackCacheKey("instance", task.studyInstanceUID, task.seriesInstanceUID, task.sopInstanceUID))) return true;
     return !!seriesInfo && (keys.has(getSeriesStackCacheKey(task.studyInstanceUID, seriesInfo))
-      || keys.has(getGpuVolumeCacheKey(task.studyInstanceUID, seriesInfo.seriesInstanceUID)));
+      || keys.has(getSeriesVolumeCacheKey(task.studyInstanceUID, seriesInfo)));
   }
 
   async _runImageTask(task) {
@@ -4094,7 +4159,7 @@ class StudyStore {
 // module.exports in node; DVStudyStoreApi for the headless hanging module (src/hanging/rules.js), which loads this file
 // as an ES module. A viewer on the same page keeps its own on DV then.
 const api = {
-  buildSeriesList, groupSlideSeries, slideOwnsSop, findSlideSeriesForSop, wsiImageTypeValue3, isSlideSeries, WSI_SOP_CLASS_UID, supersededSopUids, splitIntoVirtualSeries, getSeriesDisplayLabel, findSeriesIndexForInstance,
+  buildSeriesList, groupSlideSeries, slideOwnsSop, findSlideSeriesForSop, wsiImageTypeValue3, isSlideSeries, WSI_SOP_CLASS_UID, supersededSopUids, splitIntoVirtualSeries, getSeriesDisplayLabel, volumeSlicesMark, volumeSlicesPayload, getSeriesVolumeCacheKey, findSeriesIndexForInstance,
   findContributingSeriesForReferences, findImageInstanceInStudy, getGpuStackCacheKey, decodeGpuStackTextureResponse, losslessTextureCached,
   planFrameStackSlabs, stackColorBytesPerPixel, stackSlabRange, getGpuStackSlabCacheKey, stackSlabSettings, readCachedGpuTexture, SLAB_STACK_PERMANENT_CODES,
   getGpuVolumeCacheKey, getGpuFrameCacheKey, gpuCacheKeySeries, losslessTaskSeriesKey, getSeriesImageInstances, FRAME_STACK_DEFAULT_BYTES, FRAME_STACK_CEILING_BYTES, frameStackExceedsLimit, isFrameStackEligible,
@@ -4112,7 +4177,7 @@ else Object.assign(DV, { classifyGpuRenderer, instanceOrderValue, headerFrameRat
   gpuMaxStackBytes, lowerGpuMaxStackBytes, stackSlabRange, supersededSopUids, getSeriesDisplayLabel,
   findSeriesIndexForInstance, splitDicomMultiValue, collectSrImageReferences,
   getDisplayablePresentationStateInstances, resolvePresentationStateForSeries, escapeHtml, getFrameCacheKey,
-  getGpuVolumeCacheKey, getGpuFrameCacheKey, SLAB_STACK_PERMANENT_CODES, decodeGpuStackTextureResponse,
+  getGpuVolumeCacheKey, getSeriesVolumeCacheKey, volumeSlicesMark, volumeSlicesPayload, getGpuFrameCacheKey, SLAB_STACK_PERMANENT_CODES, decodeGpuStackTextureResponse,
   getGpuStackCacheKey, getSeriesStackCacheKey, contentMark, contentHasVersions, purgeLossyFramesForInstance, purgeLossyFramesForSeries, findInstanceMetadataInStudy, StudyStore
   });
 // At a file's top level `this` is undefined only in an ES module (a bundler keeps to that too). That one leaves no DV.

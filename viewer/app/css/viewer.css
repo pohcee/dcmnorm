@@ -1585,6 +1585,20 @@ body {
   padding: 0;
 }
 
+/* The sets of one series (src/core/viewer-core/series-sets.js) are held together by a bar at their side. */
+.thumb-set { position: relative; margin-inline-start: 8px; }
+.thumb-set::before {
+  content: "";
+  position: absolute;
+  inset-block: -8px;
+  inset-inline-start: -9px;
+  width: 3px;
+  background: var(--primary-color);
+}
+.thumb-set-first::before { inset-block-start: 0; border-start-start-radius: 3px; border-start-end-radius: 3px; }
+.thumb-set-last::before { inset-block-end: 0; border-end-start-radius: 3px; border-end-end-radius: 3px; }
+.thumb-set-badge { background: color-mix(in srgb, var(--primary-color) 75%, #000); color: #fff; }
+
 /* One part of a split DICOM series (splitIntoVirtualSeries in study-store.js). */
 .thumb-virtual-icon {
   background: rgba(70, 90, 110, 0.85);

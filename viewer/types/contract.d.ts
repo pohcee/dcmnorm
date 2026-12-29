@@ -288,7 +288,7 @@ export type SegmentToolId = "segment-brush" | "segment-eraser" | "segment-freeha
 export type DragToolId = "scroll" | "window" | "zoom" | "pan" | "rotate" | "crosshair";
 export type ToolId = DragToolId | MeasureToolId | SegmentToolId
   | "segment" | "segment-range" | "segment-interpolate" | "segment-cleanup" | "segment-copy" | "segment-undo"
-  | "measure" | "navigate" | "cine" | "time" | "transform" | "mpr" | "link" | "fusion" | "overlay" | "tiles" | "metadata"
+  | "measure" | "navigate" | "cine" | "time" | "sets" | "transform" | "mpr" | "link" | "fusion" | "overlay" | "tiles" | "metadata"
   | "histogram" | "save-image" | "save-image-dicom" | "save-movie" | "layout" | "protocol";
 export type CommandId = MeasureToolId | SegmentToolId
   | "segment-interpolate" | "segment-islands" | "segment-holes" | "segment-smooth"
@@ -894,9 +894,23 @@ export interface ExtensionPanel {
 }
 
 export type ExtensionBadge =
-  | { target: "series"; text(series: { study: string; series: string }): string | null }
+  | { target: "series"; text(series: { study: string; series: string; set?: SeriesSet }): string | null }
   | { target: "study"; text(study: { study: string }): string | null }
   | { target: "pane"; text(pane: PanePlace): string | null };
+
+/**
+ * Feature `series-sets`: a series that holds the same slices several times (b-values, echoes) is listed as its sets, each like a
+ * series of its own. The UIDs stay the series' own; this says which set is meant.
+ */
+export interface SeriesSet {
+  /** From 1, in the order of the series list. */
+  index: number;
+  count: number;
+  /** In the viewer's language: "b 1000". */
+  label: string;
+  /** Its first image. view.open({ study, series, sop }) with it opens this set. */
+  sop: string;
+}
 
 /** What a pane shows. */
 export interface PanePlace {
@@ -908,6 +922,8 @@ export interface PanePlace {
   sop: string | null;
   /** From 1; null for an image with one frame, and where `sop` is null. */
   frame: number | null;
+  /** Where the series is listed as its sets: the one that is shown. */
+  set?: SeriesSet;
 }
 /** A level of a slide. Its header says what is on the screen; places and measurements are of the largest one all the same. */
 export interface SlideLevel {
@@ -1058,6 +1074,8 @@ export interface ViewReference {
   study?: string | null;
   series?: string | null;
   sop?: string | null;
+  /** Of a place that names no image: which of the series' sets, as `view.state()` gave it. */
+  set?: { sop: string } | null;
   frame?: number | null;
   window?: { center: number; width: number } | null;
   measurement?: string | null;
@@ -1384,4 +1402,4 @@ export type Feature =
   | "save" | "document-titles" | "layout-4x4" | "persistence" | "playback" | "mpr-volumes"
   | "compact-chrome" | "status-slot" | "linked-windows" | "quiet-open" | "touch-input" | "phone-layout" | "tablet-layout"
   | "languages" | "ranged-reads" | "paired-protocols" | "saved-states" | "protocol-files" | "protocol-changes"
-  | "own-annotations" | "image-renders" | "labeling" | "model-runs" | "label-reviews" | "segmentations" | "slide-regions" | "parametric-maps" | "page-view" | "slide-levels" | "all-frame-marks" | "colour-marks" | "start-sources" | "time-points" | "measurement-reports" | "colour-states";
+  | "own-annotations" | "image-renders" | "labeling" | "model-runs" | "label-reviews" | "segmentations" | "slide-regions" | "parametric-maps" | "page-view" | "slide-levels" | "all-frame-marks" | "colour-marks" | "start-sources" | "time-points" | "series-sets" | "measurement-reports" | "colour-states";

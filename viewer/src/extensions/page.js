@@ -22,7 +22,7 @@ import { createRegistry, OPENED } from "./registry.js";
 import { mapCalls } from "./parametric-maps.js";
 import { segmentCalls } from "./segmentations.js";
 import { clearCorners, cut, make, setBadges, setCorners } from "./texts.js";
-import { createView, placeIn } from "./view.js";
+import { createView, placeIn, setOf } from "./view.js";
 import "../viewer/i18n.js";
 
 const DV = (globalThis.DV = globalThis.DV || {});
@@ -241,7 +241,7 @@ function paintBadges() {
     const entry = DV.studyStore.getEntry(uid);
     for (const thumb of $panel[0].querySelectorAll(".thumb-item")) {
       const shown = entry && entry.seriesList[Number(thumb.dataset.index)];
-      const ref = shown && { study: uid, series: shown.seriesInstanceUID };
+      const ref = shown && { study: uid, series: shown.seriesInstanceUID, ...setOf(shown) };
       const said = ref ? series.map((item) => registry.text(item, ref)) : [];
       setBadges(thumb.querySelector(".thumb-bottom-info"), said);
     }
@@ -812,7 +812,7 @@ const api = {
     safely(() => {
       const place = anything ? placeIn(DV, controller) : null;
       const was = mine.places.get(controller);
-      const same = !!place && !!was && ["study", "series", "sop", "frame"].every((name) => place[name] === was[name]);
+      const same = !!place && !!was && ["study", "series", "sop", "frame"].every((name) => place[name] === was[name]) && (place.set && place.set.sop) === (was.set && was.set.sop);
       if (place) mine.places.set(controller, place);
       else mine.places.delete(controller);
       api.viewMayHaveChanged(controller);

@@ -139,7 +139,7 @@ test("no bar for a volume taken once, for diffusion b-values, in a grid of tiles
   const b = (t) => ({ "00189087": { vr: "FD", bytes: new Uint8Array(Float64Array.of(500 * t).buffer) }, "00080060": { vr: "CS", Value: ["MR"] } });
   await open(page, testInfo, timeScan({ modality: "MR", tags: b, points: 3 }));
   await expect(bar(page)).toBeHidden();
-  await says(page, "Image 1/18");
+  await says(page, "Image 1/6");
   await open(page, testInfo, timeScan({ points: 1 }));
   await expect(bar(page)).toBeHidden();
   await open(page, testInfo, timeScan());

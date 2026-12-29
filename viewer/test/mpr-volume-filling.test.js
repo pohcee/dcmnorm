@@ -11,7 +11,7 @@ function loadMpr(extra = {}) {
   const file = "../src/viewer/mpr-controller.js";
   const context = vm.createContext({
     console, setTimeout, clearTimeout, performance, window: {},
-    DV: { purgeLossyFramesForSeries() {}, classifyDisplayQuality: () => ({}), setStatusText() {}, contentMark: () => "@1", ...extra },
+    DV: { purgeLossyFramesForSeries() {}, classifyDisplayQuality: () => ({}), setStatusText() {}, contentMark: () => "@1", volumeSlicesMark: () => "", volumeSlicesPayload: () => ({}), ...extra },
   });
   vm.runInContext(fs.readFileSync(path.join(__dirname, file), "utf8"), context, { filename: file });
   return context.DV.MprController;

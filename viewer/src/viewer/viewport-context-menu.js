@@ -417,8 +417,16 @@
       imageNavigationItems(s, { always: true }),
       views.length ? [{ type: "submenu", id: "nav-mpr", label: "MPR / 3D", icon: "globe", disabled: false, items: views }] : [],
       tilesSubmenu(s),
+      setItems(s),
       linkItems(s),
     ]);
+  }
+
+  // A series that is made of sets of the same slices (series-sets.js): state.sets { count, isWhole }.
+  function setItems({ sets }) {
+    if (!sets) return [];
+    const label = sets.isWhole ? t("Show as {n} sets", { n: sets.count }) : t("Show as one series");
+    return [item("series-sets", label, { icon: "object-ungroup", action: { run: "seriesSets", isWhole: !sets.isWhole } })];
   }
 
   // ---- Tile mode (tile-mode.js): the grid of the pane, in the pane menu and the image line's menu ----
@@ -738,6 +746,11 @@
     };
   }
 
+  function readSets(controller) {
+    const series = controller.selectedSeries;
+    return series && series.setCount && controller.studyStore ? { count: series.setCount, isWhole: !series.volumeSlices } : null;
+  }
+
   function readNavigation(controller) {
     if (!call(controller, "isImageSelectionActive")) return { stack: false };
     const images = typeof DV.getSeriesImageInstances === "function" ? DV.getSeriesImageInstances(controller.selectedSeries) : [];
@@ -847,6 +860,7 @@
       zoom: readZoom(controller),
       pdf: call(controller, "_isPdfShown") ? { how: controller._pdfView.how, page: controller._pdfView.pageIndex, pages: controller._pdfView.pageCount() } : null,
       navigation: readNavigation(controller),
+      sets: readSets(controller),
       slide: readSlide(controller),
       count: slidePane && controller.measureOverlay && typeof controller.measureOverlay.countState === "function" ? controller.measureOverlay.countState() : null,
       tiles: readTiles(controller),
@@ -963,6 +977,8 @@
       if (controller.isImageSelectionActive()) controller.selectWindowLevelPreset(DV.VC_WINDOW_LEVEL_AUTO_INDEX); // eslint-disable-line no-undef
     } else if (action.tileGrid) {
       controller.setTileGrid(action.tileGrid);
+    } else if (action.run === "seriesSets") {
+      controller.showSets(!action.isWhole);
     } else if (action.run === "slidePinLevel") {
       if (controller.slideViewport) controller.slideViewport.showLevel(action.level);
     } else if (action.run === "slideFocalPlane") {

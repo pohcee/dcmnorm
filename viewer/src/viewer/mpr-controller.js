@@ -128,17 +128,21 @@ const noDecoderText = () => t("the viewer's own files are missing. Check the con
 const MPR_PLANE_VIEWS = Object.freeze(["axial", "coronal", "sagittal"]);
 // The uncropped box (volume-view.js vrFullCrop; here too so a page without that module can construct the controller).
 const mprFullCrop = () => ({ min: [0, 0, 0], max: [1, 1, 1] });
-// A request's `slices`: the images, or frames of an image, that the volume is to be made of.
-const mprSlicesOf = (slices) => slices.map(({ sop, frame }) => ({ sopInstanceUID: sop, ...(frame ? { frame } : {}) }));
 const mprNow = () => (typeof performance !== "undefined" && performance.now ? performance.now() : Date.now());
 const VR_INTERACTIVE_RENDER_SCALE = 0.5;
 const VR_ZOOM_STEP = 1.1;
+
+// The images of the series that its volume is made of, [{sop, frame}], where that isn't all of them: a time point of a scan over
+// time (the one that the pane shows, time-browse.js volumeSlices), or a set of the series (series-sets.js). null: the series'.
+function mprSlices(controller, seriesInfo) {
+  return (controller.time ? controller.time.volumeSlices(seriesInfo) : null) || seriesInfo.volumeSlices || null;
+}
 
 // The images that a series' volume is made of: [{metadata, frame}], frame null for an image of one frame; of a scan over time, those
 // of the time point that the pane shows. null: one of them has no metadata. `controller` may be only the finder of metadata
 // (extensions/view.js, for a series that no pane shows).
 function mprVolumeImages(controller, seriesInfo) {
-  const slices = controller.time ? controller.time.volumeSlices(seriesInfo) : null;
+  const slices = mprSlices(controller, seriesInfo);
   const images = slices || DV.getSeriesImageInstances(seriesInfo);
   const out = [];
   for (const one of images) {
@@ -338,7 +342,7 @@ class MprController {
     }
     // Back to 3D while the downsampled first frame is still the one on the GPU: draw it, the full one is on its way.
     if (this._coarseVolume && this.gpuRenderer && this.gpuRenderer.volumeMeta && this._fullVolumeLoad &&
-        seriesInfo && this._coarseSeriesUid === `${seriesInfo.seriesInstanceUID}${this._timeMark(seriesInfo)}`) {
+        seriesInfo && this._coarseSeriesUid === `${seriesInfo.seriesInstanceUID}${this._slicesMark(seriesInfo)}`) {
       this.gpuMode = true;
       this._drawGpuVolume("full");
       this._reportVolumeFrame("downsampled", false);
@@ -430,8 +434,8 @@ class MprController {
   async _showDownsampledFirstFrame(seriesInfo, activationToken) {
     const targetMaxDim = DV.vrFirstFrameTargetDim(this._volumeDims(seriesInfo));
     if (!targetMaxDim) return false;
-    const coarseId = `${seriesInfo.seriesInstanceUID}${this._timeMark(seriesInfo)}`;
-    const stillHere = () => activationToken === this._activationToken && this.active && coarseId === `${seriesInfo.seriesInstanceUID}${this._timeMark(seriesInfo)}`;
+    const coarseId = `${seriesInfo.seriesInstanceUID}${this._slicesMark(seriesInfo)}`;
+    const stillHere = () => activationToken === this._activationToken && this.active && coarseId === `${seriesInfo.seriesInstanceUID}${this._slicesMark(seriesInfo)}`;
     let response;
     try {
       // A pane's own first frame: ahead of the background texture work.
@@ -1838,19 +1842,21 @@ class MprController {
   _volumeId(seriesInfo) {
     const uid = seriesInfo.seriesInstanceUID;
     const entry = this.controller.studyEntry;
-    return `${uid}${typeof DV.contentMark === "function" && entry ? DV.contentMark(entry.studyInstanceUID, uid) : ""}${this._timeMark(seriesInfo)}`;
+    return `${uid}${typeof DV.contentMark === "function" && entry ? DV.contentMark(entry.studyInstanceUID, uid) : ""}${this._slicesMark(seriesInfo)}`;
   }
 
-  // The images that seriesInfo's volume is made of where the series holds one volume for each time point (time-browse.js
-  // volumeSlices): those of the time point that the pane shows, [{sop, frame}] in the order of its slices. null: the series'.
+  _volumeSlices(seriesInfo) {
+    return mprSlices(this.controller, seriesInfo);
+  }
+
+  // Of a scan over time, the slices of the time point that is shown, else null.
   _timeSlices(seriesInfo) {
     const { time } = this.controller;
     return time ? time.volumeSlices(seriesInfo) : null;
   }
 
-  _timeMark(seriesInfo) {
-    const slices = this._timeSlices(seriesInfo);
-    return slices ? `#${slices[0].sop}:${slices[0].frame}` : "";
+  _slicesMark(seriesInfo) {
+    return DV.volumeSlicesMark(this._volumeSlices(seriesInfo));
   }
 
   // The pane shows another time point (time-browse.js goTo): the same plane, camera and window, of its volume. The picture
@@ -1882,7 +1888,7 @@ class MprController {
   // one is here (reloadVolume); 2D doesn't, it would show an image between two others for the new one.
   keepVolumeMeanwhile(seriesInfo) {
     const [resident, time = ""] = String(this._residentVolumeSeriesUid || "").split("#");
-    if (resident.split("@")[0] !== seriesInfo.seriesInstanceUID || (time && `#${time}`) !== this._timeMark(seriesInfo)) return;
+    if (resident.split("@")[0] !== seriesInfo.seriesInstanceUID || (time && `#${time}`) !== this._slicesMark(seriesInfo)) return;
     if (this._residentVolumeSeriesUid === this._volumeId(seriesInfo)) return;
     // One of them is another one now, or was taken back, perhaps while the pane showed an image of the stack.
     const now = this._imageMarks(seriesInfo);
@@ -2119,7 +2125,7 @@ class MprController {
     const series = this.controller.selectedSeries;
     const uid = series && series.seriesInstanceUID;
     if (!uid) return false;
-    return this._coarseVolume ? this._coarseSeriesUid === `${uid}${this._timeMark(series)}` : this._residentVolumeSeriesUid === this._volumeId(series);
+    return this._coarseVolume ? this._coarseSeriesUid === `${uid}${this._slicesMark(series)}` : this._residentVolumeSeriesUid === this._volumeId(series);
   }
 
   // Nothing drawn: the selected series' volume is loaded (once at a time) and drawn when it lands.
@@ -2164,7 +2170,7 @@ class MprController {
   // response that arrived after the user already left MPR would upload into a stale/hidden
   // canvas, exactly the risk progressive loading introduces that the single-fetch (Phase 5) path
   // never had to guard against.
-  _fetchGpuVolumeTexture(seriesInfo, targetMaxDim, { priority, slices = this._timeSlices(seriesInfo) } = {}) {
+  _fetchGpuVolumeTexture(seriesInfo, targetMaxDim, { priority, slices = this._volumeSlices(seriesInfo) } = {}) {
     const controller = this.controller;
     const payload = {
       studyInstanceUID: controller.studyEntry.studyInstanceUID,
@@ -2177,7 +2183,7 @@ class MprController {
       targetMaxDim,
     };
     if (priority) payload.priority = priority;
-    if (slices) payload.slices = mprSlicesOf(slices);
+    Object.assign(payload, DV.volumeSlicesPayload(slices));
     return controller.source.wsRequest("studies.mprVolumeTexture", payload);
   }
 
@@ -2370,7 +2376,7 @@ class MprController {
   // skips the progressive two-stage fetch entirely (see _loadGpuVolume), which is strictly
   // better than showing coarse-then-full again for a series already fully fetched once.
   _gpuVolumeCacheKey(seriesInfo) {
-    return `${DV.getGpuVolumeCacheKey(this.controller.studyEntry.studyInstanceUID, seriesInfo.seriesInstanceUID)}${this._timeMark(seriesInfo)}`;
+    return `${DV.getGpuVolumeCacheKey(this.controller.studyEntry.studyInstanceUID, seriesInfo.seriesInstanceUID)}${this._slicesMark(seriesInfo)}`;
   }
 
   async _getCachedGpuVolumeTexture(cacheKey, seriesInfo) {
@@ -2440,7 +2446,7 @@ class MprController {
   async _loadGpuVolume(seriesInfo, { isStillRelevant, draw, cacheOnly, showFilling = true } = {}) {
     const activationToken = this._activationToken;
     const volumeId = this._volumeId(seriesInfo);
-    const slices = this._timeSlices(seriesInfo); // now: the reader may be at another time point when it is asked for
+    const slices = this._volumeSlices(seriesInfo); // now: the reader may be at another time point when it is asked for
     const wanted = isStillRelevant || (() => activationToken === this._activationToken && this.active);
     const stillRelevant = () => volumeId === this._volumeId(seriesInfo) && wanted();
     const cacheKey = this._gpuVolumeCacheKey(seriesInfo);
@@ -2561,8 +2567,8 @@ class MprController {
       interpolation,
       format: "jpeg",
     };
-    const slices = this._timeSlices(seriesInfo);
-    if (slices) payload.slices = mprSlicesOf(slices);
+    const slices = this._volumeSlices(seriesInfo);
+    Object.assign(payload, DV.volumeSlicesPayload(slices));
     // Always the same window for every plane, the one the HUD shows: without one the server gives each plane its own range.
     this._takeVolumeWindow();
     if (this.windowCenter != null && this.windowWidth != null) {
@@ -2704,5 +2710,5 @@ class MprController {
 }
 
 // What other files use.
-Object.assign(DV, { mprDot, mprCross, mprSub, mprAdd, mprScale, mprNormalize, mprRotateAboutAxis, MprController });
+Object.assign(DV, { mprSlices, mprDot, mprCross, mprSub, mprAdd, mprScale, mprNormalize, mprRotateAboutAxis, MprController });
 })((globalThis.DV = globalThis.DV || {}));
