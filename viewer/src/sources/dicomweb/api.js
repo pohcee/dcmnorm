@@ -2,7 +2,7 @@
 import { ServiceError, json, request } from "../requests.js";
 
 export const PAGE = 25;
-const MOST_SERIES = 5000;
+const MOST = 5000; // matches that are asked for at a time
 const JSON_TYPE = "application/dicom+json";
 // The server's own file, as it is stored. Asked in one part as well: a few servers know only that.
 const FILE_TYPES = ['multipart/related; type="application/dicom"; transfer-syntax=*', "application/dicom; transfer-syntax=*"];
@@ -26,7 +26,7 @@ const ask = (server, path, options) => request(`${server.url}${path}`, { signal:
 async function matches(server, path, query, key, count, { offset = 0, ...options }) {
   const found = new Map();
   for (let at = offset; found.size < count; ) {
-    query.set("limit", String(count - found.size));
+    query.set("limit", String(Math.min(count - found.size, MOST)));
     if (at) query.set("offset", String(at));
     const some = await ask(server, `${path}?${query}`, options);
     const before = found.size;
@@ -67,7 +67,7 @@ export async function studyOf(server, study, options) {
   const path = `/studies/${encodeURIComponent(study)}`;
   let all;
   try {
-    all = await matches(server, `${path}/series`, new URLSearchParams([["includefield", "0008103E"], ["includefield", "00201209"]]), "0020000E", MOST_SERIES, options);
+    all = await matches(server, `${path}/series`, new URLSearchParams([["includefield", "0008103E"], ["includefield", "00201209"]]), "0020000E", Infinity, options);
   } catch (error) {
     if (error instanceof ServiceError && error.status === 404) return null;
     throw error;
