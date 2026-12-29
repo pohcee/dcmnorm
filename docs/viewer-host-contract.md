@@ -209,6 +209,7 @@ session.features             // FEATURES of the package: see Versions
   | `parametric-maps` | parametric maps over the images: `ctx.session.parametricMaps` and `session.parametricMaps`, and the event `parametric-maps-changed` (§8) ([docs/viewer.md](viewer.md#parametric-maps)) |
   | `page-view` | `session.view`: `state`, `open` and `capture` for the page around the viewer, as an extension's `ctx.session.view` (§9.3) |
   | `slide-levels` | `level` in `view.state()`: which level of a slide is drawn, with its instance (§9.3) |
+  | `all-frame-marks` | `allFrames: true`, without `frame`, in `annotations.list()`: a mark on every frame of its image |
   | `mpr-volumes` | the preparer's `plan(..., { volumes })` and `planOpen`'s `volumes` (§5.1, §6): the volume of a series that will be opened in MPR or 3D is prepared also where it is its frames in order, and the viewer opens MPR on it. A viewer without it builds such a volume from the frames; a preparer without it ignores the option |
 - 1.0: never published. Everything not listed under a later minor was already in it.
 

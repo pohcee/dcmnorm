@@ -248,6 +248,12 @@ class ViewportGrid {
       const id = event.currentTarget.getAttribute("data-measure-delete");
       dispatch((c) => c.measureOverlay && c.measureOverlay.deleteById(id));
     });
+    // Marks on all frames of a clip: those drawn from now on, and one of the list.
+    $("#measure-tool-panel").on("click", "[data-measure-all-frames]", () => dispatch((c) => c.measureOverlay && c.measureOverlay.setAllFrames(!c.measureOverlay.allFrames)));
+    $("#measure-tool-panel").on("click", "[data-measure-frames]", (event) => {
+      const id = event.currentTarget.getAttribute("data-measure-frames");
+      dispatch((c) => c.measureOverlay && c.measureOverlay.toggleAllFrames(id));
+    });
     // The count section (slides): a class button makes it the pane's, Rename... names it, Clear deletes its points.
     $("#measure-tool-panel").on("click", "[data-count-class]", (event) => {
       const cls = Number(event.currentTarget.getAttribute("data-count-class"));

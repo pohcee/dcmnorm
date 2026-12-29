@@ -14,7 +14,7 @@ test("a token says what a measurement or a report says, and nothing else", () =>
   assert.match(token, /^[0-9a-z]+$/);
   const same = V.markToken({ ...m, id: "b", at: 5, points: [[1, 2], [3, 4]] });
   assert.equal(same, token, "not its id, its time or a rounding");
-  for (const other of [{ points: [[1, 2], [3, 5]] }, { text: "x" }, { sop: "1.3" }, { frame: 2 }, { type: "arrow" }]) {
+  for (const other of [{ points: [[1, 2], [3, 5]] }, { text: "x" }, { sop: "1.3" }, { frame: 2 }, { allFrames: true }, { type: "arrow" }]) {
     assert.notEqual(V.markToken({ ...m, ...other }), token, JSON.stringify(other));
   }
   const report = V.reportToken({ findings: "a", impression: "", measurementIds: ["y", "x"] });

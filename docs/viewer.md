@@ -1552,7 +1552,8 @@ Vectors and points are in mm in DICOM's patient coordinates: x to the patient's 
 - A `window` beside it is used instead of its own.
 
 <a id="measurements-as-values"></a>**Measurements as values.** Each of `annotations.list()` has `id`, `type`, `study`, `series`, `sop`, `frame`, `text`
-and `value`, the viewer's own text for it, and:
+and `value`, the viewer's own text for it, and (feature `all-frame-marks`) `allFrames: true` instead of `frame` for
+[a mark on all frames](#marks-on-all-frames), which has no `patient`, and as a region no statistics. Further:
 
 | | |
 | --- | --- |
@@ -2853,6 +2854,13 @@ plays a cine, the viewer's own prefetch (lossy and lossless) waits, but for that
 
 Drawing on a cine that plays (a measurement, an annotation, a segment) stops it: the press holds the frame that is on the
 screen, and what is drawn is on that frame. Play goes on from there.
+
+<a id="marks-on-all-frames"></a>**Marks on all frames.** "Show on all frames" in the measure panel, on an image with several frames, is for marks of the whole clip: arrows, texts and
+regions (ellipse, rectangle, freehand, polygon) that are drawn with it on are on every frame, and drawing or moving one doesn't stop the cine. The
+button beside a mark in the panel's list puts it on all frames, or back on the one that is shown. Lengths and angles stop the
+cine and belong to one frame all the same, and so does what is drawn with an extension's tool. A region on all frames shows its size and no
+statistics: its pixel values are other ones on each frame. It is saved as a reference to the whole image, without a
+Referenced Frame Number, which is how DICOM says that it applies to every frame. A viewer before this one shows it on the first frame.
 
 A remote source keeps its own route: a colour JPEG baseline image that it sends as it is (its passthrough) is shown frame by frame from what
 it sends, each one in turn.

@@ -2750,6 +2750,30 @@ body.dv-opening .thumb-progress {
   color: #ff6b6b;
 }
 
+.measure-list-frames {
+  background: none;
+  border: none;
+  color: var(--text-muted);
+  line-height: 1;
+  padding: 0 4px;
+  opacity: 0.6;
+}
+
+.measure-list-frames:hover,
+.measure-list-frames:focus,
+.measure-list-frames.active {
+  color: #ffe066;
+  opacity: 1;
+}
+
+.measure-all-frames {
+  margin-top: 8px;
+}
+
+.measure-all-frames[hidden] {
+  display: none;
+}
+
 .measure-list-empty {
   color: var(--text-muted);
   padding: 3px 0;

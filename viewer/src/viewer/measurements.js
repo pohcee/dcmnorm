@@ -489,7 +489,7 @@
    * corrected patient weight or modality counts at once, and for all of them.
    */
   function statisticsOf(record, header = headerOf(record)) {
-    const s = record && record.stats;
+    const s = record && !record.allFrames && record.stats;
     if (!s || !Number.isFinite(s.mean)) return null;
     const { factor, unit, ucum, digits } = DV.pixelUnit(header, record.modality);
     return {
@@ -550,7 +550,9 @@
     let short = main;
     let shown = mainShown;
     const s = statisticsOf(record, image);
-    if (s) {
+    if (record.allFrames) {
+      // Its pixel values are other ones on each frame: the size only.
+    } else if (s) {
       const stats = shownStatistics(s);
       const unit = stats.unit ? ` ${stats.unit}` : "";
       lines.push(`${s.approximate ? "≈" : ""}${tr("Mean {mean}{unit}  SD {sd}", { mean: stats.mean, unit, sd: stats.sd })}`);
@@ -720,7 +722,7 @@
       seriesUid: record.seriesUid,
       sopUid: record.space === "patient" ? undefined : record.sopUid,
       sopClass: record.sopClass,
-      frameIndex: record.frameIndex,
+      frameIndex: record.allFrames ? undefined : record.frameIndex,
       frameCount: record.frameCount,
       seriesNumber: record.seriesNumber,
       instanceNumber: record.space === "patient" ? undefined : record.instanceNumber,
@@ -741,6 +743,9 @@
     for (const x of b) n = (n << 8n) | BigInt(x);
     return `2.25.${n.toString()}`;
   }
+
+  // Several frames, one behind the other.
+  const ALL_FRAMES_ICON = "<svg viewBox='0 0 16 16' width='14' height='14' aria-hidden='true' focusable='false' fill='none' stroke='currentColor' stroke-width='1.5' stroke-linejoin='round'><rect x='1.5' y='6' width='8.5' height='8'/><path d='M4 6V3.8h8.5v8H10M6.5 3.8V1.5H15v8h-2.5'/></svg>";
 
   let idCounter = 0;
   function newMeasurementId() {
@@ -770,6 +775,11 @@
     record.space !== "patient" && record.space !== "slide" && Array.isArray(points)
       ? { points: points.map((p) => Array.from(p, (v) => Math.round(v * 1000) / 1000)) }
       : {};
+
+  // record.allFrames: a mark of the whole clip, on every frame of its image. Its frameIndex is only the one it was drawn at.
+  const isOnFrame = (record, frameIndex) => !!record.allFrames || (record.frameIndex || 0) === (frameIndex || 0);
+  // What can be one: an arrow, a text or a region. A length or an angle is of the frame that it was made on.
+  const canBeOnAllFrames = (type) => type === "arrow" || type === "text" || isRoi(type);
 
   class MeasurementStore {
     constructor() {
@@ -840,7 +850,7 @@
     }
 
     forImage(studyUid, sopUid, frameIndex) {
-      return this.list({ studyUid }).filter((r) => r.space !== "patient" && r.sopUid === sopUid && (r.frameIndex || 0) === (frameIndex || 0));
+      return this.list({ studyUid }).filter((r) => r.space !== "patient" && r.sopUid === sopUid && isOnFrame(r, frameIndex));
     }
 
     forMpr(studyUid, seriesUid) {
@@ -1501,7 +1511,7 @@
     _sameTarget(record, ctx) {
       if (!record || !ctx || record.studyUid !== ctx.studyUid) return false;
       if (ctx.mode === "slide") return record.space === "slide" && record.sopUid === ctx.sopUid;
-      if (ctx.mode === "2d") return record.space !== "patient" && record.space !== "slide" && record.sopUid === ctx.sopUid && (record.frameIndex || 0) === ctx.frameIndex;
+      if (ctx.mode === "2d") return record.space !== "patient" && record.space !== "slide" && record.sopUid === ctx.sopUid && isOnFrame(record, ctx.frameIndex);
       return record.space === "patient" && record.seriesUid === ctx.seriesUid && isSamePlane(record.plane, ctx.basis);
     }
 
@@ -1549,6 +1559,7 @@
       // Drawn with the tool that an extension gave the left button: it is the extension's, which keeps it (no draft, no save).
       const pen = DV.viewerConfig && DV.viewerConfig.penFor ? DV.viewerConfig.penFor(type) : null;
       if (pen) Object.assign(record, { extension: pen.extension, label: pen.label });
+      else if (this._drawsOnAllFrames(type, ctx)) record.allFrames = true;
       return record;
     }
 
@@ -1679,7 +1690,7 @@
       const { x, y, w, h } = ctx.cell;
       entries = entries.map((e) => {
         const r = e.record;
-        const pending = isRoi(r.type) && !(r.stats && Number.isFinite(r.stats.mean)) && r.statsState !== "unavailable";
+        const pending = isRoi(r.type) && !r.allFrames && !(r.stats && Number.isFinite(r.stats.mean)) && r.statsState !== "unavailable";
         return pending ? { ...e, record: { ...r, statsState: "tiles" } } : e;
       });
       const project = (p) => {
@@ -1720,7 +1731,7 @@
       let source = null;
       let pending = false;
       for (const r of records) {
-        if (!isRoi(r.type)) continue;
+        if (!isRoi(r.type) || r.allFrames) continue;
         if (source === null && ctx.mode === "2d" && typeof c.regionValueSource === "function") {
           source = c.regionValueSource() || false;
           pending = !!source.pending;
@@ -1855,6 +1866,10 @@
       const tiled = !!(this._tiles() && this.c.isImageSelectionActive());
       $("#measure-list-label").text(tiled ? tr("In visible tiles") : tr("On this image")); // eslint-disable-line no-undef
       $("#measure-delete-all").text(tiled ? tr("Delete all in visible tiles") : tr("Delete all on this image")); // eslint-disable-line no-undef
+      // The choice of all frames: of the active pane's image, when it has several.
+      const isClip = !!ctx && ctx.mode === "2d" && ctx.frameCount > 1;
+      $("#measure-all-frames").prop("hidden", !isClip); // eslint-disable-line no-undef
+      $("[data-measure-all-frames]").toggleClass("active", !!this.allFrames).attr("aria-pressed", this.allFrames ? "true" : "false"); // eslint-disable-line no-undef
       const tool = this.tool();
       $("[data-measure-tool]").each(function () { // eslint-disable-line no-undef
         this.classList.toggle("active", this.getAttribute("data-measure-tool") === tool);
@@ -1890,7 +1905,7 @@
       const all = this.store() ? this.store().list() : records;
       for (const r of records) {
         const d = describe(r);
-        const note = [r.readOnly && r.owner ? r.owner : "", versionNote(r, all)].filter(Boolean).join(", ");
+        const note = [r.allFrames ? tr("all frames") : "", r.readOnly && r.owner ? r.owner : "", versionNote(r, all)].filter(Boolean).join(", ");
         const li = listDoc.createElement("li");
         li.className = `measure-list-row${r.id === this.selectedId ? " selected" : ""}`;
         const pick = listDoc.createElement("button");
@@ -1909,6 +1924,17 @@
         if (r.readOnly) {
           list.appendChild(li);
           continue;
+        }
+        if (isClip && canBeOnAllFrames(r.type) && !r.extension) {
+          const every = listDoc.createElement("button");
+          every.type = "button";
+          every.className = `measure-list-frames${r.allFrames ? " active" : ""}`;
+          every.setAttribute("data-measure-frames", r.id);
+          every.setAttribute("aria-pressed", r.allFrames ? "true" : "false");
+          every.setAttribute("aria-label", tr("Show {tool} {value} on all frames", { tool: TOOLS[r.type].label, value: d.shown }));
+          every.title = r.allFrames ? tr("On all frames. Press to show it on this frame only") : tr("Show on all frames");
+          every.innerHTML = ALL_FRAMES_ICON;
+          li.appendChild(every);
         }
         const del = listDoc.createElement("button");
         del.type = "button";
@@ -2164,11 +2190,50 @@
       return [at.x - rect.left, at.y - rect.top];
     }
 
+    // ---- marks on all frames ----
+
+    // Whether a mark of `type` drawn now is on all frames: the reader has chosen it (allFrames), and the image has several. What is
+    // drawn for an extension never is: it asked for a frame's.
+    _drawsOnAllFrames(type, ctx = this.ctx) {
+      const isExtensions = DV.viewerConfig && DV.viewerConfig.penFor && DV.viewerConfig.penFor(type);
+      return !!this.allFrames && !isExtensions && canBeOnAllFrames(type) && !!ctx && ctx.mode === "2d" && ctx.frameCount > 1;
+    }
+
+    // Whether this press leaves a cine playing: what it draws, goes on with, or takes hold of is on every frame.
+    _goesOnPlaying(tool, event) {
+      if (this.textInput) return !!this.textInput.allFrames;
+      if (this.pending) return !!(this.pending.record && this.pending.record.allFrames);
+      const s = this._local(event);
+      const hit = hitTest(this.groups, s[0], s[1], this.byFinger ? FINGER_HIT : undefined);
+      const record = hit && this.store() ? this.store().get(hit.id) : null;
+      if (record && !record.readOnly) return !!record.allFrames;
+      return this._drawsOnAllFrames(tool, this.context());
+    }
+
+    // Whether the marks that are drawn from now on in this pane are on all frames.
+    setAllFrames(on) {
+      this.allFrames = !!on;
+      this.render();
+      this.announce(on ? tr("Arrows, texts and regions are drawn on all frames") : tr("Marks are drawn on one frame"));
+    }
+
+    // One of the reader's marks: on all frames, or on the one that is shown.
+    toggleAllFrames(id) {
+      const store = this.store();
+      const r = store && store.get(id);
+      const ctx = this.context();
+      if (!r || r.readOnly || r.extension || !canBeOnAllFrames(r.type) || !ctx || !this._sameTarget(r, ctx)) return false;
+      const place = r.allFrames ? { allFrames: false, frameIndex: ctx.frameIndex } : { allFrames: true };
+      store.update(id, { ...place, geom: (r.geom || 0) + 1, stats: null, statsSig: null, statsState: null });
+      this.render();
+      return true;
+    }
+
     // From ViewportController's mousedown: true when a measuring tool took the press.
     onMouseDown(event) {
       const tool = this.tool();
       if (!tool || event.button !== 0) return false;
-      if (this.c.holdPlayedFrame) this.c.holdPlayedFrame();
+      if (this.c.holdPlayedFrame && !this._goesOnPlaying(tool, event)) this.c.holdPlayedFrame();
       const tiles = this._tiles();
       let s = this._local(event);
       // Tile mode: the cell under the pointer, or for the next point of a drawing, the cell it started in.
@@ -2388,7 +2453,9 @@
         if (this.textInput && this.textInput.input === input) this._commitText();
       });
       this.area.appendChild(input);
-      this.textInput = { input, img, existingId, ctx };
+      const existing = existingId && store ? store.get(existingId) : null;
+      const allFrames = existing ? !!existing.allFrames : this._drawsOnAllFrames("text", ctx);
+      this.textInput = { input, img, existingId, ctx, allFrames };
       input.focus();
     }
 
@@ -2412,6 +2479,7 @@
       }
       if (!text) return;
       const record = this._newRecord(t.ctx, "text", [t.img]);
+      record.allFrames = t.allFrames;
       record.text = text;
       const added = store.add(record);
       this.selectedId = added.id;
@@ -2459,6 +2527,7 @@
     STYLE,
     UNCALIBRATED,
     isRoi,
+    canBeOnAllFrames,
     isMeasurable,
     resolveCalibration,
     isAtDetector,

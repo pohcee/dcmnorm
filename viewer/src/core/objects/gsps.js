@@ -196,7 +196,7 @@ export function measurementGspsSkip(m) {
  */
 export function storedRecord(m) {
   const out = { ...(isObj(m.more) ? m.more : {}), id: m.id, type: m.type, series: m.series, sop: m.sop, sopClass: m.sopClass, points: m.points };
-  for (const k of ["frame", "frameCount", "instanceNumber", "seriesNumber", "modality", "label", "text", "cal", "versionOf", "made", "space", "uid", "cls"]) {
+  for (const k of ["frame", "allFrames", "frameCount", "instanceNumber", "seriesNumber", "modality", "label", "text", "cal", "versionOf", "made", "space", "uid", "cls"]) {
     if (m[k] !== undefined && m[k] !== null && m[k] !== "") out[k] = m[k];
   }
   return out;
@@ -245,6 +245,8 @@ export function buildMeasurementGsps({
   for (const m of measurements) {
     if (Number.isInteger(m.frame) && m.frame >= 1) images.get(m.sop).frames.add(m.frame);
   }
+  // One on all frames: the presentation state is about the whole image, which is said by naming no frame.
+  for (const m of measurements) if (m.allFrames) images.get(m.sop).frames.clear();
   const imageRef = (sop, frames) => sopRefItem({ sopClass: images.get(sop).sopClass, sop, frames: frames || [] });
 
   // Presentation State Relationship
