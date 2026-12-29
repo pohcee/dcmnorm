@@ -50,6 +50,9 @@ One GitHub Actions workflow, [`.github/workflows/release.yml`](../.github/workfl
       downloads a whole ref and this repository is over its size limit. The directory reviews every
       new commit there, so a release that only changes the version numbers in `plugin/` leaves the
       branch, and so the listing's version, as it is (`--force` updates it by hand).
+      It waits for the PyPI upload, as the skill installs its version from there. PyPI holds 10 GB for
+      a project; when an upload is refused for that ("Project size too large"), delete old releases on
+      PyPI or ask for a higher limit, then re-run the failed jobs: both steps carry on.
 
 The Linux CLIs are built in a manylinux_2_28 container and run on any glibc 2.28+ distribution;
 the same binaries go into the archives, the `.deb` packages and the wheels.
