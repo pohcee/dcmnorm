@@ -95,10 +95,63 @@
   gap: 12px;
   justify-content: center;
   flex-wrap: wrap;
+  margin-bottom: 16px;
 }
 
 .local-start-actions .btn {
   min-width: 200px;
+}
+
+/* With the menu there are three in a row. */
+.local-start-actions.has-menu .btn {
+  min-width: 0;
+}
+
+.local-start-others > .dropdown-toggle::after {
+  content: "";
+  display: inline-block;
+  margin-left: 8px;
+  vertical-align: middle;
+  border-top: 5px solid;
+  border-right: 5px solid transparent;
+  border-left: 5px solid transparent;
+}
+
+/* Open it stays dark: Bootstrap's own is light gray. */
+.local-start-others.open > .btn-default.dropdown-toggle,
+.local-start-others.open > .btn-default.dropdown-toggle:hover,
+.local-start-others.open > .btn-default.dropdown-toggle:focus {
+  color: var(--text-light);
+  background-color: var(--border-color);
+  border-color: var(--border-color);
+}
+
+.local-start-others > .dropdown-menu {
+  min-width: 100%;
+  margin-top: 6px;
+  padding: 6px;
+}
+
+.local-start-others > .dropdown-menu > li > a {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 10px;
+  border-radius: 4px;
+}
+
+.local-start-other,
+.local-start-about {
+  display: block;
+}
+
+.local-start-other {
+  font-weight: 600;
+}
+
+.local-start-about {
+  font-size: 12px;
+  opacity: 0.75;
 }
 
 /* The patient disc viewer's two steps above the buttons (scripts/build-disc-viewer.mjs adds them). */
@@ -120,52 +173,18 @@
   display: none !important;
 }
 
-/* The viewer's own: its buttons, in the field that files are dropped on where that is offered. */
-.local-start-own:has(> .local-drop:not([hidden])) {
+.local-drop {
   border: 2px dashed var(--border-color);
   border-radius: 8px;
   padding: 28px 16px;
-}
-
-.local-start-own:has(> .local-drop.over:not([hidden])) {
-  border-color: var(--primary-color);
-  background: rgba(0, 123, 255, 0.08);
-}
-
-.local-start-own > .local-start-actions:has(> .btn:not([hidden])) + .local-drop {
-  margin-top: 16px;
-}
-
-.local-drop {
   color: var(--text-muted);
   font-size: 15px;
 }
 
 .local-drop.over {
+  border-color: var(--primary-color);
   color: var(--text-light);
-}
-
-/* Between the viewer's own and the page's sources. */
-.local-start-or {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  margin: 22px 0 14px;
-  color: var(--text-muted);
-  font-size: 14px;
-}
-
-.local-start-or::before,
-.local-start-or::after {
-  content: "";
-  flex: 1;
-  border-top: 1px solid var(--border-color);
-}
-
-/* The page's sources under the viewer's own: a row of the same width. */
-.local-start-or + .local-start-actions .btn {
-  flex: 1 1 180px;
-  min-width: 0;
+  background: rgba(0, 123, 255, 0.08);
 }
 
 .local-start-progress {

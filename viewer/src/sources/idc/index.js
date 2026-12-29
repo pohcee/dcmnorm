@@ -24,6 +24,9 @@ export function idc({ collections, modalities, label, api = API, retryMs } = {})
     get label() {
       return label || NAME;
     },
+    get about() {
+      return globalThis.DVI18n.t("Public cancer images");
+    },
     title: NAME,
     icon: "search",
     render: (panel, ctx) => renderSearch(panel, ctx, given),

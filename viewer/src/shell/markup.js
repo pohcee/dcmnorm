@@ -61,16 +61,16 @@ export const MARKUP = `
       <h1 data-dv-start="title">Open a study</h1>
       <p class="local-start-lead" data-dv-brand="local" data-dv-start="lead" hidden>DICOM files, folders, patient discs and whole slide files (SVS, NDPI, TIFF, OME-TIFF and others) open right here in your browser.</p>
       <div id="local-start-choose">
-        <div id="local-start-own" class="local-start-own">
-          <div class="local-start-actions">
-            <button type="button" class="btn btn-primary btn-lg" id="local-btn-folder" data-dv-start="folder"><span class="glyphicon glyphicon-folder-open"></span> <span>Open folder or disc...</span></button>
-            <button type="button" class="btn btn-default btn-lg" id="local-btn-files" data-dv-start="files"><span class="glyphicon glyphicon-file"></span> <span>Open files...</span></button>
+        <div class="local-start-actions">
+          <button type="button" class="btn btn-primary btn-lg" id="local-btn-folder" data-dv-start="folder"><span class="glyphicon glyphicon-folder-open"></span> <span>Open folder or disc...</span></button>
+          <button type="button" class="btn btn-default btn-lg" id="local-btn-files" data-dv-start="files"><span class="glyphicon glyphicon-file"></span> <span>Open files...</span></button>
+          <!-- Several sources of the page, beside a button of the viewer's own (src/viewer/start-sources.js). -->
+          <div class="btn-group local-start-others" id="local-start-others" hidden>
+            <button type="button" class="btn btn-default btn-lg dropdown-toggle" id="local-btn-others" data-dv-toggle="dropdown" data-dv-start="others" aria-haspopup="true" aria-expanded="false"><span class="glyphicon glyphicon-cloud"></span> <span>Open from the web</span></button>
+            <ul class="dropdown-menu" role="menu" aria-labelledby="local-btn-others"></ul>
           </div>
-          <div id="local-drop" class="local-drop" data-dv-start="drop">Or drop files here</div>
         </div>
-        <!-- The sources of the page, after the viewer's own or before them (src/viewer/start-sources.js). -->
-        <p id="local-start-or" class="local-start-or" hidden></p>
-        <div id="local-start-others" class="local-start-actions" hidden></div>
+        <div id="local-drop" class="local-drop" data-dv-start="drop">Or drop files here</div>
         <input type="file" id="local-input-folder" webkitdirectory multiple hidden aria-label="Folder" />
         <input type="file" id="local-input-files" multiple hidden aria-label="Files" accept=".dcm,.zip,.tgz,.tar,.gz,application/dicom,.svs,.tif,.tiff,.scn,.bif,.ndpi" />
       </div>

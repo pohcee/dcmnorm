@@ -17,6 +17,9 @@ export function dicomweb({ id = "dicomweb", label, title, icon = "hdd", name, ur
     get label() {
       return label || (server ? server.name : t("DICOMweb server"));
     },
+    get about() {
+      return server ? new URL(server.url).host : t("By its address");
+    },
     title: title || (server ? server.name : "DICOMweb"),
     icon,
     render: (panel, ctx) => (server ? renderSearch(panel, ctx, server) : renderServers(panel, ctx, { retryMs })),

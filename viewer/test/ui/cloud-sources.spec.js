@@ -99,7 +99,7 @@ test("Cloud Storage: a public bucket's folders, and the study in one of them", a
   });
   await hostPage(page, { csp: EVAL(CSP(gcs.connect)) });
   await mounted(page, ({ gcs: source }) => source());
-  await open(page, "Cloud Storage bucket");
+  await open(page, "Cloud Storage");
   const address = page.getByLabel("Bucket or folder");
   await address.fill("not a bucket");
   await page.keyboard.press("Enter");

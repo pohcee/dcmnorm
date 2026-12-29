@@ -32,7 +32,11 @@ async function withArchive(page, consoleErrors, { studies, isOn = true, ...optio
   return service;
 }
 const picture = (page) => expect(panes(page).first()).toHaveAttribute("data-picture", "full", { timeout: 20000 });
-const search = (page) => page.getByRole("button", { name: "Imaging Data Commons" });
+const web = (page, name = "Open from the web") => page.getByRole("button", { name });
+const search = async (page, name) => {
+  await web(page, name).click();
+  await page.getByRole("menuitem", { name: "Imaging Data Commons" }).click();
+};
 const synthetic = async () => [(await module("../../src/testing/synthetic.js")).syntheticStudy(1)];
 
 test("a study is searched for and opened, and the page says where it is from", async ({ page, consoleErrors }) => {
@@ -40,7 +44,7 @@ test("a study is searched for and opened, and the page says where it is from", a
   const studies = [syntheticStudy(1), syntheticStudy(2, { description: "LIVER" })];
   const service = await withArchive(page, consoleErrors, { studies });
   await page.goto(PAGE());
-  await search(page).click();
+  await search(page);
   const results = page.locator("#viewer [data-study]");
   await expect(results).toHaveCount(2);
   await expect(page.getByLabel("Collection").locator("option")).toHaveText(["All collections", "Synthetic Collection"]);
@@ -70,14 +74,14 @@ test("a link opens one series of a study", async ({ page, consoleErrors }) => {
   await expect(credit(page)).toContainText("synthetic_collection");
   await page.locator("#local-btn-open").click();
   await expect(page).toHaveURL(PAGE());
-  await expect(search(page)).toBeVisible();
+  await expect(web(page)).toBeVisible();
 });
 
 test("a pasted link opens; a study that isn't there is said so, and the search is there again", async ({ page, consoleErrors }) => {
   const [study] = await synthetic();
   await withArchive(page, consoleErrors, { studies: [study] });
   await page.goto(`${PAGE()}?lang=es`);
-  await page.getByRole("button", { name: "Imaging Data Commons" }).click();
+  await search(page, "Abrir desde la web");
   const field = page.getByRole("searchbox", { name: "Buscar" });
   await field.fill("1.2.3.4");
   await field.press("Enter");
@@ -107,7 +111,7 @@ test("a search that fails is said so, and may be tried again", async ({ page, co
   const service = await withArchive(page, consoleErrors);
   service.fail(/^sql/, 403);
   await page.goto(PAGE());
-  await search(page).click();
+  await search(page);
   await expect(page.locator(".dv-search-status")).toHaveText("The Imaging Data Commons didn't answer (HTTP 403)");
   service.fail(/^sql/, null);
   await page.getByRole("button", { name: "Search", exact: true }).click();
@@ -117,5 +121,5 @@ test("a search that fails is said so, and may be tried again", async ({ page, co
 test("a page that isn't built for it neither offers it nor asks for a study", async ({ page }) => {
   await page.goto(`${PAGE()}?idc=1.2.3.4`);
   await expect(page.locator("#local-start .page-samples")).toBeVisible();
-  await expect(search(page)).toHaveCount(0);
+  await expect(web(page)).toHaveCount(0);
 });
