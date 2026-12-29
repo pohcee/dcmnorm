@@ -4012,6 +4012,54 @@ body.dv-chrome-compact > .navbar {
 .pane-low .slide-tray { height: 56px; }
 .pane-low .slide-tray-label { display: none; }
 
+/* A scan over time (time-browse.js): its bar below the viewport area, so the image shrinks to make room for it. */
+.time-bar { flex: 0 0 auto; background: #14181e; border-top: 1px solid rgba(255, 255, 255, 0.18); color: #cfd8e6; font-size: 12px; cursor: default; user-select: none; }
+.time-bar[hidden] { display: none; }
+.time-row { display: flex; align-items: center; gap: 4px; min-height: 30px; padding: 2px 8px 2px 4px; }
+.time-word { flex: 0 0 auto; padding: 0 2px 0 4px; font-weight: 600; }
+.time-button { flex: 0 0 auto; min-width: 26px; height: 26px; padding: 0 5px; border: 1px solid transparent; border-radius: 3px; background: none; color: #e8edf5; font-size: 12px; line-height: 1; cursor: pointer; }
+.time-button[hidden] { display: none; }
+.time-button:hover:not(:disabled) { background: rgba(255, 255, 255, 0.12); }
+.time-button:disabled { opacity: 0.35; cursor: default; }
+.time-button[aria-pressed="true"] { border-color: #ffd54a; color: #ffd54a; }
+.time-button:focus-visible, .time-range:focus-visible { outline: 2px solid #ffd54a; outline-offset: 1px; }
+.time-range { flex: 1 1 0; min-width: 40px; height: 22px; margin: 0; background: none; cursor: pointer; appearance: none; }
+.time-range::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: linear-gradient(to right, #ffd54a var(--done, 0%), rgba(255, 255, 255, 0.28) var(--done, 0%)); }
+.time-range::-webkit-slider-thumb { appearance: none; width: 14px; height: 14px; margin-top: -5px; border: none; border-radius: 50%; background: #ffd54a; }
+.time-range::-moz-range-track { height: 4px; border-radius: 2px; background: rgba(255, 255, 255, 0.28); }
+.time-range::-moz-range-progress { height: 4px; border-radius: 2px; background: #ffd54a; }
+.time-range::-moz-range-thumb { width: 14px; height: 14px; border: none; border-radius: 50%; background: #ffd54a; }
+.time-text { flex: 0 0 auto; min-width: 9ch; padding-left: 4px; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.time-bar { container-type: inline-size; }
+@container (max-width: 340px) { .time-word { display: none; } .time-row { gap: 1px; } }
+/* The values of the regions of a slice over time (time-curve.js). */
+.time-curve { border-bottom: 1px solid rgba(255, 255, 255, 0.12); }
+.time-curve[hidden], .time-curve-hint[hidden], .time-curve-plot[hidden], .time-curve-items[hidden] { display: none; }
+.time-curve-head { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 14px; padding: 5px 8px 0; }
+.time-curve-title { font-weight: 600; }
+.time-curve-items { display: flex; flex-wrap: wrap; gap: 2px 14px; }
+.time-curve-item { white-space: nowrap; }
+.time-curve-item b { color: #fff; font-variant-numeric: tabular-nums; }
+.time-curve-badge { display: inline-block; min-width: 16px; padding: 0 3px; border: 2px solid; border-radius: 9px; color: #fff; font-size: 11px; line-height: 13px; text-align: center; }
+.time-curve-note { margin-left: auto; color: #9fabbd; }
+.time-curve-hint { padding: 12px 8px 14px; }
+.time-curve-draw { border-color: rgba(255, 255, 255, 0.35); }
+.time-curve-draw[hidden] { display: none; }
+.time-curve-plot { position: relative; height: 128px; cursor: pointer; touch-action: none; }
+.time-curve-plot svg { display: block; width: 100%; height: 100%; }
+.time-curve-grid { stroke: rgba(255, 255, 255, 0.13); }
+.time-curve-label { fill: #9fabbd; font-size: 11px; font-variant-numeric: tabular-nums; }
+.time-curve-end { fill: #fff; font-size: 11px; font-weight: 600; }
+.time-curve-now { stroke: #ffd54a; stroke-width: 1.5; }
+.time-curve-hover { stroke: rgba(255, 255, 255, 0.5); }
+.time-curve-line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.time-curve-dot { stroke: #14181e; stroke-width: 2; }
+.time-curve-tip { position: absolute; top: 8px; padding: 3px 7px; border: 1px solid rgba(255, 255, 255, 0.25); border-radius: 3px; background: #0b0e12; color: #fff; font-size: 11px; line-height: 1.45; white-space: pre; font-variant-numeric: tabular-nums; pointer-events: none; }
+.time-curve-tip[hidden] { display: none; }
+.time-regions { z-index: 5; position: absolute; inset: 0; width: 100%; height: 100%; overflow: hidden; pointer-events: none; }
+.time-regions polygon { fill: none; stroke-width: 1.5; stroke-dasharray: 5 3; }
+.time-regions text { fill: #fff; stroke: #000; stroke-width: 3px; paint-order: stroke; font-size: 13px; font-weight: 700; text-anchor: end; }
+
 /* The Save menu lists the patient's studies (src/viewer/study-save.js), however many and long. */
 #dv-save-menu {
   max-height: 70vh;

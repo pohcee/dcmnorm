@@ -62,8 +62,8 @@ export function timeScan({ points = 5, slices = 6, order = "time", tags = (t) =>
   });
 }
 
-/** An enhanced CT or MR of all the time points, whose frames say their temporal position by default. */
-export function enhancedTimeScan({ points = 5, slices = 6, order = "time", value = curveValue, modality = "CT", frameItem = (t) => ({ "00209310": sq({ "00209128": { vr: "UL", Value: [t + 1] } }), "00189074": undefined }), step = 5, more = {} } = {}) {
+/** An enhanced CT or MR of all the time points, whose frames say their temporal position and time (2 s apart) by default. */
+export function enhancedTimeScan({ points = 5, slices = 6, order = "time", value = curveValue, modality = "CT", frameItem = (t) => ({ "00209111": sq({ "00209128": { vr: "UL", Value: [t + 1] } }), "00209310": sq({ "0020930D": { vr: "FD", bytes: new Uint8Array(Float64Array.of(2 * t).buffer) } }) }), step = 5, more = {} } = {}) {
   const places = [];
   if (order === "time") for (let t = 0; t < points; t += 1) for (let k = 0; k < slices; k += 1) places.push([t, k]);
   else for (let k = 0; k < slices; k += 1) for (let t = 0; t < points; t += 1) places.push([t, k]);

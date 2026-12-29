@@ -741,7 +741,7 @@
         own.push(t("Pixels with values that it describes no segment for aren't shown: {values}", { values: values.slice(0, 20).join(", ") + (values.length > 20 ? "..." : "") }));
       }
       if (model && !record.isOwn && !model.isShapes && !model.isSurfaces && model.grid.kind === "planes" && M.sharedPlanes(model.grid).size) {
-        own.push(t("It has several images at one place, as a 4D scan does. Its segments are shown on the images that it names, without a volume, and in MPR and 3D on the first of them."));
+        own.push(t("It has several images at one place, as a 4D scan does. Its segments are shown on the images that it names, without a volume, and in MPR and 3D on those that are shown there."));
       }
       return [...own, ...(record.warnings || [])];
     }
@@ -1243,13 +1243,27 @@
       return null;
     }
 
+    // The images of a series (_framesOf's) that its volume doesn't have: of those at one place it has the first, or the ones in `shown`, [{sop, frame}] of
+    // one time point (time-browse.js volumeSlices).
+    _leftOf(of, shown) {
+      if (!shown) return of.left;
+      if (!of.leftBy) of.leftBy = new WeakMap();
+      if (!of.leftBy.has(shown)) {
+        const has = new Set(shown.map(({ sop, frame }) => `${sop}/${frame}`));
+        of.leftBy.set(shown, new Set([...of.frames.keys()].filter((name) => !has.has(name))));
+      }
+      return of.leftBy.get(shown);
+    }
+
     /**
-     * The planes of a record that the volume of a series doesn't have: of the images at one place it has the first. A Set of planes, or null: none. What it
+     * The planes of a record that the volume of a series doesn't have (_leftOf). A Set of planes, or null: none. What it
      * can't tell, planes at one place of which none names an image of the series, isn't there either.
      */
-    outsideVolume(record, entry, series) {
+    outsideVolume(record, entry, series, shown = null) {
       const { grid } = record.model;
-      const { left, frames } = this._framesOf(entry, series);
+      const of = this._framesOf(entry, series);
+      const { frames } = of;
+      const left = this._leftOf(of, shown);
       const shared = M.sharedPlanes(grid);
       if (!left.size && !shared.size) return null;
       const kept = record.outside;

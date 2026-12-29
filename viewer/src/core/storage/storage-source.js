@@ -77,7 +77,7 @@ const VC = viewerCore;
 
 // No `render`: a pane draws the stored image or nothing. (studies.render still answers: the series list's small pictures and
 // the colour images that the browser draws itself come from it.)
-export const STORAGE_CAPABILITIES = Object.freeze(["textureFirst", "metadata", "imageTexture", "imageStackTexture", "mprVolumeTexture", "pdf", "histogram", "addObjects", "wsi", "register", "segmentations", "parametricMaps"]);
+export const STORAGE_CAPABILITIES = Object.freeze(["textureFirst", "metadata", "imageTexture", "imageStackTexture", "mprVolumeTexture", "mprVolumeSlices", "pdf", "histogram", "addObjects", "wsi", "register", "segmentations", "parametricMaps"]);
 
 // How long what the host failed for good is asked for once more after the reader's "Try again" (contract section 4):
 // with no answer by then, it is failed again as the host last said.
@@ -1613,7 +1613,9 @@ export class StorageStudySource extends WasmStudySource {
       const left = all.filter((entry) => entry.state.bytes !== "removed");
       // A slide's layout is in its instances' headers: of one read by ranges nothing more is needed ([]: no frame).
       const isLayout = action === "studies.wsiLayout";
-      entries = (left.length ? left : all).map((entry) => ({ entry, frames: isLayout && this._ranged(link, entry) ? [] : null }));
+      // Of a volume of some of the images only those are waited for.
+      const wanted = !isLayout && payload.slices ? new Set(payload.slices.map(({ sopInstanceUID }) => String(sopInstanceUID))) : null;
+      entries = (left.length ? left : all).filter((entry) => !wanted || wanted.has(entry.sop)).map((entry) => ({ entry, frames: isLayout && this._ranged(link, entry) ? [] : null }));
     } else return null;
     const stamp = () => [...(series === null ? [] : [catalog.seriesStamp(series)]), ...entries.map(({ entry }) => entry.version)].join(".");
     return { entries, series, stamp };
@@ -2164,16 +2166,17 @@ export class StorageStudySource extends WasmStudySource {
   }
 
   // The index's plan when it is of these images, in this order.
-  async _planVolume(entry, records, seriesUid) {
-    const index = records[0].owner ? records[0].owner.link.indexOf(seriesUid) : null;
+  async _planVolume(entry, records, seriesUid, options = {}) {
+    const index = !options.ofSome && records[0].owner ? records[0].owner.link.indexOf(seriesUid) : null;
     const planned = index && index.volumePlan;
     if (planned && planned.sops.length === records.length && records.every((r, i) => r.sop === planned.sops[i])) return planned.plan;
     await Promise.all(records.map((r) => this._openFile(r)));
     if (entry.cancelled) throw cancelledError();
-    return super._planVolume(entry, records);
+    return super._planVolume(entry, records, seriesUid, options);
   }
 
   async _buildVolume(entry, volume) {
+    if (volume.ofSome) return super._buildVolume(entry, volume); // the store's is of the whole series
     const { plan, records, window, targetMaxDim, seriesUid } = volume;
     // The one that is stored, if it is as large as the one that is asked for: also one that is the slices in order, which a
     // host prepares for a series it knows will be opened in MPR (plan's `volumes`).

@@ -23,7 +23,7 @@
 //   frame         {file, frameIndex, span: [offset, length] | null, pixel | null, values, window?, output, icc,
 //                 targetMaxDim?, pixelDataOffset, wholeReadMaxBytes?, color? (no-span hint)}
 //                                                                      -> FrameResult (see frameOp below)
-//   volumePlan    {files: [{id, readable, pixelDataOffset: number | null}], wholeReadMaxBytes?}
+//   volumePlan    {files: [{id, readable, pixelDataOffset: number | null, frames?: [indices]}], wholeReadMaxBytes?}
 //                                                                      -> VolumePlan (dcmnorm-wasm planVolume), wholeRead?,
 //                                                                         wholeReads? (each file's header bytes only;
 //                                                                         pixelDataOffset null: that file read whole,
@@ -429,7 +429,7 @@ export function createDecodeHandler(env) {
       const { headers, wholeReads } = await headersOf(msg, using);
       let plan;
       try {
-        plan = withFinishedSize(wasm, wasm.planVolume(headers));
+        plan = withFinishedSize(wasm, wasm.planVolume(headers, msg.files.some((file) => file.frames) ? msg.files.map((file) => file.frames || null) : undefined));
       } catch (error) {
         throw volumeError(error);
       }

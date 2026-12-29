@@ -89,7 +89,7 @@ const VC = viewerCore;
 
 // textureFirst: the files are here, so the viewer draws each stored image from its texture first and only (no
 // lossy render before it, no lossy prefetch); a remote source never has it (study-source.js DV_LOCAL_ONLY_CAPABILITIES).
-export const LOCAL_CAPABILITIES = Object.freeze(["metadata", "render", "imageTexture", "imageStackTexture", "mprVolumeTexture", "pdf", "histogram", "textureFirst", "addObjects", "wsi", "register", "segmentations", "parametricMaps"]);
+export const LOCAL_CAPABILITIES = Object.freeze(["metadata", "render", "imageTexture", "imageStackTexture", "mprVolumeTexture", "mprVolumeSlices", "pdf", "histogram", "textureFirst", "addObjects", "wsi", "register", "segmentations", "parametricMaps"]);
 
 // The actions that a reader waits for, unless the request says another priority.
 const INTERACTIVE_ACTIONS = Object.freeze(["studies.render", "studies.pdf", "studies.histogram", "studies.mprReformat"]);
@@ -1344,6 +1344,21 @@ export class WasmStudySource {
     return series.instances || [];
   }
 
+  // `payload.slices` ([{sopInstanceUID, frame?}]): the volume is of these images alone, a time point's of a series that
+  // took its slices again and again. -> {images, frames (for each image: which of its frames; null: all)}.
+  _volumeImages(images, slices) {
+    if (!slices) return { images, frames: null };
+    const wanted = new Map();
+    for (const { sopInstanceUID, frame } of slices) {
+      const sop = String(sopInstanceUID);
+      if (!wanted.has(sop)) wanted.set(sop, []);
+      wanted.get(sop).push(Math.max(0, Math.floor(Number(frame)) || 0));
+    }
+    const found = images.filter((image) => wanted.has(String(image.SOPInstanceUID)));
+    if (found.length !== wanted.size) throw new Error("A requested slice is not an image of the series");
+    return { images: found, frames: found.map((image) => (Number(image.NumberOfFrames) > 1 ? wanted.get(String(image.SOPInstanceUID)) : null)) };
+  }
+
   // studies.mprVolumeTexture over the series' image instances, in metadata order, frame by frame:
   // the plan from the files' compact headers (volumePlan), one `frame` job per slice, then the stored
   // layers assembled here (one shared rescale and sample format, nothing to resample), packed by the worker (stackPack:
@@ -1357,26 +1372,27 @@ export class WasmStudySource {
     if (!series) throw new Error("Requested series is not present in study metadata");
     const targetMaxDim = VC.resolveTextureMaxDim(payload);
     const instances = this._seriesInstances(loaded, series);
-    const images = instances.filter((instance) => VC.isRenderableImageInstance({ metadata: instance }));
+    const { images, frames } = this._volumeImages(instances.filter((instance) => VC.isRenderableImageInstance({ metadata: instance })), payload.slices);
     checkVolumeImages(images, { isVideo, maxBytes: this.maxVolumeBytes });
     const files = images.map((instance) => this._file(loaded, instance.filePath));
     const window = VC.resolveDefaultWindowOptions(payload, instances[0] || null);
-    const key = JSON.stringify(["volume", studyUid, seriesUid, targetMaxDim ?? null, window]);
+    const ofSome = !!payload.slices;
+    const key = JSON.stringify(["volume", studyUid, seriesUid, targetMaxDim ?? null, window, ...(ofSome ? [images.map((image) => image.SOPInstanceUID), frames] : [])]);
     const out = await this._texture(entry, key, async () => {
       const startedAt = Date.now();
       const records = files.map((f) => this._recordOf(f.id));
-      const plan = await this._planVolume(entry, records, seriesUid);
+      const plan = await this._planVolume(entry, records, seriesUid, { frames, ofSome });
       checkVolumeBytes(plan.width * plan.height * plan.depth, 2, this.maxVolumeBytes);
-      const built = await this._buildVolume(entry, { plan, files, records, window, targetMaxDim, seriesUid });
+      const built = await this._buildVolume(entry, { plan, files, records, window, targetMaxDim, seriesUid, ofSome });
       return { ...built, volumeBuildMs: Date.now() - startedAt };
     });
     const { volumeBuildMs, ...texture } = out;
     return { studyInstanceUID: studyUid, seriesInstanceUID: seriesUid, ...texture, volumeBuilt: true, volumeBuildMs: volumeBuildMs || 0 };
   }
 
-  // dcmnorm-wasm planVolume's plan of a series' image records.
-  _planVolume(entry, records) {
-    return this._job(entry, "volumePlan", { files: headerFiles(records), wholeReadMaxBytes: this.wholeReadMaxBytes });
+  // dcmnorm-wasm planVolume's plan of a series' image records; ofSome: they, or `frames` of them, are not the whole series.
+  _planVolume(entry, records, seriesUid, { frames = null } = {}) {
+    return this._job(entry, "volumePlan", { files: headerFiles(records, frames), wholeReadMaxBytes: this.wholeReadMaxBytes });
   }
 
   // {texture, dataBytes | dataParts} of a planned volume.

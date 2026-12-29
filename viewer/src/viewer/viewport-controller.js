@@ -806,6 +806,9 @@ class ViewportController {
     // The GpuTileLayer the slide viewport and tile mode share on this pane's .viewer-tile-canvas (_paneTileLayer).
     this._tileLayer = null;
 
+    // The time points of a scan over time, and the bar for them (src/viewer/time-browse.js).
+    this.time = DV.PaneTime ? new DV.PaneTime(this) : null;
+
     this._wireEvents();
     this._resizeObserver = new this.win.ResizeObserver((entries) => {
       // A pane hidden behind a maximized one has no size: nothing to render until it shows again,
@@ -900,12 +903,24 @@ class ViewportController {
     $("#btn-nav-instance-prev").prop("disabled", instanceIndex <= 0);
     $("#btn-nav-instance-next").prop("disabled", instanceIndex < 0 || instanceIndex >= instanceLast);
 
+    if (this.time && this.time.steps) return void this._paintTimeNavigation();
     const frameCount = this.getSelectedImageFrameCount();
     const frameLast = this._tileGridLists("frames") ? lastFirst(frameCount) : frameCount - 1;
     $("#btn-nav-frame-prev").prop("disabled", frameCount <= 1 || this.selectedFrameIndex <= 0);
     $("#btn-nav-frame-next").prop("disabled", frameCount <= 1 || this.selectedFrameIndex >= frameLast);
     // A slide (also while it loads, before its kind hides them): no frame or instance to step to.
     if (this._slideOwnsPane()) $("#btn-nav-instance-prev, #btn-nav-instance-next, #btn-nav-frame-prev, #btn-nav-frame-next").prop("disabled", true);
+    this._paintSlideToolbar();
+  }
+
+  // The steppers in a scan over time: Up and Down go through the slices, Left and Right through the time points.
+  _paintTimeNavigation() {
+    const { scan } = this.time;
+    const at = this.time.place(scan);
+    $("#btn-nav-frame-prev").prop("disabled", !at || at.k === 0);
+    $("#btn-nav-frame-next").prop("disabled", !at || at.k === scan.slices - 1);
+    $("#btn-nav-instance-prev").prop("disabled", !at || at.t === 0);
+    $("#btn-nav-instance-next").prop("disabled", !at || at.t === scan.points.length - 1);
     this._paintSlideToolbar();
   }
 
@@ -1563,6 +1578,7 @@ class ViewportController {
     if (this._tileLayer) this._tileLayer.dispose(); // the layer both drew with
     this._tileLayer = null;
     if (this.measureOverlay) this.measureOverlay.destroy();
+    if (this.time && this.time.curve) this.time.curve.destroy();
     if (this.segmentTool) this.segmentTool.destroy();
     if (this.segmentationLayer) this.segmentationLayer.destroy();
     if (this._touchInput) this._touchInput.destroy();
@@ -1731,7 +1747,9 @@ class ViewportController {
       const viewLabel = { axial: t("Axial"), coronal: t("Coronal"), sagittal: t("Sagittal"), oblique: t("Oblique"), "3d": "3D" }[view] || "";
       line = { text: viewLabel, title: "" };
     }
-    const subtitle = line ? line.text : "";
+    if (this.time) this.time.update();
+    const time = this.time ? this.time.planeLine() : "";
+    const subtitle = [line ? line.text : "", time].filter(Boolean).join(" · ");
     this.$root.find(".hud-title").text(this.selectedSeries ? DV.getSeriesDisplayLabel(this.selectedSeries) : "");
     this._setImageLineMenu(line);
     this.$root.find(".hud-subtitle").text(subtitle);
@@ -1986,7 +2004,8 @@ class ViewportController {
 
   applyDefaultFrameRateForSelection() {
     const selected = this.getSelectedImageInstance();
-    this.playbackFps = this.getDefaultFrameRateForInstance(selected);
+    this._timeRate = (this.time && this.time.plays && this.time.rate) || null;
+    this.playbackFps = this._defaultFps = this._timeRate || this.getDefaultFrameRateForInstance(selected);
     if (this.isActivePane) $("#multiframe-fps").val(this._playbackFpsText());
   }
 
@@ -2003,16 +2022,20 @@ class ViewportController {
   }
 
   updateMultiframeControls() {
+    if (this.time) this.time.update();
     if (!this.isActivePane) return;
     const selected = this.getSelectedImageInstance();
     const frameCount = DV.getFrameCountForInstance(selected);
-    const isMultiframe = frameCount > 1;
+    const throughTime = !!this.time && this.time.plays;
+    // The time points are known once enough of the study has arrived. A rate that the reader set stays.
+    if (throughTime && !this.playbackTimer && this.playbackFps === this._defaultFps && this.time.rate !== this._timeRate) this.applyDefaultFrameRateForSelection();
+    const isMultiframe = frameCount > 1 || throughTime;
     $("#multiframe-controls").toggle(isMultiframe);
     this._updateSaveMovieButton();
     // Buffering changes the label's look, not its text: a longer one would move the toolbar's controls while they are used.
     const buffering = !!this.playbackTimer && !!this._buffering;
     $("#multiframe-frame-label")
-      .text(t("Frame {index}/{count}", { index: Math.min(this.selectedFrameIndex + 1, frameCount), count: frameCount }))
+      .text(throughTime ? this.time.pointLine() : t("Frame {index}/{count}", { index: Math.min(this.selectedFrameIndex + 1, frameCount), count: frameCount }))
       .attr("data-buffering", buffering ? "" : null)
       .attr("title", buffering ? t("Buffering") : null);
     $("#btn-multiframe-play").toggleClass("active", !!this.playbackTimer);
@@ -2042,6 +2065,7 @@ class ViewportController {
   // the frame that the reader saw. The next one may be on its way already (playbackRenderInFlight): it isn't shown any more.
   holdPlayedFrame() {
     if (!this.playbackTimer) return;
+    if (this.time && this.time.plays) return void this.time.hold();
     const selected = this.getSelectedImageInstance();
     const drawn = this._drawnFrame;
     const isDrawn = !!selected && drawn != null && this._drawnKey === this._frameKey(selected, drawn);
@@ -2064,6 +2088,7 @@ class ViewportController {
     if (this.$root) this.$root.attr("data-buffering", null);
     this.playbackRenderInFlight = false;
     if (this.mprController && this.mprController.gpuRenderer) this.mprController.gpuRenderer.setStackPlaying?.(false);
+    if (this.time) this.time.stopped();
     this.updateMultiframeControls();
   }
 
@@ -2097,6 +2122,12 @@ class ViewportController {
   }
 
   startMultiframePlayback() {
+    if (this.time && this.time.plays) {
+      this.stopMultiframePlayback();
+      vcPlayback.set(this, this.time.play());
+      this.updateMultiframeControls();
+      return;
+    }
     const frameCount = this.getSelectedImageFrameCount();
     if (frameCount <= 1) {
       this.stopMultiframePlayback();
@@ -2277,6 +2308,9 @@ class ViewportController {
   // activateMpr(), not on every toolbar repaint.
   isMprAvailable() {
     if (this.selectedSeries && this.selectedSeries.slide) return false;
+    // The slices of one time point make the volume, not all of the images.
+    const scan = this.time ? this.time.scan : null;
+    if (scan && scan.slices < DV.MprController.MIN_IMAGE_COUNT) return false;
     return DV.MprController.isMprAvailable(this.selectedSeries, (series, sop) => this.findInstanceMetadataBySop(series, sop));
   }
 
@@ -2362,6 +2396,7 @@ class ViewportController {
     if (selected && this.studyEntry) this._refreshWindowLevelPresets(selected);
     if (this.isActivePane) this.paintToolbar();
     this._renderMeasurements();
+    if (this.time) this.time.update();
   }
 
   // Cross-pane linking - the Crosshair tool needs a resolvable patient-space plane
@@ -2428,6 +2463,13 @@ class ViewportController {
     if (nearest.imageIndex === this.selectedSeriesImageIndex && (nearest.frameIndex || 0) === (this.selectedFrameIndex || 0)) return;
     // Tile mode: the grid's first tile goes to that image (or frame), clamped so the last page is full.
     if (this._applyLinkedTileFirst(nearest.imageIndex, nearest.frameIndex || 0)) return;
+    // Its slice at the time point that is shown.
+    const scan = this.time && this.time.steps ? this.time.scan : null;
+    const at = scan && scan.at(nearest.sopInstanceUID, nearest.frameIndex || 0);
+    if (at) {
+      this.time.goTo(this.time.place(scan).t, at.k);
+      return;
+    }
     this.selectedSeriesImageIndex = nearest.imageIndex;
     this.selectedFrameIndex = nearest.frameIndex || 0;
     this.renderCurrentSeriesImage().catch((error) => {
@@ -2531,6 +2573,8 @@ class ViewportController {
       return depth ? depth.percent / 100 : null;
     }
     if (!this.isImageSelectionActive()) return null;
+    const at = this.time && this.time.steps ? this.time.place() : null;
+    if (at) return this.time.scan.slices > 1 ? at.k / (this.time.scan.slices - 1) : null;
     const images = DV.getSeriesImageInstances(this.selectedSeries);
     if (images.length === 1) {
       const frameCount = DV.getFrameCountForInstance(images[0]);
@@ -2553,6 +2597,11 @@ class ViewportController {
       return;
     }
     if (!this.isImageSelectionActive()) return;
+    const at = this.time && this.time.steps ? this.time.place() : null;
+    if (at) {
+      this.time.goTo(at.t, Math.round(Math.max(0, Math.min(1, fraction)) * (this.time.scan.slices - 1)));
+      return;
+    }
     const images = DV.getSeriesImageInstances(this.selectedSeries);
     if (images.length === 1) {
       const frameCount = DV.getFrameCountForInstance(images[0]);
@@ -4010,6 +4059,7 @@ class ViewportController {
       mpr = {
         plane: m.currentView, rowDir: m.rowDir, colDir: m.colDir, origin: m.origin,
         slabMm: m.slabThicknessMm, projection: m.slabProjection, seriesUid: home && home.seriesInstanceUID,
+        timePoint: this.time ? this.time.savedPoint() : null,
         vr: this._isVolumeRendering() ? m.getVolumeState() : undefined,
       };
     }
@@ -4258,6 +4308,7 @@ class ViewportController {
         return true;
       }
 
+      if (target.mpr && target.mpr.timePoint && this.time) this.time.takeSavedPoint(target.mpr.timePoint);
       if (target.mpr && target.mpr.plane === "3d" && this.isVolumeRenderingAvailable()) {
         // A 3D view: into 3D, then its preset, shading, crop, clip and camera; the saved window last.
         const m = this.mprController;
@@ -4451,6 +4502,7 @@ class ViewportController {
         return;
       }
       const activeSeriesId = this.getActiveSeriesIdForOverride();
+      if (this.time) this.time.releaseWindow();
       this.seriesWindowLevelOverride = null;
       this.seriesWindowLevelOverrideSeriesUid = null;
       if (auto) {
@@ -4743,6 +4795,8 @@ class ViewportController {
   askedWindow(selected) {
     const series = this.seriesWindowLevelOverride;
     if (series && this.seriesWindowLevelOverrideSeriesUid === selected.seriesInstanceUID) return { center: series.center, width: series.width };
+    const held = this.time && this.time.heldWindow(selected);
+    if (held) return held;
     const auto = this.autoWindowLevelActive && this._autoWindowCache.get(this._autoWindowCacheKey(selected));
     if (auto) return { center: auto.windowCenter, width: auto.windowWidth };
     const planned = this.activePresentationStatePlan && this.activePresentationStatePlan.perImage.get(selected.sopInstanceUID);
@@ -4832,11 +4886,12 @@ class ViewportController {
 
     const finishRenderUi = ({ drawn = true } = {}) => {
       const seriesLabel = DV.getSeriesDisplayLabel(this.selectedSeries);
+      const inTime = this.time ? this.time.imageLine() : null;
       const subtitleParts = [
         this.getSeriesSubtitleKindLabel() || t("Series {number}", { number: this.selectedSeries.seriesNumber || this.seriesIndex + 1 }),
-        this.getSeriesSubtitleImageLabel(this.selectedSeriesImageIndex + 1, images.length),
+        inTime || this.getSeriesSubtitleImageLabel(this.selectedSeriesImageIndex + 1, images.length),
       ];
-      if (frameCount > 1) {
+      if (frameCount > 1 && !inTime) {
         subtitleParts.push(t("Frame {index}/{count}", { index: this.selectedFrameIndex + 1, count: frameCount }));
       }
       this._setHud(seriesLabel, subtitleParts.join(" · "));
@@ -6817,6 +6872,7 @@ class ViewportController {
     if (!this.selectedSeries) return false;
     // Tile mode: a row (cols images) per step.
     if (this.tileMode && this.tileMode.active) return this.tileMode.stepRows(Math.sign(delta));
+    if (this.time && this.time.steps && !this._shownWasRemoved) return this.time.step(Math.sign(delta));
     const images = DV.getSeriesImageInstances(this.selectedSeries);
     if (images.length <= 1 && !this._shownWasRemoved) return false;
     // The image after a removed one has its index.
@@ -6841,6 +6897,7 @@ class ViewportController {
   // instances.
   navigateSelectedImageFrames(delta) {
     if (this._slideOwnsPane()) return false; // a slide's frames are its tiles: nothing to step through
+    if (this.time && this.time.steps && !this._shownWasRemoved) return this.time.stepSlice(Math.sign(delta));
     const frameCount = this.getSelectedImageFrameCount();
     if (frameCount <= 1) return false;
     // A grid of frames: the first tile moves, and stops at the last full page (setFirst says whether it moved).
@@ -6923,9 +6980,11 @@ class ViewportController {
   // everything else (PDF/SR/other) it's the same navigateContainerInstances used by scroll.
   navigateInstance(delta) {
     if (!this.selectedSeries || this._slideOwnsPane()) return;
+    if (this.mprController.active && this.time && this.time.scan) return void this.time.step(Math.sign(delta));
     const isReferencePseudoSeries = this.selectedSeries.isKosReference || this.selectedSeries.isPresentationStateReference;
     if (this.isImageSelectionActive() && !isReferencePseudoSeries) {
-      if (this.navigateSeriesImages(delta)) this._notifyLinkInteraction("scroll");
+      const isTime = !!this.time && this.time.steps;
+      if (this.navigateSeriesImages(delta) && !isTime) this._notifyLinkInteraction("scroll");
       return;
     }
     this.navigateContainerInstances(delta);
@@ -6955,6 +7014,11 @@ class ViewportController {
   // Home/End. Links like a scroll. -> whether it moved.
   goToImageEdge(edge) {
     if (!this.isImageSelectionActive() || this._slideOwnsPane() || (this.mprController && this.mprController.active)) return false;
+    if (this.time && this.time.steps) {
+      if (!this.time.edge(edge === "last")) return false;
+      this._notifyLinkInteraction("scroll");
+      return true;
+    }
     const images = DV.getSeriesImageInstances(this.selectedSeries);
     const last = edge === "last";
     const imageIndex = last ? images.length - 1 : 0;
@@ -6978,6 +7042,13 @@ class ViewportController {
     // Tile mode: the wheel and a scroll drag move a row (cols images or frames) per step.
     if (this.tileMode && this.tileMode.active) {
       if (!this.tileMode.stepRows(direction)) return false;
+      this._notifyLinkInteraction("scroll");
+      return true;
+    }
+    // A scan over time: through the slices at this time point; of one slice, through its time points.
+    if (this.time && this.time.steps && !this._shownWasRemoved) {
+      if (this.time.scan.slices === 1) return this.time.step(direction);
+      if (!this.time.stepSlice(direction)) return false;
       this._notifyLinkInteraction("scroll");
       return true;
     }

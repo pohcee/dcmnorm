@@ -1193,6 +1193,7 @@ The worker takes no job before it was given its decoder and has answered the poo
 A worker that never gets an `init` is silent, and is given up after a minute (`DV_WORKERS_UNAVAILABLE`).
 
 **Interfaces added in phase 3**, beyond the spec's (additive; nothing was renamed or removed):
+- `planVolume(headers, frames?)`: `frames` (`[[file, frame], ...]`) makes the volume of those frames alone, as of one time point;
 - `planVolume(...)` results carry `irregularSpacing` (the slices are unevenly spaced: `finishVolume` resamples them);
 - `StoredLayers` carries `signed` (the layers hold i16 rather than u16);
 - the worker's `stackPack` op takes `contentKind` (`"framestack"` or `"volume"`);
@@ -1273,7 +1274,7 @@ config: {
   `measure-ellipse`, `measure-rect`, `measure-freehand`, `measure-polygon`, `measure-arrow`, `measure-text`,
   `measure-count`; `segment` (all that draws segments) or one of `segment-brush`, `segment-eraser`, `segment-freehand`,
   `segment-polygon`, `segment-grow`, `segment-shape` (shapes on a slide), `segment-range` (the brush within a range of values), `segment-interpolate` (fill between slices),
-  `segment-cleanup` (largest piece, holes, smooth), `segment-copy` (to the next image), `segment-undo`; `navigate`, `cine`,
+  `segment-cleanup` (largest piece, holes, smooth), `segment-copy` (to the next image), `segment-undo`; `navigate`, `cine`, `time` (the bar of a [scan over time](#scans-over-time); the images then go in the series' order),
   `transform`, `mpr`, `link`, `fusion`, `overlay`, `tiles`, `metadata`, `histogram`, `save-image`, `save-image-dicom`,
   `save-movie`, `layout`, `protocol`. The keys that move through the images stay.
 - **`tools.mouse`**: `left` is the tool a pane starts with and goes back to (a drag tool, `measure`, `segment`, or a tool of either);
@@ -1612,7 +1613,7 @@ goes or gets another meaning it is 2; members may be added to version 1. Give it
 | `rotation`, `flipH`, `flipV` | 0, 90, 180 or 270 degrees clockwise, after the flips. |
 | `invert` | `true` or `false`. |
 | `presentationState` | The SOP Instance UID of the one that was shown, or `null`. |
-| `mpr` | `null` for an image, else a plane or a 3D view: `plane` (`"axial"`, `"coronal"`, `"sagittal"`, `"oblique"`, `"3d"`); `basis`, three unit vectors (right, down, and right x down); `origin`, the point in the middle of the picture; `slabMm`, 0 for none; `projection` (`"mip"`, `"minip"`, `"average"`); `seriesUid`, which may be absent; of `"3d"` only `vr`: `{ preset, shading, spacingMm?, crop?, clip?, segments? }`, where `spacingMm` is the zoom (mm for a pixel of the pane), `crop` is `[x0, y0, z0, x1, y1, z1]` from 0 to 1 along the volume's columns, rows and slices, `clip` is `{ flip }` when it is cut at another pane's plane, and `segments` is `"only"` when the segmentations are shown without the tissue and `"off"` when they aren't shown. |
+| `mpr` | `null` for an image, else a plane or a 3D view: `plane` (`"axial"`, `"coronal"`, `"sagittal"`, `"oblique"`, `"3d"`); `basis`, three unit vectors (right, down, and right x down); `origin`, the point in the middle of the picture; `slabMm`, 0 for none; `projection` (`"mip"`, `"minip"`, `"average"`); `seriesUid`, which may be absent; `timePoint`, `{ sop, frame? }`, of a [scan over time](#scans-over-time) an image of the time point that is shown; of `"3d"` only `vr`: `{ preset, shading, spacingMm?, crop?, clip?, segments? }`, where `spacingMm` is the zoom (mm for a pixel of the pane), `crop` is `[x0, y0, z0, x1, y1, z1]` from 0 to 1 along the volume's columns, rows and slices, `clip` is `{ flip }` when it is cut at another pane's plane, and `segments` is `"only"` when the segmentations are shown without the tissue and `"off"` when they aren't shown. |
 
 Vectors and points are in mm in DICOM's patient coordinates: x to the patient's left, y to the back, z to the head.
 
@@ -1626,7 +1627,7 @@ Vectors and points are in mm in DICOM's patient coordinates: x to the patient's 
 - How it was shown is restored as far as possible. `onMissing(parts)` is called before `open` answers with the names of
   what isn't: `"version"` (of another version only the image is used), `"study"`, `"series"`, `"image"`, `"window"`, `"zoom"`,
   `"pan"`, `"rotation"`, `"invert"`, `"plane"`, `"slab"`, `"camera"`, `"preset"`, `"crop"`, `"presentation"`, `"fusion"`, `"tiles"` (a grid of tiles: its first
-  image is shown), `"slide"` (it has no such level, focal plane or optical path, or isn't a slide). It isn't called when nothing is missing. A damaged text doesn't throw.
+  image is shown), `"slide"` (it has no such level, focal plane or optical path, or isn't a slide), `"time"` (the time point of a plane or a 3D view). It isn't called when nothing is missing. A damaged text doesn't throw.
 - `"fusion"` is missing when the series that was fused isn't here, is of another patient, still arrives (it is drawn over the image
   once it has come), isn't registered to the pane's series any more, or when the browser can't draw it. The image is shown without
   it. A view that was kept before fusion was in it leaves the pane's as it is; in 3D none is drawn, and none is kept.
@@ -2980,6 +2981,37 @@ sopInstanceUID}` gives `{frames, declaredFrames, frameRate, codec, incomplete, d
 `videoStatus(studyUid, sopUid)` is the same at once, with the damage found since, or null before the video was opened.
 Error codes: `LOCAL_UNSUPPORTED_VIDEO` (with `reason` where there is one to give), `LOCAL_VIDEO_UNREADABLE`, `LOCAL_VIDEO_FRAME_DAMAGED` (a render of that frame).
 
+## Scans over time
+
+CT and MR perfusion, dynamic contrast MR, gated and multiphase CT and a cine of one slice take the same slices again and again. The
+viewer finds such a scan by itself, and only then a bar is below the pane's image, with the pane's image line saying both places: "Slice 5/20 · Time 3/45".
+
+- **Moving.** The wheel, a Scroll drag, Up and Down go through the slices and stay at the time point. Left and Right, the bar's slider and its
+  arrows go through time and stay on the slice. The bar says the time since the first one ("20/45 · 38.2 s"), or the phase of the heartbeat ("5/10 · 40%").
+- **Playing** runs the slice that is shown through time, 5 time points a second (one heartbeat at its own rate) unless the reader sets another rate. Moving
+  to another slice goes on playing there. Every time point is shown: one that isn't loaded is waited for.
+- **Window.** The other time points of a slice are drawn with the window of the one the reader left, also where each image has a window of its own: else
+  what changes from one to the next would be the window and not the contrast.
+- **MPR and 3D** are made of the time point that is chosen, and their image line says which. The bar changes it: plane, camera and window stay, and the
+  picture before it stays until the volume is there. One that can't be made says so in the bar, and the others go on.
+- **Curve** opens a chart above the bar: the mean of each region (ellipse, rectangle, freehand, polygon) of the slice at every time point, in the unit of the
+  readout (HU, SUV, or none for MR). A region is drawn on one image and stays a measurement of that one; on the others it is outlined, dashed, with its number
+  in the chart. Pressing or dragging on the chart goes to that time. It has up to four regions. Nothing in the chart is saved, and perfusion maps (flow, volume, transit time) aren't calculated.
+- **Linked panes** that both show such a scan follow each other's slice; each has its own time point.
+- **Tiles** show all images in the series' order, without the bar.
+
+What counts as a scan over time (`src/viewer/time-points.js`): CT, MR or PET whose images are parallel and of one size, with at least 8 of 10 positions taken more than
+once and at least three quarters of all slices there at all time points. The time points can be in one series, in the frames of one enhanced object, or each a
+series of its own: of the same frame of reference, slices, technique and name, but for words such as "arterial", "delayed" or "2nd pass" (just two series have to have such a word).
+What says the order is the first of these that tells all images at a position apart: Temporal Position Index or Identifier, Nominal Percentage of
+Cardiac Phase, Trigger Time, Frame Reference Time, Acquisition Number, Acquisition Date and Time, Content Date and Time. A series whose images differ in something else at one
+position, as b-values, echoes, inversion times or kernels, isn't one, and is shown as before.
+
+A host's metadata has to have those attributes for it, and a source that makes the volumes itself says whether it can make one of some of a series' images: the capability
+`mprVolumeSlices`. Its `studies.mprVolumeTexture` (and `studies.mprReformat`) then gets `slices`, `[{ sopInstanceUID, frame? }]` with `frame` from 0, where the volume
+isn't of the whole series. Without it MPR and 3D show what the source makes of the series, and the bar says "MPR and 3D show the first time point". A `storage` and local files need nothing.
+`tools.hide: ["time"]` turns all of it off. Feature `time-points`.
+
 ## Segmentations
 
 A DICOM Segmentation (SEG: binary, or fractional with probabilities), Label Map Segmentation, [RT Structure Set](#contours-rt-structure-sets) or [Surface Segmentation](#surfaces) of
@@ -3223,7 +3255,7 @@ X-rays, frames of a loop, [whole slides](#parametric-maps-on-slides). `dcmnorm-w
 fused or shown in colors.
 
 - **Over a 4D scan**, with several images at one place, a map is on the image that its frame names and on the others there that the file names as what it was made from, but not on
-  one that another map of the file is of. A frame that names no image is on all of them. In MPR and 3D the first image at each place decides.
+  one that another map of the file is of. A frame that names no image is on all of them. In MPR and 3D it is the image that their volume has at each place that decides: the first, or that of the time point shown.
 - **Its own pixels.** A pixel of the map is one block of one color, at every zoom: what is between two values isn't measured. "Smooth between pixels" draws what lies between them.
 - **The scale** is a bar at the right of the pane with the two ends of the color range and the unit, or "no unit" when the file gives none. Dragging it across changes how wide the range is,
   dragging it up and down where it lies, the wheel on it the opacity; a click opens the map in the sidebar.

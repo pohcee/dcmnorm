@@ -454,8 +454,8 @@
     inVolumes(record) {
       const open = this.grid ? this.grid.controllers.filter((c) => c.mprController && c.mprController.active) : [];
       const isOpen = open.length > 0;
-      const isOut = ({ studyEntry, selectedSeries }) => {
-        const out = studyEntry && selectedSeries && this.outsideVolume(record, studyEntry, selectedSeries);
+      const isOut = ({ studyEntry, selectedSeries, time }) => {
+        const out = studyEntry && selectedSeries && this.outsideVolume(record, studyEntry, selectedSeries, time ? time.volumeSlices(selectedSeries) : null);
         return !!out && out.size === record.frames[record.at].size;
       };
       return {
@@ -542,21 +542,22 @@
       return record.named.has(sop) && !mine.some((s) => s.sop === sop) && !record.frames.some((_, at) => at !== record.at && own(at).some(isIt));
     }
 
-    /** The planes that the shown map doesn't have in the volume of a series, which is made of the first image at each place. A Set, or null: none. */
-    outsideVolume(record, entry, series) {
+    /** The planes that the shown map doesn't have in the volume of a series, which has one image at each place (_leftOf). A Set, or null: none. */
+    outsideVolume(record, entry, series, shown = null) {
       const { grid } = record.model;
       const of = this._framesOf(entry, series);
-      if (!of.left.size) return null;
+      const left = this._leftOf(of, shown);
+      if (!left.size) return null;
       const kept = record.outside;
-      if (kept && kept.grid === grid && kept.left === of.left && kept.at === record.at) return kept.set;
-      const there = [...of.frames].filter(([name, image]) => image.geometry && !of.left.has(name)).map(([, image]) => image);
+      if (kept && kept.grid === grid && kept.left === left && kept.at === record.at) return kept.set;
+      const there = [...of.frames].filter(([name, image]) => image.geometry && !left.has(name)).map(([, image]) => image);
       const set = new Set();
       for (const plane of record.frames[record.at].keys()) {
         const { geometry } = grid.planes[plane];
         const image = geometry && there.find((i) => (M.toGrid(i.geometry, geometry) || { away: Infinity }).away <= SAME_MM);
         if (image && !this._isMadeOf(record, plane, image, of)) set.add(plane);
       }
-      record.outside = { grid, left: of.left, at: record.at, set: set.size ? set : null };
+      record.outside = { grid, left, at: record.at, set: set.size ? set : null };
       return record.outside.set;
     }
 

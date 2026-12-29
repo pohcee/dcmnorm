@@ -54,7 +54,7 @@
     if (ctx.store.isNowhere(record)) return t("None of the images that are here is one that it lies on");
     const { isTooLarge, isOutside, isReading } = record.model.grid.kind === "planes" ? ctx.store.inVolumes(record) : {};
     if (isTooLarge) return t("Too large for MPR and 3D: it is shown on its images only");
-    if (isOutside) return t("MPR and 3D have the first image at each place, and it is of another: it is shown on its images only");
+    if (isOutside) return t("MPR and 3D have one image at each place, and it is of another: it is shown on its images only");
     return ctx.store.styleOf(record) && !isReading ? isUnsaved : t("Reading...");
   }
 

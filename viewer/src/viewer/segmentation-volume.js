@@ -54,7 +54,7 @@
         return isOwn || isIn(record, other) ? [[record, isOwn]] : [];
       });
     };
-    const seriesOf = (isOwn) => (isOwn ? [studyEntry, selectedSeries] : [overlay.studyEntry, overlay.seriesInfo]);
+    const seriesOf = (isOwn) => (isOwn ? [studyEntry, selectedSeries, controller.time ? controller.time.volumeSlices(selectedSeries) : null] : [overlay.studyEntry, overlay.seriesInfo]);
     const maps = [];
     for (const [record, isOwn] of shownOf(DV.parametricMaps)) {
       const [map, style] = [DV.parametricMaps.mapOf(record), DV.parametricMaps.styleOf(record)];

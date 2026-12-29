@@ -23,7 +23,7 @@
 
 use dcmnorm::dicom_io::{
     finish_volume, finished_volume_size, frame_decoder_support, index_frames, pack_stored_layers,
-    plan_volume_from_headers_bytes, single_frame_part10, ContentKind, FrameDecodeError,
+    plan_volume_of_frames_from_headers_bytes, single_frame_part10, ContentKind, FrameDecodeError,
     FrameDecoder, FrameIndex, FrameIndexMethod, FrameSampleFormat, IndexFramesOptions, PixelFacts,
     ReadError, StoredLayers, VolumeFramePlan,
 };
@@ -168,6 +168,8 @@ extern "C" {
 
     #[wasm_bindgen(typescript_type = "Uint8Array[]")]
     pub type JsHeaderList;
+    #[wasm_bindgen(typescript_type = "(readonly number[] | null | undefined)[]")]
+    pub type JsFramesOfFiles;
 
     #[wasm_bindgen(typescript_type = "VolumePlan")]
     pub type JsVolumePlan;
@@ -727,12 +729,45 @@ fn plan_from_js(value: &JsValue) -> Result<VolumeFramePlan, JsValue> {
     })
 }
 
+fn frames_of_files(frames: Option<JsFramesOfFiles>) -> Result<Vec<Option<Vec<usize>>>, JsValue> {
+    let Some(frames) = frames else {
+        return Ok(Vec::new());
+    };
+    let wrong = || argument_error("frames must be an array of arrays of frame indices, or null");
+    let list = JsValue::from(frames)
+        .dyn_into::<Array>()
+        .map_err(|_| wrong())?;
+    list.iter()
+        .map(|of_file| {
+            if of_file.is_null() || of_file.is_undefined() {
+                return Ok(None);
+            }
+            let indices = of_file.dyn_into::<Array>().map_err(|_| wrong())?;
+            indices
+                .iter()
+                .map(|index| match index.as_f64() {
+                    Some(v) if v >= 0.0 && v.fract() == 0.0 && v <= f64::from(u32::MAX) => {
+                        Ok(v as usize)
+                    }
+                    _ => Err(wrong()),
+                })
+                .collect::<Result<Vec<_>, _>>()
+                .map(Some)
+        })
+        .collect()
+}
+
 /// `build_volume`'s slice order and geometry from each file's compact header
 /// (`FrameIndex.header`; a whole file, also one with no File Meta, works too). Reads no pixels.
 /// Throws `build_volume`'s own messages (not enough slices, inconsistent geometry, mixed
-/// Rows/Columns, a colour PhotometricInterpretation, ...).
+/// Rows/Columns, a colour PhotometricInterpretation, ...). `frames[file]`: the indices (from 0) of
+/// that file's frames that are slices of the volume, for an object that holds several volumes (the
+/// time points of a perfusion scan); none: all of them.
 #[wasm_bindgen(js_name = planVolume)]
-pub fn plan_volume(headers: JsHeaderList) -> Result<JsVolumePlan, JsValue> {
+pub fn plan_volume(
+    headers: JsHeaderList,
+    frames: Option<JsFramesOfFiles>,
+) -> Result<JsVolumePlan, JsValue> {
     let list = JsValue::from(headers)
         .dyn_into::<Array>()
         .map_err(|_| argument_error("headers must be an array of Uint8Array"))?;
@@ -747,7 +782,8 @@ pub fn plan_volume(headers: JsHeaderList) -> Result<JsVolumePlan, JsValue> {
         })
         .collect::<Result<Vec<_>, _>>()?;
     let refs: Vec<&[u8]> = buffers.iter().map(Vec::as_slice).collect();
-    let plan = plan_volume_from_headers_bytes(&refs).map_err(library_error)?;
+    let frames = frames_of_files(frames)?;
+    let plan = plan_volume_of_frames_from_headers_bytes(&refs, &frames).map_err(library_error)?;
     Ok(plan_to_js(&plan).unchecked_into())
 }
 
