@@ -32,6 +32,7 @@ test("a right config is taken whole, without a word", async () => {
     dateFormat: "MM/DD/YYYY",
     theme: { primary: "#123456" },
     measurementReport: false,
+    cadMarks: true,
     notice: null,
     allow: { save: false },
   };

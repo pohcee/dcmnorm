@@ -2438,6 +2438,7 @@ body.dv-opening .thumb-progress {
 
 /* The pane's fusion line (fusion.js fsnHudLine): under the registration line, the same affordance. The key
    part ("Fused: PT · 60%", or the state hiding the overlay) never truncates; the details after it do. */
+.viewport-hud .hud-cad,
 .viewport-hud .hud-fusion {
   pointer-events: auto;
   display: flex;
@@ -2453,6 +2454,12 @@ body.dv-opening .thumb-progress {
   white-space: nowrap;
   cursor: pointer;
 }
+.viewport-hud .hud-cad { white-space: normal; }
+.viewport-hud .hud-cad:hover,
+.viewport-hud .hud-cad:focus-visible { text-decoration: underline; }
+.viewport-hud .hud-cad[data-tone="warn"] { color: #ffb547; }
+.viewport-hud .hud-cad[data-tone="muted"] { color: #8b949e; }
+.viewport-hud .hud-cad.hidden,
 .viewport-hud .hud-fusion.hidden { display: none; }
 .viewport-hud .hud-fusion .hud-fusion-key { flex: 0 0 auto; }
 .viewport-hud .hud-fusion .hud-fusion-rest { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; opacity: 0.85; }
@@ -2725,6 +2732,19 @@ body.dv-opening .thumb-progress {
   z-index: 5;
 }
 
+/* What CAD reports marked (src/viewer/cad-marks.js), under the measurements. */
+.viewer-cad-marks {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  overflow: visible;
+  z-index: 4;
+}
+
+.viewer-cad-marks .measure-label,
 .viewer-measurements .measure-label {
   font-family: -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
   font-variant-numeric: tabular-nums;
@@ -2977,6 +2997,7 @@ body.dv-opening .thumb-progress {
 .mpr-awaiting-plane .viewer-image,
 .mpr-awaiting-plane .viewer-gpu-canvas,
 .mpr-awaiting-plane .viewer-pr-annotations,
+.mpr-awaiting-plane .viewer-cad-marks,
 .mpr-awaiting-plane .viewer-measurements,
 .mpr-awaiting-plane .viewport-hud-orientation {
   visibility: hidden;
@@ -3173,6 +3194,8 @@ body.dv-opening .thumb-progress {
 }
 
 /* No image in the pane: nothing that belongs to one either. */
+.nothing-shown .viewer-cad-marks,
+.nothing-shown .hud-cad,
 .nothing-shown .viewer-measurements,
 .nothing-shown .viewport-crosshair-overlay,
 .nothing-shown .viewport-hud-orientation {

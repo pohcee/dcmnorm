@@ -695,6 +695,8 @@ export const MARKUP = `
           <!-- Fusion / colour map of this pane (fusion.js fsnHudLine); a click opens its menu (ViewportContextMenu "fusion"). -->
           <button type="button" class="hud-fusion hidden" data-hud-menu="fusion" aria-label="Fusion"><span
             class="hud-fusion-key"></span><span class="hud-fusion-rest"></span></button>
+          <!-- CAD reports about this image (src/viewer/cad-marks.js); a click opens their menu (ViewportContextMenu "cad"). -->
+          <button type="button" class="hud-cad hidden" data-hud-menu="cad"></button>
         </div>
         <div class="viewport-hud viewport-hud-top-right">
           <!-- In a low pane: what is missing or failed, which it has no room to say (ViewportController._sayAlert). -->
@@ -743,6 +745,8 @@ export const MARKUP = `
         </div>
         <svg class="viewer-pr-annotations" preserveAspectRatio="xMidYMid meet"></svg>
         <svg class="viewport-crosshair-overlay" preserveAspectRatio="xMidYMid meet"></svg>
+        <!-- What CAD reports marked (src/viewer/cad-marks.js): pane pixels, like the measurements. -->
+        <svg class="viewer-cad-marks" role="group" aria-label="CAD marks"></svg>
         <!-- Measurements and annotations (src/viewer/measurements.js): pane pixels, re-projected on every view change. -->
         <svg class="viewer-measurements" role="group" aria-label="Measurements"></svg>
         <div class="viewer-measure-live sr-only" aria-live="polite"></div>

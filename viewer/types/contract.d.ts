@@ -288,7 +288,7 @@ export type SegmentToolId = "segment-brush" | "segment-eraser" | "segment-freeha
 export type DragToolId = "scroll" | "window" | "zoom" | "pan" | "rotate" | "crosshair";
 export type ToolId = DragToolId | MeasureToolId | SegmentToolId
   | "segment" | "segment-range" | "segment-interpolate" | "segment-cleanup" | "segment-copy" | "segment-undo"
-  | "measure" | "navigate" | "cine" | "transform" | "mpr" | "link" | "fusion" | "overlay" | "tiles" | "metadata"
+  | "measure" | "navigate" | "cine" | "transform" | "mpr" | "link" | "fusion" | "cad" | "overlay" | "tiles" | "metadata"
   | "histogram" | "save-image" | "save-image-dicom" | "save-movie" | "layout" | "protocol";
 export type CommandId = MeasureToolId | SegmentToolId
   | "segment-interpolate" | "segment-islands" | "segment-holes" | "segment-smooth"
@@ -367,6 +367,11 @@ export interface ViewerConfig {
    * `reporting`. Feature "measurement-reports".
    */
   measurementReport?: boolean | null;
+  /**
+   * Whether what CAD reports (Mammography CAD SR) marked is over the images from the start. Without it, or `false`, the reader turns it on.
+   * Feature "cad-marks".
+   */
+  cadMarks?: boolean | null;
   notice?: string | null;
   /** `false` hides the feature. It is no access control: that is the host's, behind its sink and stores. */
   allow?: OrOwn<Record<AllowId, boolean>> | null;
@@ -1382,4 +1387,4 @@ export type Feature =
   | "save" | "document-titles" | "layout-4x4" | "persistence" | "playback" | "mpr-volumes"
   | "compact-chrome" | "status-slot" | "linked-windows" | "quiet-open" | "touch-input" | "phone-layout" | "tablet-layout"
   | "languages" | "ranged-reads" | "paired-protocols" | "saved-states" | "protocol-files" | "protocol-changes"
-  | "own-annotations" | "image-renders" | "labeling" | "model-runs" | "label-reviews" | "segmentations" | "slide-regions" | "parametric-maps" | "page-view" | "slide-levels" | "all-frame-marks" | "colour-marks" | "start-sources" | "measurement-reports" | "colour-states";
+  | "own-annotations" | "image-renders" | "labeling" | "model-runs" | "label-reviews" | "segmentations" | "slide-regions" | "parametric-maps" | "page-view" | "slide-levels" | "all-frame-marks" | "colour-marks" | "start-sources" | "measurement-reports" | "colour-states" | "cad-marks";

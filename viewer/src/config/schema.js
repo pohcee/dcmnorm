@@ -40,6 +40,7 @@ export const TOOL_IDS = frozen([
   "mpr",
   "link",
   "fusion",
+  "cad",
   "overlay",
   "tiles",
   "metadata",
@@ -464,6 +465,10 @@ const READERS = {
   measurementReport: (value, say) => {
     if (typeof value === "boolean") return value;
     return void say(`measurementReport: must be true or false, not ${shown(value)}`);
+  },
+  cadMarks: (value, say) => {
+    if (typeof value === "boolean") return value;
+    return void say(`cadMarks: must be true or false, not ${shown(value)}`);
   },
   notice: (value, say) => {
     if (typeof value === "string") return value;

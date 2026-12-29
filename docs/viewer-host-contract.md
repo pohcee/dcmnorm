@@ -214,6 +214,7 @@ session.features             // FEATURES of the package: see Versions
   | `start-sources` | `mount`'s `startScreen.sources` ([docs/viewer.md](viewer.md#the-start-screens-sources)), `sources.js`, and `rest: false` of a handle's `onDemand` (§3.5) |
   | `measurement-reports` | measurements for reports: `annotations.toDicom()` and `trackingUid` of an annotation (§9.3), and a measurement report (SR, TID 1500) that is saved with them, unless the host has `reporting`; `config.measurementReport` decides otherwise (§9.1) |
   | `colour-states` | a pane's colour map and a fusion are saved, and shown again: `kind: "gsps"`, SOP classes `1.2.840.10008.5.1.4.1.1.11.3` (Pseudo-Color Softcopy Presentation State) and `1.2.840.10008.5.1.4.1.1.11.4` (Blending Softcopy Presentation State) ([docs/viewer.md](viewer.md#colour-states)) |
+  | `cad-marks` | what Mammography CAD SRs of the study marked is shown over the images ([docs/viewer.md](viewer.md#cad-marks)); `config.cadMarks` has it on from the start (§9.1), `tools.hide: ["cad"]` leaves its line without a menu |
   | `mpr-volumes` | the preparer's `plan(..., { volumes })` and `planOpen`'s `volumes` (§5.1, §6): the volume of a series that will be opened in MPR or 3D is prepared also where it is its frames in order, and the viewer opens MPR on it. A viewer without it builds such a volume from the frames; a preparer without it ignores the option |
 - 1.0: never published. Everything not listed under a later minor was already in it.
 
@@ -852,6 +853,7 @@ interface ViewerConfig {
   messages?:  Record<string, string | { one?: string; other: string }>;  // English text -> the host's translation
   theme?:     Record<ThemeToken, string>;                     // published tokens (colours, font), not selectors
   measurementReport?: boolean;                                // an SR of the measurements beside the presentation states (§10.1)
+  cadMarks?:  boolean;                                        // marks of CAD reports on from the start; else the reader turns them on
   notice?:    string | null;                                  // e.g. "Not for diagnostic use"
   allow?:     Partial<Record<"save" | "measure" | "keyImages" | "registrationStore" | "editOrgProtocols" | "exportImage" | "exportMovie", boolean>>;
 }
