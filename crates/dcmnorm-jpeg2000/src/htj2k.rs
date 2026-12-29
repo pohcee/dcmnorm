@@ -6,6 +6,7 @@ use j2k::{
     J2kProgressionOrder, J2kView, ReversibleTransform,
 };
 
+use crate::codestream::with_end_marker;
 use crate::threads::per_call_threads;
 use crate::{DecodedComponent, DecodedImage};
 
@@ -76,7 +77,8 @@ fn native_plane_to_i32(plane: &j2k::J2kNativeComponentPlane) -> Result<Vec<i32>,
 
 /// Decodes a raw HTJ2K, classic Part 1, or JP2-wrapped codestream at full resolution.
 pub fn decode(codestream: &[u8]) -> Result<DecodedImage, String> {
-    let view = parse_view(codestream)?;
+    let codestream = with_end_marker(codestream);
+    let view = parse_view(&codestream)?;
     let mut decoder = J2kDecoder::from_view(view).map_err(|e| e.to_string())?;
     decoder.set_cpu_decode_parallelism(decode_parallelism());
     let decoded = decoder
@@ -130,7 +132,8 @@ pub fn decode_into(
         )));
     }
 
-    let view = parse_view(codestream).map_err(DecodeIntoError::Failed)?;
+    let codestream = with_end_marker(codestream);
+    let view = parse_view(&codestream).map_err(DecodeIntoError::Failed)?;
     let info = view.info();
     let (actual_w, actual_h) = info.dimensions;
     let actual_components = info.components;
@@ -530,8 +533,8 @@ mod tests {
         assert!(encoded.len() > 64);
 
         let mut out = vec![0u8; 128 * 128 * 2];
-        // Cut right before EOC (missing EOC marker) and mid-payload.
-        for cut in [encoded.len() - 2, encoded.len() / 2] {
+        // Mid-payload, and with the last byte of the image data gone.
+        for cut in [encoded.len() - 3, encoded.len() / 2] {
             let truncated = &encoded[..cut];
             let err = decode(truncated).expect_err("truncated codestream must fail decode()");
             assert!(
@@ -546,6 +549,82 @@ mod tests {
                 "truncated codestream must fail decode_into() at cut={cut}"
             );
         }
+    }
+
+    /// Some encoders write zeros over the end marker. The image is whole, and OpenJPEG opens it too.
+    #[test]
+    fn a_missing_end_marker_is_no_damage() {
+        // Synthetic 64x64 12-bit picture, one tile in 12 tile-parts; written by OpenJPEG.
+        let classic = include_bytes!("testdata/lrcp-12-tile-parts.j2k").to_vec();
+        let plane = pattern(64, 64, 12, false);
+        let high_throughput =
+            encode_lossless(&[&plane], 64, 64, 12, false, Progression::Lrcp).unwrap();
+        for encoded in [classic, high_throughput] {
+            let whole = decode(&encoded).unwrap();
+            let mut whole_bytes = vec![0u8; 64 * 64 * 2];
+            decode_into(&encoded, &mut whole_bytes, 2, 1, 64, 64).unwrap();
+            let end = encoded.len() - 2;
+            assert_eq!(encoded[end..], [0xFF, 0xD9]);
+            for tail in [&[][..], &[0, 0], &[0, 0, 0xFF], &[0xFF], &[0, 0, 0, 0]] {
+                let stream = [&encoded[..end], tail].concat();
+                assert_eq!(decode(&stream).unwrap(), whole, "{tail:02X?}");
+                let mut bytes = vec![0u8; 64 * 64 * 2];
+                decode_into(&stream, &mut bytes, 2, 1, 64, 64).unwrap();
+                assert_eq!(bytes, whole_bytes, "{tail:02X?}");
+            }
+            // Anything else there, or gone, is still an error.
+            for stream in [
+                [&encoded[..end], &[0, 1]].concat(),
+                [&encoded[..end], &[0; 5]].concat(),
+                encoded[..end - 1].to_vec(),
+                encoded[..end / 2].to_vec(),
+            ] {
+                decode(&stream).expect_err("damage other than a missing end marker");
+            }
+        }
+    }
+
+    /// A tile-part may leave out how many its tile has (`TNsot` 0), and encoders do: all but the last, or every one.
+    #[test]
+    fn tile_parts_that_do_not_say_how_many_there_are() {
+        let mut stream = include_bytes!("testdata/lrcp-12-tile-parts.j2k").to_vec();
+        let whole = decode(&stream).unwrap();
+        let end = stream.len() - 2;
+        let mut parts = vec![stream.windows(2).position(|m| m == [0xFF, 0x90]).unwrap()];
+        while parts.len() < 12 {
+            let part = parts[parts.len() - 1];
+            let length = u32::from_be_bytes(stream[part + 6..part + 10].try_into().unwrap());
+            parts.push(part + length as usize);
+        }
+
+        // Only the last says so. The end marker isn't needed then, but the last tile-part is.
+        parts[..11].iter().for_each(|part| stream[part + 11] = 0);
+        assert_eq!(stream[parts[11] + 11], 12);
+        for tail in [&[0xFF, 0xD9][..], &[], &[0, 0], &[0, 0, 0xFF]] {
+            let stream = [&stream[..end], tail].concat();
+            assert_eq!(decode(&stream).unwrap(), whole, "{tail:02X?}");
+        }
+        for tail in [&[][..], &[0, 0], &[0, 0, 0xFF]] {
+            decode(&[&stream[..parts[11]], tail].concat())
+                .expect_err("the last tile-part is missing, and with it the count");
+        }
+
+        // None says so: 10 layers in 10 tile-parts. With its end marker this is an ordinary image.
+        let cod = stream.windows(2).position(|m| m == [0xFF, 0x52]).unwrap();
+        assert_eq!(stream[cod + 6..cod + 8], [0, 12]);
+        let mut ten = stream[..parts[10]].to_vec();
+        ten[cod + 7] = 10;
+        let said = {
+            let mut said = ten.clone();
+            parts[..10].iter().for_each(|part| said[part + 11] = 10);
+            decode(&[&said[..], &[0xFF, 0xD9]].concat()).unwrap()
+        };
+        let with_marker = [&ten[..], &[0xFF, 0xD9]].concat();
+        assert_eq!(crate::codestream::missing_end_marker(&with_marker), None);
+        assert_eq!(decode(&with_marker).unwrap(), said);
+        let mut bytes = vec![0u8; 64 * 64 * 2];
+        decode_into(&with_marker, &mut bytes, 2, 1, 64, 64).unwrap();
+        decode(&ten).expect_err("neither a count nor an end marker");
     }
 
     #[test]

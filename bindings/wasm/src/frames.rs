@@ -549,6 +549,13 @@ impl JsFrameDecoder {
             .decode_into(span, out)
             .map_err(|error| decode_error(&error))
     }
+
+    /// What was wrong with the last frame given to `decodeInto` that didn't keep it from being decoded in full:
+    /// `"end_marker_missing"` for a JPEG 2000 codestream that lacks only its end marker (EOC), else `undefined`.
+    #[wasm_bindgen(getter)]
+    pub fn warning(&self) -> Option<String> {
+        self.inner.warning().map(str::to_owned)
+    }
 }
 
 /// One frame as its own 1-frame Part 10 object: `header` (`FrameIndex.header`) with only
