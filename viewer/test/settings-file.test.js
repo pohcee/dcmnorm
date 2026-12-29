@@ -40,6 +40,7 @@ test("from one computer to another: the settings and the protocols in their orde
     "dv-identity-name": "Dr. Made Up",
     "dv-viewer-segments": JSON.stringify({ mode: "outline", width: 3, opacity: 0.5 }),
     "dv-saved-states": "a patient's",
+    "dv-viewer-screen": JSON.stringify({ sidebarWidth: 300 }),
   });
   await one.store.save(P("Second"));
   await one.store.save(P("First", { match: { modalities: ["MR"] } }));

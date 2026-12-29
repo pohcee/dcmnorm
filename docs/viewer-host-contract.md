@@ -912,7 +912,8 @@ stores: {
   merges the top level only: a member replaces the stored one whole, also an object, and the viewer always sends it whole. The viewer
   calls `save` again only after the last call was answered (or 10 s). `save` SHOULD reject when the settings could not be
   kept (a browser's storage that is full, say): the reader is told. With `onChange` the viewer loads them again when they were changed elsewhere;
-  of two windows that change the same member, the last save stands. A host that keeps them in the browser keeps them on that computer: only a store at a
+  of two windows that change the same member, the last save stands. What depends on the monitors is in the member `screen` alone (an object, none of it used yet):
+  a host MAY keep that for each set of monitors, and gives the one for those of now; all other members are the reader's on any workstation. A host that keeps them in the browser keeps them on that computer: only a store at a
   server takes them to another workstation.
 
 ### 9.3 Extensions

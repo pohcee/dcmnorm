@@ -1462,6 +1462,8 @@ stores: {
   versions have more, so **keep every member, also ones you don't know**, and give all of them back.
   - `save` gets the members that changed. Each replaces the stored one **whole**, also an object: merge the top level only.
     The next call comes when this one was answered. With two windows open the last save of a member stands.
+  - `screen` is for what depends on the monitors (a panel's width, say); every other member is the reader's on any
+    workstation. A host may keep `screen` for each set of monitors and give the one for those of now. No setting is in it yet.
   - When `save` rejects or doesn't answer, the reader is told once, and the next save has what is missing too.
   - An answer of `load` that comes late is applied to what is on the screen. What the reader set meanwhile stands.
   - `onChange(listener)`, if there is one: call `listener` when the settings were changed elsewhere, and they are loaded again.
@@ -1525,7 +1527,7 @@ study with any one of its modalities. It rejects when there is nothing on the sc
 **Info > Export my settings** downloads `viewer-settings.json`: the reader's settings (above) and own hanging protocols. **Import
 my settings** takes such a file over on another computer. The settings of the file replace those there. Its protocols are added: one with the
 same rules isn't added again, and one with a name that is taken gets a number. What can't be used is said, and the rest
-is used. The file never has the reader's name (a colleague's work would be signed with it), saved states, drafts or
+is used. The file never has the reader's name (a colleague's work would be signed with it), what depends on the monitors (`screen`), saved states, drafts or
 anything else of a patient.
 
 `session.settings.export()` resolves with the same content (`SettingsFile` in the types), and `session.settings.import(file)`

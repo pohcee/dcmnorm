@@ -442,13 +442,18 @@ export interface ReaderSettings {
   segmentLook?: { mode?: "both" | "outline" | "fill"; width?: number; opacity?: number };
   /** The brush for segments: `size` and `spread` from 0 to 1. */
   brush?: { size?: number; ball?: boolean; spread?: number; through?: boolean };
+  /**
+   * What suits the screens it was set on, such as a panel's width; everything else is the reader's on any workstation. A host may
+   * keep it for each set of monitors, and give the one for those of now. Not in a SettingsFile.
+   */
+  screen?: object;
 }
 
 /** The file of "Export my settings": without the reader's name, and never patient data. */
 export interface SettingsFile {
   type: "dcmnorm-viewer-settings";
   version: 1;
-  settings: Omit<ReaderSettings, "readerName">;
+  settings: Omit<ReaderSettings, "readerName" | "screen">;
   /** The reader's own hanging protocols, without `id` and `version`. */
   protocols: Partial<Protocol>[];
 }
