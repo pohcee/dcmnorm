@@ -61,7 +61,7 @@
   async function take(given, store) {
     const file = read(given);
     const skipped = [];
-    const { used, unused } = DV.viewerConfig.putSettings(file.settings);
+    const { used, unused } = await DV.viewerConfig.putSettings(file.settings);
     for (const name of unused) skipped.push(t("The setting {name} can't be used.", { name: name.slice(0, 100) }));
     const protocols = [];
     // The last one first: a store puts a new one at the top, and their order breaks ties.

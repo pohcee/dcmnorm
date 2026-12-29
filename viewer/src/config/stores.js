@@ -1,8 +1,8 @@
 // The host's stores (docs/viewer-host-contract.md section 9.2) as the viewer's own parts use them:
-//   adaptStores(stores, deps) -> { plugins, preferences, problems, close() }
+//   adaptStores(stores, deps) -> { plugins, preferences, overlays, problems, close() }
 // `plugins` goes to DcmnormViewer.start: protocolStore (the methods of DVHangingProtocols.createStore()), stateStore (saved-states-client.js'),
 // registrationStore (registration-controller.js: every answer { status, body }) and identity. `preferences` has Storage's
-// methods, for the few settings the viewer keeps. A store that rejects, throws, answers late or never answers is named on
+// methods, for the few settings the viewer keeps; `overlays` is the host's own, for overlay-store.js. A store that rejects, throws, answers late or never answers is named on
 // the console and never holds the images up; after close() an answer changes nothing.
 //
 // deps: {
@@ -17,6 +17,7 @@
 // }
 
 import { SETTINGS, settingOf, written } from "./settings.js";
+import { DEADLINES, LATE, within } from "./within.js";
 
 const METHODS = {
   protocols: ["list", "create", "update", "remove", "reorder"],
@@ -24,23 +25,13 @@ const METHODS = {
   registrations: ["list", "put", "remove"],
   preferences: ["load", "save"],
   identity: ["current"],
+  overlays: ["load", "save"],
 };
-export const DEADLINES = Object.freeze({ open: 2000, answer: 10000 });
+export { DEADLINES };
 
 const isObject = (value) => !!value && typeof value === "object" && !Array.isArray(value);
 const why = (error) => (error && error.message ? error.message : String(error));
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-const LATE = Symbol("late");
-
-// What run() gives, or LATE after `ms`.
-function within(ms, run) {
-  let timer;
-  const late = new Promise((resolve) => {
-    timer = setTimeout(() => resolve(LATE), ms);
-  });
-  const answer = new Promise((resolve) => resolve(run()));
-  return Promise.race([answer, late]).finally(() => clearTimeout(timer));
-}
 
 const failure = (fields) =>
   Object.assign(new Error(fields.message || "the store did not do it"), { status: null, code: null, ...fields });
@@ -617,6 +608,7 @@ export function adaptStores(given, deps) {
   return {
     plugins,
     preferences,
+    overlays: stores.overlays || null,
     problems,
     close() {
       for (const part of [...Object.values(plugins), preferences]) if (part && part.close) part.close();

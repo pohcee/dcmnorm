@@ -21,16 +21,17 @@ import {
   readConfig,
 } from "./schema.js";
 import { protocolChecks } from "../hanging/checks.js";
-import { putSettings, takeSettings } from "./settings.js";
-import { setOfList } from "../overlay-rules/resolve.js";
+import { SETTINGS, putSettings, takeSettings } from "./settings.js";
+import { isHostRole } from "../overlay-rules/check.js";
+import { fitting, rulesInOrder, setOfList } from "../overlay-rules/resolve.js";
 import { OFF, imageOf, paintCorners, placeKey, resolve } from "./overlay.js";
+import { overlayStore } from "./overlay-store.js";
 import { adaptStores } from "./stores.js";
 
 const DV = (globalThis.DV = globalThis.DV || {});
 
 // Hidden: this attribute, not `hidden` or a display of its own, which the toolbar's code writes as the pane's content
-// changes (app/css/viewer.css).
-// It is OFF, of overlay.js.
+// changes (app/css/viewer.css): OFF, of overlay.js.
 // A pane's line that also says something, of a tool that is hidden: there as text, without its menu.
 const PLAIN = "data-dv-plain";
 
@@ -114,6 +115,9 @@ let root = null; // the viewer's element, while there is a session
 let config = {};
 let binding = bindKeys();
 let stores = null;
+let overlays = null; // overlay-store.js: the rules of the text on the images
+let studyRoles = {}; // the host's words for studies of the patient that is open: { [studyUid]: [words] }
+let overlayListeners = new Set();
 let dateFormat = null; // the format there was before the session
 let formatSet = false; // the config has set another since
 let opening = false; // configure() is open()'s: the config the viewer is mounted with
@@ -129,7 +133,8 @@ const warn = (text) => console.warn(`[viewer] ${text}`);
 const isObject = (value) => !!value && typeof value === "object";
 const why = (error) => (error && error.message ? error.message : error);
 
-const allowed = (name) => !(config.allow && config.allow[name] === false);
+const ONLY_GIVEN = ["editOrgOverlays"]; // off unless the host says so
+const allowed = (name) => (ONLY_GIVEN.includes(name) ? !!(config.allow && config.allow[name]) : !(config.allow && config.allow[name] === false));
 const panelOff = (id) =>
   !!(config.panels && config.panels.hide && config.panels.hide.includes(id)) || (id === "report" && !allowed("save"));
 const hides = (id) => !!(config.tools && config.tools.hide && config.tools.hide.includes(id));
@@ -275,38 +280,69 @@ const textsOf = (metadata) => Object.fromEntries(Object.entries(TEXTS).map(([id,
 
 // The rules that count: those of the config go before the stores', scope by scope.
 let given = { of: undefined, sets: {} }; // config.overlay by scope
-function overlaySets() {
+function givenSets() {
   if (given.of !== config.overlay) given = { of: config.overlay, sets: config.overlay ? setsOf(config.overlay) : {} };
-  return {
-    org: given.sets.org || null,
-    personal: given.sets.personal || null,
-  };
+  return given.sets;
 }
+const overlaySets = () => (overlays ? overlays.sets() : givenSets());
 function setsOf(overlay) {
   const set = Array.isArray(overlay) ? setOfList(overlay) : overlay;
   const of = (scope) => set.rules.filter((rule) => (rule.scope || "org") === scope);
   const more = set.defaults === false ? { defaults: false } : {};
-  const personal = of("personal");
-  return { org: { version: 1, ...more, rules: of("org") }, ...(personal.length ? { personal: { version: 1, rules: personal } } : {}) };
+  const [org, personal] = [of("org"), of("personal")];
+  return {
+    ...(org.length || set.defaults === false ? { org: { version: 1, ...more, rules: org } } : {}),
+    ...(personal.length ? { personal: { version: 1, rules: personal } } : {}),
+  };
+}
+const words = { t: (...args) => globalThis.DVI18n.t(...args), date };
+const shownBy = (controller) =>
+  imageOf(
+    controller,
+    { ...(DV.viewportGrid ? DV.viewportGrid.studiesBeside() : {}), marks: studyRoles },
+    textsOf(controller && controller.studyEntry && controller.studyEntry.metadata),
+  );
+const repaintText = () => root && DV.viewportGrid && DV.viewportGrid.refreshStudyText();
+function overlaysChanged(event) {
+  repaintText();
+  for (const listener of [...overlayListeners]) {
+    try {
+      listener(structuredClone(event));
+    } catch (error) {
+      console.error("[viewer] a listener of the session threw", error);
+    }
+  }
+}
+function rolesFrom(given) {
+  if (given === undefined || given === null) return {};
+  if (typeof given !== "object" || Array.isArray(given)) return void warn("studyRoles: must be { [studyUid]: word or words }") || {};
+  const roles = Object.entries(given).map(([uid, said]) => {
+    const list = [].concat(said);
+    const right = list.filter(isHostRole);
+    if (right.length < list.length) warn("studyRoles: a word has at most 40 characters and is none of the viewer's own (current, prior, sameDay, later, undated)");
+    return [uid, right];
+  });
+  return Object.fromEntries(roles.filter(([, right]) => right.length));
 }
 
 const painted = new WeakMap(); // a pane's controller -> its placeKey when its text was made
-function paintOverlay(controller, metadata) {
+function paintOverlay(controller) {
   const pane = controller.$root[0];
   painted.set(controller, placeKey(controller));
   const sets = overlaySets();
   if (!sets.org && !sets.personal) return paintCorners(pane, null);
-  const image = imageOf(controller, DV.viewportGrid ? DV.viewportGrid.studiesBeside() : {}, textsOf(metadata));
-  return paintCorners(pane, image && resolve(sets, image, { t: globalThis.DVI18n.t, date }), image && image.view);
+  const image = shownBy(controller);
+  return paintCorners(pane, image && resolve(sets, image, words), image && image.view);
 }
 
 // ---- what the scripts ask ----
 
 const api = {
   /** Starts a session's config and stores; -> the plugins of the stores, for DcmnormViewer.start. */
-  open(element, { config: given, stores: givenStores } = {}) {
+  open(element, { config: given, stores: givenStores, studyRoles: roles } = {}) {
     api.close();
     root = element;
+    studyRoles = rolesFrom(roles);
     const format = globalThis.DVDateFormat;
     dateFormat = format ? format.get() : null;
     let plugins = {};
@@ -317,6 +353,7 @@ const api = {
     } catch (error) {
       warn(`stores can't be read: ${why(error)}`);
     }
+    overlays = overlayStore({ host: stores && stores.overlays, storage: api.storage, given: givenSets, allowed, warn, onChange: overlaysChanged });
     opening = true;
     try {
       api.configure(given);
@@ -384,6 +421,10 @@ const api = {
 
   close() {
     if (stores) stores.close();
+    if (overlays) overlays.close();
+    overlays = null;
+    overlayListeners = new Set();
+    studyRoles = {};
     if (dateFormat && globalThis.DVDateFormat) globalThis.DVDateFormat.set(dateFormat);
     root = stores = dateFormat = pen = null;
     drawnFor = false;
@@ -416,11 +457,20 @@ const api = {
   /** The reader's settings that go to another computer (settings.js), once the host's are there. */
   async settings() {
     if (stores && stores.preferences) await stores.preferences.ready();
-    return takeSettings(api.storage());
+    const { overlays: kept, ...taken } = takeSettings(api.storage());
+    const rules = overlays && overlays.own("personal") ? overlays.own("personal") : stores && stores.overlays ? null : kept;
+    return rules ? { ...taken, overlays: structuredClone(rules) } : taken;
   },
-  /** Takes them over, on the screen too -> { used, unused }: names. */
-  putSettings(given) {
-    const done = putSettings(api.storage(), given);
+  /** Takes them over, on the screen too -> Promise of { used, unused }: names. */
+  async putSettings(given) {
+    const { overlays: rules, ...others } = isObject(given) ? given : {};
+    const done = putSettings(api.storage(), others);
+    if (rules !== undefined) {
+      const set = SETTINGS.overlays.read(rules);
+      const isSaved = !!set && (await overlays.save("personal", set, null, { insist: true }).then(() => true, (error) => void warn(`the rules of the text on the images were not saved: ${why(error)}`)));
+      (isSaved ? done.used : done.unused).push("overlays");
+      if (!root) return done;
+    }
     if (done.used.length) api.repaint();
     return done;
   },
@@ -547,22 +597,52 @@ const api = {
     paintTheme(config, element);
   },
 
-  /** One pane's own elements; `metadata` is that of the study it shows. */
-  paintPane(controller, metadata) {
+  /** One pane's own elements. */
+  paintPane(controller) {
     const pane = controller.$root[0];
     if (!root || !pane) return;
     for (const [selector, tools] of Object.entries(PANE_LINES)) {
       for (const el of pane.querySelectorAll(selector)) api.paintLine(el, tools.every(toolOff));
     }
     for (const el of pane.querySelectorAll(".hud-key")) el.toggleAttribute(OFF, !allowed("keyImages"));
-    paintOverlay(controller, metadata);
+    paintOverlay(controller);
   },
 
   /** A pane may show another image, or it in another view. Said at every move: nothing is done for the same one. */
   followView(controller) {
-    if (!root || controller.destroyed || (!config.overlay && !controller.$root[0].dataset.dvOverlay)) return;
+    if (!root || controller.destroyed) return;
+    const { org, personal } = overlaySets();
+    if (!org && !personal && !controller.$root[0].dataset.dvOverlay) return;
     if (painted.get(controller) === placeKey(controller)) return;
-    paintOverlay(controller, controller.studyEntry && controller.studyEntry.metadata);
+    paintOverlay(controller);
+  },
+
+  /** The rules of the text on the images, for the session and the editor. */
+  overlays: {
+    sets: overlaySets,
+    /** The kept ones of a scope, or the config's, which can't be changed here. */
+    own: (scope) => givenSets()[scope] || (overlays && overlays.own(scope)) || null,
+    whyNot: (scope) => (overlays ? overlays.whyNot(scope) : "off"),
+    save: (...args) => overlays.save(...args),
+    reload: () => overlays && overlays.reload(),
+    /** Those that count, in order: [{ rule, scope }]. */
+    get: () => structuredClone(rulesInOrder(overlaySets())),
+    /** What `sets` (those that count) make of a pane -> { image, corners, fits: [{ rule, scope }] }, or null when it shows no study. */
+    of(controller, sets = overlaySets()) {
+      const image = shownBy(controller);
+      return image && { image, corners: resolve(sets, image, words), fits: fitting(sets, image) };
+    },
+    on(listener) {
+      const mine = overlayListeners;
+      mine.add(listener);
+      return () => mine.delete(listener);
+    },
+  },
+
+  /** What the host calls the patient's studies; all of them at once. */
+  setStudyRoles(roles) {
+    studyRoles = rolesFrom(roles);
+    repaintText();
   },
 
   /** A line of a pane that opens a menu: as text, or as a control again. */

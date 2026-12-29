@@ -1,5 +1,8 @@
 // The reader's own settings: what they are called for the host (stores.preferences) and in the file of "Export my settings",
 // where the viewer's parts keep them (a key of Storage), and what of a value can be used. Never patient data.
+import { readSet } from "../overlay-rules/check.js";
+import { mergeSets } from "../overlay-rules/merge.js";
+
 const isObject = (value) => !!value && typeof value === "object" && !Array.isArray(value);
 const isBetween = (value, low, high) => typeof value === "number" && value >= low && value <= high;
 const text = (value) => (typeof value === "string" ? value : null);
@@ -11,7 +14,7 @@ const members = (checks) => (value) => {
 };
 const isFlag = (value) => typeof value === "boolean";
 
-/** name -> { key, read(value) -> what of it can be used, or null; isObject; travels: it is in the file of the reader's settings }. */
+/** name -> { key, read(value) -> what of it can be used, or null; isObject; merge(kept, given): instead of member by member; travels: it is in the file of the reader's settings }. */
 export const SETTINGS = Object.freeze({
   sidebarTab: { key: "dv-viewer-sidebar-tab", read: text, travels: true },
   // Whose work is saved: a file that a colleague takes over must not sign theirs with another's name.
@@ -36,6 +39,14 @@ export const SETTINGS = Object.freeze({
       spread: (value) => isBetween(value, 0, 1),
       through: isFlag,
     }),
+  },
+  // The reader's rules of the text on the images, where the host has no store for them (overlay-store.js). A file's go beside those there are.
+  overlays: {
+    key: "dv-viewer-overlays",
+    isObject: true,
+    travels: true,
+    read: (value) => (isObject(value) ? readSet(value).set : null),
+    merge: (kept, given) => mergeSets(null, given, kept).set,
   },
   // What suits the screens it was set on, and not the reader wherever they are (a panel's width, say): a member of this
   // one, so that a host can keep it for each set of monitors. Whoever sets a member writes the others back.
@@ -81,7 +92,8 @@ export function putSettings(storage, given) {
       unused.push(name);
       continue;
     }
-    const next = setting.isObject ? { ...parse(setting, storage.getItem(setting.key)), ...right } : right;
+    const kept = setting.isObject ? parse(setting, storage.getItem(setting.key)) : null;
+    const next = setting.merge ? setting.merge(kept, right) : setting.isObject ? { ...kept, ...right } : right;
     storage.setItem(setting.key, written(setting, next));
     used.push(name);
   }

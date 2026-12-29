@@ -50,6 +50,9 @@ export function rulesInOrder({ org = null, personal = null } = {}) {
   ];
 }
 
+/** The rules that fit a pane, in that order: [{ rule, scope }]. */
+export const fitting = (sets, image) => rulesInOrder(sets).filter(({ rule }) => fits(rule.match, image));
+
 // The plain ones of VALUES.
 function calculated(id, { headers = [], frame = 0, study, values = {} }, t, date) {
   if (Object.hasOwn(values, id)) return plain(values[id]).trim();
@@ -79,7 +82,7 @@ function calculated(id, { headers = [], frame = 0, study, values = {} }, t, date
  * not those with an `own` value. A corner that no rule sets has no lines.
  */
 export function resolve(sets, image = {}, { t = asIs, date = (text) => text } = {}) {
-  const order = rulesInOrder(sets).filter(({ rule }) => fits(rule.match, image));
+  const order = fitting(sets, image);
   const taken = new Set(); // own values: each is in one place, the first corner that a rule which isn't the viewer's puts it in
   const chosen = CORNERS.map((id) => [id, order.find(({ rule }) => rule.corners[id])]);
   const out = {};

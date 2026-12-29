@@ -185,6 +185,8 @@ export const ALLOW = frozen([
   "keyImages",
   "registrationStore",
   "editOrgProtocols",
+  "editOverlays",
+  "editOrgOverlays",
   "exportImage",
   "exportMovie",
 ]);
