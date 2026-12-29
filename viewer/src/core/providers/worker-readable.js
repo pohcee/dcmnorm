@@ -37,7 +37,7 @@ function reading(read) {
 
 // 256 KiB blocks: a header is read in a few hundred small calls (the import engine's cachedSource rule).
 const BLOCK_BYTES = 256 * 1024;
-const WHOLE_MOST = 512 * 1048576; // bytes of a file that is read as a whole where a part of it can't be
+export const WHOLE_MOST = 512 * 1048576; // bytes of a file that is read as a whole where a part of it can't be
 
 function coded(code, message) {
   const error = new Error(message);

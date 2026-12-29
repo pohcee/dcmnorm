@@ -11,6 +11,7 @@
 // - An archive that says itself what a file is (`known`: a DICOMweb server, whose list has the headers) has no first bytes read. One that gives files only as
 //   a whole (whole()) has no slides by ranges, and says how large a file is once it is here: until then its `estimate` stands for it.
 // - A list that could not be read to its end stays "partial": never a part of a study for all of it.
+import { WHOLE_MOST } from "../core/providers/worker-readable.js";
 import { uncovered } from "../core/storage/ranged-index.js";
 import { rangeFiles } from "./range-files.js";
 
@@ -495,7 +496,10 @@ class FileStudy {
     this.run(sop, async (signal) => {
       const whole = this.archive.whole ? await this.archive.whole(file, signal) : new Blob([blob, await this.archive.read(file, blob.size, file.size, signal)]);
       // A Blob that the browser had no room for is made all the same, and can't be read. One of which only no slice can be made is (worker-readable.js).
-      await whole.slice(-1).arrayBuffer().catch(() => whole.arrayBuffer());
+      await whole.slice(-1).arrayBuffer().catch((error) => {
+        if (whole.size > WHOLE_MOST) throw error;
+        return whole.arrayBuffer();
+      });
       return whole;
     }, (whole) => {
       this.done(sop);
