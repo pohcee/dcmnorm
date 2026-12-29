@@ -29,6 +29,7 @@ export const SOURCES = [
   "app/css/dv-brand.css",
   "app/css/viewer.css",
   "app/css/local.css",
+  "app/css/sources.css",
   "app/css/panels.css",
   "app/css/segments.css",
   "app/css/phone.css",

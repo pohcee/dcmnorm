@@ -209,6 +209,7 @@ session.features             // FEATURES of the package: see Versions
   | `parametric-maps` | parametric maps over the images: `ctx.session.parametricMaps` and `session.parametricMaps`, and the event `parametric-maps-changed` (§8) ([docs/viewer.md](viewer.md#parametric-maps)) |
   | `page-view` | `session.view`: `state`, `open` and `capture` for the page around the viewer, as an extension's `ctx.session.view` (§9.3) |
   | `slide-levels` | `level` in `view.state()`: which level of a slide is drawn, with its instance (§9.3) |
+  | `start-sources` | `mount`'s `startScreen.sources` ([docs/viewer.md](viewer.md#the-start-screens-sources)), `sources.js`, and `rest: false` of a handle's `onDemand` (§3.5) |
   | `mpr-volumes` | the preparer's `plan(..., { volumes })` and `planOpen`'s `volumes` (§5.1, §6): the volume of a series that will be opened in MPR or 3D is prepared also where it is its frames in order, and the viewer opens MPR on it. A viewer without it builds such a volume from the frames; a preparer without it ignores the option |
 - 1.0: never published. Everything not listed under a later minor was already in it.
 
@@ -230,7 +231,7 @@ interface StudyHandle {
   readable(sop: string): Promise<WorkerReadable>;
   prepared: PreparedStore;                                    // §5
   demand(items: DemandItem[]): void;                          // §4
-  onDemand?: { bytes?: boolean };                             // §3.5 (1.2): any byte range of an instance, when asked
+  onDemand?: { bytes?: boolean; rest?: boolean };             // §3.5 (1.2): any byte range of an instance, when asked
   close(): void;
 }
 ```
@@ -414,6 +415,9 @@ What the viewer needs of a host for this:
   demanded whole, as an instance `sop` item without `ranges`.
 - A host that brings ranges SHOULD still fetch the rest of the study in the background as before, but need not fetch the
   slides whole: the viewer asks for what it draws.
+- A host that never brings the rest of a slide by itself says `onDemand: { bytes: true, rest: false }` (feature
+  `start-sources`). Its slides stay `partial` for good, so the viewer counts one as here once it has its header; each tile
+  still says that it is loading. Without `rest: false` the study is incomplete until every slide is `complete`.
 - Not in 1.2: frames by number (a server that answers DICOMweb frame requests but not byte ranges). Such a host reads the
   frames itself and gives the viewer ranges of a file it builds, or brings the objects whole.
 

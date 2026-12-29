@@ -51,27 +51,34 @@ const isOff = window.DV_AUTOSTART === false || off(document.documentElement) || 
 const isPublic = !window.DV_BRANDING && !window.DV_DISC_CONTENT && location.protocol !== "file:";
 let sample = null; // its bar and its provider, also for "Try again"
 
-// The studies of the Imaging Data Commons (app/idc), opened by ?idc=<StudyInstanceUID>[&series=<SeriesInstanceUID>]: where this page is built with them.
+// The Imaging Data Commons (src/sources/idc), on the start screen and by ?idc=<StudyInstanceUID>[&series=<SeriesInstanceUID>]: where this page is built with it.
 const hasIdc = isPublic && !!document.querySelector('meta[name="dv-idc"][content="on"]');
-let commons = null; // the study's bar and storage, also for "Try again"
-const idc = () => import("./idc/index.js");
-async function openIdc() {
-  const { askedOf, idcStudy, plainPage, showSeries } = await idc();
-  const named = askedOf(query);
-  if (!named) return null;
-  if (!commons) commons = idcStudy(named, asked);
+const sources = () => import("../src/sources/index.js");
+async function openIdc({ study, series }) {
+  const { idcStudy } = await sources();
+  const { storage, studyUid, credit, showSeries } = idcStudy({ studyUid: study, series });
   await load(element); // the sink is one of its scripts'
   const session = await start({
-    storage: commons.storage,
-    studyUid: named.study,
+    storage,
+    studyUid,
     sink: new globalThis.DVSinks.DownloadSink({ doc: document }),
-    branding: { links: true, subtitle: commons.subtitle },
+    branding: { links: true, subtitle: "Imaging Data Commons" },
     onOpen: async () => {
-      if (await session.close()) location.assign(plainPage());
+      if (!(await session.close())) return;
+      const url = new URL(location.href);
+      for (const name of ["idc", "series"]) url.searchParams.delete(name);
+      location.assign(url.href);
     },
   });
-  session.opened.then(() => showSeries(session, commons.storage, named.series)).catch((error) => console.warn(error.message));
+  session.statusSlot().append(credit);
+  session.opened.then(() => showSeries(session)).catch((error) => console.warn(error.message));
   return session;
+}
+// The start screen, with the search of the Imaging Data Commons.
+async function startScreen() {
+  if (!hasIdc) return start();
+  const { idc } = await sources();
+  return start({ startScreen: { sources: ["folder", "files", idc(), "drop"] } });
 }
 async function begin() {
   if (!isPublic) return start();
@@ -81,15 +88,15 @@ async function begin() {
   });
   const id = query.get("sample");
   if (hasIdc && query.has("idc")) {
-    const session = await openIdc();
-    if (session) return session;
+    const named = (await sources()).askedOf(query);
+    if (named) return openIdc(named);
+    console.warn("?idc= names no study");
   }
   // The start screen doesn't wait for them.
   const offered = async () => {
-    const session = await start();
+    const session = await startScreen();
     const { offerSamples } = await samples();
     if (offerSamples) offerSamples(element, asked);
-    if (hasIdc) idc().then(({ offerIdc }) => offerIdc(element, asked, query.get("idc")), (error) => console.warn(error.message));
     return session;
   };
   if (!id) return offered();

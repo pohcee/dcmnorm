@@ -63,6 +63,7 @@ export class StudyCatalog {
   constructor(studyUid, { asksAgain = true } = {}) {
     this.studyUid = studyUid;
     this.asksAgain = asksAgain;
+    this.onlyAsked = new Set(); // the SOP classes that the host brings no more of than is asked for (onDemand.rest: false)
     this.revision = -1;
     this.listing = "partial";
     this.expected = {};
@@ -290,7 +291,10 @@ export class StudyCatalog {
   _tally(entries) {
     const out = { total: 0, complete: 0, arriving: 0, renewing: 0, failed: 0, removed: 0, size: 0, failures: [] };
     for (const entry of entries) {
-      const { state, error } = this.stateOf(entry);
+      const { state: own, error } = this.stateOf(entry);
+      // Read as it is looked at, with nothing on its way but that: its header is all there is to wait for.
+      const isOnlyAsked = own === "arriving" && this.onlyAsked.has(entry.state.sopClass) && !!entry.record && !entry.record.standIn;
+      const state = isOnlyAsked ? "complete" : own;
       out[state] += 1;
       if (state === "arriving" && entry.state.bytes === "complete" && entry.read === "complete") out.renewing += 1;
       if (state !== "removed") out.total += 1;

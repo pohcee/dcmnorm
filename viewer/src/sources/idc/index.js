@@ -1,0 +1,32 @@
+// The Imaging Data Commons on the start screen: a public archive of cancer images. api.js: what it has; study.js: a study of it; panel.js: the search.
+import "../../viewer/i18n.js";
+import { API } from "./api.js";
+import { NAME, connect, idcStudy } from "./study.js";
+import { renderSearch } from "./panel.js";
+
+export { idcStudy };
+export { askedOf } from "./address.js";
+
+const only = (name, given) => {
+  if (given === undefined) return null;
+  if (!Array.isArray(given) || !given.length || given.some((one) => typeof one !== "string" || !one)) throw new TypeError(`idc: ${name} is a list of names`);
+  return [...given];
+};
+
+/**
+ * A source for `startScreen.sources`. collections, modalities: only those (IDC's ids: "nlst"; "CT"). label: the button's text. api: another address of its API
+ * (a host's own proxy). retryMs: the pauses before a request that failed is sent again.
+ */
+export function idc({ collections, modalities, label, api = API, retryMs } = {}) {
+  const given = { api, retryMs, collections: only("collections", collections), modalities: only("modalities", modalities) };
+  return {
+    id: "idc",
+    get label() {
+      return label || globalThis.DVI18n.t("Search the {archive}...", { archive: NAME });
+    },
+    title: NAME,
+    icon: "search",
+    render: (panel, ctx) => renderSearch(panel, ctx, given),
+  };
+}
+idc.connect = connect;

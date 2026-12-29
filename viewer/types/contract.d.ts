@@ -98,7 +98,8 @@ export interface StudyHandle {
    * 1.2 (3.5): what the host brings when it is asked, of any part of an instance. With `bytes: true` the viewer asks for byte
    * ranges of whole slide images (`ranges` of a DemandItem) and reads them from parts with holes. Read once, after `open`.
    */
-  onDemand?: { bytes?: boolean };
+  /** `rest: false`: the host brings no more of a slide than is asked for, and the viewer doesn't call one whose header is here incomplete. */
+  onDemand?: { bytes?: boolean; rest?: boolean };
   close(): void;
 }
 
@@ -1345,4 +1346,4 @@ export type Feature =
   | "save" | "document-titles" | "layout-4x4" | "persistence" | "playback" | "mpr-volumes"
   | "compact-chrome" | "status-slot" | "linked-windows" | "quiet-open" | "touch-input" | "phone-layout" | "tablet-layout"
   | "languages" | "ranged-reads" | "paired-protocols" | "saved-states" | "protocol-files" | "protocol-changes"
-  | "own-annotations" | "image-renders" | "labeling" | "model-runs" | "label-reviews" | "segmentations" | "slide-regions" | "parametric-maps" | "page-view" | "slide-levels";
+  | "own-annotations" | "image-renders" | "labeling" | "model-runs" | "label-reviews" | "segmentations" | "slide-regions" | "parametric-maps" | "page-view" | "slide-levels" | "start-sources";

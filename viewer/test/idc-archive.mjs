@@ -1,10 +1,8 @@
-// An archive like the Imaging Data Commons for the tests of app/idc, made from TestObjects (src/testing/synthetic.js): the answers of its DICOMweb service and
-// of its API, by their real addresses. The unit tests give them to fetch, the UI tests to page.route: no test asks the real services.
-import { API, DICOMWEB } from "../app/idc/services.js";
+// An archive like the Imaging Data Commons for the tests of src/sources, made from TestObjects (src/testing/synthetic.js): the answers of its API and of the
+// buckets, by their real addresses. The unit tests give them to fetch, the UI tests to page.route: no test asks the real services.
+import { API } from "../src/sources/idc/api.js";
+import { STORAGE } from "../src/sources/buckets.js";
 import { part10, syntheticImage, syntheticStudy, uid } from "../src/testing/synthetic.js";
-
-const SEARCHED = ["00080016", "00080018", "00080060", "0020000D", "0020000E", "00200013", "00280008", "00280010", "00280011", "00280100"];
-const some = (header, tags) => Object.fromEntries(tags.filter((tag) => header[tag]).map((tag) => [tag, header[tag]]));
 
 /** The object with another modality, for what is told by it: its file isn't a real one of that kind. */
 export function asModality(object, modality, sopClass = object.sopClass) {
@@ -15,44 +13,68 @@ export function asModality(object, modality, sopClass = object.sopClass) {
 /** An image of the kit's study `n`. */
 export const image = (n, series, number, more = {}) => syntheticImage({ study: uid(n), series: uid(n, series), sop: uid(n, series, number), number, seriesNumber: series, levels: [40 + 10 * series], ...more });
 
+const textOf = (object, tag) => String(object.header[tag]?.Value?.[0]?.Alphabetic ?? object.header[tag]?.Value?.[0] ?? "");
+
 /**
- * study: {studyUid, objects}. sizes: {series UID: bytes of one of its objects}, as the API says them.
- * -> {asked: [path], answer(url) -> {status, type, body}, fail(test, status): what a path that `test` matches is answered from now on (null: as it was)}
+ * studies: [{studyUid, objects}]. sizes: {series UID: bytes of all of it}, as the API says them. pageSize: files in one answer of the bucket's list.
+ * -> {asked: [what was asked: "sql <statement> <params>", "list <series>", "read <sop> <from>-<to>"], answer(url, {body, range}) -> {status, type, body},
+ *     fail(test, status): what an `asked` that `test` matches is answered from now on (null: as it was)}
  */
-export function archive({ studyUid, objects } = syntheticStudy(1), { sizes = {}, collection = "synthetic_collection", license = "CC BY 4.0", doi = "10.5072/synthetic" } = {}) {
+export function archive(studies = [syntheticStudy(1)], { sizes = {}, collection = "synthetic_collection", license = "CC BY 4.0", doi = "10.5072/synthetic", pageSize = 100 } = {}) {
   const asked = [];
   let failing = [];
-  const bySeries = Map.groupBy(objects, (o) => o.series);
-  const json = (rows) => (rows.length ? { status: 200, type: "application/dicom+json", body: JSON.stringify(rows) } : { status: 204, type: "application/dicom+json", body: null });
+  const objects = studies.flatMap((study) => study.objects);
+  const bySeries = Map.groupBy(objects, (object) => object.series);
+  const files = new Map(objects.map((object, i) => [`folder-of-${object.series}/${String(i).padStart(4, "0")}.dcm`, object]));
+  const seriesRow = ([series, own]) => ({
+    StudyInstanceUID: own[0].study, SeriesInstanceUID: series, Modality: textOf(own[0], "00080060"), SeriesDescription: textOf(own[0], "0008103E"), instanceCount: own.length,
+    series_size_MB: (sizes[series] || own.reduce((n, o) => n + o.bytes.length, 0)) / 1e6, aws_bucket: "idc-open-data-two", crdc_series_uuid: `folder-of-${series}`,
+    collection_id: collection, license_short_name: license, source_DOI: doi, StudyDate: "2026-11-01", StudyDescription: textOf(own[0], "00081030"), PatientID: textOf(own[0], "00100020"),
+  });
 
-  function answer(address) {
+  function sql({ sql: statement, params }) {
+    asked.push(`sql ${statement} ${JSON.stringify(params)}`);
+    const rows = [...bySeries].map(seriesRow);
+    if (statement.includes("collections_index")) return [{ collection_id: collection, collection_name: "Synthetic Collection" }];
+    if (statement.startsWith("SELECT DISTINCT Modality")) return [...new Set(rows.map((r) => r.Modality))].map((Modality) => ({ Modality }));
+    if (statement.startsWith("SELECT DISTINCT BodyPart")) return [{ BodyPartExamined: "CHEST" }, { BodyPartExamined: null }];
+    if (!statement.includes("GROUP BY")) return rows.filter((row) => row.StudyInstanceUID === params[0]);
+    // The search: the words and a modality are all that is looked at.
+    const words = params.filter((param) => param !== params.find((one) => /^[A-Z]{2}$/.test(one)));
+    const [, offset] = /OFFSET (\d+)$/.exec(statement);
+    const [, limit] = /LIMIT (\d+)/.exec(statement);
+    const found = [...Map.groupBy(rows, (row) => row.StudyInstanceUID).values()].filter((own) => words.every((word) => own.some((row) => `${row.StudyDescription} ${row.SeriesDescription} ${row.PatientID}`.toLowerCase().includes(word.toLowerCase()))));
+    return found.slice(Number(offset), Number(offset) + Number(limit)).map((own) => ({
+      StudyInstanceUID: own[0].StudyInstanceUID, date: own[0].StudyDate, description: own[0].StudyDescription, modalities: [...new Set(own.map((r) => r.Modality))].join(","), parts: "CHEST",
+      patient: own[0].PatientID, collection, images: own.reduce((n, r) => n + r.instanceCount, 0), mb: own.reduce((n, r) => n + r.series_size_MB, 0), licenses: license,
+    }));
+  }
+
+  function answer(address, { body = null, range = null } = {}) {
+    const fault = () => failing.find(([test]) => test.test(asked.at(-1)));
+    const json = (value) => ({ status: 200, type: "application/json", body: JSON.stringify(value) });
+    const refused = () => ({ status: fault()[1], type: "text/plain", body: "no" });
     if (address === `${API}/sql`) {
-      asked.push("sql");
-      const fault = failing.find(([test]) => test.test("sql"));
-      if (fault) return { status: fault[1], type: "text/plain", body: "no" };
-      const rows = [...bySeries].map(([series, own]) => ({ SeriesInstanceUID: series, collection_id: collection, license_short_name: license, source_DOI: doi, instanceCount: own.length, series_size_MB: ((sizes[series] || own[0].bytes.length) * own.length) / 1e6 }));
-      return { status: 200, type: "application/json", body: JSON.stringify({ rows }) };
+      const rows = sql(JSON.parse(body));
+      return fault() ? refused() : json({ rows });
     }
-    if (!address.startsWith(`${DICOMWEB}/`)) throw new Error(`the archive has no ${address}`);
-    const path = address.slice(DICOMWEB.length);
-    asked.push(path);
-    const fault = failing.find(([test]) => test.test(path));
-    if (fault) return { status: fault[1], type: "text/plain", body: "no" };
     const url = new URL(address);
-    const at = /\/studies(?:\/([\d.]+))?(?:\/series\/([\d.]+))?(?:\/instances\/([\d.]+))?(\/series|\/instances|\/metadata)?$/.exec(url.pathname);
-    const [, study = url.searchParams.get("StudyInstanceUID"), series, sop, what] = at;
-    if (study !== studyUid) return what === "/metadata" || sop ? { status: 404, type: "text/plain", body: "no" } : json([]);
-    if (sop) {
-      const object = objects.find((o) => o.sop === sop);
-      return object ? { status: 200, type: `application/dicom; transfer-syntax=${object.transferSyntax}`, body: object.bytes } : { status: 404, type: "text/plain", body: "no" };
+    const [, bucket, name] = /^\/storage\/v1\/b\/([^/]+)\/o(?:\/([^/]+))?$/.exec(url.pathname) || [];
+    if (url.origin !== STORAGE || bucket !== "idc-open-idc1") throw new Error(`the archive has no ${address}`);
+    if (!name) {
+      const prefix = url.searchParams.get("prefix");
+      asked.push(`list ${prefix.slice("folder-of-".length, -1)}`);
+      if (fault()) return refused();
+      const all = [...files].filter(([file]) => file.startsWith(prefix));
+      const from = Number(url.searchParams.get("pageToken") || 0);
+      const more = from + pageSize < all.length ? { nextPageToken: String(from + pageSize) } : {};
+      return json({ items: all.slice(from, from + pageSize).map(([file, object]) => ({ name: file, size: String(object.bytes.length), md5Hash: `md5 of ${object.sop}` })), ...more });
     }
-    if (what === "/metadata") return json(bySeries.get(series).map((o) => ({ ...o.header, "00020010": { vr: "UI", Value: [o.transferSyntax] } })));
-    if (what === "/series") return json([...bySeries.values()].map(([o]) => some(o.header, ["00080060", "0008103E", "0020000D", "0020000E", "00200011"])));
-    if (what === "/instances") {
-      const [offset, limit] = ["offset", "limit"].map((name) => Number(url.searchParams.get(name)));
-      return json(objects.slice(offset, offset + limit).map((o) => some(o.header, SEARCHED)));
-    }
-    return json([some(objects[0].header, ["00080020", "00080030", "00080050", "00081030", "00100010", "00100020", "00100030", "00100040", "0020000D"])]);
+    const object = files.get(decodeURIComponent(name));
+    const [, from, to] = (range && /^bytes=(\d+)-(\d+)$/.exec(range)) || [null, 0, object.bytes.length - 1];
+    asked.push(`read ${object.sop} ${from}-${to}`);
+    if (fault()) return refused();
+    return { status: range ? 206 : 200, type: "application/dicom", body: object.bytes.slice(Number(from), Number(to) + 1) };
   }
   return {
     asked,

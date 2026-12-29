@@ -1,0 +1,194 @@
+/* The start screen's sources (src/viewer/start-sources.js): the panel of the one that is open, what an opened study says of where it is from (the status
+   bar), and the search of the Imaging Data Commons (src/sources/idc). */
+
+.local-start.has-source {
+  align-items: flex-start;
+}
+
+.local-start.has-source .local-start-card {
+  width: min(860px, 100%);
+}
+
+.local-start.has-source h1,
+.local-start.has-source .local-start-lead,
+.local-start.has-source .local-start-footer {
+  display: none;
+}
+
+.local-source-panel {
+  text-align: left;
+}
+
+/* A page's own buttons in its panel have the browser's face, which the page's light text can't be read on. */
+.local-source-panel button:where(:not([class])) {
+  color: #1b1f24;
+}
+
+.local-source-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin: 0 0 18px;
+}
+
+.local-source-head h2 {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 600;
+}
+
+.local-start.has-source .local-start-message {
+  margin: 0 0 14px;
+}
+
+.local-start.has-source .local-start-again {
+  margin: 0 0 14px;
+}
+
+/* ---- What a study says of where it is from ---- */
+
+.viewer-statusbar .study-credit {
+  min-width: 0;
+}
+
+.viewer-statusbar .study-credit[hidden] {
+  display: none;
+}
+
+.dv-credit {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  color: var(--text-muted);
+}
+
+.dv-credit > a {
+  overflow: hidden;
+  color: #79c0ff;
+  text-overflow: ellipsis;
+}
+
+.dv-credit-held {
+  position: relative;
+}
+
+.dv-credit-held summary {
+  color: #f0ad4e;
+  cursor: pointer;
+}
+
+.dv-credit-list {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 8px);
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 50vh;
+  padding: 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: var(--card-bg);
+  overflow: auto;
+}
+
+.dv-credit-problem {
+  color: #ff7b72;
+}
+
+/* ---- The Imaging Data Commons ---- */
+
+.dv-idc-line,
+.dv-idc-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.dv-idc-field {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.dv-idc-field label {
+  display: block;
+  margin: 0 0 4px;
+  color: var(--text-muted);
+  font-size: 13px;
+  font-weight: 400;
+}
+
+.dv-idc-status {
+  min-height: 20px;
+  margin: 14px 0 8px;
+  color: var(--text-muted);
+}
+
+.dv-idc-results {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.dv-idc-study {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px 16px;
+  width: 100%;
+  padding: 10px 14px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: var(--card-bg);
+  color: var(--text-light);
+  text-align: left;
+}
+
+.dv-idc-study:hover,
+.dv-idc-study:focus {
+  border-color: var(--primary-color);
+  outline: none;
+}
+
+.dv-idc-name {
+  font-size: 15px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.dv-idc-collection,
+.dv-idc-facts,
+.dv-idc-size {
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.dv-idc-collection,
+.dv-idc-size {
+  text-align: right;
+}
+
+.dv-idc-note {
+  margin: 14px 0 0;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+@media (max-width: 600px) {
+  .dv-idc-study {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .dv-idc-collection,
+  .dv-idc-size {
+    text-align: left;
+  }
+
+  .viewer-statusbar .dv-credit > :not(:first-child):not(details):not(.dv-credit-problem) {
+    display: none;
+  }
+}

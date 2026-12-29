@@ -1,6 +1,6 @@
 // Builds the npm package: node scripts/build-package.mjs [--out dist/package]   (npm run build:package)
 //
-//   dist/package/{index,prepare,hanging,testing,labeling,model,surface}.js   the entry points (ENTRIES), one line each, with their
+//   dist/package/{index,prepare,hanging,testing,labeling,model,sources,surface}.js   the entry points (ENTRIES), one line each, with their
 //                                             types beside them
 //   dist/package/{src,app}/                   the files they load, as they are in the repository and where they are to
 //                                             each other: every address is relative to the module it's in. Of a
@@ -29,6 +29,7 @@ const ENTRIES = [
   { name: "testing", module: "src/testing/index.js" },
   { name: "labeling", module: "src/labeling/index.js" },
   { name: "model", module: "src/model/index.js" },
+  { name: "sources", module: "src/sources/index.js" },
   { name: "surface", module: "src/surface/index.js", data: ["src/surface/index.html"] },
 ];
 

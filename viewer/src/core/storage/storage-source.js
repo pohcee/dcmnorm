@@ -262,6 +262,7 @@ class StudyLink {
     this.prepared = new PreparedAssets({ store: this.handle.prepared, timing: this.source.timing, isBusy: () => this.source.hasPendingInteractive() });
     const { onDemand } = this.handle;
     this.ranged = !!onDemand && typeof onDemand === "object" && onDemand.bytes === true;
+    if (this.ranged && onDemand.rest === false) this.catalog.onlyAsked = RANGED_SOP_CLASSES;
     // Listened to before the snapshot is asked for: nothing can change between the two unheard.
     this._unsubscribe = this.handle.subscribe((event) => this._heard(event));
     this._applied(await this._snapshot(until));

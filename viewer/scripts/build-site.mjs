@@ -11,8 +11,8 @@
 // script itself: a change to any input of the build (the page's markup included, though it is not in the closure) is a
 // new hash, so a new sw.js, so the browser installs a new worker. The same sources give the same tree, byte for byte.
 //
-// With --idc, the page opens studies of the Imaging Data Commons (app/idc): its <meta name="dv-idc"> is set, and its policy lets it ask IDC's two
-// services (app/idc/services.js). Without it the page asks nobody but its own server.
+// With --idc, the page opens studies of the Imaging Data Commons (src/sources/idc): its <meta name="dv-idc"> is set, and its policy lets it ask
+// IDC's API and Google Cloud Storage, where IDC's public buckets are. Without it the page asks nobody but its own server.
 //
 // With --page, an example's page is built the same way (buildExample): index.html and its closure in app-<hash>/, without a
 // manifest and a service worker. The labeling demo is published like that, beside the viewer (docs/releasing.md).
@@ -20,7 +20,8 @@ import { createHash } from "node:crypto";
 import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { API, DICOMWEB } from "../app/idc/services.js";
+import { API } from "../src/sources/idc/api.js";
+import { STORAGE } from "../src/sources/buckets.js";
 import { collectAppFiles, resolveRef } from "./closure.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -66,7 +67,7 @@ function movedPage(root, page, dir, closure) {
 
 /** The page with IDC's studies turned on. */
 export function withIdc(html) {
-  const origins = [DICOMWEB, API].map((url) => new URL(url).origin).join(" ");
+  const origins = [API, STORAGE].map((url) => new URL(url).origin).join(" ");
   const made = html.replace('<meta name="dv-idc" content="" />', '<meta name="dv-idc" content="on" />').replace("connect-src 'self';", `connect-src 'self' ${origins};`);
   if (!made.includes('name="dv-idc" content="on"') || !made.includes(origins)) throw new Error(`build-site: ${PAGE} has no empty <meta name="dv-idc">, or no "connect-src 'self'"`);
   return made;

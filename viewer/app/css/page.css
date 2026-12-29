@@ -25,18 +25,3 @@ body.has-sample-bar #viewer { flex: 1; height: auto; min-height: 0; }
 .page-sample-more .page-sample-links { justify-content: flex-start; }
 .page-sample-close { position: absolute; top: 6px; right: 8px; width: 30px; height: 30px; border: 0; background: none; color: inherit; font-size: 20px; line-height: 1; cursor: pointer; }
 @media (max-width: 700px) { .page-sample-more, .page-sample-bar li + li { display: none; } }
-
-/* A study of the Imaging Data Commons (app/idc): the field on the start screen, and what its bar has besides a sample's. */
-#viewer #local-start .page-idc { margin: 18px 0 0; color: #9aa5b1; font: 14px/1.6 sans-serif; }
-#viewer #local-start .page-idc label { display: block; margin: 0 0 6px; font: inherit; }
-.page-idc-line { display: flex; justify-content: center; gap: 8px; }
-#viewer #local-start .page-idc input { flex: 0 1 460px; min-width: 0; padding: 5px 8px; border: 1px solid #6e7681; border-radius: 4px; background: #0d1117; color: #f0f6fc; font: inherit; }
-#viewer #local-start .page-idc button, .page-idc-held button { padding: 3px 12px; border: 1px solid #6e7681; border-radius: 4px; background: #21262d; color: #f0f6fc; font: inherit; cursor: pointer; }
-#viewer #local-start .page-idc-wrong { margin: 6px 0 0; min-height: 1.6em; color: #ffa198; }
-.page-idc-from { display: flex; flex-wrap: wrap; gap: 0 14px; }
-.page-idc-from a { color: #79c0ff; }
-.page-idc-status { flex: 1 1 260px; }
-.page-idc-held { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; max-height: 64px; overflow: auto; }
-.page-idc-held[hidden] { display: none; }
-.page-idc-bar .page-sample-more { margin-left: auto; }
-@media (max-width: 700px) { .page-idc-from { display: none; } .page-idc-bar .page-sample-more { display: inline-flex; } }

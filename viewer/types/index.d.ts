@@ -71,6 +71,8 @@ export interface MountOptions {
   stores?: ViewerStores;
   extensions?: ViewerExtension[];
   branding?: Branding;
+  /** What the start screen offers, where the viewer is given no study. A list that can't be used rejects with a TypeError. */
+  startScreen?: { sources?: ("folder" | "files" | "drop" | StartSource)[] };
   /** Of a page on a patient disc, which sets `window.DV_DISC_CONTENT` (docs/viewer.md "A page on a disc"). */
   disc?: DiscPage;
   /** `false`: none. Default: one in IndexedDB. */
@@ -394,6 +396,33 @@ export interface Branding {
   /** The viewer's version and the project's links in the top bar. Left out: shown only in a viewer without a host. */
   links?: boolean;
   start?: StartTexts;
+}
+
+/** A source of the page on the start screen: a button that opens its panel (docs/viewer.md "The start screen's sources"). */
+export interface StartSource {
+  /** Its own, not "folder", "files" or "drop". */
+  id: string;
+  /** The button's text. */
+  label: string;
+  /** The panel's title; default the label. */
+  title?: string;
+  /** The name of a Glyphicon ("search", "list"); default "cloud". */
+  icon?: string;
+  /** Fills the panel. What it returns is called when the panel goes, which is emptied then. */
+  render(panel: HTMLElement, ctx: StartSourceContext): void | (() => void);
+}
+export interface StartSourceContext {
+  /** The viewer's: "en", "es-419", ... */
+  readonly language: string;
+  /** Aborts when the panel goes. */
+  readonly signal: AbortSignal;
+  /** Back to the buttons. */
+  close(): void;
+  /**
+   * Opens a study in this session. Resolves once it is open. Rejects with the storage's own error, or as `session.opened` does for a provider; the reader has
+   * been told then, and the panel is there again. `credit`: an element for the status bar, about where the study is from.
+   */
+  open(pick: ({ storage: StudyStorage; studyUid: string } | { provider: StudyFileProvider }) & { credit?: HTMLElement }): Promise<ViewerSession>;
 }
 
 /** The texts of the start screen. Left out: the viewer's own. "": none, but a button always has one. */

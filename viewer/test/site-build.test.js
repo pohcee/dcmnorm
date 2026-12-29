@@ -39,7 +39,7 @@ test("precache lists every app file", async () => {
     assert.deepEqual(JSON.parse(m[1].replace(/,\s*\]$/, "]")), ["index.html", "manifest.webmanifest", ...files]);
     assert.ok(files.some((f) => f.startsWith(`app-${hash}/src/`)), "src/ files are precached too");
     for (const f of ["index", "worker", "body", "slide", "write", "words"]) assert.ok(files.includes(`app-${hash}/app/samples/${f}.js`), `the samples' ${f}.js`);
-    for (const f of ["index", "address", "api", "requests", "services", "storage", "words"]) assert.ok(files.includes(`app-${hash}/app/idc/${f}.js`), `the Imaging Data Commons' ${f}.js`);
+    for (const f of ["index", "file-study", "range-files", "idc/index", "idc/panel", "idc/study"]) assert.ok(files.includes(`app-${hash}/src/sources/${f}.js`), `the start screen's source ${f}.js`);
     for (const f of files) assert.ok(fs.statSync(path.join(out, f)).isFile(), f);
     assert.ok(fs.readFileSync(path.join(out, "index.html"), "utf8").includes('<meta name="dv-service-worker" content="sw.js"'));
   } finally {
@@ -65,9 +65,9 @@ test("no absolute URLs", async () => {
   }
 });
 
-test("only a build with --idc asks another server: the Imaging Data Commons' two", async () => {
+test("only a build with --idc asks another server: the Imaging Data Commons' API and the buckets", async () => {
   const { buildSite, withIdc } = await import("../scripts/build-site.mjs");
-  const { API, DICOMWEB } = await import("../app/idc/services.js");
+  const { idc: source } = await import("../src/sources/index.js");
   const outs = [];
   const page = (options) => {
     const out = fs.mkdtempSync(path.join(os.tmpdir(), "dv-site-"));
@@ -80,7 +80,7 @@ test("only a build with --idc asks another server: the Imaging Data Commons' two
     const plain = page({});
     assert.deepEqual([plain.asks, plain.meta], [["'self'"], ""]);
     const idc = page({ idc: true });
-    assert.deepEqual([idc.asks, idc.meta], [["'self'", new URL(DICOMWEB).origin, new URL(API).origin], "on"]);
+    assert.deepEqual([idc.asks, idc.meta], [["'self'", ...source.connect], "on"]);
     assert.notEqual(idc.hash, plain.hash, "an installed page is told of the change");
     assert.throws(() => withIdc("<html></html>"), /dv-idc/);
   } finally {

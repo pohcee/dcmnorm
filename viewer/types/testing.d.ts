@@ -209,7 +209,7 @@ export interface FakePrepared {
 }
 
 /** `onDemand`: its handles have it (contract 1.2, 3.5), and it answers `ranges` in a demand by itself (`serve`). */
-export function createFakeStorage(options?: { disk?: TestDisk; contract?: string; onDemand?: { bytes?: boolean } }): FakeStorage;
+export function createFakeStorage(options?: { disk?: TestDisk; contract?: string; onDemand?: { bytes?: boolean; rest?: boolean } }): FakeStorage;
 
 // ---- synthetic studies ----------------------------------------------------------------------------------------------
 

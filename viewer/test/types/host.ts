@@ -10,6 +10,8 @@ import { canDecode, createPreparer, WORKERS_UNAVAILABLE } from "dcmnorm-viewer/p
 import { describe, planOpen, selectPrior, selectProtocol, validate } from "dcmnorm-viewer/hanging";
 import { conformanceReport, createFakeStorage, part10, runConformance, syntheticStudy, uid, withLevels } from "dcmnorm-viewer/testing";
 import type { ConformanceHost } from "dcmnorm-viewer/testing";
+import { idc, idcStudy } from "dcmnorm-viewer/sources";
+import type { StartSource } from "dcmnorm-viewer";
 
 const summary: StudySummary = { studyInstanceUID: "1.2.3", studyDate: "20260601", modalities: ["CT"] };
 const instance: InstanceState = {
@@ -395,4 +397,25 @@ export async function masks(session: import("dcmnorm-viewer").ViewerSession, res
     const { size, ...plane } = mask;
     await session.segmentations.add(id, { label: { id: "liver" }, source: { kind: "manual" } }, { size, planes: [{ on: { sop, frame: frame - 1 }, ...plane }] });
   }
+}
+
+// What the start screen offers: a source of the host's own, and the Imaging Data Commons.
+export async function startScreen(element: Element, storage: StudyStorage) {
+  const worklist: StartSource = {
+    id: "worklist", label: "Worklist...",
+    render(panel, ctx) {
+      panel.textContent = ctx.language;
+      ctx.open({ storage, studyUid: "1.2.3" }).then((session) => session.close(), () => ctx.close());
+      return () => panel.classList.remove("worklist");
+    },
+  };
+  await mount(element, { startScreen: { sources: ["files", worklist, idc({ collections: ["nlst"] }), "drop"] } });
+  // @ts-expect-error a source that there isn't
+  await mount(element, { startScreen: { sources: ["cloud"] } });
+  // @ts-expect-error a storage needs the study
+  const bad: StartSource = { id: "bad", label: "Bad", render: (_, ctx) => void ctx.open({ storage }) };
+  const { storage: own, studyUid, credit } = idcStudy({ studyUid: "1.2.3" });
+  const session = await mount(element, { storage: own, studyUid });
+  session.statusSlot().append(credit);
+  return [bad, idc.connect];
 }
