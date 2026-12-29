@@ -81,6 +81,12 @@ const addPrior = (page, { n = 2, date = "20240305", patient, list = true } = {})
     },
     [n, date, patient, list],
   );
+// What the list of studies says of a prior, and the rows of its box, which stays open.
+const warning = (page) => page.locator("#viewer .study-panel-warning:visible");
+const boxRows = async (page) => {
+  if ((await warning(page).getAttribute("aria-expanded")) !== "true") await warning(page).click();
+  return page.locator("#viewer .study-patient-box tbody tr").evaluateAll((rows) => rows.map((row) => [...row.children].map((cell) => cell.textContent)));
+};
 const compare = (page) => page.evaluate(() => window.__s.session.layout.applyProtocol("builtin:compare"));
 
 test("an image that is withdrawn is off every screen in the event, and comes back there as it is now", async ({ page }) => {
@@ -1009,7 +1015,8 @@ test("a prior says whose it is where the open study was corrected to say nothing
   await expect(otherPane(other).locator(".hud-patient")).toHaveText(/^THIRD\^ONE\s+ID: ZZ-2\s+DOB: \S*1955\S*\s+Not as in the open study: Patient ID, birth date, name$/);
   // The same in the list of studies, and in a pane of the viewer's own page.
   const own = /THIRD\^ONE\s+ID: ZZ-2[^]*Not as in the open study: Patient ID, birth date, name/;
-  await expect(page.locator("#viewer .study-panel-patient:visible")).toHaveText(own);
+  await expect(warning(page)).toHaveText("Patient details differ");
+  await expect.poll(() => boxRows(page)).toEqual([["Patient ID", "Not given", "ZZ-2"], ["birth date", "Not given", expect.stringContaining("1955")], ["name", "Not given", "THIRD^ONE"]]);
   await page.evaluate(() => window.DV.viewportGrid.activateSeriesInPane(0, window.__s.priors[0].made.studyUid, 0));
   await expect(page.locator("#viewer .viewport-pane .hud-patient").first()).toHaveText(own);
 });
@@ -1026,7 +1033,8 @@ for (const [what, fail] of [["not here", false], ["failed for good", true]]) tes
   await page.evaluate(() => void window.__s.begin().catch(() => {}));
   const other = await surfacePage(page.context(), "2");
   const own = /^THIRD\^ONE\s+ID: ZZ-2\s+DOB: \S*1955\S*$/;
-  await expect(page.locator("#viewer .study-panel-patient:visible")).toHaveText(own);
+  await expect(warning(page)).toHaveText("Check patient details");
+  await expect.poll(() => boxRows(page)).toEqual([["Patient ID", "Not known", "ZZ-2"], ["birth date", "Not known", expect.stringContaining("1955")], ["name", "Not known", "THIRD^ONE"]]);
   // The reader shows it on the other screen.
   await page.evaluate(async () => {
     const grid = window.DV.viewportGrid;
@@ -1040,6 +1048,8 @@ for (const [what, fail] of [["not here", false], ["failed for good", true]]) tes
   // The words of a difference need a header of the open study.
   await correctOpen(page, { name: "", id: "", born: "" });
   await expect(line).toHaveText(/Not as in the open study: Patient ID, birth date, name$/);
+  await expect(warning(page)).toHaveText("Patient details differ");
+  await expect.poll(() => boxRows(page)).toEqual([["Patient ID", "Not given", "ZZ-2"], ["birth date", "Not given", expect.stringContaining("1955")], ["name", "Not given", "THIRD^ONE"]]);
 });
 
 test("a prior that only lacks what the open study says has a quieter line that says so, on every screen, once a header of it is here", async ({ page }) => {
@@ -1058,6 +1068,7 @@ test("a prior that only lacks what the open study says has a quieter line that s
   await page.waitForTimeout(500);
   await expect(line).toBeHidden();
   await expect(inList).toHaveCount(0);
+  await expect(warning(page)).toHaveCount(0);
   const header = (born) =>
     page.evaluate((date) => {
       const { made, study } = window.__s.priors[0];
@@ -1073,21 +1084,29 @@ test("a prior that only lacks what the open study says has a quieter line that s
   const said = "Not said in this study: birth date";
   await expect(line).toHaveText(said);
   await expect(inList).toHaveText(said);
+  await expect(warning(page)).toHaveCount(0);
   await page.evaluate(() => window.DV.viewportGrid.activateSeriesInPane(0, window.__s.priors[0].made.studyUid, 0));
   const here = page.locator("#viewer .viewport-pane .hud-patient").first();
   await expect(here).toHaveText(said);
   const colour = (where) => where.locator(".patient-unsaid").evaluate((el) => getComputedStyle(el).color);
-  const warning = "rgb(255, 181, 71)";
-  for (const where of [line, inList, here]) expect(await colour(where)).not.toBe(warning);
+  const amber = "rgb(255, 181, 71)";
+  for (const where of [line, inList, here]) expect(await colour(where)).not.toBe(amber);
   // One that is another too: both, each in its own words and colour.
   await correctOpen(page, { name: "SYNTHETIC^ALPHA", id: "NEW-11", born: "19710203" });
-  for (const where of [line, inList, here]) {
+  for (const where of [line, here]) {
     await expect(where).toHaveText(/^SYNTHETIC\^ALPHA\s+ID: SYN-90\s+Not as in the open study: Patient ID\s+Not said in this study: birth date$/);
-    expect(await where.locator(".patient-differs").evaluate((el) => getComputedStyle(el).color)).toBe(warning);
-    expect(await colour(where)).not.toBe(warning);
+    expect(await where.locator(".patient-differs").evaluate((el) => getComputedStyle(el).color)).toBe(amber);
+    expect(await colour(where)).not.toBe(amber);
   }
+  await expect(inList).toHaveCount(0);
+  await expect(warning(page)).toHaveText("Patient details differ");
+  expect(await warning(page).evaluate((el) => getComputedStyle(el).color)).toBe(amber);
+  await expect.poll(() => boxRows(page)).toEqual([["Patient ID", "NEW-11", "SYN-90"], ["birth date", expect.stringContaining("1971"), "Not given"]]);
   await header("19710203");
   await expect(line).toHaveText(/Not as in the open study: Patient ID$/);
+  // The open box follows.
+  await expect(warning(page)).toHaveAttribute("aria-expanded", "true");
+  await expect.poll(() => boxRows(page)).toEqual([["Patient ID", "NEW-11", "SYN-90"]]);
 });
 
 // A touch screen has no tooltip: what a narrow pane says of the patient is there to read.

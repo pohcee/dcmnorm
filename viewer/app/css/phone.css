@@ -467,6 +467,12 @@ body.dv-phone .viewer-card-series .card-body {
   overscroll-behavior: contain;
 }
 
+body.dv-phone .study-panel-warning {
+  min-height: 44px;
+  padding-top: 0;
+  padding-bottom: 0;
+}
+
 body.dv-phone .thumb-grid {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;

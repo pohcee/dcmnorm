@@ -866,14 +866,17 @@ that fits is hung in its place, and its pane says so beside the date: "PRIOR 202
 with the host's words in the tooltip; with no other to hang, the pane says them itself. A prior that has nothing stored yet keeps its pane, black with its line, until its
 first series comes, and says so once it has waited 10 s; one that has no images says so at once. The host decides who is the same patient: only the open study and what `related()` named for it
 are shown. Where a prior's Patient ID, its issuer, the birth date or the name isn't the open study's, the prior's own
-stand in its pane (also where it is overlaid, and on another screen), in the list of studies and in the documents
-window, with what differs ("Not as in the open study: Patient ID, name"). A name that differs only in case, spaces or
+stand in its pane (also where it is overlaid, and on another screen) and in the documents window, with what differs
+("Not as in the open study: Patient ID, name"). The list of studies has a short warning in the same cases, "Patient
+details differ", or "Check patient details" while no header of the open study is here. A mouse on it, the keyboard or a
+tap opens a box with each of these details as the open study and this one have it; a click or tap keeps the box until the
+next one, one elsewhere or Escape. A name that differs only in case, spaces or
 carets at its end is the same. A Patient ID, birth date or name that the prior has and the open study lacks stands there
 too, at once, as nothing else on the screen would say it: it is called different once a header of the open study is
 here, and before that (or where its headers can't be had) the prior's own details are there without those words. One
 that the prior lacks and the open study has is said in other words and in no warning colour, in the same places: "Not
 said in this study: birth date", once a header of the prior is here. It never has the open study's value, and is the
-only line where nothing else differs. An issuer that only one of them has is neither. In a pane too low for every line
+only line where nothing else differs. In the list of studies it is a line only then, and else a row of the box. An issuer that only one of them has is neither. In a pane too low for every line
 these come first: a row for the patient, whole in its tooltip, one for what differs and one for what isn't said, which
 wrap where the pane is narrow.
 
@@ -1638,7 +1641,8 @@ Vectors and points are in mm in DICOM's patient coordinates: x to the patient's 
 - A `window` beside it is used instead of its own.
 
 <a id="measurements-as-values"></a>**Measurements as values.** Each of `annotations.list()` has `id`, `type`, `study`, `series`, `sop`, `frame`, `text`
-and `value`, the viewer's own text for it, and:
+and `value`, the viewer's own text for it, and (feature `all-frame-marks`) `allFrames: true` instead of `frame` for
+[a mark on all frames](#marks-on-all-frames), which has no `patient`, and as a region no statistics. Further:
 
 | | |
 | --- | --- |
@@ -2462,8 +2466,7 @@ have something. (See [Drawing segments](#drawing-segments).)
   that are damaged or gone aren't shown, and the status line says so.
 - What code made with `readOnly: true` or `keep: false` is no unsaved work, and no save has it.
 
-**What can't be saved.** Measurements on an MPR or 3D view (no source image), on colour images (no grayscale pipeline
-for a GSPS), on an image of unknown SOP class, and on an image whose size (Rows, Columns) is unknown stay in the draft.
+**What can't be saved.** Measurements on an MPR or 3D view (no source image), on an image of unknown SOP class, and on an image whose size (Rows, Columns) is unknown stay in the draft.
 So do a slide's when the sink takes no SR (its capabilities have no `"sr"`): "on a slide: this storage takes no SR".
 A key image the study doesn't have is reported the same way. The Save badge counts them and the status line says how many weren't saved and why.
 Saving never tries them again by itself.
@@ -2471,6 +2474,12 @@ If the viewer can't work out what changed in your measurements, key images or re
 before leaving and the status line after a save name it, and the rest is saved.
 
 **Details of the objects.**
+- Measurements and annotations on a grayscale image are saved as a Grayscale Softcopy Presentation State (GSPS), on a colour image
+  (ultrasound, video, photographs, captures, palette images) as a Color Softcopy Presentation State, SOP class
+  `1.2.840.10008.5.1.4.1.1.11.2`. Both have the kind `"gsps"` and are in the series "Measurements"; a series with images of both
+  sorts gets one of each. A storage that takes objects by their SOP class has to take both. A slide's are an SR.
+- A colour presentation state must have an ICC profile, which says what the image's stored colours are. It is always sRGB's. So for an image that has another
+  profile of its own, another viewer that applies the presentation state may show slightly other colours.
 - Dates and times follow the study's own convention, since the StudyDate and StudyTime copied from it are in it and one
   TimezoneOffsetFromUTC covers every date and time of an object: when the study's instance has a TimezoneOffsetFromUTC,
   it is copied and the object's own dates and times (instance creation, series, content) are written in that offset;
@@ -2939,6 +2948,13 @@ plays a cine, the viewer's own prefetch (lossy and lossless) waits, but for that
 
 Drawing on a cine that plays (a measurement, an annotation, a segment) stops it: the press holds the frame that is on the
 screen, and what is drawn is on that frame. Play goes on from there.
+
+<a id="marks-on-all-frames"></a>**Marks on all frames.** "Show on all frames" in the measure panel, on an image with several frames, is for marks of the whole clip: arrows, texts and
+regions (ellipse, rectangle, freehand, polygon) that are drawn with it on are on every frame, and drawing or moving one doesn't stop the cine. The
+button beside a mark in the panel's list puts it on all frames, or back on the one that is shown. Lengths and angles stop the
+cine and belong to one frame all the same, and so does what is drawn with an extension's tool. A region on all frames shows its size and no
+statistics: its pixel values are other ones on each frame. It is saved as a reference to the whole image, without a
+Referenced Frame Number, which is how DICOM says that it applies to every frame. A viewer before this one shows it on the first frame.
 
 A remote source keeps its own route: a colour JPEG baseline image that it sends as it is (its passthrough) is shown frame by frame from what
 it sends, each one in turn.

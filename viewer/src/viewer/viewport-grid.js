@@ -248,6 +248,12 @@ class ViewportGrid {
       const id = event.currentTarget.getAttribute("data-measure-delete");
       dispatch((c) => c.measureOverlay && c.measureOverlay.deleteById(id));
     });
+    // Marks on all frames of a clip: those drawn from now on, and one of the list.
+    $("#measure-tool-panel").on("click", "[data-measure-all-frames]", () => dispatch((c) => c.measureOverlay && c.measureOverlay.setAllFrames(!c.measureOverlay.allFrames)));
+    $("#measure-tool-panel").on("click", "[data-measure-frames]", (event) => {
+      const id = event.currentTarget.getAttribute("data-measure-frames");
+      dispatch((c) => c.measureOverlay && c.measureOverlay.toggleAllFrames(id));
+    });
     // The count section (slides): a class button makes it the pane's, Rename... names it, Clear deletes its points.
     $("#measure-tool-panel").on("click", "[data-count-class]", (event) => {
       const cls = Number(event.currentTarget.getAttribute("data-count-class"));
@@ -1281,12 +1287,11 @@ class ViewportGrid {
     return text;
   }
 
-  // study: a StudyEntry, or {studyInstanceUID, summary} for one that isn't loaded -> [{kind, text}]: its own patient
-  // ("own") where the open study's details aren't all of them, then what differs ("differs") and what it doesn't say
-  // ("unsaid").
-  patientLinesOf(study) {
+  // study: a StudyEntry, or {studyInstanceUID, summary} for one that isn't loaded -> {metadata, details}: whose it is,
+  // and what of that isn't as in the open study (hanging-protocol.js otherDetails). Null without a study to compare.
+  patientDetailsOf(study) {
     const current = this.currentStudyUid ? this.studyStore.getEntry(this.currentStudyUid) : null;
-    if (!study || !current) return [];
+    if (!study || !current) return null;
     let { metadata } = study;
     if (!metadata) {
       const { patientId, patientBirthDate, patientName } = study.summary;
@@ -1294,7 +1299,16 @@ class ViewportGrid {
     }
     const details = DV.otherDetails(this.source, current, { studyInstanceUID: study.studyInstanceUID, metadata });
     // A summary may say less than the study does.
-    if (!study.metadata) details.unsaid = "";
+    if (!study.metadata) Object.assign(details, { unsaid: "", items: details.items.filter(({ kind }) => kind !== "unsaid") });
+    return { metadata, details };
+  }
+
+  // study: as patientDetailsOf's -> [{kind, text}]: its own patient ("own") where the open study's details aren't all of
+  // them, then what differs ("differs") and what it doesn't say ("unsaid").
+  patientLinesOf(study) {
+    const said = this.patientDetailsOf(study);
+    if (!said) return [];
+    const { metadata, details } = said;
     const issuer = details.isOtherIssuer ? `   ${t("Issuer: {issuer}", { issuer: metadata.IssuerOfPatientID })}` : "";
     const own = `${DV.SurfaceManager.patientLine(metadata, (date) => DVDateFormat.format(date))}${issuer}`;
     return [...(details.differs || details.isNews ? [{ kind: "own", text: own }] : []), ...DV.detailLines(details)];
