@@ -31,7 +31,7 @@ use dcmnorm_core::{dicom_value, DataElement, PrimitiveValue, VR};
 use dcmnorm_dictionary::{tags, uids, StandardDataDictionary};
 use dcmnorm_dimse::{
     association::{client::ClientAssociationOptions, Error as AssociationError},
-    pdu::{PDataValue, PDataValueType, Pdu, PresentationContextNegotiated},
+    pdu::{PDataValue, PDataValueType, Pdu, PresentationContextNegotiated, RoleSelection},
     ClientAssociation, Incoming,
 };
 use dcmnorm_encoding::{TransferSyntax, TransferSyntaxIndex};
@@ -287,6 +287,30 @@ fn establish(
     timeout: Option<Duration>,
     logger: Option<&dyn DimseLogger>,
 ) -> Result<ClientAssociation<TcpStream>, DimseError> {
+    establish_with_role(
+        destination,
+        calling_ae_title,
+        called_ae_title,
+        max_pdu_length,
+        presentation_contexts,
+        None,
+        timeout,
+        logger,
+    )
+}
+
+/// [`establish`], also proposing the role this side takes for a SOP class (PS3.7 D.3.3.4).
+#[allow(clippy::too_many_arguments)]
+fn establish_with_role(
+    destination: &str,
+    calling_ae_title: &str,
+    called_ae_title: Option<&str>,
+    max_pdu_length: u32,
+    presentation_contexts: &[(String, Vec<String>)],
+    role: Option<RoleSelection>,
+    timeout: Option<Duration>,
+    logger: Option<&dyn DimseLogger>,
+) -> Result<ClientAssociation<TcpStream>, DimseError> {
     log_event(logger, || {
         format!(
             "opening association to {destination} (calling AE {calling_ae_title:?}, called AE {:?}, max PDU {max_pdu_length}, {} presentation context(s) proposed)",
@@ -302,6 +326,10 @@ fn establish(
     for (abstract_syntax, transfer_syntaxes) in presentation_contexts {
         options =
             options.with_presentation_context(abstract_syntax.clone(), transfer_syntaxes.clone());
+    }
+
+    if let Some(role) = role {
+        options = options.with_role_selection(role);
     }
 
     if let Some(called_ae_title) = called_ae_title {
@@ -2335,48 +2363,97 @@ pub fn move_scu(
 }
 
 // ---------------------------------------------------------------------------------------------
-// DIMSE-N: N-CREATE / N-SET
+// DIMSE-N: N-CREATE / N-SET / N-ACTION / N-EVENT-REPORT
 // ---------------------------------------------------------------------------------------------
 
 /// The DIMSE-N operations dcmnorm sends ([`normalized_scu`]) and answers (the SCP's
 /// `ScpOptions::normalized_sop_classes`): N-CREATE and N-SET (PS3.7 10.1.5, 10.1.3), as used by
-/// Modality Performed Procedure Step (PS3.4 F.7).
+/// Modality Performed Procedure Step (PS3.4 F.7), and N-ACTION and N-EVENT-REPORT (10.1.4,
+/// 10.1.1), as used by Storage Commitment (PS3.4 J.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NormalizedCommand {
     /// N-CREATE: creates an SOP instance (an MPPS in progress, for example).
     Create,
     /// N-SET: modifies an SOP instance (an MPPS completed or discontinued, for example).
     Set,
+    /// N-ACTION: asks for an action on an SOP instance (a storage commitment request, for example).
+    Action,
+    /// N-EVENT-REPORT: tells the SCU of an event (a storage commitment result, for example). The
+    /// one operation that the SCP of the SOP class sends and its SCU answers.
+    EventReport,
 }
 
 impl NormalizedCommand {
-    /// `"N-CREATE"` or `"N-SET"`.
+    /// `"N-CREATE"`, `"N-SET"`, `"N-ACTION"` or `"N-EVENT-REPORT"`.
     pub fn name(self) -> &'static str {
         match self {
             Self::Create => "N-CREATE",
             Self::Set => "N-SET",
+            Self::Action => "N-ACTION",
+            Self::EventReport => "N-EVENT-REPORT",
         }
     }
 
-    /// The request's Command Field (0x0140 N-CREATE-RQ, 0x0120 N-SET-RQ).
+    /// The request's Command Field (0x0140 N-CREATE-RQ, 0x0120 N-SET-RQ, 0x0130 N-ACTION-RQ,
+    /// 0x0100 N-EVENT-REPORT-RQ).
     pub fn request_field(self) -> u16 {
         match self {
             Self::Create => 0x0140,
             Self::Set => 0x0120,
+            Self::Action => 0x0130,
+            Self::EventReport => 0x0100,
         }
     }
 
-    /// The response's Command Field (0x8140 N-CREATE-RSP, 0x8120 N-SET-RSP).
+    /// The response's Command Field: the request's with the high bit set (0x8140 N-CREATE-RSP).
     pub fn response_field(self) -> u16 {
         self.request_field() | 0x8000
     }
 
-    /// The command for a request Command Field, if it is N-CREATE-RQ or N-SET-RQ.
+    /// The command for a request Command Field, if it is one of these four.
     pub fn from_request_field(field: u16) -> Option<Self> {
         match field {
             0x0140 => Some(Self::Create),
             0x0120 => Some(Self::Set),
+            0x0130 => Some(Self::Action),
+            0x0100 => Some(Self::EventReport),
             _ => None,
+        }
+    }
+
+    /// The command elements that name the SOP class and instance: the Affected ones for N-CREATE
+    /// and N-EVENT-REPORT, the Requested ones for N-SET and N-ACTION.
+    pub(super) fn subject_tags(self) -> (dcmnorm_core::Tag, dcmnorm_core::Tag) {
+        match self {
+            Self::Create | Self::EventReport => (
+                tags::AFFECTED_SOP_CLASS_UID,
+                tags::AFFECTED_SOP_INSTANCE_UID,
+            ),
+            Self::Set | Self::Action => (
+                tags::REQUESTED_SOP_CLASS_UID,
+                tags::REQUESTED_SOP_INSTANCE_UID,
+            ),
+        }
+    }
+
+    /// The command element of the operation's type, and its name: Action Type ID (0000,1008) or
+    /// Event Type ID (0000,1002). `None` for N-CREATE and N-SET, which have no type.
+    pub(super) fn type_tag(self) -> Option<(dcmnorm_core::Tag, &'static str)> {
+        match self {
+            Self::Create | Self::Set => None,
+            Self::Action => Some((tags::ACTION_TYPE_ID, "Action Type ID")),
+            Self::EventReport => Some((tags::EVENT_TYPE_ID, "Event Type ID")),
+        }
+    }
+
+    /// The type's key in the bindings' JSON.
+    pub(super) fn type_key(self, snake_case: bool) -> Option<&'static str> {
+        match (self, snake_case) {
+            (Self::Create | Self::Set, _) => None,
+            (Self::Action, false) => Some("actionTypeId"),
+            (Self::Action, true) => Some("action_type_id"),
+            (Self::EventReport, false) => Some("eventTypeId"),
+            (Self::EventReport, true) => Some("event_type_id"),
         }
     }
 }
@@ -2384,13 +2461,16 @@ impl NormalizedCommand {
 impl std::str::FromStr for NormalizedCommand {
     type Err = String;
 
-    /// `N-CREATE` or `N-SET` (also `create`/`set`, `ncreate`/`nset`), case-insensitively.
+    /// `N-CREATE`, `N-SET`, `N-ACTION` or `N-EVENT-REPORT` (also without the `N` or the hyphens),
+    /// case-insensitively.
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value.to_ascii_uppercase().replace(['-', '_'], "").as_str() {
             "NCREATE" | "CREATE" => Ok(Self::Create),
             "NSET" | "SET" => Ok(Self::Set),
+            "NACTION" | "ACTION" => Ok(Self::Action),
+            "NEVENTREPORT" | "EVENTREPORT" => Ok(Self::EventReport),
             _ => Err(format!(
-                "unknown DIMSE-N command {value:?} (expected N-CREATE or N-SET)"
+                "unknown DIMSE-N command {value:?} (expected N-CREATE, N-SET, N-ACTION or N-EVENT-REPORT)"
             )),
         }
     }
@@ -2400,14 +2480,19 @@ impl std::str::FromStr for NormalizedCommand {
 #[derive(Debug, Clone)]
 pub struct NormalizedScuRequest {
     pub command: NormalizedCommand,
-    /// Affected (N-CREATE) or Requested (N-SET) SOP Class UID, e.g. Modality Performed Procedure
-    /// Step `1.2.840.10008.3.1.2.3.3`. Also the presentation context's abstract syntax.
+    /// Affected (N-CREATE, N-EVENT-REPORT) or Requested (N-SET, N-ACTION) SOP Class UID, e.g.
+    /// Modality Performed Procedure Step `1.2.840.10008.3.1.2.3.3` or Storage Commitment Push Model
+    /// `1.2.840.10008.1.20.1`. Also the presentation context's abstract syntax.
     pub sop_class_uid: String,
-    /// Affected (N-CREATE) or Requested (N-SET) SOP Instance UID. An N-CREATE may leave it out,
-    /// and the SCP then assigns one (returned in [`NormalizedScuResponse::sop_instance_uid`]); an
-    /// N-SET must name it.
+    /// Affected or Requested SOP Instance UID. An N-CREATE may leave it out, and the SCP then
+    /// assigns one (returned in [`NormalizedScuResponse::sop_instance_uid`]); the others must name
+    /// it (storage commitment has one instance for all, `1.2.840.10008.1.20.1.1`).
     pub sop_instance_uid: Option<String>,
-    /// The N-CREATE Attribute List or the N-SET Modification List; `None` sends no data set.
+    /// The Action Type ID of an N-ACTION or the Event Type ID of an N-EVENT-REPORT, which need it.
+    /// Not used for N-CREATE and N-SET.
+    pub type_id: Option<u16>,
+    /// The N-CREATE Attribute List, N-SET Modification List, N-ACTION Action Information or
+    /// N-EVENT-REPORT Event Information; `None` sends no data set.
     pub dataset: Option<InMemDicomObject>,
 }
 
@@ -2466,15 +2551,20 @@ fn command_str_value(command: &InMemDicomObject, tag: dcmnorm_core::Tag) -> Opti
         .filter(|value| !value.is_empty())
 }
 
-/// Sends one N-CREATE-RQ or N-SET-RQ to `destination` ("host:port") on an association of its
-/// own, and returns the SCP's response: its Status (a failure status is a result here, not an
+/// Sends one N-CREATE-RQ, N-SET-RQ, N-ACTION-RQ or N-EVENT-REPORT-RQ to `destination`
+/// ("host:port") on an association of its own, and returns the SCP's response: its Status (a failure status is a result here, not an
 /// error), Affected SOP Instance UID, data set and Error Comment. Errors are for the exchange
 /// itself: no association, no accepted presentation context for the SOP class, a response that
-/// isn't an N-CREATE-RSP/N-SET-RSP to this request (another command, message id, SOP class or
+/// isn't the matching response to this request (another command, message id, SOP class or
 /// SOP instance, or a successful N-CREATE-RSP without the UID the SCP assigned), a timeout or a
 /// cancel before the response. Once the response is in, a release that is late or fails is only
 /// logged: the response is returned, as the peer has already acted on the request. A cancel or
 /// deadline that has passed before anything is sent sends nothing.
+///
+/// An N-EVENT-REPORT comes from the SCP of its SOP class, so its association proposes that role for
+/// this side (SCU role 0, SCP role 1; PS3.7 D.3.3.4). A peer that turns the role down is an error.
+/// One that accepts the presentation context but doesn't answer the proposal still gets the request,
+/// and that is logged: by the standard the role is then not agreed, but such peers do take the report.
 pub fn normalized_scu(
     destination: &str,
     request: &NormalizedScuRequest,
@@ -2486,11 +2576,24 @@ pub fn normalized_scu(
         .as_deref()
         .map(str::trim)
         .filter(|uid| !uid.is_empty());
-    if request.command == NormalizedCommand::Set && sop_instance_uid.is_none() {
-        return Err(DimseError::Protocol(
-            "an N-SET-RQ needs the Requested SOP Instance UID".to_owned(),
-        ));
+    if request.command != NormalizedCommand::Create && sop_instance_uid.is_none() {
+        let kind = match request.command {
+            NormalizedCommand::EventReport => "Affected",
+            _ => "Requested",
+        };
+        return Err(DimseError::Protocol(format!(
+            "an {command_name}-RQ needs the {kind} SOP Instance UID"
+        )));
     }
+    let type_element = match (request.command.type_tag(), request.type_id) {
+        (None, _) => None,
+        (Some((tag, name)), Some(id)) => Some((tag, name, id)),
+        (Some((_, name)), None) => {
+            return Err(DimseError::Protocol(format!(
+                "an {command_name}-RQ needs the {name}"
+            )))
+        }
+    };
     let logger = options.on_log.as_deref();
     let deadline = options.timeout.map(|timeout| Instant::now() + timeout);
     let cancel = options.cancel.as_deref();
@@ -2500,12 +2603,18 @@ pub fn normalized_scu(
         options.transfer_syntaxes.clone()
     };
 
-    let mut assoc = establish(
+    let role = (request.command == NormalizedCommand::EventReport).then(|| RoleSelection {
+        sop_class_uid: request.sop_class_uid.clone(),
+        scu_role: false,
+        scp_role: true,
+    });
+    let mut assoc = establish_with_role(
         destination,
         &options.calling_ae_title,
         options.called_ae_title.as_deref(),
         options.max_pdu_length,
         &[(request.sop_class_uid.clone(), transfer_syntaxes)],
+        role,
         options.timeout,
         logger,
     )?;
@@ -2518,16 +2627,29 @@ pub fn normalized_scu(
             .ok_or(DimseError::NoAcceptedPresentationContext)?;
         let ts = transfer_syntax(&pc.transfer_syntax)?;
 
-        let (class_tag, instance_tag) = match request.command {
-            NormalizedCommand::Create => (
-                tags::AFFECTED_SOP_CLASS_UID,
-                tags::AFFECTED_SOP_INSTANCE_UID,
-            ),
-            NormalizedCommand::Set => (
-                tags::REQUESTED_SOP_CLASS_UID,
-                tags::REQUESTED_SOP_INSTANCE_UID,
-            ),
-        };
+        if request.command == NormalizedCommand::EventReport {
+            match assoc
+                .role_selections()
+                .iter()
+                .find(|role| role.sop_class_uid == request.sop_class_uid)
+            {
+                Some(role) if role.scp_role => {}
+                Some(_) => {
+                    return Err(DimseError::Protocol(format!(
+                    "the peer refused the SCP role for SOP class {}, which an {command_name} needs",
+                    request.sop_class_uid
+                )))
+                }
+                None => log_event(logger, || {
+                    format!(
+                        "the peer did not answer the proposed SCP role for SOP class {}; sending the {command_name} anyway",
+                        request.sop_class_uid
+                    )
+                }),
+            }
+        }
+
+        let (class_tag, instance_tag) = request.command.subject_tags();
         let mut elements = vec![
             DataElement::new(
                 class_tag,
@@ -2560,13 +2682,19 @@ pub fn normalized_scu(
                 dicom_value!(Str, uid.to_owned()),
             ));
         }
+        if let Some((tag, _, id)) = type_element {
+            elements.push(DataElement::new(tag, VR::US, dicom_value!(U16, [id])));
+        }
         let command = InMemDicomObject::command_from_element_iter(elements);
 
         log_event(logger, || {
             format!(
-                "sending {command_name}-RQ (message id 1): SOP class {}, SOP instance {}",
+                "sending {command_name}-RQ (message id 1): SOP class {}, SOP instance {}{}",
                 request.sop_class_uid,
-                sop_instance_uid.unwrap_or("<to be assigned>")
+                sop_instance_uid.unwrap_or("<to be assigned>"),
+                type_element
+                    .map(|(_, name, id)| format!(", {name} {id}"))
+                    .unwrap_or_default()
             )
         });
         // Nothing is sent once the caller cancelled or the deadline passed: the peer must not act on a request whose
@@ -2651,7 +2779,7 @@ fn is_normalized_success_or_warning(status: u16) -> bool {
     matches!(status, 0x0000 | 0x0001 | 0x0107 | 0x0116 | 0xB000..=0xBFFF)
 }
 
-/// Checks that an N-CREATE-RSP / N-SET-RSP is about the request's SOP instance (PS3.7 10.1.5.1, 10.1.3.1): its Affected
+/// Checks that a DIMSE-N response is about the request's SOP instance (PS3.7 10.1.5.1, 10.1.3.1): its Affected
 /// SOP Class UID, when present, is the request's; its Affected SOP Instance UID, when present, is the one the request
 /// named; and a successful N-CREATE without an instance UID of the request's own names the one the SCP assigned (the
 /// response must carry it then, and without it the instance could never be set). A response that fails these is a
@@ -2690,9 +2818,11 @@ fn check_normalized_response_subject(
     }
 }
 
-/// Parses a binding's DIMSE-N SCU request JSON: `{"command":"N-CREATE"|"N-SET","sopClassUid":...,
-/// "sopInstanceUid"?:...,"dataset"?:{standard DICOM JSON}}` (Python's `sop_class_uid` and
-/// `sop_instance_uid` are read too). A `dataset` that is absent or `null` sends no data set; `{}`
+/// Parses a binding's DIMSE-N SCU request JSON: `{"command":"N-CREATE"|"N-SET"|"N-ACTION"|
+/// "N-EVENT-REPORT","sopClassUid":...,"sopInstanceUid"?:...,"actionTypeId"?:1,"eventTypeId"?:1,
+/// "dataset"?:{standard DICOM JSON}}` (Python's `sop_class_uid`, `sop_instance_uid`,
+/// `action_type_id` and `event_type_id` are read too). An N-ACTION needs `actionTypeId`, an
+/// N-EVENT-REPORT `eventTypeId`; either is an error with another command. A `dataset` that is absent or `null` sends no data set; `{}`
 /// sends an empty one.
 pub fn normalized_scu_request_from_json(json: &str) -> Result<NormalizedScuRequest, String> {
     let value = super::json::parse_json(json)
@@ -2714,13 +2844,40 @@ pub fn normalized_scu_request_from_json(json: &str) -> Result<NormalizedScuReque
         }
     };
     let command = text("command", "command")?
-        .ok_or_else(|| "the request needs a command (N-CREATE or N-SET)".to_owned())?
+        .ok_or_else(|| {
+            "the request needs a command (N-CREATE, N-SET, N-ACTION or N-EVENT-REPORT)".to_owned()
+        })?
         .parse::<NormalizedCommand>()?;
     let sop_class_uid = text("sopClassUid", "sop_class_uid")?
         .filter(|uid| !uid.trim().is_empty())
         .ok_or_else(|| "the request needs a sopClassUid".to_owned())?;
     let sop_instance_uid =
         text("sopInstanceUid", "sop_instance_uid")?.filter(|uid| !uid.trim().is_empty());
+    let mut type_id = None;
+    for of in [NormalizedCommand::Action, NormalizedCommand::EventReport] {
+        let (Some(camel), Some(snake)) = (of.type_key(false), of.type_key(true)) else {
+            continue;
+        };
+        match field(camel, snake) {
+            None if of == command => return Err(format!("an {} needs {camel}", of.name())),
+            None => {}
+            Some(_) if of != command => {
+                return Err(format!(
+                    "{camel} is for {}, not {}",
+                    of.name(),
+                    command.name()
+                ))
+            }
+            Some(value) => {
+                type_id = Some(
+                    value
+                        .as_u64()
+                        .and_then(|id| u16::try_from(id).ok())
+                        .ok_or_else(|| format!("{camel} must be a 16-bit number"))?,
+                )
+            }
+        }
+    }
     let dataset = match field("dataset", "dataset") {
         None => None,
         Some(value @ serde_json::Value::Object(_)) => Some(
@@ -2733,6 +2890,7 @@ pub fn normalized_scu_request_from_json(json: &str) -> Result<NormalizedScuReque
         command,
         sop_class_uid: sop_class_uid.trim().to_owned(),
         sop_instance_uid: sop_instance_uid.map(|uid| uid.trim().to_owned()),
+        type_id,
         dataset,
     })
 }

@@ -902,6 +902,7 @@ module.exports.startFindScu = nativeBinding.startFindScu
 module.exports.startStoreScu = nativeBinding.startStoreScu
 module.exports.storeScu = nativeBinding.storeScu
 module.exports.supportsNormalizedServices = nativeBinding.supportsNormalizedServices
+module.exports.supportsStorageCommitment = nativeBinding.supportsStorageCommitment
 module.exports.tagForKeyword = nativeBinding.tagForKeyword
 module.exports.transcode = nativeBinding.transcode
 module.exports.transferSyntaxSupport = nativeBinding.transferSyntaxSupport

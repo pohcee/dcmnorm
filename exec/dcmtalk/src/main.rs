@@ -521,6 +521,7 @@ fn run_normalized(
         command,
         sop_class_uid: args.sop_class,
         sop_instance_uid: args.sop_instance,
+        type_id: None,
         dataset,
     };
     let response = normalized_scu(

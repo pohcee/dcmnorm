@@ -252,14 +252,26 @@ pub struct AssociationAC {
     pub user_variables: Vec<UserVariableItem>,
 }
 
+/// An SCP/SCU Role Selection sub-item (54H, PS3.7 D.3.3.4). Both roles are the association
+/// requestor's: in an A-ASSOCIATE-RQ the ones it proposes to take for the SOP class, in an
+/// A-ASSOCIATE-AC the ones the acceptor agrees to. Without the item the requestor is SCU only.
+#[derive(Clone, Eq, PartialEq, Debug)]
+pub struct RoleSelection {
+    pub sop_class_uid: String,
+    pub scu_role: bool,
+    pub scp_role: bool,
+}
+
 #[derive(Clone, Eq, PartialEq, Debug)]
 pub enum UserVariableItem {
     MaxLength(u32),
     ImplementationClassUID(String),
     ImplementationVersionName(String),
+    RoleSelection(RoleSelection),
     /// Any other user-variable sub-item (`SopClassExtendedNegotiation`, `UserIdentityItem`,
     /// etc.) - `dcmnorm` neither sends nor reads these, so they're kept only as raw bytes for
     /// completeness of the parse (a peer that sends one must not desync the rest of the PDU).
+    /// A role selection sub-item whose lengths don't add up is kept here too.
     Other(u8, Vec<u8>),
 }
 
@@ -559,6 +571,13 @@ fn parse_user_variables(c: &mut Cur<'_>, codec: &dyn TextCodec) -> Result<Vec<Us
                     "Implementation-version-name",
                 )?));
             }
+            0x54 => {
+                let data = c.bytes(item_length)?;
+                items.push(match parse_role_selection(data, codec) {
+                    Some(role) => UserVariableItem::RoleSelection(role),
+                    None => UserVariableItem::Other(item_type, data.to_vec()),
+                });
+            }
             other => {
                 items.push(UserVariableItem::Other(
                     other,
@@ -568,6 +587,20 @@ fn parse_user_variables(c: &mut Cur<'_>, codec: &dyn TextCodec) -> Result<Vec<Us
         }
     }
     Ok(items)
+}
+
+/// UID-length, SOP-class-uid, SCU-role, SCP-role (PS3.7 Tables D.3-9 and D.3-10).
+fn parse_role_selection(data: &[u8], codec: &dyn TextCodec) -> Option<RoleSelection> {
+    let mut c = Cur::new(data);
+    let uid_length = c.u16().ok()? as usize;
+    let sop_class_uid = c.text(uid_length, codec, "SOP-class-uid").ok()?;
+    let scu_role = c.u8().ok()? == 1;
+    let scp_role = c.u8().ok()? == 1;
+    (c.remaining() == 0).then_some(RoleSelection {
+        sop_class_uid,
+        scu_role,
+        scp_role,
+    })
 }
 
 // ===== Writing =====
@@ -794,6 +827,19 @@ fn write_user_variables(out: &mut Vec<u8>, vars: &[UserVariableItem], codec: &dy
                         }
                     });
                 }
+                UserVariableItem::RoleSelection(role) => {
+                    b.push(0x54);
+                    b.push(0x00);
+                    write_chunk_u16(b, |b| {
+                        write_chunk_u16(b, |b| {
+                            if let Ok(bytes) = codec.encode(&role.sop_class_uid) {
+                                b.extend_from_slice(&bytes);
+                            }
+                        });
+                        b.push(u8::from(role.scu_role));
+                        b.push(u8::from(role.scp_role));
+                    });
+                }
                 UserVariableItem::Other(item_type, data) => {
                     b.push(*item_type);
                     b.push(0x00);
@@ -848,6 +894,13 @@ mod tests {
                 // An unmodeled sub-item (e.g. what upstream calls SopClassExtendedNegotiation)
                 // must still round-trip as opaque bytes rather than desyncing the rest of the PDU.
                 UserVariableItem::Other(0x56, vec![1, 2, 3, 4, 5]),
+                UserVariableItem::RoleSelection(RoleSelection {
+                    sop_class_uid: "1.2.840.10008.1.20.1".to_owned(),
+                    scu_role: false,
+                    scp_role: true,
+                }),
+                // Lengths that don't add up: kept as bytes, the association goes on.
+                UserVariableItem::Other(0x54, vec![0, 9, b'1', 0, 1]),
             ],
         };
 
@@ -855,6 +908,30 @@ mod tests {
             panic!("expected AssociationRQ back");
         };
         assert_eq!(got, rq);
+    }
+
+    /// PS3.7 Table D.3-9, byte for byte.
+    #[test]
+    fn a_role_selection_item_is_laid_out_as_in_the_standard() {
+        let mut out = Vec::new();
+        write_user_variables(
+            &mut out,
+            &[UserVariableItem::RoleSelection(RoleSelection {
+                sop_class_uid: "1.2.3".to_owned(),
+                scu_role: false,
+                scp_role: true,
+            })],
+            &DefaultCharacterSetCodec,
+        );
+        assert_eq!(
+            out,
+            [
+                0x50, 0, 0, 13, // User Information
+                0x54, 0, 0, 9, // Role Selection
+                0, 5, b'1', b'.', b'2', b'.', b'3', // SOP class
+                0, 1, // SCU role, SCP role
+            ]
+        );
     }
 
     #[test]

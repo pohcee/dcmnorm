@@ -8,8 +8,8 @@ use crate::conn;
 use crate::error::{Error, Result};
 use crate::pdu::{
     AbortRQSource, AssociationRQ, Pdu, PresentationContextNegotiated, PresentationContextProposed,
-    PresentationContextResultReason, UserVariableItem, DEFAULT_IO_TIMEOUT, DEFAULT_MAX_PDU,
-    MAX_PDU_LENGTH_CEILING,
+    PresentationContextResultReason, RoleSelection, UserVariableItem, DEFAULT_IO_TIMEOUT,
+    DEFAULT_MAX_PDU, MAX_PDU_LENGTH_CEILING,
 };
 
 const APPLICATION_CONTEXT_NAME: &str = "1.2.840.10008.3.1.1.1";
@@ -24,6 +24,7 @@ pub struct ClientAssociationOptions {
     called_ae_title: Option<String>,
     max_pdu_length: u32,
     presentation_contexts: Vec<(String, Vec<String>)>,
+    role_selections: Vec<RoleSelection>,
     read_timeout: Option<Duration>,
     write_timeout: Option<Duration>,
     connection_timeout: Option<Duration>,
@@ -36,6 +37,7 @@ impl Default for ClientAssociationOptions {
             called_ae_title: None,
             max_pdu_length: DEFAULT_MAX_PDU,
             presentation_contexts: Vec::new(),
+            role_selections: Vec::new(),
             read_timeout: Some(DEFAULT_IO_TIMEOUT),
             write_timeout: Some(DEFAULT_IO_TIMEOUT),
             connection_timeout: None,
@@ -72,6 +74,13 @@ impl ClientAssociationOptions {
     ) -> Self {
         self.presentation_contexts
             .push((abstract_syntax.into(), transfer_syntaxes.into()));
+        self
+    }
+
+    /// Propose the roles this side takes for a SOP class (PS3.7 D.3.3.4), at most once for each.
+    /// Without one it is SCU only. See [`ClientAssociation::role_selections`] for the answer.
+    pub fn with_role_selection(mut self, role: RoleSelection) -> Self {
+        self.role_selections.push(role);
         self
     }
 
@@ -161,11 +170,21 @@ impl ClientAssociationOptions {
             called_ae_title: called_ae_title.clone(),
             application_context_name: APPLICATION_CONTEXT_NAME.to_owned(),
             presentation_contexts: proposed.clone(),
-            user_variables: vec![
+            user_variables: [
                 UserVariableItem::MaxLength(self.max_pdu_length),
                 UserVariableItem::ImplementationClassUID(IMPLEMENTATION_CLASS_UID.to_owned()),
-                UserVariableItem::ImplementationVersionName(IMPLEMENTATION_VERSION_NAME.to_owned()),
-            ],
+            ]
+            .into_iter()
+            .chain(
+                self.role_selections
+                    .iter()
+                    .cloned()
+                    .map(UserVariableItem::RoleSelection),
+            )
+            .chain([UserVariableItem::ImplementationVersionName(
+                IMPLEMENTATION_VERSION_NAME.to_owned(),
+            )])
+            .collect(),
         });
 
         conn::send_pdu(&mut stream, &rq)?;
@@ -213,6 +232,15 @@ impl ClientAssociationOptions {
                     acceptor_max_pdu_length
                 };
 
+                let role_selections = ac
+                    .user_variables
+                    .iter()
+                    .filter_map(|v| match v {
+                        UserVariableItem::RoleSelection(role) => Some(role.clone()),
+                        _ => None,
+                    })
+                    .collect();
+
                 // Only accepted contexts are exposed to the caller - a context this side
                 // proposed but the acceptor rejected isn't usable for anything, so there's
                 // nothing meaningful to do with it here (unlike the server side, where every
@@ -253,6 +281,7 @@ impl ClientAssociationOptions {
                     requestor_max_pdu_length: self.max_pdu_length,
                     acceptor_max_pdu_length,
                     presentation_contexts,
+                    role_selections,
                 })
             }
             Pdu::AssociationRJ(rj) => Err(Error::Rejected(rj)),
@@ -277,11 +306,18 @@ pub struct ClientAssociation<S> {
     requestor_max_pdu_length: u32,
     acceptor_max_pdu_length: u32,
     presentation_contexts: Vec<PresentationContextNegotiated>,
+    role_selections: Vec<RoleSelection>,
 }
 
 impl<S: std::io::Read + std::io::Write> ClientAssociation<S> {
     pub fn presentation_contexts(&self) -> &[PresentationContextNegotiated] {
         &self.presentation_contexts
+    }
+
+    /// The acceptor's answers to the proposed role selections. A SOP class that has none here keeps
+    /// the default roles: this side SCU, the acceptor SCP.
+    pub fn role_selections(&self) -> &[RoleSelection] {
+        &self.role_selections
     }
 
     pub fn acceptor_max_pdu_length(&self) -> u32 {
