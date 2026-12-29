@@ -648,6 +648,16 @@ fn a_jpeg2000_frame_without_its_end_marker_is_decoded_with_a_warning() {
         span[end..end + 2].copy_from_slice(&[0xFF, 0xD9]);
         decoder.decode_into(&span, &mut out).unwrap();
         assert_eq!(decoder.warning(), None, "{uid}");
+
+        // Nor is there one for a whole frame that doesn't say how many tile-parts it has (TNsot 0).
+        let part = span
+            .windows(4)
+            .position(|bytes| bytes == [0xFF, 0x90, 0x00, 0x0A])
+            .unwrap();
+        span[part + 11] = 0;
+        decoder.decode_into(&span, &mut out).unwrap();
+        assert_eq!(decoder.warning(), None, "{uid}");
+        assert!(out == whole, "{uid}");
     }
 }
 

@@ -584,6 +584,49 @@ mod tests {
         }
     }
 
+    /// A tile-part may leave out how many its tile has (`TNsot` 0), and encoders do: all but the last, or every one.
+    #[test]
+    fn tile_parts_that_do_not_say_how_many_there_are() {
+        let mut stream = include_bytes!("testdata/lrcp-12-tile-parts.j2k").to_vec();
+        let whole = decode(&stream).unwrap();
+        let end = stream.len() - 2;
+        let mut parts = vec![stream.windows(2).position(|m| m == [0xFF, 0x90]).unwrap()];
+        while parts.len() < 12 {
+            let part = parts[parts.len() - 1];
+            let length = u32::from_be_bytes(stream[part + 6..part + 10].try_into().unwrap());
+            parts.push(part + length as usize);
+        }
+
+        // Only the last says so. The end marker isn't needed then, but the last tile-part is.
+        parts[..11].iter().for_each(|part| stream[part + 11] = 0);
+        assert_eq!(stream[parts[11] + 11], 12);
+        for tail in [&[0xFF, 0xD9][..], &[], &[0, 0], &[0, 0, 0xFF]] {
+            let stream = [&stream[..end], tail].concat();
+            assert_eq!(decode(&stream).unwrap(), whole, "{tail:02X?}");
+        }
+        for tail in [&[][..], &[0, 0], &[0, 0, 0xFF]] {
+            decode(&[&stream[..parts[11]], tail].concat())
+                .expect_err("the last tile-part is missing, and with it the count");
+        }
+
+        // None says so: 10 layers in 10 tile-parts. With its end marker this is an ordinary image.
+        let cod = stream.windows(2).position(|m| m == [0xFF, 0x52]).unwrap();
+        assert_eq!(stream[cod + 6..cod + 8], [0, 12]);
+        let mut ten = stream[..parts[10]].to_vec();
+        ten[cod + 7] = 10;
+        let said = {
+            let mut said = ten.clone();
+            parts[..10].iter().for_each(|part| said[part + 11] = 10);
+            decode(&[&said[..], &[0xFF, 0xD9]].concat()).unwrap()
+        };
+        let with_marker = [&ten[..], &[0xFF, 0xD9]].concat();
+        assert_eq!(crate::codestream::missing_end_marker(&with_marker), None);
+        assert_eq!(decode(&with_marker).unwrap(), said);
+        let mut bytes = vec![0u8; 64 * 64 * 2];
+        decode_into(&with_marker, &mut bytes, 2, 1, 64, 64).unwrap();
+        decode(&ten).expect_err("neither a count nor an end marker");
+    }
+
     #[test]
     fn concurrent_calls_are_thread_safe() {
         let plane_a = pattern(1024, 768, 12, false);

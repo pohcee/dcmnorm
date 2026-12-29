@@ -422,6 +422,16 @@ mod tests {
         assert_eq!(changed(&|s| s[parts[5] + 11] = 11), None);
         // One that does is enough.
         assert_eq!(changed(&|s| s[parts[5] + 11] = 0), Some(end));
+        // So is the last one alone, as long as it is there.
+        let only_last = |s: &mut Vec<u8>| parts[..11].iter().for_each(|part| s[part + 11] = 0);
+        assert_eq!(changed(&only_last), Some(end));
+        assert_eq!(
+            changed(&|s| {
+                only_last(s);
+                s.truncate(parts[11]);
+            }),
+            None
+        );
         // The last has an open end (Psot 0), or one past the data.
         assert_eq!(changed(&|s| s[parts[11] + 6..][..4].fill(0)), None);
         assert_eq!(changed(&|s| s[parts[11] + 9] ^= 0x01), None);
