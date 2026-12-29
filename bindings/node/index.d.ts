@@ -559,10 +559,16 @@ export interface FileIdInstanceInput {
 }
 
 /**
+ * The keys of a C-FIND Identifier (standard DICOM JSON, as `onFindDataset` gets it) taken apart, as `onFindPage` gets
+ * them: a JSON array string, see `startDicomServer`. `negotiated`: the names of the options agreed on.
+ */
+export declare function findKeys(identifierJson: string, negotiated?: Array<string> | undefined | null): string
+
+/**
  * C-FIND matching for an SCP that keeps its own records (PS3.4 C.2.2.2): returns each candidate that
  * matches `identifierJson`, pruned to the keys the Identifier asked for, as standard DICOM JSON (hex
- * keys). Handles single values, UID lists, `*`/`?` wildcards, date/time ranges (a DA and TM key pair is
- * one date-time range), and sequence matching. Both the Identifier and the candidates are standard DICOM
+ * keys). Handles single values, UID lists, `*`/`?` wildcards, date/time ranges (a worklist's DA and TM
+ * key pair is one date-time range, StudyDate and StudyTime only with `combinedDateTime`), and sequence matching. Both the Identifier and the candidates are standard DICOM
  * JSON. Throws on JSON that isn't DICOM JSON, or on an invalid key (the message names it, e.g.
  * `ScheduledProcedureStepSequence>ScheduledProcedureStepStartDate`) - answer that `0xA900`.
  */
@@ -573,6 +579,18 @@ export interface FindMatchesOptions {
   caseInsensitivePersonNames?: boolean
   /** Other text keys (LO, SH, LT, ST, UT, UC) match case-insensitively too (default false). */
   caseInsensitiveText?: boolean
+  /**
+   * Match a StudyDate and a StudyTime range (and the like) as one range of date-times, as negotiated
+   * `combinedDateTime` asks for; default false: separately (PS3.4 C.2.2.2.5.4). A worklist's
+   * ScheduledProcedureStepStartDate and Time are combined either way.
+   */
+  combinedDateTime?: boolean
+  /** A key of two quotation marks matches what has no value, as negotiated `emptyValue` asks for (default false). */
+  emptyValue?: boolean
+  /** Each value of a list (`CT\\PT`) must match, as negotiated `multipleValue` asks for (default false: any). */
+  multipleValue?: boolean
+  /** A candidate without a value for a key matches it, as PS3.4 C.2.2.1.2 has it for Required keys (default false). */
+  matchMissingValues?: boolean
 }
 
 /**
@@ -583,7 +601,9 @@ export interface FindMatchesOptions {
  * JS-side, same shape as `readJson({format: "flat", keyStyle: "hex"})`). `onLog`, if given, is
  * called (synchronously, no return value expected) with a debug line for each notable DIMSE
  * event - association open/close, and each C-FIND-RQ/RSP (query values are not logged, only the
- * tag keys queried, since the Identifier commonly carries PHI).
+ * tag keys queried, since the Identifier commonly carries PHI). It also says when the peer didn't support every key
+ * (status 0xFF01), and the matches may be more than was asked for. A value may be a wildcard (`SMI*`), a list
+ * (`1.2\\1.3`) or a date or time range (`20261201-20261203`, `20261201-`, `-20261203`).
  *
  * With `options.informationModel: "worklist"` (or `"patient"`) and `options.identifierJson` (the whole
  * Identifier as standard DICOM JSON, sequences included - e.g. a Scheduled Procedure Step Sequence item with
@@ -607,6 +627,12 @@ export interface FindScuOptions {
    * `query` is ignored and each match resolves as standard (not flat) DICOM JSON.
    */
   identifierJson?: string
+  /**
+   * Options to propose to the peer (SOP Class Extended Negotiation, PS3.4 C.5.1.1), for `"study"` and `"patient"`:
+   * `"relational"`, `"combinedDateTime"`, `"fuzzyNames"`, `"timezone"`, `"enhancedMultiFrame"`, `"emptyValue"`,
+   * `"multipleValue"`. `onLog` says which ones the peer didn't agree to; the query is then matched without.
+   */
+  negotiation?: Array<string>
 }
 
 /**
@@ -1441,14 +1467,19 @@ export declare function singleFrameObject(header: Uint8Array, frameIndex: number
  * "association complete" (fired once per association that stored at least one instance) are
  * delegated to the given `async function` callbacks:
  *
- * - `onFind(filterJson, associationJson)` - `filterJson` has whichever of StudyInstanceUID/StudyDate/
- *   PatientName/PatientID keys the request's Identifier actually had values for, plus
+ * - `onFind(filterJson, associationJson)` - `filterJson` has every key of the request's Identifier that has a value,
+ *   by DICOM keyword (`(gggg,eeee)` for a private or unknown tag), as it was sent: `"StudyDate":"20261201-"`,
+ *   `"PatientName":"SMI*"`, `"ModalitiesInStudy":"CT\\PT"`; `findKeys` and `onFindPage` take them apart. Don't ignore
+ *   a key you don't know in silence: the answer then has more than was asked for. (Not in it: sequences, Query/Retrieve
+ *   Level, Specific Character Set and Timezone Offset From UTC.) Plus
  *   `AffectedSOPClassUID` (Study Root or Patient Root Query/Retrieve FIND; a C-FIND for a SOP
  *   class in `datasetFindSopClasses` goes to `onFindDataset` instead, and any other C-FIND is
  *   answered 0x0122 "SOP class not supported" without calling `onFind`). Must resolve
- *   to a JSON array of matched-study objects (whichever of StudyInstanceUID/AccessionNumber/
- *   PatientID/PatientName/PatientBirthDate/StudyDate/StudyTime/StudyDescription/
- *   ModalitiesInStudy/NumberOfStudyRelatedSeries/NumberOfStudyRelatedInstances each has).
+ *   to a JSON array of matched-study objects, values by DICOM keyword, all strings. StudyInstanceUID, AccessionNumber,
+ *   PatientID, IssuerOfPatientID, PatientName, PatientBirthDate, StudyDate, StudyTime, StudyDescription,
+ *   ModalitiesInStudy, NumberOfStudyRelatedSeries and NumberOfStudyRelatedInstances are always sent, any other
+ *   attribute (StudyID, PatientSex, ...) if the request asks for it. The server adds the Query/Retrieve Level and, if
+ *   the match has none, its own AE title as RetrieveAETitle.
  * - `onMove([studyInstanceUid, moveDestinationAe], associationJson)` - must resolve to `"true"`/`"false"`
  *   (JSON-booleans-as-strings) indicating whether the move was successfully queued.
  * - `onAssociationComplete(storedInstancesByStudyJson, associationJson)` - `storedInstancesByStudyJson` maps
@@ -1469,7 +1500,7 @@ export declare function singleFrameObject(header: Uint8Array, frameIndex: number
  *
  * `onFindDataset(requestJson)`, if given, answers C-FIND for the SOP classes in `datasetFindSopClasses`
  * (default: Modality Worklist, `1.2.840.10008.5.1.4.31`) with whole datasets, sequences included.
- * `requestJson` is `{"sopClassUid","callingAeTitle","calledAeTitle","peer","identifier"}`, `identifier`
+ * `requestJson` is `{"sopClassUid","callingAeTitle","calledAeTitle","peer","identifier","negotiated"}`, `identifier`
  * being the request's Identifier as standard DICOM JSON (hex keys). It must resolve to a JSON string:
  * `{"status":0,"matches":[...],"pendingStatus"?:65281}` (each match standard DICOM JSON, already matched
  * and pruned - `findMatches` does both) or `{"status":49152,"errorComment":"..."}` for a failure status.
@@ -1495,22 +1526,42 @@ export declare function singleFrameObject(header: Uint8Array, frameIndex: number
  * `onFindPage(pageJson, associationJson)`, if given, answers study-level C-FINDs instead of `onFind`, a page at a
  * time, each page sent to the requestor as soon as it is there: for searches that can match so many studies that
  * collecting them all first would keep the requestor waiting too long. `pageJson` is
- * `{"filter":{...},"level":"STUDY","cursor":null}`, `filter` as `onFind` gets it, `level` the Query/Retrieve Level
+ * `{"filter":{...},"keys":[...],"level":"STUDY","cursor":null,"negotiated":{...},"timezoneOffset":null,"sopClassUid",
+ * "callingAeTitle","calledAeTitle","peer"}`, `filter` as `onFind` gets it, `level` the Query/Retrieve Level
  * ("" if none was sent). It must resolve to a JSON string `{"matches":[...],"next"?:"..."}`, `matches` as `onFind`'s;
  * while there is a `next` (any string but the page's own cursor), it is called again with it as `cursor`. It isn't
  * called again once the requestor has cancelled the C-FIND or gone away. A throw, rejection, or a resolution that isn't
  * of this shape answers 0xC000, also after earlier pages.
+ *
+ * `keys` has each key of the request, the ones without a value and sequences too: `{"keyword","tag","vr","match",
+ * "value"?,"values"?,"from"?,"to"?,"keys"?,"problem"?}`. `match` is the type of matching (PS3.4 C.2.2.2): `universal`
+ * (no value or `*`: matches everything, the requestor wants the attribute back), `single`, `wildcard` (`*` and `?`),
+ * `range` (of dates or times), `list` (`values`, any of them), `sequence` (`keys` are its item's), `invalid` (`problem`
+ * says why) and, if negotiated, `empty` (matches what has no value) and `all` (`values`, each of them). A date or time
+ * key, also a single one, has the first and last moment it covers in `from` and `to`, inclusive and in full
+ * (`YYYYMMDD`, `HHMMSS.FFFFFF`, `YYYYMMDDHHMMSS.FFFFFF`); an open end has none.
+ *
+ * A page may also have `"unsupportedKeys":["StudyID"]`, the keywords (or tags) that its matches were not matched on. If
+ * the request has any of them its matches go out with status 0xFF01, which tells the requestor that they may be more
+ * than it asked for. Instead of a page, `{"status":43264,"errorComment"?:"..."}` ends the C-FIND with a failure: 43264
+ * (0xA900) for a key that can't be matched, 42752 (0xA700) out of resources, 49152 (0xC000) unable to process.
  *
  * A Patient Root C-FIND at PATIENT level is answered with each patient (Patient ID, within `IssuerOfPatientID` if the
  * matches have one) once, in the order given, whichever callback gives the studies. An `onFindPage` that decides itself
  * what is one patient adds `"asGiven":true` to its page, and its matches are sent as they are (give each
  * a `QueryRetrieveLevel` then).
  *
+ * `findNegotiation` lists what the callbacks do of the options that a requestor can propose (SOP Class Extended
+ * Negotiation, PS3.4 C.5.1.1): `relational`, `combinedDateTime` (a date and a time range are one range of date-times),
+ * `fuzzyNames`, `timezone`, `enhancedMultiFrame`, `emptyValue` (a key of `""` in quotation marks matches what has no
+ * value) and `multipleValue` (each value of a list must match). `negotiated` in a request says which were agreed on.
+ * Default none, and a proposal is left unanswered.
+ *
  * Accepts every proposed presentation context regardless of abstract syntax (but the MPPS and storage commitment SOP
  * classes, unless listed in `normalizedSopClasses`) - this is a permissive "accept anything a real sender proposes" SCP, not a
  * curated allow-list. A C-CANCEL-RQ during a C-FIND stops the matches and answers 0xFE00.
  */
-export declare function startDicomServer(port: number, cachePath: string, aeTitle: string, maxPduLength: number | undefined | null, idleTimeoutMs: number | undefined | null, onFind: TwoStringCallback, onMove: MoveCallback, onAssociationComplete: TwoStringCallback, onLog?: (((err: Error | null, arg: string) => any)) | undefined | null, onFindDataset?: JsonCallback | undefined | null, datasetFindSopClasses?: Array<string> | undefined | null, onNormalizedRequest?: JsonCallback | undefined | null, normalizedSopClasses?: Array<string> | undefined | null, onFindPage?: TwoStringCallback | undefined | null): DicomServerHandle
+export declare function startDicomServer(port: number, cachePath: string, aeTitle: string, maxPduLength: number | undefined | null, idleTimeoutMs: number | undefined | null, onFind: TwoStringCallback, onMove: MoveCallback, onAssociationComplete: TwoStringCallback, onLog?: (((err: Error | null, arg: string) => any)) | undefined | null, onFindDataset?: JsonCallback | undefined | null, datasetFindSopClasses?: Array<string> | undefined | null, onNormalizedRequest?: JsonCallback | undefined | null, normalizedSopClasses?: Array<string> | undefined | null, onFindPage?: TwoStringCallback | undefined | null, findNegotiation?: Array<string> | undefined | null): DicomServerHandle
 
 /**
  * Same as `echoScu`, but returns immediately with a handle instead of blocking until the
@@ -1559,6 +1610,12 @@ export interface StoreScuResult {
   /** Why the file was not sent at all (`status` is 0x0110 then), although the others were. */
   error?: string
 }
+
+/**
+ * Whether this build's `startDicomServer` gives a study C-FIND handler every key, and has `keys`, `unsupportedKeys`
+ * and `findNegotiation`: lets a caller detect the feature before relying on it. Always `true` here.
+ */
+export declare function supportsFindKeys(): boolean
 
 /**
  * Whether this build's `startDicomServer` takes `onFindPage`: lets a caller detect the feature before relying on it.

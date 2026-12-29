@@ -44,7 +44,7 @@ async function main() {
         "00081198": { vr: "SQ", Value: [{ ...lost, "00081197": { vr: "US", Value: [0x0112] } }] },
         "00081199": { vr: "SQ", Value: [kept] },
       },
-    }), { callingAeTitle: "ARCHIVE", calledAeTitle: asked.callingAeTitle, timeoutMs: 10000 });
+    }), { callingAeTitle: asked.calledAeTitle, calledAeTitle: asked.callingAeTitle, timeoutMs: 10000 });
     return JSON.stringify({ status: 0 });
   }, ["1.2.840.10008.3.1.2.3.3", COMMITMENT], archiveLines);
 
@@ -52,21 +52,21 @@ async function main() {
     command: "N-ACTION", sopClassUid: COMMITMENT, sopInstanceUid: INSTANCE, actionTypeId: 1,
     dataset: { "00081195": ui(TRANSACTION), "00081199": { vr: "SQ", Value: [instance("1.2.3.1"), instance("1.2.3.2")] } },
   };
-  const options = { callingAeTitle: "SENDER", calledAeTitle: "ARCHIVE", timeoutMs: 10000 };
+  const options = { callingAeTitle: "SENDER", calledAeTitle: "ARCHIVE-2", timeoutMs: 10000 }; // not the server's own title: it accepts any
   const ask = (change) => dcmnorm.normalizedScu(archive.destination, JSON.stringify({ ...request, ...change }), options);
   try {
     const ok = { status: 0, sopInstanceUid: INSTANCE, dataset: {}, errorComment: null };
     assert.deepEqual(await ask(), ok);
     const { peer, ...rest } = asked;
     assert.match(peer, /^127\.0\.0\.1:\d+$/);
-    assert.deepEqual(rest, { ...request, callingAeTitle: "SENDER", calledAeTitle: "ARCHIVE" });
+    assert.deepEqual(rest, { ...request, callingAeTitle: "SENDER", calledAeTitle: "ARCHIVE-2" });
 
     const event = await report;
     assert.deepEqual(await sent, ok);
     assert.equal(event.command, "N-EVENT-REPORT");
     assert.equal(event.eventTypeId, 2);
     assert.ok(!("actionTypeId" in event));
-    assert.equal(event.callingAeTitle, "ARCHIVE");
+    assert.equal(event.callingAeTitle, "ARCHIVE-2");
     assert.equal(event.dataset["00081195"].Value[0], TRANSACTION);
     assert.equal(event.dataset["00081199"].Value[0]["00081155"].Value[0], "1.2.3.1");
     assert.equal(event.dataset["00081198"].Value[0]["00081197"].Value[0], 0x0112);

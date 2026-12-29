@@ -1563,7 +1563,7 @@ doesn't have isn't shown, nor a line without any. Where a pane is too low for al
 - `{ value }`, what the viewer calculates: `series`, `image`, `window`, `zoom`, `link`, `study` (the study's date, or which prior it is),
   `notes` (registration, fusion, what is missing or failed), `lossy`; on slides `magnification`, `slide`, `level`, `focalPlane`, `opticalPath`
   and `count`. Each of these is in one place only and keeps its menu there. `link`, `study`, `notes` and `lossy` can be moved, not left out: where no
-  rule names them they are where the viewer has them. As plain text: `studyDate`, `studyRole` ("Current", "Prior 1"), `studyAge` (the time to the open study),
+  rule names them they are where the viewer has them. As plain text: `studyDate` (with it, `study` leaves the date out), `studyRole` ("Current", "Prior 1"), `studyAge` (the time to the open study),
   `studyDescription`, `accession`, `patientName`, `patientId`, `patientBirthDate`.
 - `{ tag }`, an attribute of the image: a keyword, a tag as `"(0018,0050)"`, or a path into a sequence
   (`"RadiopharmaceuticalInformationSequence.Radiopharmaceutical"`). Of a list the first that has a value is taken. A private one needs its `creator`.
@@ -2619,6 +2619,13 @@ and, of a fusion, both series with the opacity.
   colours show in MPR only (several images at one position, uneven spacing, a tilted gantry), the pane says "only on planes", and MPR has them.
 - They are saved where the sink takes `"gsps"`. A storage that takes objects by their SOP class has to take `1.2.840.10008.5.1.4.1.1.11.3` and
   `1.2.840.10008.5.1.4.1.1.11.4`. (Feature `colour-states`.)
+
+<a id="presentation-states"></a>**Presentation states of other systems.** One opens from its series in the panel: the images it is of, series by series, each with its window, displayed area,
+lines, ellipses and texts.
+- Some vendors leave out the list of the images (Referenced Series Sequence, which the standard requires). They are then the ones that its windows, areas and marks name.
+- A state without marks looks like the plain images, so the pane says what it holds ("Window settings only, no marks"). What a state says that isn't shown is named too:
+  rotation or flip, a shutter, inverted greys, and marks of a kind that isn't drawn.
+- One that can't be shown says why: its images aren't in the study, it is only of other states, or it names no images.
 
 <a id="cad-marks"></a>**CAD marks.** When a study has a Mammography CAD SR, a line on each pane whose image it is about says "CAD results: off". A click on it, or
 "CAD results" in the pane's menu, shows what the algorithm marked: the outline or centre of each finding with its name and certainty, in every pane of the study.

@@ -7,9 +7,9 @@ use std::time::Duration;
 use crate::conn;
 use crate::error::{Error, Result};
 use crate::pdu::{
-    AbortRQSource, AssociationRQ, Pdu, PresentationContextNegotiated, PresentationContextProposed,
-    PresentationContextResultReason, RoleSelection, UserVariableItem, DEFAULT_IO_TIMEOUT,
-    DEFAULT_MAX_PDU, MAX_PDU_LENGTH_CEILING,
+    AbortRQSource, AssociationRQ, ExtendedNegotiation, Pdu, PresentationContextNegotiated,
+    PresentationContextProposed, PresentationContextResultReason, RoleSelection, UserVariableItem,
+    DEFAULT_IO_TIMEOUT, DEFAULT_MAX_PDU, MAX_PDU_LENGTH_CEILING,
 };
 
 const APPLICATION_CONTEXT_NAME: &str = "1.2.840.10008.3.1.1.1";
@@ -25,6 +25,7 @@ pub struct ClientAssociationOptions {
     max_pdu_length: u32,
     presentation_contexts: Vec<(String, Vec<String>)>,
     role_selections: Vec<RoleSelection>,
+    extended_negotiations: Vec<ExtendedNegotiation>,
     read_timeout: Option<Duration>,
     write_timeout: Option<Duration>,
     connection_timeout: Option<Duration>,
@@ -38,6 +39,7 @@ impl Default for ClientAssociationOptions {
             max_pdu_length: DEFAULT_MAX_PDU,
             presentation_contexts: Vec::new(),
             role_selections: Vec::new(),
+            extended_negotiations: Vec::new(),
             read_timeout: Some(DEFAULT_IO_TIMEOUT),
             write_timeout: Some(DEFAULT_IO_TIMEOUT),
             connection_timeout: None,
@@ -81,6 +83,13 @@ impl ClientAssociationOptions {
     /// Without one it is SCU only. See [`ClientAssociation::role_selections`] for the answer.
     pub fn with_role_selection(mut self, role: RoleSelection) -> Self {
         self.role_selections.push(role);
+        self
+    }
+
+    /// Propose the options of a SOP class's extended negotiation (PS3.7 D.3.3.5), at most once for each
+    /// SOP class. See [`ClientAssociation::extended_negotiations`] for the answer.
+    pub fn with_extended_negotiation(mut self, proposal: ExtendedNegotiation) -> Self {
+        self.extended_negotiations.push(proposal);
         self
     }
 
@@ -181,6 +190,12 @@ impl ClientAssociationOptions {
                     .cloned()
                     .map(UserVariableItem::RoleSelection),
             )
+            .chain(
+                self.extended_negotiations
+                    .iter()
+                    .cloned()
+                    .map(UserVariableItem::ExtendedNegotiation),
+            )
             .chain([UserVariableItem::ImplementationVersionName(
                 IMPLEMENTATION_VERSION_NAME.to_owned(),
             )])
@@ -241,6 +256,15 @@ impl ClientAssociationOptions {
                     })
                     .collect();
 
+                let extended_negotiations = ac
+                    .user_variables
+                    .iter()
+                    .filter_map(|v| match v {
+                        UserVariableItem::ExtendedNegotiation(item) => Some(item.clone()),
+                        _ => None,
+                    })
+                    .collect();
+
                 // Only accepted contexts are exposed to the caller - a context this side
                 // proposed but the acceptor rejected isn't usable for anything, so there's
                 // nothing meaningful to do with it here (unlike the server side, where every
@@ -282,6 +306,7 @@ impl ClientAssociationOptions {
                     acceptor_max_pdu_length,
                     presentation_contexts,
                     role_selections,
+                    extended_negotiations,
                 })
             }
             Pdu::AssociationRJ(rj) => Err(Error::Rejected(rj)),
@@ -307,6 +332,7 @@ pub struct ClientAssociation<S> {
     acceptor_max_pdu_length: u32,
     presentation_contexts: Vec<PresentationContextNegotiated>,
     role_selections: Vec<RoleSelection>,
+    extended_negotiations: Vec<ExtendedNegotiation>,
 }
 
 impl<S: std::io::Read + std::io::Write> ClientAssociation<S> {
@@ -318,6 +344,12 @@ impl<S: std::io::Read + std::io::Write> ClientAssociation<S> {
     /// the default roles: this side SCU, the acceptor SCP.
     pub fn role_selections(&self) -> &[RoleSelection] {
         &self.role_selections
+    }
+
+    /// The acceptor's answers to the proposed extended negotiations. A SOP class that has none here,
+    /// and a byte that is missing, means that the acceptor does none of it.
+    pub fn extended_negotiations(&self) -> &[ExtendedNegotiation] {
+        &self.extended_negotiations
     }
 
     pub fn acceptor_max_pdu_length(&self) -> u32 {

@@ -262,16 +262,25 @@ pub struct RoleSelection {
     pub scp_role: bool,
 }
 
+/// A SOP Class Extended Negotiation sub-item (56H, PS3.7 D.3.3.5): what the requestor proposes for
+/// the SOP class, or what the acceptor agrees to. What the bytes mean is up to the service class; for
+/// Query/Retrieve each is 1 (wanted, or done) or 0 (PS3.4 C.5.1.1).
+#[derive(Clone, Eq, PartialEq, Debug)]
+pub struct ExtendedNegotiation {
+    pub sop_class_uid: String,
+    pub application_info: Vec<u8>,
+}
+
 #[derive(Clone, Eq, PartialEq, Debug)]
 pub enum UserVariableItem {
     MaxLength(u32),
     ImplementationClassUID(String),
     ImplementationVersionName(String),
     RoleSelection(RoleSelection),
-    /// Any other user-variable sub-item (`SopClassExtendedNegotiation`, `UserIdentityItem`,
-    /// etc.) - `dcmnorm` neither sends nor reads these, so they're kept only as raw bytes for
+    ExtendedNegotiation(ExtendedNegotiation),
+    /// Any other user-variable sub-item (`UserIdentityItem`, etc.) - `dcmnorm` neither sends nor reads these, so they're kept only as raw bytes for
     /// completeness of the parse (a peer that sends one must not desync the rest of the PDU).
-    /// A role selection sub-item whose lengths don't add up is kept here too.
+    /// A role selection or extended negotiation sub-item whose lengths don't add up is kept here too.
     Other(u8, Vec<u8>),
 }
 
@@ -578,6 +587,13 @@ fn parse_user_variables(c: &mut Cur<'_>, codec: &dyn TextCodec) -> Result<Vec<Us
                     None => UserVariableItem::Other(item_type, data.to_vec()),
                 });
             }
+            0x56 => {
+                let data = c.bytes(item_length)?;
+                items.push(match parse_extended_negotiation(data, codec) {
+                    Some(item) => UserVariableItem::ExtendedNegotiation(item),
+                    None => UserVariableItem::Other(item_type, data.to_vec()),
+                });
+            }
             other => {
                 items.push(UserVariableItem::Other(
                     other,
@@ -600,6 +616,18 @@ fn parse_role_selection(data: &[u8], codec: &dyn TextCodec) -> Option<RoleSelect
         sop_class_uid,
         scu_role,
         scp_role,
+    })
+}
+
+/// SOP-class-uid-length, SOP-class-uid, Service-class-application-information (PS3.7 Table D.3-11).
+fn parse_extended_negotiation(data: &[u8], codec: &dyn TextCodec) -> Option<ExtendedNegotiation> {
+    let mut c = Cur::new(data);
+    let uid_length = c.u16().ok()? as usize;
+    let sop_class_uid = c.text(uid_length, codec, "SOP-class-uid").ok()?;
+    let application_info = c.bytes(c.remaining()).ok()?.to_vec();
+    Some(ExtendedNegotiation {
+        sop_class_uid,
+        application_info,
     })
 }
 
@@ -840,6 +868,18 @@ fn write_user_variables(out: &mut Vec<u8>, vars: &[UserVariableItem], codec: &dy
                         b.push(u8::from(role.scp_role));
                     });
                 }
+                UserVariableItem::ExtendedNegotiation(item) => {
+                    b.push(0x56);
+                    b.push(0x00);
+                    write_chunk_u16(b, |b| {
+                        write_chunk_u16(b, |b| {
+                            if let Ok(bytes) = codec.encode(&item.sop_class_uid) {
+                                b.extend_from_slice(&bytes);
+                            }
+                        });
+                        b.extend_from_slice(&item.application_info);
+                    });
+                }
                 UserVariableItem::Other(item_type, data) => {
                     b.push(*item_type);
                     b.push(0x00);
@@ -911,6 +951,27 @@ mod tests {
     }
 
     /// PS3.7 Table D.3-9, byte for byte.
+    #[test]
+    fn an_extended_negotiation_item_is_laid_out_as_in_the_standard() {
+        let items = [UserVariableItem::ExtendedNegotiation(ExtendedNegotiation {
+            sop_class_uid: "1.2.3".to_owned(),
+            application_info: vec![0, 1],
+        })];
+        let mut out = Vec::new();
+        write_user_variables(&mut out, &items, &DefaultCharacterSetCodec);
+        assert_eq!(
+            out,
+            [
+                0x50, 0, 0, 13, // User Information
+                0x56, 0, 0, 9, // SOP Class Extended Negotiation
+                0, 5, b'1', b'.', b'2', b'.', b'3', // SOP class
+                0, 1, // Service-class-application-information
+            ]
+        );
+        let read = parse_user_variables(&mut Cur::new(&out[4..]), &DefaultCharacterSetCodec);
+        assert_eq!(read.unwrap(), items);
+    }
+
     #[test]
     fn a_role_selection_item_is_laid_out_as_in_the_standard() {
         let mut out = Vec::new();

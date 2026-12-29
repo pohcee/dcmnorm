@@ -37,6 +37,7 @@ python test/smoke.py         # core / render / MPR / texture-export / frames smo
 python test/smoke_dimse.py   # DIMSE SCU + SCP smoke test (echo/store/find/move, callbacks)
 python test/smoke_worklist.py  # Modality Worklist C-FIND (on_find_dataset + find_scu)
 python test/smoke_mpps.py      # MPPS N-CREATE / N-SET (on_normalized_request + normalized_scu)
+python test/smoke_find_keys.py  # the keys of a study C-FIND, by type of matching
 python test/smoke_find_pages.py  # study C-FIND a page at a time, and one response per patient (on_find_page)
 python test/smoke_storage_commitment.py  # storage commitment N-ACTION / N-EVENT-REPORT, both roles
 python test/smoke_association.py  # on_find/on_move/on_association_complete told the association (with_association)
@@ -499,10 +500,11 @@ event - association open/close, each request/response, release/abort). `destinat
   `never_transcode=True` means only each file's own
   transfer syntax is proposed.
 - `start_store_scu(...) -> StoreScuHandle` - same shape as `start_echo_scu`, for `store_scu`.
-- `find_scu(destination, query: dict[str,str], calling_ae_title=None, called_ae_title=None, max_pdu_length=None, timeout_ms=None, on_log=None, information_model=None, identifier_json=None) -> list[str]`
+- `find_scu(destination, query: dict[str,str], calling_ae_title=None, called_ae_title=None, max_pdu_length=None, timeout_ms=None, on_log=None, information_model=None, identifier_json=None, negotiation=None) -> list[str]`
   - performs a C-FIND (Study Root Query/Retrieve), blocking until it completes. `query` values: an
   empty string is a universal-match "return key" (mirrors findscu's bare `-k TAG`), non-empty
-  constrains the match (mirrors `-k TAG=value`); `QueryRetrieveLevel` defaults to `"STUDY"` if not
+  constrains the match (mirrors `-k TAG=value`): one value, a wildcard (`SMI*`), a list (`CT\\PT`) or a
+  date or time range (`20261201-20261203`, `20261201-`); `QueryRetrieveLevel` defaults to `"STUDY"` if not
   given. Returns one flat/hex-keyed DICOM JSON string per match (`json.loads()` it, same shape as
   `read_json(format="flat", key_style="hex")`). `timeout_ms` bounds the whole exchange,
   association release included.
@@ -510,13 +512,22 @@ event - association open/close, each request/response, release/abort). `destinat
   whole Identifier as standard DICOM JSON (hex keys, sequences included), sends a dataset C-FIND
   instead: `query` is ignored and each match comes back as standard DICOM JSON, sequences
   included. Anything but `"study"` needs `identifier_json`.
+  - `negotiation`: options to propose to the peer (PS3.4 C.5.1.1), any of `"relational"`,
+  `"combined_date_time"`, `"fuzzy_names"`, `"timezone"`, `"enhanced_multi_frame"`, `"empty_value"`
+  and `"multiple_value"`. `on_log` says which ones it refused, and when the peer did not support
+  every key (status `0xFF01`), so that the matches may be more than was asked for.
 - `start_find_scu(...) -> FindScuHandle` - same shape as `start_echo_scu`, for `find_scu`.
-- `find_matches(identifier_json, candidates: list[str], case_insensitive_person_names=None, case_insensitive_text=None) -> list[str]`
+- `find_matches(identifier_json, candidates: list[str], case_insensitive_person_names=None, case_insensitive_text=None, combined_date_time=None, empty_value=None, multiple_value=None, match_missing_values=None) -> list[str]`
   - C-FIND matching for an SCP that keeps its own records (PS3.4 C.2.2.2): returns each candidate
   that matches the Identifier, pruned to the keys it asked for, as standard DICOM JSON. Handles
   single values, UID lists, `*`/`?` wildcards, date/time ranges and sequence matching. PN keys
   match case-insensitively by default; other text keys only with `case_insensitive_text=True`.
   Raises `DcmnormError` on an invalid key (the message names it) - answer that `0xA900`.
+  A worklist's date and time ranges are one range of date-times; those of a study only with
+  `combined_date_time=True`. `empty_value` and `multiple_value` are for where those were negotiated;
+  with `match_missing_values=True` a candidate without a value for a key matches it.
+- `find_keys(identifier_json, negotiated=None)` - the keys of an Identifier, by type of matching, as
+  `on_find_page` gets them.
 - `move_scu(destination, move_destination_ae, study_instance_uid, calling_ae_title=None, called_ae_title=None, max_pdu_length=None, timeout_ms=None, watch_path=None, stale_data_timeout_ms=None, on_log=None, query_retrieve_level=None, series_instance_uid=None, sop_instance_uids=None) -> MoveScuHandle`
   - asks `destination` to push `study_instance_uid` to `move_destination_ae` (an AE title
   `destination` already knows how to reach, not a socket address). Unlike the other three, this
@@ -553,7 +564,7 @@ long-running `move` can't starve an unrelated concurrent `abort()`/`release()`; 
 
 ### DICOM SCP (server)
 
-- `start_dicom_server(port, cache_path, ae_title, on_find, on_move, on_association_complete, max_pdu_length=None, idle_timeout_ms=None, on_log=None, on_find_dataset=None, dataset_find_sop_classes=None, on_normalized_request=None, normalized_sop_classes=None, with_association=False, on_find_page=None) -> DicomServerHandle`
+- `start_dicom_server(port, cache_path, ae_title, on_find, on_move, on_association_complete, max_pdu_length=None, idle_timeout_ms=None, on_log=None, on_find_dataset=None, dataset_find_sop_classes=None, on_normalized_request=None, normalized_sop_classes=None, with_association=False, on_find_page=None, find_negotiation=None) -> DicomServerHandle`
   - starts a DICOM SCP (association acceptor) on `port` (`0` picks an ephemeral port - see the
   returned handle's `local_port`), answering C-ECHO, C-STORE, C-FIND, and C-MOVE. C-ECHO and
   C-STORE are handled entirely natively (C-STORE writes each received instance under `cache_path`
@@ -563,12 +574,12 @@ long-running `move` can't starve an unrelated concurrent `abort()`/`release()`; 
   Python callables, called synchronously from whichever connection thread is handling that
   association - **must be thread-safe** if `on_find`/`on_move` share mutable state, since
   multiple associations can be in flight at once:
-  - `on_find(filter: dict[str, str]) -> list[dict[str, str]]` - `filter` has whichever of
-    StudyInstanceUID/StudyDate/PatientName/PatientID keys the request's Identifier actually had
-    values for. Must return matched studies, each a dict with whichever of
-    StudyInstanceUID/AccessionNumber/PatientID/PatientName/PatientBirthDate/StudyDate/StudyTime/
-    StudyDescription/ModalitiesInStudy/NumberOfStudyRelatedSeries/NumberOfStudyRelatedInstances it
-    has values for.
+  - `on_find(filter: dict[str, str]) -> list[dict[str, str]]` - `filter` has every key of the
+    request's Identifier that has a value, by DICOM keyword, as it was sent (`"SMI*"`,
+    `"20261201-"`, `"CT\\PT"`). A key that you leave out gives the requestor too many studies;
+    `on_find_page` can report that. Must return matched studies, each a dict of values by
+    keyword: StudyInstanceUID, PatientName, AccessionNumber and so on, and any other attribute
+    that the request asks for.
   - `on_move(study_instance_uid: str, move_destination_ae: str) -> bool` - whether the move was
     successfully queued (mirrors a "fire and forget" C-MOVE that delegates the actual transfer
     elsewhere and only reports whether it was accepted for processing).
@@ -580,6 +591,9 @@ long-running `move` can't starve an unrelated concurrent `abort()`/`release()`; 
     (the requestor's `"ip:port"`) for the association the request came on, so an application can
     log which association a request came from (`on_find(filter, association)`, and so on). Off by
     default, so callables written for the shorter signatures keep working unchanged.
+    `called_ae_title` is the title that the requestor called, here and in the requests below. The
+    server accepts any title, so it can differ from the server's own; it is the server's own if the
+    requestor left it blank.
   - `on_find_dataset(request: dict) -> dict` (optional) - answers C-FIND for the SOP classes in
     `dataset_find_sop_classes` (default: Modality Worklist only) with whole datasets, sequences
     included. `request` has `sop_class_uid`, `calling_ae_title`, `called_ae_title`, `peer` and
@@ -616,6 +630,30 @@ long-running `move` can't starve an unrelated concurrent `abort()`/`release()`; 
     `IssuerOfPatientID` if the matches have one. To decide that yourself, add `"as_given": True` to
     the page and its matches are sent as they are; give each a `QueryRetrieveLevel` of `"PATIENT"`
     then.
+
+    `request` also has `keys`, the search's keys taken apart by type of matching (PS3.4 C.2.2.2).
+    Each is a dict with `keyword`, `tag`, `vr`, `value` and `match`: `"universal"` (no value: only
+    asks for the attribute back), `"single"`, `"wildcard"`, `"range"` (of dates or times: `from` and
+    `to`, inclusive, an open end has none), `"list"` (`values`, any of them), `"sequence"` (`keys`)
+    or `"invalid"` (`problem`). Name the ones you don't match on in the page's `unsupported_keys`:
+    its matches then go out with status `0xFF01`, which tells the requestor that they may be more
+    than it asked for. `{"status": 0xA900, "error_comment": "..."}` instead of a page refuses the
+    search.
+
+    ```python
+    def on_find_page(request):
+        wanted = [key for key in request["keys"] if key["match"] != "universal"]
+        known = [key for key in wanted if key["keyword"] in COLUMNS]
+        return {
+            "matches": search_studies(known),
+            "unsupported_keys": [key["keyword"] for key in wanted if key not in known],
+        }
+    ```
+
+    `find_negotiation` lists the options (as `find_scu`'s `negotiation`) that your handler can do;
+    `request["negotiated"]` says which ones were agreed on. Unless `combined_date_time` was, match a
+    StudyDate and a StudyTime range separately. `supports_find_keys()` is `True` in a build that has
+    all this.
 
   - `on_normalized_request(request: dict) -> dict` (optional) - answers N-CREATE, N-SET, N-ACTION
     and N-EVENT-REPORT for the SOP classes in `normalized_sop_classes` (default: Modality Performed

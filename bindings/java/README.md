@@ -510,12 +510,17 @@ association open/close, each request/response, release/abort). `destination` is 
   association release included. `new FindScuOptions().informationModel("worklist")
   .identifierJson(json)` (or `"patient"`/`"study"`) sends the whole Identifier as standard DICOM
   JSON (hex keys, sequences included) instead: `query` is ignored and each match comes back as
-  standard DICOM JSON. Anything but `"study"` needs `identifierJson`.
+  standard DICOM JSON. Anything but `"study"` needs `identifierJson`. A value can be a wildcard
+  (`SMI*`), a list (`CT\PT`) or a date or time range (`20261201-20261203`, `20261201-`).
+  `negotiation("combinedDateTime", ...)` proposes options to the peer (PS3.4 C.5.1.1); `onLog` says
+  which ones it refused, and when it did not support every key (status `0xFF01`).
 - `Dcmnorm.findMatches(identifierJson, List<String> candidates[, caseInsensitivePersonNames,
   caseInsensitiveText]) -> List<String>` - C-FIND matching (PS3.4 C.2.2.2) over records kept as
   standard DICOM JSON: returns each candidate that matches, pruned to the keys the Identifier
   asked for. PN keys match case-insensitively by default, other text keys only when asked.
-  Throws `DcmnormException` on an invalid key (the message names it).
+  Throws `DcmnormException` on an invalid key (the message names it). With a `FindMatchesOptions`
+  also `combinedDateTime` (a study's date and time ranges as one range), `emptyValue`,
+  `multipleValue` and `matchMissingValues`.
 - `Dcmnorm.moveScu(destination, moveDestinationAe, studyInstanceUid[, MoveScuOptions]) ->
   MoveScuResult` - asks `destination` to push `studyInstanceUid` to `moveDestinationAe` (an AE
   title `destination` already knows how to reach, not a socket address), blocking until the

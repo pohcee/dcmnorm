@@ -272,7 +272,9 @@ const newHeader = await writeHeader(header.toBuilder().set(Tag.PatientID, VR.LO,
 `startDicomServer`'s `onFind`, `onMove` and `onAssociationComplete` get, as their last argument,
 `associationJson`: `{"callingAeTitle","calledAeTitle","peer"}` for the association the request came on
 (`peer` is the requestor's `ip:port`), so an application can log which association a request came
-from. Callbacks that don't take it keep working unchanged.
+from. `calledAeTitle` is the title that the requestor called, here and in `onFindDataset`,
+`onFindPage` and `onNormalizedRequest`. The server accepts any title, so it can differ from the
+server's own; it is the server's own if the requestor left it blank. Callbacks that don't take it keep working unchanged.
 
 ```js
 const who = (associationJson) => {
@@ -298,7 +300,7 @@ const server = dcmnorm.startDicomServer(104, cacheDir, "MY-SCP", null, null,
 ### Searches with a great many matches
 
 `onFind` resolves every match at once, so nothing is sent until the last one has been found, and a
-requestor may give up before that. Give `startDicomServer` an `onFindPage` (its last argument, used
+requestor may give up before that. Give `startDicomServer` an `onFindPage` (its 14th argument, used
 instead of `onFind`) to answer a page at a time, each sent as soon as it is there:
 
 ```js
@@ -320,6 +322,47 @@ may always give studies: a Patient Root search at `PATIENT` level is answered wi
 patient (PS3.4 C.4.1.3.1), known by Patient ID, within `IssuerOfPatientID` if the matches have one. To
 decide that yourself, add `asGiven: true` to the page and its matches are sent as they are; give each a
 `QueryRetrieveLevel: "PATIENT"` then.
+
+### What a search asks for
+
+`onFind`'s filter has every key of the search that has a value, as it was sent. `onFindPage` also gets them
+taken apart, in `keys`: each has its `keyword`, `tag`, `vr` and `match`, the type of matching (PS3.4 C.2.2.2):
+
+| `match` | Example | Also has |
+|---|---|---|
+| `universal` | no value, or `*`: only asks for the attribute back | |
+| `single` | `A123` | `value`; for a date or time also `from` and `to` |
+| `wildcard` | `SMI*`, `SM?TH` | `value` |
+| `range` | `20261201-20261203`, `20261201-`, `-1200` | `from` and `to`, inclusive; an open end has none |
+| `list` | `CT\PT` | `values`: any of them |
+| `sequence` | | `keys`, those of its item |
+| `invalid` | `2026-12-01` | `problem` |
+
+```js
+  async (err, pageJson) => {
+    const { keys } = JSON.parse(pageJson);
+    const columns = { AccessionNumber: "accession", PatientBirthDate: "birth_date", StudyDate: "study_date" };
+    const wanted = keys.filter((key) => key.match !== "universal");
+    const invalid = wanted.find((key) => key.match === "invalid");
+    if (invalid) return JSON.stringify({ status: 0xA900, errorComment: `${invalid.keyword} is not valid` });
+    const matches = await searchStudies(wanted.filter((key) => key.keyword in columns));
+    const unsupportedKeys = wanted.filter((key) => !(key.keyword in columns)).map((key) => key.keyword);
+    return JSON.stringify({ matches, unsupportedKeys });
+  }
+```
+
+Name the keys that you don't match on in `unsupportedKeys` (keywords or tags): the matches then go out with
+status `0xFF01`, which tells the requestor that they may be more than it asked for. Without it a key you leave
+out gives too many studies, and nobody is told but `onLog`. A `status` instead of `matches` ends the search with
+that failure.
+
+`negotiated` says which options the requestor and the server agreed on, `findNegotiation` (the 15th argument)
+which ones your handler can do. Unless `combinedDateTime` was agreed on, a StudyDate and a StudyTime range are to
+be matched separately. `findKeys(identifierJson)` takes apart the Identifier that `onFindDataset` gets.
+`supportsFindKeys()` tells whether the installed version has all this.
+
+`findScu` sends the same kinds of values. Its option `negotiation: ["combinedDateTime"]` proposes options, and
+`onLog` says which ones the peer refused, and whether it did not support every key.
 
 ### Modality Worklist
 
@@ -442,15 +485,15 @@ const COMMITMENT = "1.2.840.10008.1.20.1";
 const server = dcmnorm.startDicomServer(104, cacheDir, "ARCHIVE", null, null,
   onFind, onMove, onAssociationComplete, onLog, null, null,
   async (err, requestJson) => {
-    const { command, callingAeTitle, dataset } = JSON.parse(requestJson);
+    const { command, callingAeTitle, calledAeTitle, dataset } = JSON.parse(requestJson);
     if (command !== "N-ACTION") return JSON.stringify({ status: 0x0211 });
     const address = addressOf(callingAeTitle); // your own list: the request doesn't say where to answer
     if (!address) return JSON.stringify({ status: 0x0110, errorComment: "unknown AE title" });
-    queue.add(() => report(address, callingAeTitle, dataset));
+    queue.add(() => report(address, { callingAeTitle: calledAeTitle, calledAeTitle: callingAeTitle }, dataset));
     return JSON.stringify({ status: 0 });
   }, [COMMITMENT]);
 
-async function report(address, calledAeTitle, asked) {
+async function report(address, aeTitles, asked) {
   const { kept, failed } = await check(asked["00081199"].Value); // items with 00081150 and 00081155
   const dataset = { "00081195": asked["00081195"] };
   if (kept.length) dataset["00081199"] = { vr: "SQ", Value: kept };
@@ -458,7 +501,7 @@ async function report(address, calledAeTitle, asked) {
   await dcmnorm.normalizedScu(address, JSON.stringify({
     command: "N-EVENT-REPORT", sopClassUid: COMMITMENT, sopInstanceUid: "1.2.840.10008.1.20.1.1",
     eventTypeId: failed.length ? 2 : 1, dataset,
-  }), { callingAeTitle: "ARCHIVE", calledAeTitle, timeoutMs: 30000 });
+  }), { ...aeTitles, timeoutMs: 30000 });
 }
 ```
 

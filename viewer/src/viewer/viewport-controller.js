@@ -6614,6 +6614,7 @@ class ViewportController {
     const { colours } = this.activePresentationStatePlan || {};
     this.renderPresentationStateAnnotations(drawn, columns, rows);
     this.renderKosCaption("", [
+      ...(this.activePresentationStatePlan ? this._presentationStateLines().map((value) => ({ value })) : []),
       ...(drawn.some((a) => a.of) ? [{ value: t("Values as saved. The measurement list has the values of now.") }] : []),
       ...(colours && colours.missing ? [{ value: colours.missing }] : []),
     ]);
@@ -6807,7 +6808,7 @@ class ViewportController {
     const groups = this.activePresentationStatePlan ? DV.getDisplayablePresentationStateInstances(prSeriesInfo, this.studyEntry) : [null];
     if (this._documentNotHere("pr", prSeriesInfo, groups, Math.max(0, this.activeContainerInstanceIndex), group)) return;
     if (!this.activePresentationStatePlan) {
-      this.renderFirstSeriesMetadataOnly();
+      this._sayPresentationStateNotShown(DV.getSeriesDisplayLabel(prSeriesInfo), DV.whyNoPresentationState(prSeriesInfo, this.studyEntry));
       return;
     }
 
@@ -6822,24 +6823,19 @@ class ViewportController {
       seenSops.add(sop);
       resolvedImages.push(image);
     });
-    resolvedImages.sort((a, b) => DV.instanceOrderValue(a, 0) - DV.instanceOrderValue(b, 0));
+    // Series by series, as they are listed: a state can be of many.
+    const placeOf = new Map(this.studyEntry.seriesList.flatMap((series, i) => DV.getSeriesImageInstances(series).map((image) => [image.sopInstanceUID, i])));
+    resolvedImages.sort((a, b) => placeOf.get(a.sopInstanceUID) - placeOf.get(b.sopInstanceUID) || DV.instanceOrderValue(a, 0) - DV.instanceOrderValue(b, 0));
 
     if (this._fusion) this._fusion.onBaseSeriesChanged(); // another state's colours, or this one's before it was drawn again
+    if (resolvedImages.length === 0) {
+      this._sayPresentationStateNotShown(displayLabel, "away");
+      return;
+    }
     this.stopMultiframePlayback();
     this._hidePdfDocument();
     this.$root.find(".viewer-sr").hide().empty();
     this.$root.find(".viewer-kos-caption").hide().empty();
-
-    if (resolvedImages.length === 0) {
-      this.$root.find(".viewer-image").hide();
-      this.$root.find(".viewer-placeholder")
-        .text(t("Presentation State references image(s) not available in this study."))
-        .show();
-      this._setHud(displayLabel, t("Presentation State"));
-      if (this.isActivePane) $("#viewer-tool-settings").removeClass("visible");
-      this.showMetadataOnlyToolbar();
-      return;
-    }
 
     // Colours are drawn over the volume of the series that the images are of: the pane then has that one's own entry.
     const { colours } = this.activePresentationStatePlan;
@@ -6857,6 +6853,39 @@ class ViewportController {
     this.applyDefaultFrameRateForSelection();
     await this.renderCurrentSeriesImage();
     if (colours) await this._showStateColours(colours);
+  }
+
+  // In the pane's place for the picture: why this presentation state has none (DV.whyNoPresentationState).
+  _sayPresentationStateNotShown(label, why) {
+    this.stopMultiframePlayback();
+    this._hidePdfDocument();
+    this.$root.find(".viewer-image, .viewer-sr, .viewer-kos-caption").hide();
+    const text = {
+      away: () => t("Presentation State references image(s) not available in this study."),
+      states: () => t("This presentation state refers only to other presentation states, not to images."),
+      none: () => t("This presentation state doesn't say which images it is for."),
+    }[why]();
+    this.$root.find(".viewer-placeholder").text(text).show();
+    this._setHud(label, t("Presentation State"));
+    if (this.isActivePane) $("#viewer-tool-settings").removeClass("visible");
+    this.showMetadataOnlyToolbar();
+    if (this.onPainted) this.onPainted();
+  }
+
+  // What the presentation state in the pane does where no mark says that one is there, and what of it isn't drawn.
+  _presentationStateLines() {
+    const { hasMarks, hasWindow, hasArea, unshown } = DV.describePresentationStatePlan(this.activePresentationStatePlan);
+    const { colours } = this.activePresentationStatePlan;
+    const lines = [];
+    if (!hasMarks && !colours && !unshown.includes("marks")) {
+      if (hasWindow && hasArea) lines.push(t("Window and displayed area, no marks"));
+      else if (hasWindow) lines.push(unshown.length ? t("Window settings, no marks") : t("Window settings only, no marks"));
+      else if (hasArea) lines.push(t("Displayed area, no marks"));
+      else if (!unshown.length) lines.push(t("Changes nothing: no window settings, no marks"));
+    }
+    const words = { marks: () => t("some of its marks"), turned: () => t("rotation or flip"), shutter: () => t("shutter"), inverted: () => t("inverted greys") };
+    if (unshown.length) lines.push(t("Not shown here: {parts}", { parts: unshown.map((part) => words[part]()).join(", ") }));
+    return lines;
   }
 
   // The colours of the presentation state that is shown, once its images are. What keeps them from being shown is in the caption.

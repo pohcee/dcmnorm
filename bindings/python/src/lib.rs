@@ -5,14 +5,17 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use pyo3::create_exception;
-use pyo3::exceptions::{PyException, PyValueError};
+use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict};
 
 use ::dcmnorm::dicom_io::{
     apply_filter_to_object, build_volume as dcm_build_volume, dataset_from_standard_json,
-    dicom_file_to_json, echo_scu as dcm_echo_scu, find_matches_json as dcm_find_matches_json,
+    dicom_file_to_json, echo_scu as dcm_echo_scu, find_keys_json as dcm_find_keys_json,
+    find_matches_json as dcm_find_matches_json,
     find_outcome_from_json as dcm_find_outcome_from_json,
+    find_page_from_json as dcm_find_page_from_json,
+    find_page_request_json as dcm_find_page_request_json,
     find_request_json as dcm_find_request_json, find_scu as dcm_find_scu,
     find_scu_dataset as dcm_find_scu_dataset, move_scu as dcm_move_scu,
     normalized_outcome_from_json as dcm_normalized_outcome_from_json,
@@ -34,17 +37,18 @@ use ::dcmnorm::dicom_io::{
     DicomJsonWriteOptions, DicomScp, DicomdirEntry as DcmDicomdirEntry,
     DicomdirOptions as DcmDicomdirOptions, DimseLogger, EchoScuOptions as DcmEchoScuOptions,
     FindInformationModel as DcmFindInformationModel, FindJsonNaming as DcmFindJsonNaming,
-    FindMatchOptions as DcmFindMatchOptions, FindOutcome as DcmFindOutcome,
-    FindPage as DcmFindPage, FindPageRequest as DcmFindPageRequest, FindRequest as DcmFindRequest,
-    FindScuOptions as DcmFindScuOptions, Interpolation as DcmInterpolation,
-    MoveScuOptions as DcmMoveScuOptions, NormalizedOutcome as DcmNormalizedOutcome,
-    NormalizedRequest as DcmNormalizedRequest, NormalizedScuOptions as DcmNormalizedScuOptions,
-    OverlaySummary as DcmOverlaySummary, PlaneParams as DcmPlaneParams,
-    QueryRetrieveLevel as DcmQueryRetrieveLevel, RenderOutputFormat as DcmRenderOutputFormat,
-    RenderPipelineOptions as DcmRenderPipelineOptions, ScpHandlers as DcmScpHandlers,
-    ScpOptions as DcmScpOptions, SlabProjection as DcmSlabProjection,
-    StoreScuOptions as DcmStoreScuOptions, TextureCompression as DcmTextureCompression,
-    TextureMeta as DcmTextureMeta, Volume as DcmVolume,
+    FindMatchOptions as DcmFindMatchOptions, FindNegotiation as DcmFindNegotiation,
+    FindOutcome as DcmFindOutcome, FindPage as DcmFindPage, FindPageRequest as DcmFindPageRequest,
+    FindRequest as DcmFindRequest, FindScuOptions as DcmFindScuOptions,
+    Interpolation as DcmInterpolation, MoveScuOptions as DcmMoveScuOptions,
+    NormalizedOutcome as DcmNormalizedOutcome, NormalizedRequest as DcmNormalizedRequest,
+    NormalizedScuOptions as DcmNormalizedScuOptions, OverlaySummary as DcmOverlaySummary,
+    PlaneParams as DcmPlaneParams, QueryRetrieveLevel as DcmQueryRetrieveLevel,
+    RenderOutputFormat as DcmRenderOutputFormat, RenderPipelineOptions as DcmRenderPipelineOptions,
+    ScpHandlers as DcmScpHandlers, ScpOptions as DcmScpOptions,
+    SlabProjection as DcmSlabProjection, StoreScuOptions as DcmStoreScuOptions,
+    TextureCompression as DcmTextureCompression, TextureMeta as DcmTextureMeta,
+    Volume as DcmVolume,
 };
 // Volume rendering (render_volume / render_volume_pixels), kept in its own import list.
 use ::dcmnorm::dicom_io::{
@@ -1134,6 +1138,10 @@ fn dataset_find_target(
     Ok(Some((identifier, model)))
 }
 
+fn find_negotiation(names: Option<Vec<String>>) -> PyResult<DcmFindNegotiation> {
+    DcmFindNegotiation::from_names(&names.unwrap_or_default()).map_err(to_py_err)
+}
+
 /// Runs the key/value Study Root query, or the dataset C-FIND `target` names.
 fn run_find_scu(
     destination: &str,
@@ -1161,10 +1169,17 @@ fn run_find_scu(
 ///
 /// `on_log`, if given, is called (synchronously) with a debug line for each notable DIMSE event -
 /// association open/close, and each C-FIND-RQ/RSP (query values are not logged, only the tag keys
-/// queried, since the Identifier commonly carries PHI). `timeout_ms` bounds the whole exchange,
+/// queried, since the Identifier commonly carries PHI). It also says when the peer didn't support every key
+/// (status 0xFF01), and the matches may be more than was asked for. `timeout_ms` bounds the whole exchange,
 /// association release included.
+///
+/// A value may be a wildcard (`SMI*`), a list (`1.2\\1.3`) or a date or time range (`20261201-20261203`, `20261201-`,
+/// `-20261203`). `negotiation` lists options to propose to the peer (SOP Class Extended Negotiation, PS3.4 C.5.1.1),
+/// for `"study"` and `"patient"`: `"relational"`, `"combined_date_time"`, `"fuzzy_names"`, `"timezone"`,
+/// `"enhanced_multi_frame"`, `"empty_value"`, `"multiple_value"`. `on_log` says which ones the peer didn't agree to; the
+/// query is then matched without.
 #[pyfunction]
-#[pyo3(signature = (destination, query, calling_ae_title=None, called_ae_title=None, max_pdu_length=None, timeout_ms=None, on_log=None, information_model=None, identifier_json=None))]
+#[pyo3(signature = (destination, query, calling_ae_title=None, called_ae_title=None, max_pdu_length=None, timeout_ms=None, on_log=None, information_model=None, identifier_json=None, negotiation=None))]
 #[allow(clippy::too_many_arguments)]
 fn find_scu(
     py: Python<'_>,
@@ -1177,7 +1192,9 @@ fn find_scu(
     on_log: Option<Py<PyAny>>,
     information_model: Option<String>,
     identifier_json: Option<String>,
+    negotiation: Option<Vec<String>>,
 ) -> PyResult<Vec<String>> {
+    let negotiation = find_negotiation(negotiation)?;
     let target = dataset_find_target(information_model.as_deref(), identifier_json.as_deref())?;
     py.allow_threads(|| {
         guarded(|| {
@@ -1191,7 +1208,8 @@ fn find_scu(
                     max_pdu_length: max_pdu_length.unwrap_or(16384),
                     timeout: timeout_ms.map(|ms| Duration::from_millis(ms as u64)),
                     on_log: dimse_logger(on_log),
-                    cancel: None,
+                    negotiation,
+                    ..Default::default()
                 },
             )
             .map_err(to_py_err)
@@ -1202,7 +1220,7 @@ fn find_scu(
 /// Same as `find_scu`, but returns immediately with a handle instead of blocking until the
 /// C-FIND completes - lets a caller `abort()`/`release()` it early. See `FindScuHandle`.
 #[pyfunction]
-#[pyo3(signature = (destination, query, calling_ae_title=None, called_ae_title=None, max_pdu_length=None, timeout_ms=None, on_log=None, information_model=None, identifier_json=None))]
+#[pyo3(signature = (destination, query, calling_ae_title=None, called_ae_title=None, max_pdu_length=None, timeout_ms=None, on_log=None, information_model=None, identifier_json=None, negotiation=None))]
 #[allow(clippy::too_many_arguments)]
 fn start_find_scu(
     destination: String,
@@ -1214,7 +1232,9 @@ fn start_find_scu(
     on_log: Option<Py<PyAny>>,
     information_model: Option<String>,
     identifier_json: Option<String>,
+    negotiation: Option<Vec<String>>,
 ) -> PyResult<FindScuHandle> {
+    let negotiation = find_negotiation(negotiation)?;
     let target = dataset_find_target(information_model.as_deref(), identifier_json.as_deref())?;
     let cancel = CancelSignal::new();
     let cancel_for_call = cancel.clone();
@@ -1235,6 +1255,8 @@ fn start_find_scu(
                 timeout,
                 on_log: logger,
                 cancel: Some(cancel_for_call),
+                negotiation,
+                ..Default::default()
             },
         )
         .map_err(|error| error.to_string())
@@ -1246,32 +1268,76 @@ fn start_find_scu(
 /// C-FIND matching for an SCP that keeps its own records (PS3.4 C.2.2.2): returns each of
 /// `candidates` that matches `identifier_json`, pruned to the keys the Identifier asked for, as
 /// standard DICOM JSON (hex keys). Handles single values, UID lists, `*`/`?` wildcards, date/time
-/// ranges (a DA and TM key pair is one date-time range), and sequence matching. The Identifier and
+/// ranges, and sequence matching. The Identifier and
 /// each candidate are standard DICOM JSON strings. PN keys match case-insensitively unless
 /// `case_insensitive_person_names=False`; other text keys only with `case_insensitive_text=True`.
+/// A StudyDate and a StudyTime range (and the like) match separately, or as one range of date-times with
+/// `combined_date_time=True`, for where that was negotiated (PS3.4 C.2.2.2.5.4); a worklist's
+/// ScheduledProcedureStepStartDate and Time are combined either way. For other negotiated options: with
+/// `empty_value=True` a key of two quotation marks matches what has no value, with `multiple_value=True` each value of
+/// a list must match, not any. With `match_missing_values=True` a candidate without a value for a key matches it, as
+/// PS3.4 C.2.2.1.2 has it for Required keys.
 /// Raises `DcmnormError` on JSON that isn't DICOM JSON, or on an invalid key (the message names
 /// it, e.g. `ScheduledProcedureStepSequence>ScheduledProcedureStepStartDate`) - answer that
 /// `0xA900`.
 #[pyfunction]
-#[pyo3(signature = (identifier_json, candidates, case_insensitive_person_names=None, case_insensitive_text=None))]
+#[pyo3(signature = (identifier_json, candidates, case_insensitive_person_names=None, case_insensitive_text=None, combined_date_time=false, empty_value=false, multiple_value=false, match_missing_values=false))]
+#[allow(clippy::too_many_arguments)]
 fn find_matches(
     py: Python<'_>,
     identifier_json: String,
     candidates: Vec<String>,
     case_insensitive_person_names: Option<bool>,
     case_insensitive_text: Option<bool>,
+    combined_date_time: bool,
+    empty_value: bool,
+    multiple_value: bool,
+    match_missing_values: bool,
 ) -> PyResult<Vec<String>> {
     let defaults = DcmFindMatchOptions::default();
     let options = DcmFindMatchOptions {
         case_insensitive_person_names: case_insensitive_person_names
             .unwrap_or(defaults.case_insensitive_person_names),
         case_insensitive_text: case_insensitive_text.unwrap_or(defaults.case_insensitive_text),
+        combined_date_time,
+        empty_value,
+        multiple_value,
+        match_missing_values,
     };
     py.allow_threads(|| {
         guarded(|| {
             dcm_find_matches_json(&identifier_json, &candidates, &options).map_err(to_py_err)
         })
     })
+}
+
+/// The keys of a C-FIND Identifier (standard DICOM JSON, a string or a dict, as `on_find_dataset` gets it) taken apart,
+/// as `on_find_page` gets them: a list of dicts, see `start_dicom_server`. `negotiated`: the names of the options agreed
+/// on.
+#[pyfunction]
+#[pyo3(signature = (identifier_json, negotiated=None))]
+fn find_keys(
+    py: Python<'_>,
+    identifier_json: Py<PyAny>,
+    negotiated: Option<Vec<String>>,
+) -> PyResult<Py<PyAny>> {
+    let json = py.import("json")?;
+    let identifier_json = match identifier_json.extract::<String>(py) {
+        Ok(text) => text,
+        Err(_) => json
+            .call_method1("dumps", (identifier_json,))?
+            .extract::<String>()?,
+    };
+    let negotiated = find_negotiation(negotiated)?;
+    let keys = guarded(|| dcm_find_keys_json(&identifier_json, &negotiated).map_err(to_py_err))?;
+    Ok(json.call_method1("loads", (keys,))?.unbind())
+}
+
+/// Whether this build's `start_dicom_server` gives a study C-FIND handler every key, and has `keys`,
+/// `unsupported_keys` and `find_negotiation`. Always `True` here.
+#[pyfunction]
+fn supports_find_keys() -> bool {
+    true
 }
 
 #[pyclass(get_all)]
@@ -2663,33 +2729,15 @@ impl DcmScpHandlers for PyScpHandlers {
                     ..DcmFindPage::default()
                 });
         };
-        Python::with_gil(|py| -> PyResult<DcmFindPage> {
-            let argument = association_dict(py, request.association)?;
-            argument.set_item("sop_class_uid", request.sop_class_uid)?;
-            argument.set_item("level", request.level)?;
-            argument.set_item("filter", request.filter.clone())?;
-            argument.set_item("cursor", request.cursor)?;
-            let result = callback.call1(py, (argument,))?;
-            let page = result.bind(py).downcast::<PyDict>()?;
-            let matches = page
-                .get_item("matches")?
-                .ok_or_else(|| PyValueError::new_err("the page has no \"matches\""))?
-                .extract()?;
-            let next = match page.get_item("next")? {
-                Some(next) => next.extract()?,
-                None => None,
-            };
-            let as_given: Option<bool> = match page.get_item("as_given")? {
-                Some(as_given) => as_given.extract()?,
-                None => None,
-            };
-            Ok(DcmFindPage {
-                matches,
-                next,
-                as_given: as_given.unwrap_or(false),
-            })
+        let request_json = dcm_find_page_request_json(request, DcmFindJsonNaming::SnakeCase);
+        let response = Python::with_gil(|py| -> PyResult<String> {
+            let json = py.import("json")?;
+            let request = json.call_method1("loads", (request_json,))?;
+            let result = callback.call1(py, (request,))?;
+            json.call_method1("dumps", (result,))?.extract::<String>()
         })
-        .map_err(|error| format!("on_find_page: {error}"))
+        .map_err(|error| format!("on_find_page: {error}"))?;
+        dcm_find_page_from_json(&response, "on_find_page")
     }
 
     fn on_find_dataset(
@@ -2792,11 +2840,16 @@ impl DicomServerHandle {
 /// "association complete" (fired once per association that stored at least one instance) are
 /// delegated to the given Python callables:
 ///
-/// - `on_find(filter: dict) -> list[dict]` - `filter` has whichever of StudyInstanceUID/
-///   StudyDate/PatientName/PatientID keys the request's Identifier actually had values for. Must
-///   return a list of matched-study dicts (whichever of StudyInstanceUID/AccessionNumber/
-///   PatientID/PatientName/PatientBirthDate/StudyDate/StudyTime/StudyDescription/
-///   ModalitiesInStudy/NumberOfStudyRelatedSeries/NumberOfStudyRelatedInstances each has).
+/// - `on_find(filter: dict) -> list[dict]` - `filter` has every key of the request's Identifier that has a value, by
+///   DICOM keyword (`(gggg,eeee)` for a private or unknown tag), as it was sent: `{"StudyDate": "20261201-",
+///   "PatientName": "SMI*", "ModalitiesInStudy": "CT\\PT"}`; `find_keys` and `on_find_page` take them apart. Don't
+///   ignore a key you don't know in silence: the answer then has more than was asked for. (Not in it: sequences,
+///   Query/Retrieve Level, Specific Character Set and Timezone Offset From UTC.) Must return a list of matched-study
+///   dicts, values by DICOM keyword, all strings. StudyInstanceUID, AccessionNumber, PatientID, IssuerOfPatientID,
+///   PatientName, PatientBirthDate, StudyDate, StudyTime, StudyDescription, ModalitiesInStudy,
+///   NumberOfStudyRelatedSeries and NumberOfStudyRelatedInstances are always sent, any other attribute (StudyID,
+///   PatientSex, ...) if the request asks for it. The server adds the Query/Retrieve Level and, if the match has none,
+///   its own AE title as RetrieveAETitle.
 /// - `on_move(study_instance_uid: str, move_destination_ae: str) -> bool` - whether the move was
 ///   successfully queued.
 /// - `on_association_complete(stored_instances_by_study: dict[str, list[str]])` - maps each
@@ -2817,7 +2870,7 @@ impl DicomServerHandle {
 /// `on_find_dataset(request: dict) -> dict`, if given, answers C-FIND for the SOP classes in
 /// `dataset_find_sop_classes` (default: Modality Worklist, `1.2.840.10008.5.1.4.31`) with whole
 /// datasets, sequences included. `request` has `sop_class_uid`, `calling_ae_title`,
-/// `called_ae_title`, `peer` and `identifier`, the request's Identifier as standard DICOM JSON
+/// `called_ae_title`, `peer`, `negotiated` and `identifier`, the request's Identifier as standard DICOM JSON
 /// (hex keys). It must return `{"status": 0, "matches": [...]}` (each match a standard DICOM JSON
 /// dict, already matched and pruned - `find_matches` does both; an optional `"pending_status":
 /// 0xFF01` when some optional keys weren't supported) or `{"status": 0xC000, "error_comment":
@@ -2845,15 +2898,35 @@ impl DicomServerHandle {
 /// time, each page sent to the requestor as soon as it is there: for searches that can match so many studies that
 /// collecting them all first would keep the requestor waiting too long. `request` has `filter` (as `on_find` gets it),
 /// `level` (the Query/Retrieve Level, `""` if none was sent), `cursor` (`None` for the first page), `sop_class_uid`,
-/// `calling_ae_title`, `called_ae_title` and `peer`. It must return `{"matches": [...], "next"?: "..."}`, `matches` as
+/// `calling_ae_title`, `called_ae_title`, `peer`, and `keys`, `negotiated` and `timezone_offset`, see below. It must
+/// return `{"matches": [...], "next"?: "..."}`, `matches` as
 /// `on_find`'s; while there is a `next` (any string but the page's own cursor), it is called again with it as `cursor`,
 /// but not once the requestor has cancelled the C-FIND or gone away. An exception, or a return value of another shape,
 /// answers 0xC000, also after earlier pages.
+///
+/// `keys` has each key of the request, the ones without a value and sequences too, as a dict of `keyword`, `tag`, `vr`
+/// and `match`, and those of `value`, `values`, `from`, `to`, `keys` and `problem` that apply. `match` is the type of
+/// matching (PS3.4 C.2.2.2): `universal` (no value or `*`: matches everything, the requestor wants the attribute back),
+/// `single`, `wildcard` (`*` and `?`), `range` (of dates or times), `list` (`values`, any of them), `sequence` (`keys`
+/// are its item's), `invalid` (`problem` says why) and, if negotiated, `empty` (matches what has no value) and `all`
+/// (`values`, each of them). A date or time key, also a single one, has the first and last moment it covers in `from`
+/// and `to`, inclusive and in full (`YYYYMMDD`, `HHMMSS.FFFFFF`, `YYYYMMDDHHMMSS.FFFFFF`); an open end has none.
+///
+/// A page may also have `"unsupported_keys": ["StudyID"]`, the keywords (or tags) that its matches were not matched on.
+/// If the request has any of them its matches go out with status 0xFF01, which tells the requestor that they may be more
+/// than it asked for. Instead of a page, `{"status": 0xA900, "error_comment"?: "..."}` ends the C-FIND with a failure:
+/// 0xA900 for a key that can't be matched, 0xA700 out of resources, 0xC000 unable to process.
 ///
 /// A Patient Root C-FIND at PATIENT level is answered with each patient (Patient ID, within `IssuerOfPatientID` if the
 /// matches have one) once, in the order given, whichever callable gives the studies. An `on_find_page` that decides
 /// itself what is one patient adds `"as_given": True` to its page, and its matches are sent as they are (give each a
 /// `QueryRetrieveLevel` then).
+///
+/// `find_negotiation` lists what the callables do of the options that a requestor can propose (SOP Class Extended
+/// Negotiation, PS3.4 C.5.1.1): `relational`, `combined_date_time` (a date and a time range are one range of
+/// date-times), `fuzzy_names`, `timezone`, `enhanced_multi_frame`, `empty_value` (a key of `""` in quotation marks
+/// matches what has no value) and `multiple_value` (each value of a list must match). `negotiated` in a request says
+/// which were agreed on. Default none, and a proposal is left unanswered.
 ///
 /// Accepts every proposed presentation context regardless of abstract syntax (but the MPPS and
 /// storage commitment SOP classes, unless listed in `normalized_sop_classes`) - this is a permissive "accept anything a
@@ -2865,7 +2938,7 @@ impl DicomServerHandle {
     max_pdu_length=None, idle_timeout_ms=None, on_log=None,
     on_find_dataset=None, dataset_find_sop_classes=None,
     on_normalized_request=None, normalized_sop_classes=None, with_association=false,
-    on_find_page=None,
+    on_find_page=None, find_negotiation=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 fn start_dicom_server(
@@ -2885,7 +2958,9 @@ fn start_dicom_server(
     normalized_sop_classes: Option<Vec<String>>,
     with_association: bool,
     on_find_page: Option<Py<PyAny>>,
+    find_negotiation: Option<Vec<String>>,
 ) -> PyResult<DicomServerHandle> {
+    let find_negotiation = self::find_negotiation(find_negotiation)?;
     let dataset_find_sop_classes = match (&on_find_dataset, dataset_find_sop_classes) {
         (None, _) => Vec::new(),
         (Some(_), Some(classes)) => classes,
@@ -2913,6 +2988,7 @@ fn start_dicom_server(
         idle_timeout: Duration::from_millis(u64::from(idle_timeout_ms.unwrap_or(300_000))),
         on_log: dimse_logger_arc(on_log),
         dataset_find_sop_classes,
+        find_negotiation,
         normalized_sop_classes,
         ..Default::default()
     };
@@ -3040,6 +3116,8 @@ fn dcmnorm(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(find_scu, module)?)?;
     module.add_function(wrap_pyfunction!(start_find_scu, module)?)?;
     module.add_function(wrap_pyfunction!(find_matches, module)?)?;
+    module.add_function(wrap_pyfunction!(find_keys, module)?)?;
+    module.add_function(wrap_pyfunction!(supports_find_keys, module)?)?;
     module.add_function(wrap_pyfunction!(normalized_scu, module)?)?;
     module.add_function(wrap_pyfunction!(supports_normalized_services, module)?)?;
     module.add_function(wrap_pyfunction!(supports_storage_commitment, module)?)?;

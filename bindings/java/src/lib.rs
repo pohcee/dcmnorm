@@ -44,12 +44,12 @@ use dcmnorm::dicom_io::{
     DicomJsonReadOptions, DicomJsonWriteOptions, DicomdirEntry as DcmDicomdirEntry,
     DicomdirOptions as DcmDicomdirOptions, DimseLogger, EchoScuOptions as DcmEchoScuOptions,
     FindInformationModel as DcmFindInformationModel, FindMatchOptions as DcmFindMatchOptions,
-    FindScuOptions as DcmFindScuOptions, Interpolation as DcmInterpolation,
-    MoveScuOptions as DcmMoveScuOptions, PlaneParams as DcmPlaneParams,
-    QueryRetrieveLevel as DcmQueryRetrieveLevel, RenderOutputFormat as DcmRenderOutputFormat,
-    RenderPipelineOptions as DcmRenderPipelineOptions, SlabProjection as DcmSlabProjection,
-    StoreScuOptions as DcmStoreScuOptions, TextureCompression as DcmTextureCompression,
-    Volume as DcmVolume,
+    FindNegotiation as DcmFindNegotiation, FindScuOptions as DcmFindScuOptions,
+    Interpolation as DcmInterpolation, MoveScuOptions as DcmMoveScuOptions,
+    PlaneParams as DcmPlaneParams, QueryRetrieveLevel as DcmQueryRetrieveLevel,
+    RenderOutputFormat as DcmRenderOutputFormat, RenderPipelineOptions as DcmRenderPipelineOptions,
+    SlabProjection as DcmSlabProjection, StoreScuOptions as DcmStoreScuOptions,
+    TextureCompression as DcmTextureCompression, Volume as DcmVolume,
 };
 use dcmnorm::dicom_io::{
     describe_wsi_files as dcm_describe_wsi_files,
@@ -1115,6 +1115,7 @@ struct FindScuOptionsIn {
     timeout_ms: Option<u32>,
     information_model: Option<String>,
     identifier_json: Option<String>,
+    negotiation: Option<Vec<String>>,
 }
 
 /// The Identifier and information model of a dataset C-FIND (`identifierJson`, or an
@@ -1191,7 +1192,9 @@ pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeFindScu<'local>(
                 .timeout_ms
                 .map(|ms| Duration::from_millis(ms as u64)),
             on_log: logger,
-            cancel: None,
+            negotiation: DcmFindNegotiation::from_names(&options.negotiation.unwrap_or_default())
+                .map_err(ApiError::invalid_argument)?,
+            ..Default::default()
         };
 
         let matches = match target {
@@ -1220,6 +1223,10 @@ pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeFindScu<'local>(
 struct FindMatchesOptionsIn {
     case_insensitive_person_names: Option<bool>,
     case_insensitive_text: Option<bool>,
+    combined_date_time: Option<bool>,
+    empty_value: Option<bool>,
+    multiple_value: Option<bool>,
+    match_missing_values: Option<bool>,
 }
 
 /// C-FIND matching for an SCP that keeps its own records (PS3.4 C.2.2.2): `candidates_json` is a
@@ -1259,6 +1266,14 @@ pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeFindMatches<'local>
             case_insensitive_text: options
                 .case_insensitive_text
                 .unwrap_or(defaults.case_insensitive_text),
+            combined_date_time: options
+                .combined_date_time
+                .unwrap_or(defaults.combined_date_time),
+            empty_value: options.empty_value.unwrap_or(defaults.empty_value),
+            multiple_value: options.multiple_value.unwrap_or(defaults.multiple_value),
+            match_missing_values: options
+                .match_missing_values
+                .unwrap_or(defaults.match_missing_values),
         };
         let matches = dcm_find_matches_json(&identifier_json, &candidates, &options)
             .map_err(|error| ApiError::invalid_argument(error.to_string()))?;

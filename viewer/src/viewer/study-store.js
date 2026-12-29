@@ -725,16 +725,42 @@ function isKosRejectionNote(kosMetadata) {
 }
 
 // ReferencedSeriesSequence of a PR. A Blending state has none of its own: that of the images underneath, which it is shown on.
-function presentationStateSeriesRefs(prMetadata) {
+// Some vendors leave the (required) sequence out and name the images only in the items for them: it is made of those then, each in
+// the series that `seriesOf` (studySeriesOf) finds it in.
+function presentationStateSeriesRefs(prMetadata, seriesOf = () => "") {
   const of = DV.colourStates ? DV.colourStates.underneath(prMetadata) : prMetadata;
-  return Array.isArray(of && of.ReferencedSeriesSequence) ? of.ReferencedSeriesSequence : [];
+  const listOf = (value) => (Array.isArray(value) ? value : []);
+  const stated = listOf(of && of.ReferencedSeriesSequence);
+  if (!of || stated.some((series) => series && listOf(series.ReferencedImageSequence).length)) return stated;
+  const bySeries = new Map();
+  const seen = new Set();
+  for (const item of [of.SoftcopyVOILUTSequence, of.DisplayedAreaSelectionSequence, of.GraphicAnnotationSequence].flatMap(listOf)) {
+    for (const ref of listOf(item && item.ReferencedImageSequence)) {
+      const sop = dicomText(ref && ref.ReferencedSOPInstanceUID);
+      if (!sop || seen.has(sop)) continue;
+      seen.add(sop);
+      const series = seriesOf(sop);
+      if (!bySeries.has(series)) bySeries.set(series, { SeriesInstanceUID: series, ReferencedImageSequence: [] });
+      bySeries.get(series).ReferencedImageSequence.push(ref);
+    }
+  }
+  return bySeries.size ? [...bySeries.values()] : stated;
+}
+
+// (SOP Instance UID) -> its SeriesInstanceUID in the study, or "". Most states name the series themselves: nothing is read until it is asked.
+function studySeriesOf(metadata) {
+  let series = null;
+  return (sop) => {
+    if (!series) series = new Map(((metadata && metadata.series) || []).flatMap((s) => (s.instances || []).map((inst) => [inst.SOPInstanceUID, s.SeriesInstanceUID])));
+    return series.get(sop) || "";
+  };
 }
 
 // Sorted unique SeriesInstanceUIDs of the image series a PR references (PR-to-PR references,
 // a "meta" PR's bookkeeping, don't count).
-function getPresentationStateReferencedImageSeriesUids(prMetadata) {
+function getPresentationStateReferencedImageSeriesUids(prMetadata, seriesOf) {
   const uids = new Set();
-  const seriesRefs = presentationStateSeriesRefs(prMetadata);
+  const seriesRefs = presentationStateSeriesRefs(prMetadata, seriesOf);
   seriesRefs.forEach((seriesRef) => {
     const uid = dicomText(seriesRef && seriesRef.SeriesInstanceUID);
     const imageRefs = Array.isArray(seriesRef && seriesRef.ReferencedImageSequence) ? seriesRef.ReferencedImageSequence : [];
@@ -743,15 +769,23 @@ function getPresentationStateReferencedImageSeriesUids(prMetadata) {
   return [...uids].sort();
 }
 
+// A state is called after the series it is of (`names`); of more than these, what it calls itself says more.
+const PR_LABEL_MAX_SERIES = 3;
+function presentationStateLabel(names, prMetadata, seriesDescription = "") {
+  const own = names.length > PR_LABEL_MAX_SERIES
+    ? dicomText(prMetadata.ContentDescription) || seriesDescription || dicomText(prMetadata.ContentLabel) : "";
+  return own || names.join(" + ");
+}
+
 // Which "presentation" a PR belongs to: PRs saved together in one session (same label, creation
 // date/time and creator) over the same image series are one thing to a reader. Some workstations
 // save one PR per annotated image of a series (one session -> 30 PRs, one group); Agfa saves one
 // PR per series with identical label/time/creator (one session -> one group per series).
-function getPresentationStateGroupKey(prMetadata) {
+function getPresentationStateGroupKey(prMetadata, seriesOf) {
   const m = prMetadata || {};
   return [
     dicomText(m.ContentLabel), dicomText(m.PresentationCreationDate), dicomText(m.PresentationCreationTime),
-    dicomText(m.ContentCreatorName), getPresentationStateReferencedImageSeriesUids(m).join(","),
+    dicomText(m.ContentCreatorName), getPresentationStateReferencedImageSeriesUids(m, seriesOf).join(","),
     // Each state in colour is a look of its own.
     ...(DV.colourStates && DV.colourStates.isOne(m) ? [dicomText(m.SOPInstanceUID)] : []),
   ].join("|");
@@ -773,8 +807,8 @@ function formatDicomTimeShort(value) {
 }
 
 // The record fields the view/KOS/PR split rules need (see splitIntoVirtualSeries); none for other kinds.
-// seriesLabelByUid: SeriesInstanceUID -> display name, for a PR group's label.
-function describeSplitFieldsForRecord(kind, inst, seriesLabelByUid) {
+// seriesLabelByUid: SeriesInstanceUID -> display name, for a PR group's label; seriesOf: studySeriesOf.
+function describeSplitFieldsForRecord(kind, inst, seriesLabelByUid, seriesOf) {
   if (kind === "image") {
     // The instance's own values only: series-level ones are one representative file's (see buildSeriesEntry).
     return { ...seriesParts().viewFields(inst), setFields: seriesParts().setFields(inst) };
@@ -783,14 +817,14 @@ function describeSplitFieldsForRecord(kind, inst, seriesLabelByUid) {
     return { kosTitle: getKosDocumentTitle(inst).meaning, rejectionNote: isKosRejectionNote(inst) };
   }
   if (kind === "pr") {
-    const names = getPresentationStateReferencedImageSeriesUids(inst)
+    const names = [...new Set(getPresentationStateReferencedImageSeriesUids(inst, seriesOf)
       .map((uid) => seriesLabelByUid.get(uid))
-      .filter(Boolean);
+      .filter(Boolean))];
     return {
       prGroup: {
-        key: getPresentationStateGroupKey(inst),
+        key: getPresentationStateGroupKey(inst, seriesOf),
         displayable: isDisplayablePresentationState(inst),
-        label: names.length > 0 ? [...new Set(names)].join(" + ") : null,
+        label: presentationStateLabel(names, inst) || null,
         creator: formatPersonNameShort(inst.ContentCreatorName) || null,
         time: formatDicomTimeShort(inst.PresentationCreationTime) || null,
       },
@@ -925,6 +959,7 @@ function buildSeriesList(metadata, { isWhole = () => false, canSplit = true } = 
     return kind === "map" && !hasImages && Number(instance.BitsAllocated) > 0 && Number(instance.BitsAllocated) <= 16 ? "image" : kind;
   };
   const seriesLabelByUid = new Map();
+  const seriesOf = studySeriesOf(metadata);
   (metadata.series || []).forEach((series, sIndex) => {
     if (series.SeriesInstanceUID) seriesLabelByUid.set(series.SeriesInstanceUID, series.SeriesDescription || t("Series {number}", { number: series.SeriesNumber || sIndex + 1 }));
   });
@@ -956,7 +991,7 @@ function buildSeriesList(metadata, { isWhole = () => false, canSplit = true } = 
           totalPixelMatrixRows: inst.TotalPixelMatrixRows,
           columns: inst.Columns,
           rows: inst.Rows,
-          ...describeSplitFieldsForRecord(kind, inst, seriesLabelByUid),
+          ...describeSplitFieldsForRecord(kind, inst, seriesLabelByUid, seriesOf),
         };
       })
       .sort((a, b) => instanceOrderValue(a, 0) - instanceOrderValue(b, 0));
@@ -1120,6 +1155,29 @@ function prEllipsePolygon(points, segments = 72) {
   return out;
 }
 
+// What a state says that isn't drawn, as words: a reader who sees no more than the plain image has to know that there is more.
+function unshownOfPresentationState(prMetadata) {
+  const m = prMetadata || {};
+  const listOf = (value) => (Array.isArray(value) ? value : []);
+  const isBoxed = (text) => splitDicomMultiValue(text.BoundingBoxTopLeftHandCorner).length > 1 && splitDicomMultiValue(text.BoundingBoxBottomRightHandCorner).length > 1;
+  const isDrawn = (graphic) => ["POLYLINE", "INTERPOLATED", "ELLIPSE"].includes(dicomText(graphic.GraphicType).toUpperCase());
+  const hasMarks = listOf(m.GraphicAnnotationSequence).some((item) => (listOf(item.TextObjectSequence).length + listOf(item.GraphicObjectSequence).length > 0 && !listOf(item.ReferencedImageSequence).length)
+    || listOf(item.TextObjectSequence).some((text) => text.UnformattedTextValue && !isBoxed(text)) || listOf(item.GraphicObjectSequence).some((graphic) => !isDrawn(graphic)));
+  return [
+    ...(hasMarks ? ["marks"] : []),
+    ...(Number(dicomText(m.ImageRotation)) || dicomText(m.ImageHorizontalFlip) === "Y" ? ["turned"] : []),
+    ...(dicomText(m.ShutterShape) ? ["shutter"] : []),
+    ...(dicomText(m.PresentationLUTShape) === "INVERSE" ? ["inverted"] : []),
+  ];
+}
+
+// What a plan does to its images, for the pane to say.
+function describePresentationStatePlan(plan) {
+  const entries = [...plan.perImage.values()];
+  const some = (has) => entries.some(has);
+  return { hasMarks: some((e) => e.annotations.length > 0), hasWindow: some((e) => e.windowCenter != null), hasArea: some((e) => !!e.crop), unshown: plan.unshown };
+}
+
 // Builds a per-referenced-image application plan for one Presentation State: window/level,
 // displayed-area crop, and graphic annotations, keyed by SOPInstanceUID. Computed once when a PR
 // is selected (not per-render) since it only depends on the PR object itself.
@@ -1131,7 +1189,7 @@ function buildPresentationStatePlan(prMetadata) {
   // apply one WindowCenter/WindowWidth pair to their entire referenced series, so this is exact
   // for the common case; the per-image values in `perImage` below are still what actually gets
   // applied when each image renders in a viewport pane.
-  const plan = { referencedSopSet: new Set(), perImage: new Map(), seriesWindowCenter: null, seriesWindowWidth: null };
+  const plan = { referencedSopSet: new Set(), perImage: new Map(), seriesWindowCenter: null, seriesWindowWidth: null, unshown: unshownOfPresentationState(prMetadata) };
   if (!prMetadata) return plan;
 
   function ensureEntry(sop) {
@@ -1339,7 +1397,7 @@ function resolveFirstKosReferenceForSeries(seriesInfo, entry) {
 // still shows its own PR's settings.
 function mergePresentationStatePlans(plans) {
   if (plans.length === 1) return plans[0];
-  const merged = { referencedSopSet: new Set(), perImage: new Map(), seriesWindowCenter: null, seriesWindowWidth: null };
+  const merged = { referencedSopSet: new Set(), perImage: new Map(), seriesWindowCenter: null, seriesWindowWidth: null, unshown: [...new Set(plans.flatMap((plan) => plan.unshown))] };
   plans.forEach((plan) => {
     plan.referencedSopSet.forEach((sop) => merged.referencedSopSet.add(sop));
     plan.perImage.forEach((entry, sop) => {
@@ -1395,7 +1453,7 @@ function tryResolvePresentationStateGroup(prInstances, seriesInfo, entry) {
     if (!labelParts.includes(desc)) labelParts.push(desc);
   });
   const label = labelParts.length > 0
-    ? labelParts.join(" + ")
+    ? presentationStateLabel(labelParts, members[0].prMetadata, seriesInfo.seriesDescription)
     : (seriesInfo.seriesDescription || t("Series {number}", { number: seriesInfo.seriesNumber }));
   const firstEntry = plan.perImage.get(firstImage.sopInstanceUID);
   const hasOwnWindow = firstEntry && firstEntry.windowCenter != null;
@@ -1435,10 +1493,11 @@ function tryResolvePresentationStateGroup(prInstances, seriesInfo, entry) {
 // PR-bearing series is actually being displayed/navigated, not on every unrelated render.
 function getDisplayablePresentationStateInstances(seriesInfo, entry) {
   const groups = new Map();
+  const seriesOf = studySeriesOf(entry.metadata);
   getSeriesPrInstances(seriesInfo).forEach((prInstance) => {
     const prMetadata = findInstanceMetadataInStudy(entry.metadata, seriesInfo.seriesInstanceUID, prInstance.sopInstanceUID);
     if (!prMetadata || !isDisplayablePresentationState(prMetadata)) return;
-    const key = getPresentationStateGroupKey(prMetadata);
+    const key = getPresentationStateGroupKey(prMetadata, seriesOf);
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(prInstance);
   });
@@ -1448,6 +1507,15 @@ function getDisplayablePresentationStateInstances(seriesInfo, entry) {
     if (resolved) out.push(resolved);
   });
   return out;
+}
+
+// Why none of a series' presentation states can be shown: "states" (they are of other states), "none" (they name no image) or "away" (images that
+// aren't in the study).
+function whyNoPresentationState(seriesInfo, entry) {
+  const states = getSeriesPrInstances(seriesInfo)
+    .map(({ sopInstanceUID }) => findInstanceMetadataInStudy(entry.metadata, seriesInfo.seriesInstanceUID, sopInstanceUID)).filter(Boolean);
+  if (states.some(isDisplayablePresentationState)) return "away";
+  return states.some((pr) => collectPresentationStateReferencedImageRefs(pr).length) ? "states" : "none";
 }
 
 // Resolves the `displayableIndex`-th group (0-based) of getDisplayablePresentationStateInstances'
@@ -4165,13 +4233,14 @@ const api = {
   getGpuVolumeCacheKey, getGpuFrameCacheKey, gpuCacheKeySeries, losslessTaskSeriesKey, getSeriesImageInstances, FRAME_STACK_DEFAULT_BYTES, FRAME_STACK_CEILING_BYTES, frameStackExceedsLimit, isFrameStackEligible,
   classifyGpuRenderer, gpuMaxStackBytes, lowerGpuMaxStackBytes, resetGpuMaxStackBytes, getSeriesPdfInstances, getFrameCountForInstance, StudyStore,
   getPresentationStateGroupKey, getDisplayablePresentationStateInstances, resolvePresentationStateForSeries,
-  resolveThumbnailReferenceForSeries, mergePresentationStatePlans, collectKeyImageReferences, prEllipsePolygon, buildPresentationStatePlan,
+  resolveThumbnailReferenceForSeries, mergePresentationStatePlans, describePresentationStatePlan, whyNoPresentationState, collectKeyImageReferences, prEllipsePolygon, buildPresentationStatePlan,
   splitDicomMultiValue, studySourceDrawsStoredImage, headerFrameRate, withinStudyPriority, nextSeriesIndex, plainSegmentations,
 };
 if (typeof module !== "undefined" && module.exports) module.exports = api;
 if (isModule) globalThis.DVStudyStoreApi = api;
 // What other files use.
-else Object.assign(DV, { classifyGpuRenderer, instanceOrderValue, headerFrameRate, getFrameCountForInstance, slideOwnsSop,
+else Object.assign(DV, {
+  describePresentationStatePlan, whyNoPresentationState, classifyGpuRenderer, instanceOrderValue, headerFrameRate, getFrameCountForInstance, slideOwnsSop,
   findSlideSeriesForSop, getSeriesImageInstances, getSeriesPdfInstances, getSeriesSrInstances, getSeriesKosInstances,
   getSeriesOtherInstances, getSeriesPrInstances, plainSegmentations, classifyInstanceKind, STACK_UNSUPPORTED_CODES, studySourceDrawsStoredImage,
   gpuMaxStackBytes, lowerGpuMaxStackBytes, stackSlabRange, supersededSopUids, getSeriesDisplayLabel,

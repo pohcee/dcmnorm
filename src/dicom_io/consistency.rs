@@ -314,6 +314,11 @@ fn encapsulated_fragment_looks_valid(transfer_syntax_uid: &str, fragment: &[u8])
     None
 }
 
+/// Whether a JPEG 2000 frame is whole but for its end marker.
+fn lacks_only_end_marker(frame: &[u8]) -> bool {
+    dcmnorm_jpeg2000::codestream::missing_end_marker(frame).is_some()
+}
+
 fn check_pixel_structure(object: &DefaultDicomObject, findings: &mut Vec<ConsistencyFinding>) {
     let Some(pixel_data) = object.get(tags::PIXEL_DATA) else {
         // No classic PixelData element - either a non-image SOP class (SR, RTSTRUCT, ...) or one
@@ -539,6 +544,28 @@ fn check_pixel_structure(object: &DefaultDicomObject, findings: &mut Vec<Consist
                             tags::TRANSFER_SYNTAX_UID
                         ),
                         vec![tags::TRANSFER_SYNTAX_UID, tags::PIXEL_DATA],
+                    );
+                }
+            }
+            if is_jpeg2000_transfer_syntax(transfer_syntax_uid) {
+                let without = if number_of_frames == 1 {
+                    usize::from(lacks_only_end_marker(&fragments.concat()))
+                } else if fragments.len() == number_of_frames {
+                    let lacking = |fragment: &&Vec<u8>| lacks_only_end_marker(fragment);
+                    fragments.iter().filter(lacking).count()
+                } else {
+                    0 // several fragments per frame: which are whose isn't worked out here
+                };
+                if without > 0 {
+                    push(
+                        findings,
+                        Severity::Warning,
+                        "pixel/jpeg2000-end-marker-missing",
+                        format!(
+                            "{without} of {number_of_frames} JPEG 2000 frame(s) lack the end marker (EOC, FFD9); nothing \
+                             else is missing, so dcmnorm decodes them, but other software may refuse them"
+                        ),
+                        vec![tags::PIXEL_DATA],
                     );
                 }
             }
@@ -923,6 +950,33 @@ mod tests {
         let finding =
             find(&report, "pixel/transfer-syntax-fragment-mismatch").expect("expected a finding");
         assert_eq!(finding.severity, Severity::Error);
+    }
+
+    #[test]
+    fn a_jpeg2000_frame_without_its_end_marker_is_a_warning() {
+        let whole = dcmnorm_jpeg2000::classic::encode(&[7; 4], 2, 2, 1, 8, false, true, 1.0);
+        let whole = whole.unwrap();
+        let end = whole.len() - 2;
+        let zeroed = [&whole[..end], &[0, 0]].concat();
+        let check = |frames: usize, fragments: Vec<Vec<u8>>| {
+            let mut elements = baseline_image_elements();
+            elements.retain(|element| element.tag() != tags::PIXEL_DATA);
+            let count = frames.to_string();
+            elements.push(str_element(tags::NUMBER_OF_FRAMES, VR::IS, &count));
+            let sequence = PixelFragmentSequence::new(Vec::<u32>::new(), fragments);
+            elements.push(DataElement::new(tags::PIXEL_DATA, VR::OB, sequence));
+            let report = check_dicom_logic(&object_with(elements, uids::JPEG2000));
+            let found = find(&report, "pixel/jpeg2000-end-marker-missing");
+            found.map(|finding| (finding.severity, finding.message.clone()))
+        };
+        assert_eq!(check(1, vec![whole.clone()]), None);
+        assert_eq!(check(1, vec![whole[..end / 2].to_vec()]), None, "damaged");
+        let split = vec![zeroed[..20].to_vec(), zeroed[20..].to_vec()];
+        for (frames, fragments) in [(1, split), (2, vec![whole.clone(), zeroed.clone()])] {
+            let (severity, message) = check(frames, fragments).expect("expected a finding");
+            assert_eq!(severity, Severity::Warning);
+            assert!(message.starts_with(&format!("1 of {frames} ")), "{message}");
+        }
     }
 
     #[test]

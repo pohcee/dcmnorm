@@ -31,13 +31,17 @@ use dcmnorm_core::{dicom_value, DataElement, PrimitiveValue, VR};
 use dcmnorm_dictionary::{tags, uids, StandardDataDictionary};
 use dcmnorm_dimse::{
     association::{client::ClientAssociationOptions, Error as AssociationError},
-    pdu::{PDataValue, PDataValueType, Pdu, PresentationContextNegotiated, RoleSelection},
+    pdu::{
+        ExtendedNegotiation, PDataValue, PDataValueType, Pdu, PresentationContextNegotiated,
+        RoleSelection,
+    },
     ClientAssociation, Incoming,
 };
 use dcmnorm_encoding::{TransferSyntax, TransferSyntaxIndex};
 use dcmnorm_object::{FileMetaTable, InMemDicomObject, OpenFileOptions, ReadPreamble};
 use dcmnorm_transcode::TransferSyntaxRegistry;
 
+use super::find_keys::FindNegotiation;
 use super::io::{
     can_encode_transfer_syntax, encodes_without_loss, is_mpeg_transfer_syntax, read_dicom_file,
     transcode_dcmnorm_object_owned,
@@ -294,6 +298,7 @@ fn establish(
         max_pdu_length,
         presentation_contexts,
         None,
+        None,
         timeout,
         logger,
     )
@@ -308,6 +313,7 @@ fn establish_with_role(
     max_pdu_length: u32,
     presentation_contexts: &[(String, Vec<String>)],
     role: Option<RoleSelection>,
+    extended_negotiation: Option<ExtendedNegotiation>,
     timeout: Option<Duration>,
     logger: Option<&dyn DimseLogger>,
 ) -> Result<ClientAssociation<TcpStream>, DimseError> {
@@ -330,6 +336,10 @@ fn establish_with_role(
 
     if let Some(role) = role {
         options = options.with_role_selection(role);
+    }
+
+    if let Some(proposal) = extended_negotiation {
+        options = options.with_extended_negotiation(proposal);
     }
 
     if let Some(called_ae_title) = called_ae_title {
@@ -1585,6 +1595,28 @@ pub struct FindScuOptions {
     /// the general shape. Unlike move, there's no "we already know the outcome" success case
     /// here: a cancelled query is just `Err(DimseError::Cancelled(_))`, same as any other failure.
     pub cancel: Option<Arc<CancelSignal>>,
+    /// Options to propose to the peer (SOP Class Extended Negotiation, PS3.4 C.5.1.1), such as combined date and time
+    /// ranges. A peer that doesn't do one ignores it or refuses it, and the query is sent all the same: `on_warning` is
+    /// told which ones it didn't agree to. Only for Study Root and Patient Root. Default: none proposed.
+    pub negotiation: FindNegotiation,
+    /// Told, in a sentence, what may make the result other than what was asked for: the peer did not support some of the
+    /// keys (0xFF01, PS3.4 C.4.1.1.4), or did not agree to an option of `negotiation`. `on_log` gets the same.
+    pub on_warning: Option<Box<dyn DimseLogger>>,
+}
+
+impl Default for FindScuOptions {
+    fn default() -> Self {
+        Self {
+            calling_ae_title: "DCMNORM".to_owned(),
+            called_ae_title: None,
+            max_pdu_length: 16384,
+            timeout: None,
+            on_log: None,
+            cancel: None,
+            negotiation: FindNegotiation::default(),
+            on_warning: None,
+        }
+    }
 }
 
 fn put_query_attribute(
@@ -1745,15 +1777,56 @@ fn run_find(
     let deadline = options.timeout.map(|timeout| Instant::now() + timeout);
     let cancel = options.cancel.as_deref();
 
-    let mut assoc = establish(
+    let warn = |message: String| {
+        log_event(logger, || message.clone());
+        log_event(options.on_warning.as_deref(), || message);
+    };
+    // The options are the Query/Retrieve models' own; a worklist's sub-item has others (PS3.4 K.5).
+    let proposal = (options.negotiation != FindNegotiation::default()
+        && abstract_syntax != uids::MODALITY_WORKLIST_INFORMATION_MODEL_FIND)
+        .then(|| ExtendedNegotiation {
+            sop_class_uid: abstract_syntax.to_owned(),
+            application_info: options.negotiation.to_bytes().to_vec(),
+        });
+    let proposed = proposal.is_some();
+
+    let mut assoc = establish_with_role(
         destination,
         &options.calling_ae_title,
         options.called_ae_title.as_deref(),
         options.max_pdu_length,
         &[(abstract_syntax.to_owned(), default_transfer_syntaxes())],
+        None,
+        proposal,
         options.timeout,
         logger,
     )?;
+    if proposed {
+        let agreed = assoc
+            .extended_negotiations()
+            .iter()
+            .find(|answer| answer.sop_class_uid == abstract_syntax)
+            .map(|answer| FindNegotiation::from_bytes(&answer.application_info).names(false))
+            .unwrap_or_default();
+        let refused: Vec<&str> = options
+            .negotiation
+            .names(false)
+            .into_iter()
+            .filter(|name| !agreed.contains(name))
+            .collect();
+        log_event(logger, || {
+            format!(
+                "extended negotiation: the peer agreed to [{}]",
+                agreed.join(", ")
+            )
+        });
+        if !refused.is_empty() {
+            warn(format!(
+                "the peer did not agree to {}; the query is matched without",
+                refused.join(", ")
+            ));
+        }
+    }
 
     let pc = assoc
         .presentation_contexts()
@@ -1799,6 +1872,7 @@ fn run_find(
     }
 
     let mut matches = Vec::new();
+    let mut warned = false;
     loop {
         let response = match poll_bounded(&mut assoc, deadline, None, cancel, receive_command) {
             Ok(response) => response,
@@ -1839,6 +1913,15 @@ fn run_find(
             return Err(DimseError::Protocol(format!(
                 "C-FIND-RSP failed with status {status:#06X}"
             )));
+        }
+
+        if status == 0xFF01 && !warned {
+            warned = true;
+            warn(
+                "the peer did not support every key of the query (status 0xFF01): the matches may be more than was \
+                 asked for"
+                    .to_owned(),
+            );
         }
 
         let bytes = match poll_bounded(&mut assoc, deadline, None, cancel, read_pdata_to_end) {
@@ -2615,6 +2698,7 @@ pub fn normalized_scu(
         options.max_pdu_length,
         &[(request.sop_class_uid.clone(), transfer_syntaxes)],
         role,
+        None,
         options.timeout,
         logger,
     )?;

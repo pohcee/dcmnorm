@@ -67,6 +67,22 @@ match), repeatable. Matches print as one DICOM JSON line per study to stdout:
 dcmtalk findscu somepacs.example.com:11112 -k PatientID=12345 -k StudyDate
 ```
 
+A value can have wildcards, be a range of dates or times (open at either end), or a list:
+
+```bash
+dcmtalk findscu somepacs.example.com:11112 -k "PatientName=SMI*" -k StudyDate=20261201-20261203 \
+  -k 'ModalitiesInStudy=CT\PT' -k StudyInstanceUID
+```
+
+- `--model patient` queries Patient Root instead of Study Root, `--model worklist` is `-W`. Both print
+  standard DICOM JSON. Another level than STUDY is a key: `-k QueryRetrieveLevel=PATIENT`.
+- `--negotiate <OPTION>` (repeatable) proposes an option of the query to the peer (PS3.4 C.5.1.1):
+  `combined-date-time` (a StudyDate and a StudyTime range are one range of date-times, not a range of
+  days and a range of times of day), `relational`, `fuzzy-names`, `timezone`, `enhanced-multi-frame`,
+  `empty-value` or `multiple-value`. A warning says which ones the peer did not agree to.
+- A warning also says when the peer did not support every key (status `0xFF01`): the matches may be
+  more than was asked for.
+
 ### C-FIND: query a Modality Worklist
 
 `-W`/`--worklist` queries Modality Worklist (1.2.840.10008.5.1.4.31) instead of Study Root, the
