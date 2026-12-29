@@ -470,6 +470,7 @@ struct SourceSlice {
     position: Vec3,
     row_spacing_mm: f64,
     col_spacing_mm: f64,
+    instance_number: i64,
     metadata: RenderMetadata,
     modality: Option<String>,
     frame_of_reference_uid: Option<String>,
@@ -483,6 +484,50 @@ fn read_optional_str(object: &DefaultDicomObject, tag: Tag) -> Option<String> {
     (!value.is_empty()).then(|| value.to_owned())
 }
 
+/// `object`'s Instance Number; one without comes after all that have one.
+fn read_instance_number(object: &DefaultDicomObject) -> i64 {
+    read_optional_str(object, tags::INSTANCE_NUMBER)
+        .and_then(|text| text.parse().ok())
+        .unwrap_or(i64::MAX)
+}
+
+/// Images closer to each other than this (mm) are at one position.
+const SAME_POSITION_MM: f64 = 1e-3;
+
+/// The images that a stack's volume is made of, in order along `slice_normal`: one at each position.
+/// A scan can have several there (time points, echoes, diffusion b-values): the one with the lowest
+/// Instance Number is taken, the first given of those with the same, so that the volume doesn't
+/// depend on the order of the files and isn't a mixture of them where they are numbered alike.
+fn first_at_each_position(slice_normal: Vec3, images: &[(Vec3, i64)]) -> Vec<usize> {
+    let along: Vec<f64> = images
+        .iter()
+        .map(|(position, _)| dot3(*position, slice_normal))
+        .collect();
+    let mut order: Vec<usize> = (0..images.len()).collect();
+    order.sort_by(|&a, &b| {
+        along[a]
+            .partial_cmp(&along[b])
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(a.cmp(&b))
+    });
+    let mut kept: Vec<usize> = Vec::with_capacity(order.len());
+    // Where the position that is being filled begins: a chain of small steps is not one position.
+    let mut at: Option<Vec3> = None;
+    for index in order {
+        let (position, number) = images[index];
+        if at.is_some_and(|at| norm3(sub3(position, at)) < SAME_POSITION_MM) {
+            let taken = kept.last_mut().expect("a position has an image");
+            if (number, index) < (images[*taken].1, *taken) {
+                *taken = index;
+            }
+        } else {
+            at = Some(position);
+            kept.push(index);
+        }
+    }
+    kept
+}
+
 /// Reads and decodes one slice: its geometry plus its modality-LUT-applied values, narrowed to
 /// `f32` right away so the wider decode buffer lives only as long as this call.
 #[cfg(not(target_arch = "wasm32"))]
@@ -494,6 +539,7 @@ fn read_source_slice(path: &Path) -> Result<(SourceSlice, Vec<f32>), VolumeError
     let (row_vector, col_vector) = read_orientation(&object)?;
     let position = read_position(&object)?;
     let (row_spacing_mm, col_spacing_mm) = read_pixel_spacing(&object)?;
+    let instance_number = read_instance_number(&object);
     let modality = read_optional_str(&object, tags::MODALITY);
     let frame_of_reference_uid = read_optional_str(&object, tags::FRAME_OF_REFERENCE_UID);
     let series_instance_uid = read_optional_str(&object, tags::SERIES_INSTANCE_UID);
@@ -516,6 +562,7 @@ fn read_source_slice(path: &Path) -> Result<(SourceSlice, Vec<f32>), VolumeError
             position,
             row_spacing_mm,
             col_spacing_mm,
+            instance_number,
             metadata,
             modality,
             frame_of_reference_uid,
@@ -656,12 +703,11 @@ fn build_volume_from_single_frame_files<P: AsRef<Path> + Sync>(
 
     let slice_normal = normalize3(cross3(row_vector, col_vector));
 
-    let mut order: Vec<usize> = (0..slices.len()).collect();
-    order.sort_by(|&a, &b| {
-        let za = dot3(slices[a].position, slice_normal);
-        let zb = dot3(slices[b].position, slice_normal);
-        za.partial_cmp(&zb).unwrap_or(std::cmp::Ordering::Equal)
-    });
+    let places: Vec<(Vec3, i64)> = slices
+        .iter()
+        .map(|slice| (slice.position, slice.instance_number))
+        .collect();
+    let order = first_at_each_position(slice_normal, &places);
 
     let slice_zs: Vec<f64> = order
         .iter()
@@ -678,7 +724,16 @@ fn build_volume_from_single_frame_files<P: AsRef<Path> + Sync>(
     let row_spacing_mm = slices[order[0]].row_spacing_mm;
     let col_spacing_mm = slices[order[0]].col_spacing_mm;
 
-    permute_planes_in_place(&mut samples, plane_len, &order);
+    // The planes that are kept come first, the others behind them are dropped.
+    let mut is_kept = vec![false; slices.len()];
+    for &index in &order {
+        is_kept[index] = true;
+    }
+    let mut planes = order.clone();
+    planes.extend((0..slices.len()).filter(|&index| !is_kept[index]));
+    permute_planes_in_place(&mut samples, plane_len, &planes);
+    samples.truncate(order.len() * plane_len);
+    samples.shrink_to_fit();
 
     let positions: Vec<Vec3> = order.iter().map(|&i| slices[i].position).collect();
     let first = &slices[order[0]];
@@ -867,6 +922,7 @@ pub(crate) struct FrameSource {
     pub(crate) position: Vec3,
     pub(crate) row_spacing_mm: f64,
     pub(crate) col_spacing_mm: f64,
+    instance_number: i64,
 }
 
 pub(crate) struct FileHeader {
@@ -900,6 +956,7 @@ impl FileHeader {
                     position,
                     row_spacing_mm,
                     col_spacing_mm,
+                    instance_number: 0,
                 })
                 .collect(),
             rows,
@@ -924,6 +981,7 @@ pub(crate) fn extract_file_header(
         .get(tags::COLUMNS)
         .and_then(|element| element.uint16().ok())
         .ok_or(VolumeError::MissingGeometry("Columns"))?;
+    let instance_number = read_instance_number(object);
     let mut frames = Vec::new();
     for frame in 0..number_of_frames(object) {
         let (row_vector, col_vector, position, row_spacing_mm, col_spacing_mm) =
@@ -936,6 +994,7 @@ pub(crate) fn extract_file_header(
             position,
             row_spacing_mm,
             col_spacing_mm,
+            instance_number,
         });
     }
     Ok(FileHeader {
@@ -1004,22 +1063,11 @@ pub(crate) fn plan_volume_from_headers(
     }
     let slice_normal = normalize3(cross3(row_vector, col_vector));
 
-    let mut order: Vec<usize> = (0..frames.len()).collect();
-    order.sort_by(|&a, &b| {
-        dot3(frames[a].position, slice_normal)
-            .partial_cmp(&dot3(frames[b].position, slice_normal))
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then(a.cmp(&b))
-    });
-    let mut kept: Vec<usize> = Vec::with_capacity(order.len());
-    for index in order {
-        if let Some(&last) = kept.last() {
-            if norm3(sub3(frames[index].position, frames[last].position)) < 1e-3 {
-                continue;
-            }
-        }
-        kept.push(index);
-    }
+    let places: Vec<(Vec3, i64)> = frames
+        .iter()
+        .map(|frame| (frame.position, frame.instance_number))
+        .collect();
+    let kept = first_at_each_position(slice_normal, &places);
     if kept.len() < 2 {
         return Err(VolumeError::InconsistentGeometry(
             "all frames project to the same spatial position along the stack normal".to_owned(),
@@ -1195,7 +1243,7 @@ pub fn build_volume_from_bytes(files: &[&[u8]]) -> Result<Volume, VolumeError> {
 /// peak is the volume plus one file in flight per worker, as in the classic path. Each frame's
 /// own Pixel Value Transformation (rescale) applies. Frames that repeat a position already taken
 /// (further temporal positions, echoes or stacks of a 4D object) are skipped: the volume holds
-/// the first frame, in file and frame order, at each position.
+/// one frame at each position ([`first_at_each_position`]).
 #[cfg(not(target_arch = "wasm32"))]
 fn build_volume_from_frames<P: AsRef<Path> + Sync>(
     file_paths: &[P],
@@ -1234,23 +1282,11 @@ fn build_volume_from_frames<P: AsRef<Path> + Sync>(
     }
     let slice_normal = normalize3(cross3(row_vector, col_vector));
 
-    // Stable sort by position along the normal, then keep the first frame at each position.
-    let mut order: Vec<usize> = (0..frames.len()).collect();
-    order.sort_by(|&a, &b| {
-        dot3(frames[a].position, slice_normal)
-            .partial_cmp(&dot3(frames[b].position, slice_normal))
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then(a.cmp(&b))
-    });
-    let mut kept: Vec<usize> = Vec::with_capacity(order.len());
-    for index in order {
-        if let Some(&last) = kept.last() {
-            if norm3(sub3(frames[index].position, frames[last].position)) < 1e-3 {
-                continue;
-            }
-        }
-        kept.push(index);
-    }
+    let places: Vec<(Vec3, i64)> = frames
+        .iter()
+        .map(|frame| (frame.position, frame.instance_number))
+        .collect();
+    let kept = first_at_each_position(slice_normal, &places);
     if kept.len() < 2 {
         return Err(VolumeError::InconsistentGeometry(
             "all frames project to the same spatial position along the stack normal".to_owned(),

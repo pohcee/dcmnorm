@@ -211,6 +211,48 @@ fn plan_matches_build_volume() {
     assert_eq!(frames, expected);
 }
 
+/// `write_synthetic_stack`'s files with an Instance Number: `first` for the lowest slice, one more
+/// for each slice above it.
+fn numbered(stack: &SyntheticStack, first: usize, value: f64) -> Vec<PathBuf> {
+    // Written from the last position to the first.
+    let paths = write_synthetic_stack(stack, |p| value + p[2]);
+    let count = paths.len();
+    for (index, path) in paths.iter().enumerate() {
+        let mut object = crate::dicom_io::read_dicom_file(path).unwrap();
+        object.put(dcmnorm_core::DataElement::new(
+            dcmnorm_dictionary::tags::INSTANCE_NUMBER,
+            dcmnorm_core::VR::IS,
+            dcmnorm_core::PrimitiveValue::from((first + count - 1 - index).to_string()),
+        ));
+        object.write_to_file(path).unwrap();
+    }
+    paths
+}
+
+/// A scan that takes its slices three times: whatever the order of the files, the volume is of the
+/// first time (the lowest Instance Numbers) and not of a mixture.
+#[test]
+fn a_volume_has_one_image_at_each_position() {
+    let stack = stack(8, 6, 8, 0.0);
+    let times: Vec<Vec<PathBuf>> = (0..3)
+        .map(|time| numbered(&stack, 1 + 8 * time, 1000.0 * (time as f64 + 1.0)))
+        .collect();
+    let paths: Vec<PathBuf> = shuffled(&times.concat());
+    let whole = build_volume(&paths).unwrap();
+    let first = build_volume(&times[0]).unwrap();
+    assert_eq!(whole.num_slices, 8);
+    assert_eq!(whole.slice_zs, first.slice_zs);
+    assert!(whole.samples == first.samples, "from files");
+    assert!(whole.samples.iter().all(|&v| (900.0..1100.0).contains(&v)));
+    drop(times);
+    let files = read_all(&paths);
+    let plan = assert_plan_matches("three times", &files);
+    assert_eq!(plan.slices.len(), 8);
+    let refs: Vec<&[u8]> = files.iter().map(Vec::as_slice).collect();
+    let from_bytes = build_volume_from_bytes(&refs).unwrap();
+    assert!(from_bytes.samples == whole.samples, "from bytes");
+}
+
 #[test]
 fn pack_stored_layers_matches_quantize() {
     let path = write_synthetic_enhanced(

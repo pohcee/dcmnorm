@@ -5077,7 +5077,7 @@ class ViewportController {
       gpuUpgradeEligible &&
       !this._freshSeriesSelection &&
       DV.getFrameCountForInstance(selected) <= 1 &&
-      !(residentCheckSeriesInfo && DV.MprController.isSeriesEligible(residentCheckSeriesInfo))
+      !(residentCheckSeriesInfo && DV.MprController.drawsImagesFromVolume(residentCheckSeriesInfo))
     ) {
       const handledFromCache = await this._performGpuUpgrade(
         selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, lossySourceSyntax, { cacheOnly: true }
@@ -5363,7 +5363,7 @@ class ViewportController {
   _hasSeriesTexture(selected) {
     const seriesInfo = this._resolveGpuTierSeriesInfo(selected);
     if (!seriesInfo || !this._seriesTextureArrived(selected, seriesInfo)) return false;
-    if (DV.MprController.isSeriesEligible(seriesInfo)) return true;
+    if (DV.MprController.drawsImagesFromVolume(seriesInfo)) return true;
     if (DV.getFrameCountForInstance(selected) > 1) return true;
     return DV.getSeriesImageInstances(seriesInfo).length > 1 && seriesInfo.stackEligible !== false;
   }
@@ -5443,9 +5443,11 @@ class ViewportController {
     // marks the series non-volumetric and falls through to the frame-stack tier below in the same
     // attempt, instead of leaving the pane lossy.
     let volumeRejected = false;
-    if (whole && seriesInfo && DV.MprController.isSeriesEligible(seriesInfo)) {
+    if (whole && seriesInfo && DV.MprController.drawsImagesFromVolume(seriesInfo)) {
       try {
-        return await this._performVolumeUpgrade(seriesInfo, effectiveWindowCenter, effectiveWindowWidth, cacheOnly);
+        const isDrawn = await this._performVolumeUpgrade(seriesInfo, effectiveWindowCenter, effectiveWindowWidth, cacheOnly);
+        // A volume whose layers aren't the images: they are drawn from the tiers below.
+        if (DV.MprController.drawsImagesFromVolume(seriesInfo)) return isDrawn;
       } catch (error) {
         if (!error || error.code !== "VOLUME_UNSUPPORTED") throw error;
         this.studyStore.markVolumeUnsupported(this.studyEntry, seriesInfo, (this.studyEntry.seriesList || []).indexOf(seriesInfo));
