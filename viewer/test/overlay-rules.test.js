@@ -100,7 +100,7 @@ test("a part of the pane is in one place: where a rule puts it, not where the vi
   const { resolve } = await load();
   const personal = set(rule("r", { br: [[{ value: "series" }], [{ value: "zoom" }]] }), rule("s", { bl: [[{ value: "zoom" }], [{ value: "level" }]] }));
   const got = resolve({ personal }, { headers: [CT] });
-  assert.deepEqual([texts(got.tl), texts(got.bl), texts(got.br)], [["<image> · <link>", "<study>", "<notes>"], ["<zoom>"], ["<series>"]]);
+  assert.deepEqual([texts(got.tl), texts(got.bl), texts(got.br)], [["<image> · <link>", "<study>", "<notes>"], [], ["<series>", "<zoom>"]]);
 });
 
 test("what a study is: by its dates and by the rule that hangs priors", async () => {
@@ -187,4 +187,49 @@ test("a reader's changes go into rules that were changed elsewhere meanwhile, ru
   // The viewer's own rules switched off, by either.
   assert.equal(mergeSets(opened, { ...opened, defaults: false }, opened).set.defaults, false);
   assert.equal(mergeSets(opened, opened, { ...opened, defaults: false }).set.defaults, false);
+});
+
+test("texts that would turn or push away what is beside them: no rule has them, and values lose them", async () => {
+  const { resolve, validate } = await load();
+  const { readSet, plain } = await reading();
+  for (const mark of ["\n", "\r", "\u0000", "\u2028", "\u202e", "\u2066", "\u200e", "\u200f", "\u061c", "\u200b", "\ufeff"]) {
+    const wrong = [
+      rule("x", { tr: [[{ tag: "PatientID", before: mark }]] }),
+      rule("x", { tr: [[{ value: "study", after: `a${mark}` }]] }),
+      rule("x", { tr: [[{ text: `a${mark}b` }]] }),
+      rule("x", { tr: [[{ text: "a" }]] }, {}, { name: `a${mark}b` }),
+      rule(`x${mark}`, { tr: [[{ text: "a" }]] }),
+    ];
+    for (const one of wrong) {
+      const { set: kept, problems } = readSet(set(one));
+      assert.deepEqual([kept.rules.length, problems.length], [0, 1], JSON.stringify(one));
+      assert.equal(problems[0], plain(problems[0]));
+    }
+    const { tr } = resolve({ org: set(rule("x", { tr: [[{ tag: "PatientID" }, { value: "patientId" }]] })) }, { headers: [{ PatientID: `${mark}12345` }], values: { patientId: `${mark}678` } });
+    assert.deepEqual(texts(tr), ["12345 · 678"], JSON.stringify(mark));
+  }
+  assert.equal(validate(set(rule("x", { tr: [[{ tag: "KVP", before: "k".repeat(41) }]] }))).valid, false);
+  assert.equal(plain("\u0645\u06cc\u200c\u0634\u0648\u062f"), "\u0645\u06cc\u200c\u0634\u0648\u062f"); // a joiner that the word is written with
+});
+
+test("a locked rule keeps the parts it places, whichever corner another rule wants them in", async () => {
+  const { resolve } = await load();
+  const org = set(rule("o", { br: [[{ value: "lossy" }], [{ value: "study" }]] }, {}, { locked: true }));
+  const personal = set(rule("p", { tl: [[{ value: "lossy" }], [{ value: "study" }], [{ value: "series" }]] }));
+  const out = resolve({ org, personal }, { headers: [CT] });
+  assert.deepEqual([texts(out.br), texts(out.tl)], [["<lossy>", "<study>"], ["<series>"]]);
+});
+
+test("values and rules of any size are done with in time", async () => {
+  const { resolve, validate } = await load();
+  const started = performance.now();
+  const { tl } = resolve({ org: set(rule("x", { tl: [[{ tag: "SliceThickness", decimals: 1 }]] })) }, { headers: [{ SliceThickness: `${"1".repeat(200000)}x` }] });
+  assert.equal(tl.lines[0][0].shown.length, 200);
+  // The most conditions that a set can have, on a view of many images.
+  const attributes = Array.from({ length: 20 }, (_, i) => ({ tag: ["A", "B", "C", "D", `E${i}`, "StationName"], ...(i === 19 ? { in: ["no"] } : { exists: true }) }));
+  const many = (n) => set(...Array.from({ length: n }, (_, i) => rule(`r${i}`, { tl: [[{ text: "x" }]] }, { attributes })));
+  assert.equal(validate(many(10)).valid, true);
+  assert.match(validate(many(11)).errors.join(), /"r10".*200 attributes/);
+  resolve({ org: many(10) }, { headers: Array.from({ length: 1000 }, () => ({ StationName: "S" })), view: "plane" });
+  assert.ok(performance.now() - started < 3000, `${performance.now() - started} ms`);
 });

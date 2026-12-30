@@ -132,3 +132,10 @@ test("a host whose database gives the members back in another order: that is no 
   other.rules[0].match.modalities = ["MR"];
   assert.deepEqual(mergeSets(opened, edited, other).conflicts, ["a"]);
 });
+
+test("a host that never answers doesn't keep who asks for the rules again waiting", async () => {
+  const { store, said } = await open({ host: { load: () => new Promise(() => {}), save: async () => 1 }, deadlines: { answer: 20 } });
+  await store.reload();
+  assert.equal(store.whyNot("personal"), "not-loaded");
+  assert.match(said.join(), /did not answer/);
+});

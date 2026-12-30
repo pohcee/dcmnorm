@@ -125,6 +125,8 @@ function makeLine(pane, values) {
       el.className = "hud-field";
       el.dir = "auto";
       el.dataset.field = value.value || (value.text === undefined ? "tag" : "text");
+      // The value by itself: the words around it can't turn its direction.
+      if (value.before || value.after) el.append(value.before || "", doc.createElement("bdi"), value.after || "");
     }
   }
   return line;
@@ -138,7 +140,7 @@ const textOf = ({ before = "", shown, after = "" }) => `${before}${shown}${after
  */
 export function paintCorners(pane, corners, view) {
   const custom = corners ? Object.keys(CORNER).filter((id) => corners[id].scope !== "builtin") : [];
-  const shape = custom.map((id) => [id, corners[id].lines.map((line) => line.map(({ value, tag, text, own, before, after }) => (own ? [value, before, after] : value || (tag ? "tag" : ["text", text]))))]);
+  const shape = custom.map((id) => [id, corners[id].lines.map((line) => line.map(({ value, tag, text, own, before, after }) => [value || (tag ? "tag" : ["text", text]), !!own, before, after]))]);
   const key = custom.length ? JSON.stringify([view === "slide", shape]) : "";
   if ((pane.dataset.dvOverlay || "") !== key) {
     clear(pane);
@@ -163,7 +165,7 @@ export function paintCorners(pane, corners, view) {
       const el = lines[i].children[n];
       const text = textOf(value);
       if (el.textContent === text) return;
-      el.textContent = text;
+      (el.querySelector("bdi") || el).textContent = value.shown;
       if (text.length > LONG) el.title = text;
       else el.removeAttribute("title");
     }));

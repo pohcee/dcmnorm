@@ -1,7 +1,7 @@
 // A rule's attributes in the headers of the images that a view shows: flat metadata by keyword, as readJson gives it (sequences are
 // lists of items, private elements { vr, Value } by their tag).
 import { stepsOf } from "./attributes.js";
-import { plain } from "./check.js";
+import { LIMITS, plain } from "./check.js";
 
 const isObject = (value) => !!value && typeof value === "object" && !Array.isArray(value);
 const own = (item, name) => (isObject(item) && Object.hasOwn(item, name) ? item[name] : undefined);
@@ -60,10 +60,19 @@ function textOf(value) {
   return "";
 }
 
+const known = new Map(); // path -> its steps: a view of many images asks for the same ones over and over
+function stepsFor(path) {
+  if (!known.has(path)) {
+    if (known.size >= 1000) known.clear();
+    known.set(path, stepsOf(path));
+  }
+  return known.get(path);
+}
+
 /** The text of `tag` (one, or several in turn) in one header, as the file has it; "" for none. */
 export function rawOf(header, { tag, creator }, frame = 0) {
   for (const path of Array.isArray(tag) ? tag : [tag]) {
-    const steps = stepsOf(path);
+    const steps = stepsFor(path);
     if (typeof steps === "string") continue;
     // What describes a frame goes before what the file says of all of them.
     const text = (textOf(inGroups(header, frame, steps, creator)) || textOf(follow(header, steps, creator))).trim();
@@ -82,10 +91,21 @@ export function sharedRaw(headers, given, frame = 0) {
 
 const TIMES = new Set(["StudyTime", "SeriesTime", "AcquisitionTime", "ContentTime", "InstanceCreationTime", "PatientBirthTime", "ContrastBolusStartTime", "ContrastBolusStopTime", "RadiopharmaceuticalStartTime", "RadiopharmaceuticalStopTime", "PerformedProcedureStepStartTime", "PerformedProcedureStepEndTime", "ScheduledProcedureStepStartTime"]);
 const time = (text) => (/^\d{4}/.test(text) ? `${text.slice(0, 2)}:${text.slice(2, 4)}${/^\d{6}/.test(text) ? `:${text.slice(4, 6)}` : ""}` : text);
-const isNumeric = (text) => /^\s*[-+]?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?\s*$/i.test(text);
+// A value is of any length: no part of this can match the same digits in two ways.
+const isNumeric = (text) => /^[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[-+]?\d+)?$/i.test(text);
+
+/** sharedRaw of `headers`, which looks each attribute up once. */
+export function reader(headers, frame) {
+  const found = new Map();
+  return ({ tag, creator }) => {
+    const key = JSON.stringify([tag, creator]);
+    if (!found.has(key)) found.set(key, sharedRaw(headers, { tag, creator }, frame));
+    return found.get(key);
+  };
+}
 
 /** `raw` as a reader wants it. date(yyyymmdd): in the viewer's format. */
-export function written(raw, { tag, decimals, max }, date) {
+export function written(raw, { tag, decimals, max = LIMITS.text }, date) {
   if (!raw) return "";
   const name = String(Array.isArray(tag) ? tag[0] : tag);
   const steps = stepsOf(name);
@@ -101,5 +121,5 @@ export function written(raw, { tag, decimals, max }, date) {
   };
   const text = plain(raw.split("\\").map(one).filter(Boolean).join(", ")).trim();
   const characters = [...text];
-  return max && characters.length > max ? `${characters.slice(0, max - 1).join("").trimEnd()}…` : text;
+  return characters.length > max ? `${characters.slice(0, max - 1).join("").trimEnd()}…` : text;
 }

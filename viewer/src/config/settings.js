@@ -9,8 +9,9 @@ const text = (value) => (typeof value === "string" ? value : null);
 // The members that are right, or null when none is.
 const members = (checks) => (value) => {
   if (!isObject(value)) return null;
-  const right = Object.entries(checks).filter(([name, isRight]) => Object.hasOwn(value, name) && isRight(value[name]));
-  return right.length ? Object.fromEntries(right.map(([name]) => [name, value[name]])) : null;
+  // Read once: what is checked is what is kept.
+  const right = Object.keys(checks).filter((name) => Object.hasOwn(value, name)).map((name) => [name, value[name]]).filter(([name, held]) => checks[name](held));
+  return right.length ? Object.fromEntries(right) : null;
 };
 const isFlag = (value) => typeof value === "boolean";
 

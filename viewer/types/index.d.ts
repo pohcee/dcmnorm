@@ -216,10 +216,11 @@ export interface ViewerSession {
     export(): Promise<SettingsFile>;
     /**
      * Uses `file` (the object, or its JSON text). `settings`: the names of those used. `protocols`: those stored; one that
-     * the reader has already isn't stored again. `skipped`, in the viewer's language: what can't be used, and why. Rejects
+     * the reader has already isn't stored again. `skipped`, in the viewer's language: what can't be used, and why.
+     * `notes`, likewise: what else the reader should know, such as how many rules of the text on the images changed. Rejects
      * with the code "not-settings" or "newer-settings", and then nothing has changed.
      */
-    import(file: SettingsFile | string): Promise<{ settings: string[]; protocols: Protocol[]; skipped: string[] }>;
+    import(file: SettingsFile | string): Promise<{ settings: string[]; protocols: Protocol[]; skipped: string[]; notes: string[] }>;
   };
   /** The rules of the text on the images (docs/viewer.md "Text on the images"). Feature "overlay-rules". */
   readonly overlayRules: {

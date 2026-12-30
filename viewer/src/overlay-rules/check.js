@@ -8,20 +8,27 @@ export const CORNERS = Object.freeze(["tl", "tr", "bl", "br"]);
 export const VIEWS = Object.freeze(["stack", "tiles", "plane", "3d", "slide", "document"]);
 /** What a study is beside the open one, by the viewer's own reckoning (roles.js). Any other word is the host's. */
 export const STUDY_ROLES = Object.freeze(["current", "prior", "sameDay", "later", "undated"]);
-export const LIMITS = Object.freeze({ rules: 100, lines: 8, values: 6, text: 200, list: 100, role: 40 });
+// around: characters of before and after. conditions: attributes of all rules of a set together, each of which is looked up in every image of a view.
+export const LIMITS = Object.freeze({ rules: 100, lines: 8, values: 6, text: 200, around: 40, list: 100, role: 40, conditions: 200 });
 
 const isObject = (value) => !!value && typeof value === "object" && !Array.isArray(value);
 const isText = (value, max = LIMITS.text) => typeof value === "string" && value.trim() !== "" && value.length <= max;
 const isNumber = (value) => typeof value === "number" && Number.isFinite(value);
-const shown = (value) => {
-  const text = JSON.stringify(value);
-  return text === undefined ? String(value) : text.length > 60 ? `${text.slice(0, 59)}…` : text;
-};
 // Characters that would move, hide or reorder what is beside them: controls, and the marks that turn the direction.
 // eslint-disable-next-line no-control-regex
 const UNSEEN = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g;
+// Marks without a width: of the direction, and joints. Not the two joiners (200c, 200d), which some names are written with.
+// eslint-disable-next-line no-misleading-character-class
+const MARKS = /[\u00ad\u061c\u200b\u200e\u200f\u2060-\u2064\u206a-\u206f\ufeff]/g;
 /** `value` as one line of plain text. */
-export const plain = (value) => String(value ?? "").replace(UNSEEN, " ");
+export const plain = (value) => String(value ?? "").replace(MARKS, "").replace(UNSEEN, " ");
+const shown = (value) => {
+  const text = plain(JSON.stringify(value) ?? value);
+  return text.length > 60 ? `${text.slice(0, 59)}…` : text;
+};
+// What a rule draws may not have them at all: a mark before a patient's number would turn the number round.
+const isPlain = (value) => plain(value) === value;
+const HIDDEN = "must not have line breaks or characters that can't be seen";
 
 /** Whether a host may call a study that ("baseline"): not a word that the viewer uses itself. */
 export const isHostRole = (word) => isText(word, LIMITS.role) && !STUDY_ROLES.some((own) => own.toLowerCase() === word.trim().toLowerCase());
@@ -69,10 +76,8 @@ function readTag(value, where, say) {
   return true;
 }
 
-const SHAPE = {
-  before: [(value) => typeof value === "string" && value.length <= LIMITS.text, `a text of up to ${LIMITS.text} characters`],
-  after: [(value) => typeof value === "string" && value.length <= LIMITS.text, `a text of up to ${LIMITS.text} characters`],
-};
+const AROUND = [(value) => typeof value === "string" && value.length <= LIMITS.around && isPlain(value), `a text of up to ${LIMITS.around} characters, without line breaks or characters that can't be seen`];
+const SHAPE = { before: AROUND, after: AROUND };
 const TAG_SHAPE = {
   ...SHAPE,
   decimals: [(value) => Number.isInteger(value) && value >= 0 && value <= 6, "0 to 6"],
@@ -85,6 +90,7 @@ function readValue(value, where, say) {
   if ([id, tag, text].filter((one) => one !== undefined).length !== 1) return void say(`${where}: must have one of value, tag and text`);
   if (text !== undefined) {
     if (!isText(text)) return void say(`${where}.text: must be a text of up to ${LIMITS.text} characters`);
+    if (!isPlain(text)) return void say(`${where}.text: ${HIDDEN}`);
     return checkMembers(shape, {}, where, say) ? { text } : undefined;
   }
   if (id !== undefined) {
@@ -143,6 +149,7 @@ function readRule(rule, where, say) {
   const at = isText(id) ? `rule ${shown(id)}` : where;
   if (!isText(id)) return void say(`${where}.id: must be a text`);
   if (name !== undefined && !isText(name)) return void say(`${at}.name: must be a text of up to ${LIMITS.text} characters`);
+  if (!isPlain(id) || !isPlain(name ?? "")) return void say(`${at}: its id and name ${HIDDEN}`);
   if (scope !== undefined && scope !== "org" && scope !== "personal") return void say(`${at}.scope: must be "org" or "personal"`);
   if (locked !== undefined && typeof locked !== "boolean") return void say(`${at}.locked: must be true or false`);
   if (locked && scope === "personal") return void say(`${at}.locked: only an organisation's rule can be`);
@@ -172,6 +179,7 @@ export function readSet(given) {
   if (rules.length > LIMITS.rules) say(`rules: only the first ${LIMITS.rules} are used`);
   const ids = new Set();
   const right = [];
+  let conditions = 0;
   for (const [i, rule] of rules.slice(0, LIMITS.rules).entries()) {
     const read = readRule(rule, `rules[${i}]`, say);
     if (!read) continue;
@@ -179,6 +187,12 @@ export function readSet(given) {
       say(`rule ${shown(read.id)}: is there twice`);
       continue;
     }
+    const more = (read.match.attributes || []).length;
+    if (conditions + more > LIMITS.conditions) {
+      say(`rule ${shown(read.id)}: the rules have more than ${LIMITS.conditions} attributes to match, all together`);
+      continue;
+    }
+    conditions += more;
     ids.add(read.id);
     right.push(read);
   }

@@ -1,15 +1,16 @@
 // Which rule says what a corner has, and the text of it.
 import { CORNERS, plain } from "./check.js";
 import { DEFAULT_RULES, VALUES } from "./defaults.js";
-import { rawOf, sharedRaw, written } from "./header.js";
+import { rawOf, reader, written } from "./header.js";
 import { ageText, hasRole, roleText } from "./roles.js";
 
 const asIs = (text, params = {}) => text.replace(/\{(\w+)\}/g, (all, name) => (name in params ? String(params[name]) : all));
 const lower = (value) => String(value).trim().toLowerCase();
 
-function fits(match, image) {
-  const { headers = [], frame = 0, view = "stack", study } = image;
-  const raw = (tag, creator) => sharedRaw(headers, { tag, creator }, frame);
+// read: `reader` of the image's headers, the same one for all rules.
+function fits(match, image, read) {
+  const { view = "stack", study } = image;
+  const raw = (tag, creator) => read({ tag, creator });
   const tests = {
     modalities: (list) => list.some((one) => lower(one) === lower(raw("Modality"))),
     sopClassUids: (list) => list.includes(raw("SOPClassUID")),
@@ -51,7 +52,7 @@ export function rulesInOrder({ org = null, personal = null } = {}) {
 }
 
 /** The rules that fit a pane, in that order: [{ rule, scope }]. */
-export const fitting = (sets, image) => rulesInOrder(sets).filter(({ rule }) => fits(rule.match, image));
+export const fitting = (sets, image, read = reader(image.headers, image.frame)) => rulesInOrder(sets).filter(({ rule }) => fits(rule.match, image, read));
 
 // The plain ones of VALUES.
 function calculated(id, { headers = [], frame = 0, study, values = {} }, t, date) {
@@ -71,10 +72,10 @@ function calculated(id, { headers = [], frame = 0, study, values = {} }, t, date
 }
 
 /** The text of one value of a rule, without its before and after; "" for none. */
-export function shownOf(value, image = {}, { t = asIs, date = (text) => text } = {}) {
+export function shownOf(value, image = {}, { t = asIs, date = (text) => text } = {}, read = reader(image.headers, image.frame)) {
   if (value.text !== undefined) return plain(value.text);
-  if (value.tag !== undefined) return written(sharedRaw(image.headers || [], value, image.frame), value, date);
-  return calculated(value.value, image, t, date);
+  if (value.tag !== undefined) return written(read(value), value, date);
+  return plain(calculated(value.value, image, t, date));
 }
 
 /**
@@ -89,11 +90,12 @@ export function shownOf(value, image = {}, { t = asIs, date = (text) => text } =
  * not those with an `own` value. A corner that no rule sets has no lines.
  */
 export function resolve(sets, image = {}, options = {}) {
-  const order = fitting(sets, image);
-  const taken = new Set(); // own values: each is in one place, the first corner that a rule which isn't the viewer's puts it in
+  const read = reader(image.headers, image.frame);
+  const order = fitting(sets, image, read);
+  const taken = new Set(); // own values: each is in one place, where the rule that is asked first puts it
   const chosen = CORNERS.map((id) => [id, order.find(({ rule }) => rule.corners[id])]);
   const out = {};
-  for (const [id, found] of [...chosen].sort(([, a], [, b]) => (a && a.scope === "builtin" ? 1 : 0) - (b && b.scope === "builtin" ? 1 : 0))) {
+  for (const [id, found] of [...chosen].sort(([, a], [, b]) => order.indexOf(a) - order.indexOf(b))) {
     const lines = [];
     for (const line of found ? found.rule.corners[id] : []) {
       const values = [];
@@ -101,7 +103,7 @@ export function resolve(sets, image = {}, options = {}) {
         const { own, slide } = value.value ? VALUES[value.value] : {};
         if (own && (taken.has(value.value) || (slide && image.view !== "slide"))) continue;
         if (own) taken.add(value.value);
-        values.push({ ...value, ...(own ? { own } : {}), shown: shownOf(value, image, options) });
+        values.push({ ...value, ...(own ? { own } : {}), shown: shownOf(value, image, options, read) });
       }
       const says = values.filter((value) => value.text === undefined);
       if (values.length && (says.length ? says.some((value) => value.own || value.shown) : line.every((value) => value.text !== undefined))) {

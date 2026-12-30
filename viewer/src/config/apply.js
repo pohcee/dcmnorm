@@ -22,7 +22,8 @@ import {
 } from "./schema.js";
 import { protocolChecks } from "../hanging/checks.js";
 import { SETTINGS, putSettings, takeSettings } from "./settings.js";
-import { isHostRole } from "../overlay-rules/check.js";
+import { isHostRole, readSet } from "../overlay-rules/check.js";
+import { same } from "../overlay-rules/merge.js";
 import { fitting, rulesInOrder, setOfList } from "../overlay-rules/resolve.js";
 import { OFF, fitLines, imageOf, paintCorners, placeKey, resolve } from "./overlay.js";
 import { closeOverlayEditor, openOverlayEditor } from "./overlay-editor.js";
@@ -475,14 +476,27 @@ const api = {
     const own = rules && rules.own("personal");
     return own ? { ...taken, overlays: structuredClone(own) } : taken;
   },
-  /** Takes them over, on the screen too -> Promise of { used, unused }: names. */
+  /**
+   * Takes them over, on the screen too -> Promise of { used, unused, rules }: names; rules: { problems, changed, isOff } of the text on the
+   * images: what is wrong with some, how many are new or others now, and whether the viewer's own text went off with them.
+   */
   async putSettings(given) {
     const { overlays: rules, ...others } = isObject(given) ? given : {};
     const done = putSettings(api.storage(), others);
     if (rules !== undefined) {
-      const set = SETTINGS.overlays.read(rules);
-      const isSaved = !!set && (await overlays.save("personal", set, null, { insist: true }).then(() => true, (error) => void warn(`the rules of the text on the images were not saved: ${why(error)}`)));
-      (isSaved ? done.used : done.unused).push("overlays");
+      const { set, problems } = readSet(rules);
+      const was = overlays.own("personal") || { rules: [] };
+      const kept = set && (await overlays.save("personal", set, null, { insist: true }).catch((error) => {
+        if (error && error.code === "not-valid") problems.push(why(error)); // too many with those there are, say
+        warn(`the rules of the text on the images were not saved: ${why(error)}`);
+      }));
+      (kept ? done.used : done.unused).push("overlays");
+      const before = new Map(was.rules.map((rule) => [rule.id, rule]));
+      done.rules = {
+        problems,
+        changed: kept ? kept.rules.filter((rule) => !same(rule, before.get(rule.id))).length : 0,
+        isOff: !!kept && kept.defaults === false && was.defaults !== false,
+      };
       if (!root) return done;
     }
     if (done.used.length) api.repaint();

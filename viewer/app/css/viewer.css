@@ -2224,14 +2224,27 @@ body.dv-opening .thumb-progress {
   display: none !important;
 }
 
+/* The words around a part give way before the part does, and a study or "Lossy" goes before what is beside it. */
+.hud-line > .hud-own::before,
+.hud-line > .hud-own::after {
+  flex: 0 1000 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+
 .hud-line > .hud-own::before {
   content: attr(data-before);
-  white-space: pre;
 }
 
 .hud-line > .hud-own::after {
   content: attr(data-after);
-  white-space: pre;
+}
+
+.hud-line > .hud-own:is([data-own="study"], [data-own="lossy"], [data-own="link"]) {
+  flex-shrink: 0;
+  max-width: 100%;
 }
 
 .hud-line > .hud-own:not([data-before])::before,

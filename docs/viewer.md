@@ -1562,7 +1562,7 @@ doesn't have isn't shown, nor a line without any. Where a pane is too low for al
 
 - `{ value }`, what the viewer calculates: `series`, `image`, `window`, `zoom`, `link`, `study` (the study's date, or which prior it is),
   `notes` (registration, fusion, what is missing or failed), `lossy`; on slides `magnification`, `slide`, `level`, `focalPlane`, `opticalPath`
-  and `count`. Each of these is in one place only and keeps its menu there. `link`, `study`, `notes` and `lossy` can be moved, not left out: where no
+  and `count`. Each of these is in one place only, where the rule that is asked first puts it, and keeps its menu there. `link`, `study`, `notes` and `lossy` can be moved, not left out: where no
   rule names them they are where the viewer has them. As plain text: `studyDate` (with it, `study` leaves the date out), `studyRole` ("Current", "Prior 1"), `studyAge` (the time to the open study),
   `studyDescription`, `accession`, `patientName`, `patientId`, `patientBirthDate`.
 - `{ tag }`, an attribute of the image: a keyword, a tag as `"(0018,0050)"`, or a path into a sequence
@@ -1571,6 +1571,10 @@ doesn't have isn't shown, nor a line without any. Where a pane is too low for al
 - `{ text }`, the same for every patient.
 
 `before` and `after` put a text around the first two, only where there is a value. All of it is shown as text, never as markup.
+They have up to 40 characters each. A rule with a line break or a character that can't be seen (a mark that turns the direction of text, say) in one of
+its texts is left out, since it could show a patient's number the wrong way round. In values of the image such characters are taken out, and a value is shown up to 200 characters.
+
+A set has up to 100 rules, a corner 8 lines, a line 6 values, a rule 20 `attributes` in its `match`, and all rules of a set together 200 of them.
 
 **Which rule counts.** For each corner the first rule that fits the pane and has that corner. `[]` is a corner that is empty on purpose. The
 rules are asked in this order: the organisation's with `locked: true`, the reader's, the organisation's others, the viewer's own (not with
@@ -1609,11 +1613,11 @@ start from. A rule that is wrong is named on the console and left out; the other
 **Info > Export my settings** downloads `viewer-settings.json`: the reader's settings (above), own hanging protocols and own rules of the text on the images. **Import
 my settings** takes such a file over on another computer. The settings of the file replace those there. Its protocols are added: one with the
 same rules isn't added again, and one with a name that is taken gets a number. What can't be used is said, and the rest
-is used. The file never has the reader's name (a colleague's work would be signed with it), what depends on the monitors (`screen`), saved states, drafts or
+is used. Of a file up to 200 protocols are taken. The reader is told how many rules of the text on the images changed, and when the file switches the viewer's own text off. The file never has the reader's name (a colleague's work would be signed with it), what depends on the monitors (`screen`), saved states, drafts or
 anything else of a patient.
 
 `session.settings.export()` resolves with the same content (`SettingsFile` in the types), and `session.settings.import(file)`
-takes it, or its text, and resolves with `{ settings, protocols, skipped }`. It rejects with the code `"not-settings"` or
+takes it, or its text, and resolves with `{ settings, protocols, skipped, notes }`, the last two as lines to show. It rejects with the code `"not-settings"` or
 `"newer-settings"`, and then nothing has changed. `tools.hide: ["settings"]` takes both lines out of the menu. Feature
 `settings-file`.
 

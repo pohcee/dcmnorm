@@ -3,7 +3,8 @@
  *
  *   make(store)        -> Promise of the file's content (SettingsFile in types/contract.d.ts)
  *   read(given)        -> it, checked: an object or its text. Throws an Error whose code is "not-settings" or "newer-settings"
- *   take(given, store) -> Promise of { settings, protocols, skipped }: what was used of it, and a line for each thing that wasn't
+ *   take(given, store) -> Promise of { settings, protocols, skipped, notes }: what was used of it, a line for each thing that wasn't,
+ *                         and what the reader should know of the rest
  *   menu({ store, setStatus }) -> { close() }: the two lines of the Info menu
  *
  * store: the reader's protocols (hanging-protocol-client.js). The settings are DV.viewerConfig's (src/config/settings.js).
@@ -22,6 +23,8 @@
   const TYPE = "dcmnorm-viewer-settings";
   const VERSION = 1;
   const MOST_BYTES = 4 * 1024 * 1024;
+  const MOST_PROTOCOLS = 200; // each is checked, compared and stored by itself
+  const MOST_SAID = 20;
   // Of a protocol: what the reader made of it. Its id, version and place are the store's.
   const MEMBERS = ["name", "enabled", "auto", "match", "studies", "layout", "link", "panes", "screens", "fold"];
 
@@ -85,12 +88,18 @@
   async function takeNow(given, store) {
     const file = read(given);
     const skipped = [];
-    const { used, unused } = await DV.viewerConfig.putSettings(file.settings);
+    const { used, unused, rules } = await DV.viewerConfig.putSettings(file.settings);
     if (used.includes("sidebarTab") && typeof DVFindingsPanel !== "undefined") DVFindingsPanel.settingsTaken(); // eslint-disable-line no-undef
     for (const name of unused) skipped.push(t("The setting {name} can't be used.", { name: name.slice(0, 100) }));
+    for (const why of rules ? rules.problems : []) skipped.push(t("Text on the images: {why}", { why: why.slice(0, 300) }));
+    const notes = [];
+    if (rules && rules.changed) notes.push(tn("{n} rule for the text on the images was added or changed.", "{n} rules for the text on the images were added or changed.", rules.changed));
+    if (rules && rules.isOff) notes.push(t("The viewer's own text on the images is switched off by this file."));
+    if (file.protocols.length > MOST_PROTOCOLS) skipped.push(t("Only the first {n} hanging protocols of the file are used.", { n: MOST_PROTOCOLS }));
+    const there = new Set(mineOf(store).map(rulesOf));
     const protocols = [];
     // The last one first: most stores put a new one at the top.
-    for (const listed of file.protocols.slice().reverse()) {
+    for (const listed of file.protocols.slice(0, MOST_PROTOCOLS).reverse()) {
       const protocol = isObject(listed) ? contentOf(listed) : {};
       const name = typeof protocol.name === "string" && protocol.name.trim() ? protocol.name.slice(0, 200) : t("without a name");
       const errors = errorsOf(protocol);
@@ -98,9 +107,10 @@
         skipped.push(t("The protocol {name} can't be used: {why}", { name, why: errors.slice(0, 3).join("; ") }));
         continue;
       }
-      if (mineOf(store).some((held) => rulesOf(held) === rulesOf(protocol))) continue; // there already, perhaps under another name
+      if (there.has(rulesOf(protocol))) continue; // there already, perhaps under another name
       try {
         protocols.unshift((await DVHangingFiles.keep(store, { protocol, notes: [] })).protocol); // eslint-disable-line no-undef
+        there.add(rulesOf(protocol));
       } catch (error) {
         skipped.push(t("The protocol {name} was not saved: {why}", { name, why: DVHangingProtocols.errorMessage(error) })); // eslint-disable-line no-undef
       }
@@ -108,15 +118,16 @@
     if (protocols.length) {
       await arrange(store, protocols).catch((error) => console.warn("[viewer] the imported protocols could not be put in their order:", error && error.message ? error.message : error));
     }
-    return { settings: used, protocols, skipped };
+    return { settings: used, protocols, skipped, notes };
   }
 
-  function said({ settings, protocols, skipped }) {
+  function said({ settings, protocols, skipped, notes = [] }) {
     const parts = [];
     if (settings.length || protocols.length) parts.push(t("Your settings were imported."));
     else if (!skipped.length) parts.push(t("You have these settings already."));
     if (protocols.length) parts.push(tn("{n} hanging protocol was added.", "{n} hanging protocols were added.", protocols.length));
-    return [...parts, ...skipped].join(" ");
+    const more = skipped.length - MOST_SAID;
+    return [...parts, ...notes, ...skipped.slice(0, MOST_SAID), ...(more > 0 ? [t("And {n} more.", { n: more })] : [])].join(" ");
   }
   const errorText = (error) => ({
     "not-settings": () => t("This file has no settings of this viewer."),

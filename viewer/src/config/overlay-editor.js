@@ -6,7 +6,7 @@
 //     overlays: DV.viewerConfig.overlays; controller: the pane that the picture is of; words: { t, date }; onChange(listener): the config's
 //   closeOverlayEditor(): without a question, as the viewer closes
 import { ATTRIBUTES } from "../overlay-rules/attributes.js";
-import { CORNERS, LIMITS, STUDY_ROLES, VIEWS, readSet } from "../overlay-rules/check.js";
+import { CORNERS, LIMITS, STUDY_ROLES, VIEWS, plain, readSet } from "../overlay-rules/check.js";
 import { DEFAULT_RULES, EXAMPLES, VALUES } from "../overlay-rules/defaults.js";
 import { mergeSets, same } from "../overlay-rules/merge.js";
 import { shownOf } from "../overlay-rules/resolve.js";
@@ -228,7 +228,7 @@ export function openOverlayEditor({ overlays, controller, words: said, onChange 
   const field = (label, $input) => $("<label class='oe-field'></label>").append($("<span></span>").text(label), $input);
   const input = (key, value, use, more = {}) =>
     $("<input type='text' class='form-control input-sm' autocomplete='off' dir='auto'>").attr({ "data-key": key, maxlength: LIMITS.text, ...more }).val(value).on("input", (event) => {
-      use(event.currentTarget.value);
+      use(plain(event.currentTarget.value));
       changed();
     });
   function drawRule() {
@@ -340,6 +340,10 @@ export function openOverlayEditor({ overlays, controller, words: said, onChange 
     $list.append($add);
   }
 
+  // Whether the image's own value may be filled in: of what tells kinds of images apart, never of one patient or person.
+  const PERSONAL = ["OperatorsName", "PerformingPhysicianName", "ImageComments"];
+  const isOfKind = (tag) => ["StationName", "InstitutionName"].includes(tag) || ATTRIBUTES.some((one) => one.tag === tag && one.group !== "Patient" && one.group !== "Study" && !PERSONAL.includes(tag));
+
   // A DICOM attribute as a condition: which, how it is compared, and with what.
   const isRightTag = (tag, creator) => readSet({ version: 1, rules: [{ id: "x", corners: { tl: [[{ tag, ...(creator ? { creator } : {}) }]] } }] }).problems.length === 0;
   function attributeInputs(attribute, i) {
@@ -364,7 +368,7 @@ export function openOverlayEditor({ overlays, controller, words: said, onChange 
     };
     $test.val(test).on("change", () => {
       const name = $test.val();
-      const now = shownOf({ tag: attribute.tag, ...(attribute.creator ? { creator: attribute.creator } : {}) }, image);
+      const now = !isOfKind(attribute.tag) ? "" : shownOf({ tag: attribute.tag, ...(attribute.creator ? { creator: attribute.creator } : {}) }, image);
       set(name, name === "min" || name === "max" ? String(parseFloat(now) || 0) : now || "?");
       changed();
       drawRule();
@@ -546,7 +550,7 @@ export function openOverlayEditor({ overlays, controller, words: said, onChange 
       }
       $value.append($("<b dir='auto'></b>").text(value.text !== undefined ? t("Fixed text") : nameOf(value)));
       const $fields = $("<div class='oe-fields'></div>").appendTo($value);
-      const text = (label, key) => $fields.append(field(label, input(`value ${key}`, value[key] || "", (typed) => (typed ? (value[key] = typed) : delete value[key]))));
+      const text = (label, key) => $fields.append(field(label, input(`value ${key}`, value[key] || "", (typed) => (typed ? (value[key] = typed) : delete value[key]), { maxlength: LIMITS.around })));
       const number = (label, key, low, high) => {
         const $number = $("<input type='number' class='form-control input-sm'>").attr({ "data-key": `value ${key}`, min: low, max: high }).val(value[key] ?? "").on("input", (event) => {
           const typed = event.currentTarget.value;
@@ -613,7 +617,7 @@ export function openOverlayEditor({ overlays, controller, words: said, onChange 
       };
       const $text = $("<input type='text' class='form-control input-sm' data-key='fixed' dir='auto'>").attr({ "aria-label": t("Fixed text"), placeholder: t("Fixed text"), maxlength: LIMITS.text });
       const addText = () => {
-        const text = $text.val().trim();
+        const text = plain($text.val()).trim();
         if (!text) return;
         $text.val("");
         putIn({ text }, { corner });

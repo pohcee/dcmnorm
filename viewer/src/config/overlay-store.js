@@ -69,7 +69,7 @@ export function overlayStore({ host = null, storage, given, allowed, warn, deadl
   const reload = async () => {
     if (!host || closed) return;
     try {
-      await load(); // however late it comes, the rules are followed then
+      await inTime("load", load); // however late it comes, the rules are followed then
     } catch (error) {
       if (!closed) warn(`stores.overlays.load() failed: ${why(error)}`);
     }

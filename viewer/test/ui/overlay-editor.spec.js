@@ -254,3 +254,45 @@ test("a low pane: the last lines of plain text go, and come back with the room",
   await page.evaluate(() => globalThis.DV.viewportGrid.setLayout("1x1"));
   await expect.poll(seen).toHaveLength(8);
 });
+
+test("a settings file can't turn or push away what the panes say, and what it changes is said", async ({ page }) => {
+  await open(page);
+  const take = (overlays) => page.evaluate((overlays) => window.__host.session.settings.import({ type: "dcmnorm-viewer-settings", version: 1, settings: { overlays } }), overlays);
+  const wrong = await take({
+    version: 1,
+    defaults: false,
+    rules: [
+      { id: "turned", corners: { tr: [[{ tag: "PatientID", before: "\u202e" }]] } },
+      { id: "pushed", corners: { tl: [[{ value: "study", before: "\n".repeat(30) }]] } },
+      { id: "right", corners: { tr: [[{ tag: "PatientID", before: "\u05d0 ", after: " \u05d0" }]], br: [[{ value: "study", before: "w".repeat(40) }, { text: "x".repeat(200) }]] } },
+    ],
+  });
+  expect(wrong.settings).toEqual(["overlays"]);
+  expect(wrong.skipped).toHaveLength(2);
+  expect(wrong.notes).toEqual(["1 rule for the text on the images was added or changed.", "The viewer's own text on the images is switched off by this file."]);
+  await expect(hud(page, "top-right").locator(".hud-line bdi")).toHaveText("SYN-A");
+  await expect(hud(page, "top-right").locator(".hud-line")).toHaveText("\u05d0 SYN-A \u05d0");
+  // Whatever stands beside it, the study's date is there in full.
+  const date = hud(page, "bottom-right").locator(".hud-study-date");
+  await expect(date).toBeVisible();
+  expect(await date.evaluate((el) => {
+    const [own, box, line] = [el, el.closest(".hud-own"), el.closest(".hud-line")].map((one) => one.getBoundingClientRect());
+    return own.width > 30 && el.scrollWidth <= el.clientWidth + 1 && own.right <= box.right + 1 && box.left >= line.left - 1 && box.right <= line.right + 1;
+  })).toBe(true);
+  // The same file again changes nothing.
+  expect((await take({ version: 1, defaults: false, rules: [] })).notes).toEqual([]);
+});
+
+test("a condition on a patient's attribute doesn't start with this patient's value", async ({ page }) => {
+  await open(page);
+  await edit(page);
+  await addRule(page);
+  await editor(page).locator(".oe-add-condition").selectOption("attributes");
+  const row = editor(page).locator(".oe-attribute");
+  for (const [tag, value] of [["PatientID", "?"], ["Modality", "CT"]]) {
+    await row.locator("input").first().fill(tag);
+    await row.locator("select").selectOption("contains");
+    await expect(row.locator("input").last()).toHaveValue(value);
+    await row.locator("select").selectOption("exists");
+  }
+});

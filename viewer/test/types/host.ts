@@ -263,8 +263,8 @@ export async function show(element: Element, storage: StudyStorage, files: File[
     session.on("protocols-changed", ({ source, protocols, added, reordered }) => source === "viewer" && console.log(protocols.length, added.join(), reordered));
     console.log(session.hanging.list().length, (await session.hanging.refresh()).length);
     const mine = await session.settings.export();
-    const { settings: used, protocols: added, skipped } = await session.settings.import(JSON.stringify(mine));
-    console.log(mine.settings.brush?.size, used.join(), added[0]?.id, skipped.join());
+    const { settings: used, protocols: added, skipped, notes: remarks } = await session.settings.import(JSON.stringify(mine));
+    console.log(mine.settings.brush?.size, used.join(), added[0]?.id, skipped.join(), remarks.join());
     const rules: OverlaySet = {
       version: 1,
       rules: [

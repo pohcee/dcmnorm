@@ -118,13 +118,14 @@ const ownNames = () => Object.getOwnPropertyNames(window).filter((name) => name.
 // What the two tests below don't make the page ask for, and why it is in the package all the same.
 const NOT_ASKED = [
   [/^(LICENSE|NOTICE|README\.md|licenses\/.+|package\.json)$|\/(MIT-)?(LICENSE|NOTICE)[^/]*$/, "documents"],
-  [/^[a-z]+\.d\.ts$/, "types"],
+  [/^[a-z]+(-[a-z]+)*\.d\.ts$/, "types"],
   [/^src\/viewer\/package\.json$/, "for Node: these files are plain scripts"],
   [/^classic\//, "for a page opened from disk, tested below"],
   [/^src\/hanging\/vectors\.json$/, "the test vectors of a host's own tests"],
   [/^src\/messages\/[\w-]+\.js$/, "a language's catalog, loaded only for that language (language.spec.js)"],
   [/^((src\/)?(labeling|model)(\/[\w-]+)?\.js)$/, "for labeling, and a host that asks a model (labeling.spec.js)"],
   [/^(src\/)?sources(\/[\w-]+)*\.js$/, "for a page whose start screen has more than the files of this computer (idc.spec.js)"],
+  [/^(overlay-rules|src\/overlay-rules\/index)\.js$/, "the rules of the text on the images without a viewer (overlay-rules.test.js)"],
   [/^surface\.js$/, "for a page of the host's own on a second screen"],
   [/^src\/core\/movie\/movie-(worker|writer)\.js$/, "the worker of Save movie (movie.spec.js)"],
   [/^src\/core\/decode\/registration-(worker|match|volume)\.js$/, "the worker that registers a prior (registration.spec.js)"],

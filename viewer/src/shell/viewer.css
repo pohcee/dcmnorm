@@ -2986,8 +2986,10 @@
 .dv-viewer:not(#_) .hud-line > .hud-own > * + * { margin-left: 6px; }
 .dv-viewer:not(#_) .hud-line > .hud-own[data-own="notes"] { display: block; white-space: normal; }
 .dv-viewer:not(#_) .hud-line[data-cut], .dv-viewer:not(#_) .hud-line [hidden], .dv-viewer:not(#_) .hud-line > .hud-own:not(:has(> :not(:empty, .hidden, [hidden], [data-dv-off]))), .dv-viewer:not(#_) .hud-line:not([data-fixed]):not(:has(> .hud-field:not([data-field="text"], :empty), > .hud-own > :not(:empty, .hidden, [hidden], [data-dv-off]))) { display: none !important; }
-.dv-viewer:not(#_) .hud-line > .hud-own::before { content: attr(data-before); white-space: pre; }
-.dv-viewer:not(#_) .hud-line > .hud-own::after { content: attr(data-after); white-space: pre; }
+.dv-viewer:not(#_) .hud-line > .hud-own::before, .dv-viewer:not(#_) .hud-line > .hud-own::after { flex: 0 1000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
+.dv-viewer:not(#_) .hud-line > .hud-own::before { content: attr(data-before); }
+.dv-viewer:not(#_) .hud-line > .hud-own::after { content: attr(data-after); }
+.dv-viewer:not(#_) .hud-line > .hud-own:is([data-own="study"], [data-own="lossy"], [data-own="link"]) { flex-shrink: 0; max-width: 100%; }
 .dv-viewer:not(#_) .hud-line > .hud-own:not([data-before])::before, .dv-viewer:not(#_) .hud-line > .hud-own:not([data-after])::after { display: none; }
 .dv-viewer:not(#_) .hud-line > :is(.hud-field:not(:empty), .hud-own:has(> :not(:empty, .hidden, [hidden], [data-dv-off]))) ~ .hud-field::before, .dv-viewer:not(#_) .hud-line > :is(.hud-field:not(:empty), .hud-own:has(> :not(:empty, .hidden, [hidden], [data-dv-off]))) ~ .hud-own:not([data-before])::before { content: " \00b7 "; display: inline; white-space: pre; }
 .dv-viewer:not(#_) .hud-line > :is(.hud-field:not(:empty), .hud-own:has(> :not(:empty, .hidden, [hidden], [data-dv-off]))) ~ .hud-own[data-before]::before { content: " \00b7 " attr(data-before); }
