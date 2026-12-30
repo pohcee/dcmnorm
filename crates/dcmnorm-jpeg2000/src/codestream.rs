@@ -174,15 +174,22 @@ pub fn uses_mct(codestream: &[u8]) -> Option<bool> {
 /// The most bytes that may stand where the end marker should be: zeros or `FF`s written over it, and padding.
 const MAX_BYTES_FOR_EOC: usize = 4;
 
-/// Where the end marker (EOC, `FFD9`) of a raw codestream belongs, if it isn't there and is provably all that is
-/// missing; `None` for a codestream that has it, and for one that lacks anything else.
-///
-/// Some encoders write zeros over the marker. The image is complete then, and this proves it from the tile-part headers
-/// (T.800 A.4.2) alone: each says how long its tile-part is (`Psot`), which is followed from one to the next up to the
-/// end of the last, inside the data; each tile of the image has all the tile-parts that it says it has (`TNsot`), in
-/// order; and after the last there is nothing but up to [`MAX_BYTES_FOR_EOC`] bytes `00` or `FF`. A codestream that
-/// doesn't say one of these isn't given the benefit of the doubt.
-pub fn missing_end_marker(codestream: &[u8]) -> Option<usize> {
+/// The tile-parts of a raw codestream that are there from their first byte to their last.
+struct TileParts {
+    /// The end of the last of them.
+    end: usize,
+    /// How many there are.
+    count: usize,
+    /// Every tile says how many tile-parts it has (`TNsot`), and has them.
+    complete: bool,
+    /// After them comes the start of another one, whose length (`Psot`) runs past the end of the data, or whose
+    /// header does.
+    cut: bool,
+}
+
+/// Follows the tile-part headers (T.800 A.4.2) from one to the next: each says how long its tile-part is (`Psot`).
+/// `None` if one of them can't be right, or has an open end (`Psot` 0).
+fn whole_tile_parts(codestream: &[u8]) -> Option<TileParts> {
     let u16_at = |at: usize| {
         Some(u16::from_be_bytes(
             codestream.get(at..at + 2)?.try_into().ok()?,
@@ -219,33 +226,106 @@ pub fn missing_end_marker(codestream: &[u8]) -> Option<usize> {
 
     // Of each tile: the tile-parts there are, and how many there should be once one of them says so.
     let mut parts = vec![(0u16, None::<u8>); tile_count as usize];
+    let (mut count, mut cut) = (0, false);
     while codestream.get(pos..pos + 2) == Some(&[0xFF, SOT]) {
         // Lsot (2), Isot (2), Psot (4), TPsot (1), TNsot (1)
+        if codestream.len() < pos + 12 {
+            cut = true;
+            break;
+        }
         let length = u32_at(pos + 6)? as usize;
-        let (index, count) = (*codestream.get(pos + 10)?, *codestream.get(pos + 11)?);
+        let (index, total) = (codestream[pos + 10], codestream[pos + 11]);
         let (seen, expected) = parts.get_mut(usize::from(u16_at(pos + 4)?))?;
         // SOT (12 bytes) and SOD (2) are in every tile-part. A Psot of 0 is "up to EOC".
         if u16_at(pos + 2)? != 10 || length < 14 || u16::from(index) != *seen {
             return None;
         }
-        if count != 0 {
-            if expected.is_some_and(|expected| expected != count) {
+        if total != 0 {
+            if expected.is_some_and(|expected| expected != total) {
                 return None;
             }
-            *expected = Some(count);
+            *expected = Some(total);
+        }
+        if length > codestream.len() - pos {
+            // Another tile-part after its start: the length is wrong, not the end missing.
+            if has_tile_part_inside(&codestream[pos + 12..]) {
+                return None;
+            }
+            cut = true;
+            break;
         }
         *seen += 1;
-        pos = pos.checked_add(length)?;
-        if pos > codestream.len() {
-            return None;
-        }
+        count += 1;
+        pos += length;
     }
     let complete = parts
         .iter()
         .all(|&(seen, expected)| expected.is_some_and(|expected| u16::from(expected) == seen));
-    let rest = &codestream[pos..];
-    (complete && rest.len() <= MAX_BYTES_FOR_EOC && rest.iter().all(|&b| b == 0x00 || b == 0xFF))
-        .then_some(pos)
+    Some(TileParts {
+        end: pos,
+        count,
+        complete,
+        cut,
+    })
+}
+
+/// Whether another tile-part starts in `rest`, which begins after the SOT marker segment of one. Its packet data can't
+/// hold that marker (an FF there is followed by at most 8F), but the marker segments before the data can.
+fn has_tile_part_inside(rest: &[u8]) -> bool {
+    let mut pos = 0usize;
+    while let Some(&[0xFF, marker, high, low]) = rest.get(pos..pos + 4) {
+        if marker == SOD {
+            break;
+        }
+        pos += 2 + usize::from(u16::from_be_bytes([high, low]));
+    }
+    rest.get(pos..).is_some_and(|data| {
+        data.windows(4)
+            .any(|bytes| bytes == [0xFF, SOT, 0x00, 0x0A])
+    })
+}
+
+/// Whether `rest`, what follows the last tile-part, is no more than what may stand in the end marker's place.
+fn is_filling(rest: &[u8]) -> bool {
+    rest.len() <= MAX_BYTES_FOR_EOC && rest.iter().all(|&b| b == 0x00 || b == 0xFF)
+}
+
+/// Where the end marker (EOC, `FFD9`) of a raw codestream belongs, if it isn't there and is provably all that is
+/// missing; `None` for a codestream that has it, and for one that lacks anything else.
+///
+/// Some encoders write zeros over the marker. The image is complete then, and this proves it from the tile-part headers
+/// (T.800 A.4.2) alone: each says how long its tile-part is (`Psot`), which is followed from one to the next up to the
+/// end of the last, inside the data; each tile of the image has all the tile-parts that it says it has (`TNsot`), in
+/// order; and after the last there is nothing but up to [`MAX_BYTES_FOR_EOC`] bytes `00` or `FF`. A codestream that
+/// doesn't say one of these isn't given the benefit of the doubt.
+pub fn missing_end_marker(codestream: &[u8]) -> Option<usize> {
+    let parts = whole_tile_parts(codestream)?;
+    (parts.complete && !parts.cut && is_filling(&codestream[parts.end..])).then_some(parts.end)
+}
+
+/// What can be shown of a raw codestream that is cut off: its whole tile-parts, with an end marker after them. `None`
+/// for a codestream that isn't cut off, one that lacks only its end marker (see [`missing_end_marker`]), and one that
+/// is cut off inside its first tile-part, of which nothing can be shown.
+///
+/// Cut off is a codestream that ends inside a tile-part, or right after one although it doesn't say that this was the
+/// last. One that has its end marker isn't: a tile-part that seems to run past it is damage, which is for the decoder to
+/// refuse.
+///
+/// [`decode`](crate::htj2k::decode) refuses a codestream that is cut off. Give it this one to show the image, together
+/// with the warning that [`defect`] tells. Don't store what it decodes as if it were the image.
+pub fn whole_part_of_cut_off(codestream: &[u8]) -> Option<Vec<u8>> {
+    let filling = codestream
+        .iter()
+        .rev()
+        .take(MAX_BYTES_FOR_EOC)
+        .take_while(|&&b| b == 0x00 || b == 0xFF)
+        .count();
+    if (0..=filling).any(|n| codestream[..codestream.len() - n].ends_with(&EOC)) {
+        return None;
+    }
+    let parts = whole_tile_parts(codestream)?;
+    let ends_early = parts.cut || (!parts.complete && is_filling(&codestream[parts.end..]));
+    (parts.count > 0 && ends_early).then(|| [&codestream[..parts.end], &EOC].concat())
 }
 
 /// `codestream` with the end marker that it lacks, if [`missing_end_marker`] says that nothing else is missing.
@@ -262,10 +342,11 @@ pub(crate) fn with_end_marker(codestream: &[u8]) -> Cow<'_, [u8]> {
 /// What is wrong with a codestream that is decoded nevertheless, the worst last.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Defect {
-    /// It lacks its end marker (EOC) and nothing else, so its samples are right: see [`missing_end_marker`].
+    /// It lacks its end marker (EOC) and nothing else, so its samples are right: the tile-part headers prove it (see
+    /// [`missing_end_marker`]), or every packet is there.
     EndMarkerMissing,
-    /// Part of the image isn't there, although it has an end marker: see [`lacks_image_data`]. Its samples are not
-    /// those of the image that was encoded.
+    /// Part of the image isn't there: see [`lacks_image_data`] and [`whole_part_of_cut_off`]. Its samples are not those
+    /// of the image that was encoded.
     ImageDataMissing,
 }
 
@@ -284,6 +365,16 @@ pub fn defect(fragment: &[u8]) -> Option<Defect> {
     if missing_end_marker(fragment).is_some() {
         return Some(Defect::EndMarkerMissing);
     }
+    if let Some(left) = whole_part_of_cut_off(fragment) {
+        // Without a count of the tile-parts it may turn out that every packet is there.
+        return packets_missing(&left).map(|missing| {
+            if missing {
+                Defect::ImageDataMissing
+            } else {
+                Defect::EndMarkerMissing
+            }
+        });
+    }
     let codestream = locate(fragment)?.codestream;
     lacks_image_data(codestream).then_some(Defect::ImageDataMissing)
 }
@@ -294,16 +385,20 @@ pub fn defect(fragment: &[u8]) -> Option<Defect> {
 /// This reads the packet headers. The tile-part headers alone don't tell: a tile-part needn't say how many its tile
 /// has (`TNsot` 0). `false` for a codestream that can't be read, which is for the decoder to refuse.
 pub fn lacks_image_data(codestream: &[u8]) -> bool {
+    packets_missing(codestream).unwrap_or(false)
+}
+
+/// [`lacks_image_data`], or `None` for a codestream that can't be read or has no end marker.
+fn packets_missing(codestream: &[u8]) -> Option<bool> {
     // FFD9 can't be inside packet data, whose FFs are followed by at most 8F.
-    let Some(end) = codestream.windows(2).rposition(|marker| marker == EOC) else {
-        return false;
-    };
+    let end = codestream.windows(2).rposition(|marker| marker == EOC)?;
     // With the end marker `j2k` takes missing packets for empty ones.
     let settings = DecodeSettings::strict().with_partial_codestream(true);
     J2kView::parse_with_settings(&codestream[..end], settings)
         .and_then(J2kDecoder::from_view)
         .and_then(|mut decoder| decoder.codestream_completeness())
-        .is_ok_and(|completeness| !completeness.is_complete())
+        .ok()
+        .map(|completeness| !completeness.is_complete())
 }
 
 #[cfg(test)]
@@ -493,6 +588,61 @@ mod tests {
         for cut in 0..end {
             assert_eq!(missing_end_marker(&whole[..cut]), None, "cut at {cut}");
         }
+    }
+
+    #[test]
+    fn what_can_be_shown_of_a_codestream_that_is_cut_off() {
+        let whole = include_bytes!("testdata/lrcp-12-tile-parts.j2k");
+        let (parts, end) = tile_parts(whole);
+        for cut in 0..end {
+            // the tile-parts that end before the cut
+            let kept = parts[1..].iter().rposition(|&start| start <= cut);
+            let expected = kept.map(|i| [&whole[..parts[i + 1]], &EOC].concat());
+            assert_eq!(whole_part_of_cut_off(&whole[..cut]), expected, "at {cut}");
+        }
+        // It isn't cut off, or only the marker is gone.
+        for tail in [&[][..], &EOC, &[0xFF, 0xD9, 0], &[0, 0], &[0xFF]] {
+            let stream = [&whole[..end], tail].concat();
+            assert_eq!(whole_part_of_cut_off(&stream), None, "{tail:02X?}");
+        }
+        // Padded to an even length after the cut.
+        let padded = [&whole[..parts[4]], &[0]].concat();
+        assert_eq!(
+            whole_part_of_cut_off(&padded),
+            Some([&whole[..parts[4]], &EOC].concat())
+        );
+
+        // Damage: a length that runs past an end marker, one that ends elsewhere, bytes that are no tile-part, and a
+        // tile-part that isn't the next one.
+        let damaged = |change: &dyn Fn(&mut Vec<u8>)| {
+            let mut stream = whole.to_vec();
+            change(&mut stream);
+            whole_part_of_cut_off(&stream)
+        };
+        assert_eq!(damaged(&|s| s[parts[5] + 6] = 0x7F), None);
+        assert_eq!(damaged(&|s| s[parts[5] + 9] ^= 0x01), None);
+        // The same in one that is cut off as well.
+        assert_eq!(
+            damaged(&|s| {
+                s.truncate(parts[8] + 20);
+                s[parts[5] + 6] = 0x7F;
+            }),
+            None
+        );
+        assert_eq!(
+            damaged(&|s| {
+                s.truncate(parts[8] + 20);
+                s[parts[5]] = 0;
+            }),
+            None
+        );
+        assert_eq!(
+            damaged(&|s| {
+                s.truncate(parts[8] + 20);
+                s.drain(parts[3]..parts[4]);
+            }),
+            None
+        );
     }
 
     #[test]

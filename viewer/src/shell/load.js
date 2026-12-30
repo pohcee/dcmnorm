@@ -62,6 +62,7 @@ const SCRIPTS = [
   "../viewer/view-state.js",
   "../viewer/measurements.js",
   "../viewer/cad-marks.js",
+  "../viewer/study-objects.js",
   "../viewer/segmentation-model.js",
   "../viewer/segmentation-contours.js",
   "../viewer/segmentation-mask.js",

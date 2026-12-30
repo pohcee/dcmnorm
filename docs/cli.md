@@ -353,9 +353,10 @@ metadata. No pixel codec ever runs, so it stays cheap enough for a full-archive 
 
 JPEG 2000 frames that are whole but for their end marker (EOC) are a warning
 (`pixel/jpeg2000-end-marker-missing`): dcmnorm decodes them, other software may not. So are those
-that lack part of their image data although they have an end marker
-(`pixel/jpeg2000-image-data-missing`): dcmnorm decodes what is there, with less detail than the image
-had or with blank parts.
+that lack part of their image data (`pixel/jpeg2000-image-data-missing`): dcmnorm shows what is there,
+with less detail than the image had or with blank parts. Of a frame that is cut off, these are the
+tile-parts that are there in full; one that has none can't be shown. A frame that is cut off is not
+converted to another transfer syntax: that is an error, since the new file would look whole.
 
 For video it also compares `NumberOfFrames` with the pictures in the stream (an error), and the
 length of `FrameTimeVector` and `PerFrameFunctionalGroupsSequence` (a warning). It doesn't decode

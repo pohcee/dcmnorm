@@ -17,7 +17,7 @@
  *       the frames of this image, and `place`. hasUnplaced: there are marks for it that nothing says the place of
  *
  * Marks are off until the reader turns them on, for the whole study (config.cadMarks: on from the start), so that the images can
- * be read first. A pane whose image a report is about says that there are results, and not what they are, until then.
+ * be read first. Until then the icon over an image that a report is about says that there are results, and not what they are.
  */
 (function (DV) {
 const { t, tn } = typeof DVI18n !== "undefined" ? DVI18n : require("./i18n.js");
@@ -271,6 +271,7 @@ function choose(controller, change) {
   const of = chosen.get(controller.studyStore);
   of.set(uid, { ...of.get(uid), ...change });
   CadLayer.renderAll();
+  if (DV.studyObjects) DV.studyObjects.changed();
 }
 
 // The image and those that it is made from.
@@ -301,6 +302,19 @@ function resultsOf(study, header) {
   }
   return results.length ? results : null;
 }
+
+/** The reports of a study that no later one replaces: their SOP Instance UIDs. */
+const reportSopsOf = (entry) => new Set(((studyOf(entry) || {}).reports || []).map((report) => report.sop));
+
+/** Whether the report `sop` is about the image with `header`. */
+function isAbout(entry, sop, header) {
+  const study = studyOf(entry);
+  const all = study && study.reports.find((report) => report.sop === sop);
+  return !!all && sopsOf(header).some((one) => all.images.has(one));
+}
+
+/** Whether the report has marks for that image that can't be placed on it. */
+const isUnplaced = (entry, sop, header) => ((studyOf(entry) && resultsOf(studyOf(entry), header)) || []).some(({ report, hasUnplaced }) => report.sop === sop && hasUnplaced);
 
 // ---- drawing ----
 
@@ -448,7 +462,7 @@ class CadLayer {
       const isOther = choice.marks && images.length > 0 && images.every(({ ctx }) => ctx.modality === "MG");
       return isOther ? { text: t("CAD: this image wasn't analyzed"), tone: "muted", title } : null;
     }
-    if (!choice.marks) return { text: t("CAD results: off"), tone: "", title };
+    if (!choice.marks) return null; // there are some: the icons say so (study-objects.js), and turn them on
     const results = about.flatMap((image) => image.results);
     const marks = about.flatMap((image) => image.results.flatMap((one) => one.marks.filter((mark) => !mark.isPart).map((mark) => ({ mark, ctx: image.ctx }))));
     const wanted = marks.filter(({ mark }) => choice.optional || mark.intent !== "optional");
@@ -492,7 +506,7 @@ function menuState(controller) {
   const layer = controller && controller.cadLayer;
   const images = layer ? layer.shown() : [];
   const choice = choiceOf(controller || {});
-  if (!images.length || !layer.lineOf(images, choice)) return null;
+  if (!images.some(({ results }) => results) && !(layer && layer.lineOf(images, choice))) return null;
   const items = [{ id: "marks", label: t("Show CAD marks"), checkable: true, checked: choice.marks }];
   if (!choice.marks) return { items };
   const { reports } = studyOf(controller.studyEntry);
@@ -556,6 +570,6 @@ if (DV.studyViews) {
   });
 }
 
-DV.cadMarks = { readReport, reportsOf, placeOf, framesOf, resultsOf, linesOf, groupsOf, menuState, perform, CadLayer };
+DV.cadMarks = { readReport, reportsOf, placeOf, framesOf, resultsOf, reportSopsOf, isAbout, isUnplaced, isOn: (of) => choiceOf(of).marks, show: (of, marks) => choose(of, { marks: !!marks }), linesOf, groupsOf, menuState, perform, CadLayer };
 if (typeof module !== "undefined" && module.exports) module.exports = DV.cadMarks;
 })((globalThis.DV = globalThis.DV || {}));

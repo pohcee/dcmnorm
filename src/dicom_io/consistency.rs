@@ -560,7 +560,8 @@ fn check_pixel_structure(object: &DefaultDicomObject, findings: &mut Vec<Consist
                         "pixel/jpeg2000-image-data-missing",
                         format!(
                             "{incomplete} of {number_of_frames} JPEG 2000 frame(s) lack part of their image data; dcmnorm \
-                             decodes what is there, with less detail than the image had or with blank parts"
+                             shows what is there, with less detail than the image had or with blank parts, but \
+                             doesn't convert a frame that is cut off"
                         ),
                         vec![tags::PIXEL_DATA],
                     );

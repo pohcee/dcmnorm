@@ -306,7 +306,7 @@ function paint() {
 
 // ---- events ----
 
-const READS = { "annotations-changed": "annotations", "key-images-changed": "keyImages", "segmentations-changed": "segmentations", "active-segment-changed": "activeSegment", "parametric-maps-changed": "parametricMaps", "view-changed": "state", "tool-changed": "tool" };
+const READS = { "annotations-changed": "annotations", "key-images-changed": "keyImages", "segmentations-changed": "segmentations", "active-segment-changed": "activeSegment", "parametric-maps-changed": "parametricMaps", "objects-changed": "objects", "view-changed": "state", "tool-changed": "tool" };
 const SEGMENTS = "segmentations-changed"; // told with what was done, `changes`, since it was told last
 const reads = (mine, event) => JSON.stringify(mine.view[READS[event]]());
 
@@ -398,6 +398,8 @@ function endEvents(mine) {
   mine.segmentChanges = [];
   mine.maps();
   mine.maps = () => {};
+  mine.objects();
+  mine.objects = () => {};
 }
 
 function switchedOff(id, what, error) {
@@ -591,6 +593,7 @@ const api = {
       segmentChanges: [], // what was done to the segmentations and isn't told yet
       segments: () => {}, // ends following them
       maps: () => {}, // and the parametric maps
+      objects: () => {}, // and what is on of the study's objects
     };
     // What is asked of a study that is left has no answer any more.
     const ofStudy = async (none, ask) => {
@@ -647,6 +650,12 @@ const api = {
       });
     }
     if (DV.parametricMaps) mine.maps = DV.parametricMaps.on(({ changes }) => changes.length && mayHaveChanged("parametric-maps-changed"));
+    if (DV.studyObjects) {
+      mine.objects = DV.studyObjects.on(() => {
+        mayHaveChanged("objects-changed");
+        mayHaveChanged("view-changed"); // it says which segmentations are on
+      });
+    }
     if (!mine.followed) {
       mine.followed = true;
       // They may be allowed now, or not any more.
@@ -738,6 +747,12 @@ const api = {
   parametricMaps: Object.freeze({
     list: () => (session && session.grid ? structuredClone(session.view.parametricMaps()) : []),
     ...mapCalls(async (fn) => fn(pageMaps(), null)),
+  }),
+
+  /** What the study has beside its images, for the page (session.objects), as ctx.session.objects. */
+  objects: Object.freeze({
+    list: () => (session && session.grid ? structuredClone(session.view.objects()) : []),
+    setShown: async (sop, shown) => !!session && !!session.grid && session.view.showObject(sop, shown),
   }),
 
   activeSegmentChanged: () => mayHaveChanged("active-segment-changed"),

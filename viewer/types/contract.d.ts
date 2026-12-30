@@ -365,6 +365,11 @@ export interface ViewerConfig {
     overlap: "replace" | "allow";
     /** Of new segmentations; "binary" is the default. */
     encoding: SegmentationEncoding;
+    /**
+     * Whether the study's segmentations are over the images from the start. Without it, or `false`, the reader turns each on; what is drawn or made here is
+     * on in any case. Feature "study-objects".
+     */
+    shown: boolean;
   }> | null;
   /**
    * Whether a save of measurements also writes a measurement report (SR, TID 1500) to the sink. Without it: unless the host has its own
@@ -665,6 +670,8 @@ export interface ExtensionSession {
   readonly segmentations: Segmentations;
   /** Feature "parametric-maps". */
   readonly parametricMaps: ParametricMaps;
+  /** Feature "study-objects". */
+  readonly objects: StudyObjects;
   /**
    * Calls `listener` with what was done to the segmentations since the last time, once for all changes of a turn. Else as below.
    */
@@ -674,11 +681,11 @@ export interface ExtensionSession {
    */
   on(event: "active-segment-changed", listener: (active: Required<SegmentRef> | null) => void): () => void;
   /**
-   * Calls `listener`, once for all changes of a turn, when annotations.list(), keyImages.list(), parametricMaps.list(), tools.current() or view.state() of the
+   * Calls `listener`, once for all changes of a turn, when annotations.list(), keyImages.list(), parametricMaps.list(), objects.list(), tools.current() or view.state() of the
    * active pane gives something else than before: they can be read in it. -> ends it. It also ends when the viewer closes
    * and when another study is opened: for the next one, listen again, in the listener of "study-opened".
    */
-  on(event: "annotations-changed" | "key-images-changed" | "parametric-maps-changed" | "view-changed" | "tool-changed", listener: () => void): () => void;
+  on(event: "annotations-changed" | "key-images-changed" | "parametric-maps-changed" | "objects-changed" | "view-changed" | "tool-changed", listener: () => void): () => void;
   /**
    * A study is open, the first one or the next, and what is read is of it. The only subscription that goes on with the next
    * study: subscribe to the others in its listener. Not told to who subscribes after it.
@@ -686,6 +693,32 @@ export interface ExtensionSession {
   on(event: "study-opened", listener: (opened: { studyUid: string }) => void): () => void;
   /** The answer `false` or a reason: the reader is asked. One that takes over 5 seconds is an error. */
   before(moment: "close" | "change-study", answer: () => boolean | string | Promise<boolean | string>): void;
+}
+
+/** What a study has beside its images: which there are, and whether each is on. Feature "study-objects". */
+export interface StudyObjects {
+  /** Of the open study, and of the others that a pane shows, in the order of their series. */
+  list(): StudyObject[];
+  /**
+   * Turns one on or off. A presentation state, key images and a document come in the active pane, a presentation state over the series of its images. Turning
+   * the first two off affects every pane. The rest is on or off in all panes. -> whether it is so now: a document can't be turned off, something else is shown instead.
+   */
+  setShown(sop: string, shown: boolean): Promise<boolean>;
+}
+export interface StudyObject {
+  /** SOP Instance UID. Of presentation states that were saved together the first one's: they are one here. */
+  readonly sop: string;
+  readonly study: string;
+  readonly series: string;
+  readonly kind: "presentation-state" | "segmentation" | "parametric-map" | "cad" | "key-images" | "document" | "other";
+  /** As the reader sees it. */
+  readonly name: string;
+  /** When it was written, "2026-12-29T13:51" or "2026-12-29", as the file says it; "" when it doesn't. */
+  readonly date: string;
+  readonly shown: boolean;
+  /** false: `reason` says why. */
+  readonly canShow: boolean;
+  readonly reason: string;
 }
 
 /** What the panes show, to read, to show again and as a picture: `view` of an extension's session and of the page's. */
@@ -1139,6 +1172,11 @@ export interface SavedView {
       readonly hidden: boolean;
     } | null;
   } | null;
+  /**
+   * The segmentations of the study that were shown, by SOP Instance UID: view.open() turns these on and the study's others off. Absent where the study has none,
+   * and in a view from before: then they are left as they are.
+   */
+  readonly segmentations?: readonly string[];
 }
 export interface SavedLook {
   /** In the image's values (HU for a CT). null: none was given, and the image has its own. */
@@ -1214,7 +1252,7 @@ export interface SavedSlide {
  */
 export type ViewPart =
   | "version" | "study" | "series" | "image" | "window" | "zoom" | "pan" | "rotation" | "invert" | "plane" | "slab"
-  | "camera" | "preset" | "crop" | "presentation" | "fusion" | "tiles" | "slide" | "time";
+  | "camera" | "preset" | "crop" | "presentation" | "fusion" | "tiles" | "slide" | "time" | "segmentations";
 
 /** Any part of it: ViewPlace is one. Without `study` the one that was opened. `measurement` is an AnnotationSummary's id. */
 export interface ViewReference {
@@ -1549,4 +1587,4 @@ export type Feature =
   | "save" | "document-titles" | "layout-4x4" | "persistence" | "playback" | "mpr-volumes"
   | "compact-chrome" | "status-slot" | "linked-windows" | "quiet-open" | "touch-input" | "phone-layout" | "tablet-layout"
   | "languages" | "ranged-reads" | "paired-protocols" | "saved-states" | "protocol-files" | "protocol-changes"
-  | "own-annotations" | "image-renders" | "labeling" | "model-runs" | "label-reviews" | "segmentations" | "slide-regions" | "parametric-maps" | "page-view" | "slide-levels" | "all-frame-marks" | "colour-marks" | "start-sources" | "time-points" | "series-sets" | "measurement-reports" | "colour-states" | "cad-marks" | "settings-file" | "overlay-rules";
+  | "own-annotations" | "image-renders" | "labeling" | "model-runs" | "label-reviews" | "segmentations" | "slide-regions" | "parametric-maps" | "page-view" | "slide-levels" | "all-frame-marks" | "colour-marks" | "start-sources" | "time-points" | "series-sets" | "measurement-reports" | "colour-states" | "cad-marks" | "settings-file" | "study-objects" | "overlay-rules";

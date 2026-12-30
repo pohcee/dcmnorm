@@ -389,7 +389,8 @@ samples = memoryview(frame.data).cast("H")                  # sample_format 'uin
   between frames. `warning` says what was wrong with the last frame, which was decoded nevertheless,
   and is None if nothing was: `'end_marker_missing'` (a JPEG 2000 codestream that lacks only its end marker; the samples are right) or
   `'image_data_missing'` (part of the JPEG 2000 image data isn't there: less detail than there should be, or blank
-  parts, so say so wherever it is shown).
+  parts, so say so wherever it is shown). A frame that is cut off gives this too, if a tile-part of it is there in
+  full; transcoding such a frame is an error.
   A `DecodedFrame` has it too, and so have the texture exports (`layer_warnings` for each layer).
 - `frame_decoder_support(pixel) -> str | None` - None when `FrameDecoder` handles the layout, else
   why not (`'bits_allocated'`, `'samples_per_pixel'`, `'photometric'`, `'transfer_syntax'`).

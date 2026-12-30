@@ -8,6 +8,8 @@ import type {
   KeyImageSummary,
   PaneViews,
   ParametricMapSummary,
+  StudyObject,
+  StudyObjects,
   ParametricMaps,
   SegmentationChange,
   SegmentationSummary,
@@ -206,6 +208,8 @@ export interface ViewerSession {
   readonly segmentations: Segmentations;
   /** The parametric maps, likewise. Feature "parametric-maps". */
   readonly parametricMaps: ParametricMaps;
+  /** What the study has beside its images, likewise. Feature "study-objects". */
+  readonly objects: StudyObjects;
   /** Changes the config: what `partial` names, the rest stays. `null` puts the viewer's own back (ViewerConfig). */
   configure(partial: ViewerConfig): void;
   /**
@@ -379,6 +383,8 @@ export interface WorkEventMap {
   /** What the reader draws now, or null. */
   "active-segment-changed": { segmentation: string; segment: string } | null;
   "parametric-maps-changed": { study: string | null; parametricMaps: ParametricMapSummary[] };
+  /** Feature "study-objects". */
+  "objects-changed": { study: string | null; objects: StudyObject[] };
   /** The active pane: another one, another image or plane, or another look of it. */
   "view-changed": ViewPlace;
   /** What the left button does in the active pane, as an extension's tools.current(). */

@@ -251,7 +251,7 @@ test("the viewer scrolls its own lists, never the host's page", async ({ page })
     .locator("#viewer .viewport-pane")
     .first()
     .click({ button: "middle", position: { x: 300, y: 300 } });
-  await page.evaluate(() => globalThis.DV.viewportGrid.activeController.navigateSeries(1));
+  await page.evaluate(() => globalThis.DV.viewportGrid.activeController.navigateSeries(-1));
   await expect
     .poll(() =>
       page.evaluate(() => {

@@ -662,7 +662,6 @@ mod tests {
         }
         let end = whole.len() - 2;
         assert_eq!(defect(&whole[..end]), Some(Defect::EndMarkerMissing));
-        assert_eq!(defect(&whole[..end / 2]), None, "refused by the decoder");
 
         // A tile without any tile-part: the header says that the image is two tiles wide.
         let plane = pattern(64, 64, 12, false);
@@ -674,6 +673,80 @@ mod tests {
             stream[8..12].copy_from_slice(&128u32.to_be_bytes());
             assert_eq!(defect(&stream), Some(Defect::ImageDataMissing));
         }
+    }
+
+    /// `encoded`, an image of 64x64 in one tile, twice side by side: 128x64 in two tiles.
+    fn two_tiles(encoded: &[u8]) -> Vec<u8> {
+        let (first, end) = (tile_parts(encoded)[0], encoded.len() - 2);
+        let mut second = encoded[first..end].to_vec();
+        for part in tile_parts(encoded) {
+            second[part - first + 5] = 1; // Isot
+        }
+        let mut stream = [&encoded[..end], &second, &encoded[end..]].concat();
+        stream[8..12].copy_from_slice(&128u32.to_be_bytes());
+        stream
+    }
+
+    /// Wherever an image is cut off, `decode` refuses it, its whole tile-parts can be decoded, and `defect` tells.
+    #[test]
+    fn images_that_are_cut_off() {
+        use crate::codestream::{defect, whole_part_of_cut_off, Defect};
+        let classic = include_bytes!("testdata/lrcp-12-tile-parts.j2k").to_vec();
+        let plane = pattern(64, 64, 12, false);
+        let high_throughput =
+            encode_lossless(&[&plane], 64, 64, 12, false, Progression::Lrcp).unwrap();
+        for (name, stream) in [
+            ("one tile", classic.clone()),
+            ("two tiles", two_tiles(&classic)),
+            ("two tiles, HTJ2K", two_tiles(&high_throughput)),
+        ] {
+            let whole = decode(&stream).unwrap();
+            assert_eq!(defect(&stream), None, "{name}");
+            let parts = tile_parts(&stream);
+            assert!(parts.len() > 1);
+            let mut shown = 0;
+            for cut in (0..stream.len() - 2).step_by(97) {
+                decode(&stream[..cut]).expect_err("cut off");
+                let Some(left) = whole_part_of_cut_off(&stream[..cut]) else {
+                    assert!(cut < parts[1], "{name} at {cut}");
+                    assert_eq!(defect(&stream[..cut]), None, "{name} at {cut}");
+                    continue;
+                };
+                let image = decode(&left).unwrap_or_else(|e| panic!("{name} at {cut}: {e}"));
+                assert_ne!(image, whole, "{name} at {cut}");
+                assert_eq!(image.components[0].width, whole.components[0].width);
+                let expected = Some(Defect::ImageDataMissing);
+                assert_eq!(defect(&stream[..cut]), expected, "{name} at {cut}");
+                shown += 1;
+            }
+            assert!(shown > 5, "{name}: {shown}");
+        }
+
+        // The first tile is there in full, and shown as it was.
+        let stream = two_tiles(&high_throughput);
+        let left = whole_part_of_cut_off(&stream[..stream.len() - 100]).unwrap();
+        let (whole, left) = (decode(&stream).unwrap(), decode(&left).unwrap());
+        let rows = |image: &DecodedImage| {
+            let rows = image.components[0].data.chunks(128);
+            rows.map(|row| row[..64].to_vec()).collect::<Vec<_>>()
+        };
+        assert_eq!(rows(&left), rows(&whole));
+
+        // A single tile-part: nothing of it can be shown.
+        for cut in (0..high_throughput.len() - 2).step_by(97) {
+            assert_eq!(whole_part_of_cut_off(&high_throughput[..cut]), None);
+            assert_eq!(defect(&high_throughput[..cut]), None);
+        }
+
+        // No tile-part says how many there are, and the end marker is gone, but every packet is there.
+        let mut silent = classic;
+        let end = silent.len() - 2;
+        for part in tile_parts(&silent) {
+            silent[part + 11] = 0;
+        }
+        decode(&silent[..end]).expect_err("nothing in the headers proves that it is whole");
+        assert_eq!(defect(&silent[..end]), Some(Defect::EndMarkerMissing));
+        assert_eq!(whole_part_of_cut_off(&silent[..end]).unwrap(), silent);
     }
 
     /// A whole image must never be called incomplete, however it is encoded.

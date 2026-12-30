@@ -460,7 +460,8 @@ const READERS = {
       return text;
     }),
   segmentation: (value, say) =>
-    readMembers(value, ["labels", "overlap", "encoding"], "segmentation", say, (name, held) => {
+    readMembers(value, ["labels", "overlap", "encoding", "shown"], "segmentation", say, (name, held) => {
+      if (name === "shown") return typeof held === "boolean" ? held : void say(`segmentation.shown: must be true or false, not ${shown(held)}`);
       if (name !== "labels") {
         if (SEGMENTATION[name].includes(held)) return held;
         return void say(`segmentation.${name}: ${shown(held)} is not one of ${SEGMENTATION[name].join(", ")}`);
