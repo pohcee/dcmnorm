@@ -1500,7 +1500,7 @@ stores: {
     The next call comes when this one was answered. With two windows open the last save of a member stands.
   - `screen` is for what depends on the monitors (a panel's width, say); every other member is the reader's on any
     workstation. A host may keep `screen` for each set of monitors and give the one for those of now. In it: `sidebarWidth`, in
-    pixels, where the reader dragged the edge of the sidebar.
+    pixels, where the reader dragged the edge of the sidebar, and `sidebarHidden`, `true` while the reader has it hidden.
   - When `save` rejects or doesn't answer, the reader is told once, and the next save has what is missing too.
   - An answer of `load` that comes late is applied to what is on the screen. What the reader set meanwhile stands.
   - `onChange(listener)`, if there is one: call `listener` when the settings were changed elsewhere, and they are loaded again.
@@ -2666,15 +2666,17 @@ series, with its window, displayed area, lines, ellipses and texts at the images
   rotation or flip, a shutter, inverted greys, and marks of a kind that isn't drawn.
 - One that can't be shown says why: its images aren't in the study, it is only of other states, or it names no images.
 
-<a id="findings-documents"></a>**Findings, documents.** What a study has that is no image is in one list above its series, closed at first: "Findings, documents (4)". The images' series
-below it are in a row, with nothing between them. A series that has images and other objects keeps its thumbnail.
-- In it, each with an icon and the newest first: your measurements, documents (reports and PDFs), key image notes and key images, presentation states, segmentations, parametric maps, CAD
+<a id="findings-documents"></a>**Findings, documents.** What a study has that is no image is in one list below its series, closed at first. Its title says what is in it, and how much: "Documents, Key images (4)". The images' series
+above it are in a row, with nothing between them. A series that has images and other objects keeps its thumbnail. The study's header names the modalities of its images; KO, PR, SR and the like only where it has no images.
+- In it, each with an icon and the newest first: your measurements, documents (reports and PDFs), key images (yours, then the notes of others), presentation states, segmentations, parametric maps, CAD
   results, others. A prior's list has the prior's.
 - Each is one line. A long name is cut, and is whole in a tip: under the pointer, by keyboard focus, or where a finger is held. Names that start the same keep their ends.
 - The icon turns it on and off where it is, and is filled while it is on. The name shows it in the active pane; a row can be dragged to a pane as a thumbnail can.
 - Where a study has several segmentations, parametric maps or CAD results, the icon at their heading turns all of them on, or off again.
 - One that can't be shown is there too, dimmed, with the reason in its tip. One that didn't arrive has a warning sign and, where that can help, "Try again".
 - The sidebar is wider or narrower by dragging its edge (or the arrow keys on it), up to half of the viewer. That is remembered for the screens it was set on; a double click, or Enter, undoes it.
+  The thumbnails grow with it.
+- The button at its top hides the sidebar, and the strip that is left shows it again. That too is remembered for these screens. "Show all in study" shows it.
 - `badges.add({ target: "series" })` of an [extension](#extensions) is on the rows as on the thumbnails. (Feature `findings-documents`.)
 
 <a id="on-this-image"></a>**On this image.** Presentation states, segmentations, parametric maps, CAD reports and key image notes are about images that are in the
@@ -2683,6 +2685,7 @@ study. An image that one of them is of says so with small icons under the pane's
 - A click opens "On this image", which the pane's menu has too: each by its name, to turn on or off where it is, with the reason of what can't be shown and the notes of what is on. What is turned on is on at every
   image that it is of. "Turn all on" is for all segmentations, parametric maps and CAD results of the series. Only
   this menu has longer texts; over the image there are none.
+- The star at the top right is for your own key images: gold when you marked the image, and filled in white when it is only in a key image note of the study, which its tip names.
 - Key images are shown alone, one after the other, and turning them off gives the whole series back at the same image. A CAD report of another kind than mammography opens as a report.
 - `objects.list()` has these and the documents: `{ sop, study, series, kind, name, date, shown, canShow, reason }`. `kind` is `"presentation-state"`, `"segmentation"`,
   `"parametric-map"`, `"cad"`, `"key-images"`, `"document"` or `"other"`. `await objects.setShown(sop, true)` turns one on, a presentation state, key images or a document in the active pane; it

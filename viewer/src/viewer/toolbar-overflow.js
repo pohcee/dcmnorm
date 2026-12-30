@@ -36,11 +36,11 @@ class ToolbarOverflow {
     { selector: "#btn-info-select" },
     { selector: "#extension-tools" },
     { selector: "#btn-tool-crosshair-group" },
-    { selector: "#btn-mpr-select" },
     { selector: "#btn-link-select" },
     // Only there for an image that plays, which is what its reader does with it.
     { selector: "#multiframe-controls" },
     { selector: "#btn-documents" },
+    { selector: "#btn-mpr-select" },
     { selector: "#btn-tool-measure-group" },
     { selector: "#btn-tool-pan" },
     { selector: "#btn-tool-zoom-group", core: true },

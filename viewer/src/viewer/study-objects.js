@@ -20,7 +20,8 @@
  *   isShownItself(object)   whether a click on its name shows it alone, whichever of its series it is; of the rest the series
  *   menuState(controller)   the menu "On this image" (viewport-context-menu.js), or null
  *   perform(id, controller) what was chosen in it
- *   PaneIcons               the icons over a pane's image: nothing longer goes there
+ *   PaneIcons               the icons over a pane's image: nothing longer goes there; namesOf(kind): what one of them stands for
+ * The reader's own key images (key-images.js) are as they are marked now, whether they are stored yet or not: onPane and onSeries have them as one object.
  *   follow(store)           a store of segmentations or maps: what is on in it
  *   changed()               what is on may be another: the thumbnails and the listeners are told, once
  *   on(fn) -> off           after changed()
@@ -253,6 +254,21 @@
     return out;
   }
 
+  // The study's objects with the reader's own key images as they are now, in place of the notes that they are stored in.
+  function current(entry) {
+    const all = list(entry);
+    const own = DV.KeyImages && DV.KeyImages.own ? DV.KeyImages.own() : null;
+    if (!own || !entry || own.studyUid !== entry.studyInstanceUID || !(own.count || own.notes.size)) return all;
+    const isOwn = (object) => object.kind === "key-images" && own.notes.has(object.sop);
+    const note = own.isHeld ? null : all.findLast(isOwn);
+    const others = own.isHeld ? all : all.filter((object) => !isOwn(object));
+    if (!own.count) return others;
+    const mine = note ? { ...note, images: own.images } : {
+      kind: "key-images", sop: "", sops: [], id: "own-key-images", study: entry.studyInstanceUID, seriesUid: "", seriesIndex: -1, name: own.name, date: "", images: own.images, canShow: false, reason: "",
+    };
+    return [...others, mine];
+  }
+
   // Whether one that is read is drawn in a plane or a volume of these images: it lies on them, or in their space.
   function isOfVolume({ state, slide, model, studyUid }, series) {
     if (state !== "ready" || slide || !model) return false;
@@ -303,7 +319,7 @@
     const flat = shown.filter((one) => !one.series);
     const out = [];
     const seen = new Set(); // the files of one pyramid are one
-    for (const object of [...list(entry), ...unlisted(entry)]) {
+    for (const object of [...current(entry), ...unlisted(entry)]) {
       if (!isOnImages(object)) continue;
       const record = recordOf(object);
       if (record) {
@@ -331,7 +347,7 @@
     if (!images.size && !series.slide) return [];
     const isIn = (sop) => images.has(sop) || (!!series.slide && DV.slideOwnsSop(series, sop));
     const seen = new Set();
-    return list(entry).flatMap((object) => {
+    return current(entry).flatMap((object) => {
       if (!isOnImages(object)) return [];
       if (object.kind === "cad" && object.canShow) {
         const about = [...images].map((sop) => headerOf(entry, sop) || {}).filter((header) => DV.cadMarks.isAbout(entry, object.sop, header));
@@ -493,6 +509,11 @@
       this.el = controller.$root.find(".hud-objects")[0] || null;
       this._key = null;
       this._html = "";
+      this._all = [];
+    }
+
+    namesOf(kind) {
+      return this._all.filter(({ object }) => object.kind === kind).map(({ object }) => object.name);
     }
 
     // Asked with every change of the view: nothing is done while it is the same image with the same things on.
@@ -507,6 +528,7 @@
       const { seriesList = null, metadata = null } = c.studyEntry || {};
       if (this._key === at && this._list === seriesList && this._metadata === metadata) return;
       const all = at ? onPane(c) : [];
+      this._all = all;
       // The pane has no size yet, or its image isn't known: asked again the next time.
       const isKnown = !!at && shownIn(c).length > 0;
       Object.assign(this, { _key: isKnown || !at ? at : null, _list: seriesList, _metadata: metadata });

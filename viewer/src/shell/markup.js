@@ -414,7 +414,7 @@ export const MARKUP = `
         </div>
         <div class="card-body">
           <div id="studies-accordion" class="panel-group studies-accordion" role="tablist"></div>
-          <!-- The open study's list "Findings, documents" (src/viewer/object-list.js) takes these in while it is there. -->
+          <!-- The open study's list of what is no image (src/viewer/object-list.js) takes these in while it is there. -->
           <div id="findings-home" hidden>
             <!-- Every measurement of the study, by the file it is in and its series (src/viewer/findings-panel.js). -->
             <div id="findings-measurements" class="findings-section"></div>
@@ -448,7 +448,8 @@ export const MARKUP = `
         </div>
       </div>
     </section>
-    <!-- Its edge, to drag (src/viewer/sidebar-width.js). -->
+    <!-- Hides it, and shows it again; its edge, to drag (src/viewer/sidebar-width.js). -->
+    <button type="button" class="sidebar-fold" aria-expanded="true" aria-label="Hide the sidebar" title="Hide the sidebar"><span class="glyphicon glyphicon-chevron-left" aria-hidden="true"></span></button>
     <div class="sidebar-edge" role="separator" tabindex="0" aria-orientation="vertical" aria-valuemin="140" aria-valuemax="600" aria-valuenow="180" aria-label="Sidebar width"></div>
 
     <section class="viewer-card viewer-card-viewport">

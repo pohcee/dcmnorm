@@ -1254,7 +1254,7 @@ test("a key object selection that references a slide opens the slide in the KOS 
   await expect.poll(() => page.evaluate(() => { const c = DV.viewportGrid.activeController; return !!(c.slideViewport.active && c.studyEntry.seriesList[c.seriesIndex].representative.kind === "kos"); }), { timeout: 30000 }).toBe(true);
   expect(await page.evaluate(() => DV.viewportGrid.activeController.slideViewport.slide.base.sop)).toBe(sops.base);
   await expect(page.locator(".viewport-pane.active .viewer-image")).toBeHidden();
-  // It is a row of "Findings, documents", and the slide's own thumbnail is as it was.
+  // It is a row of the list of findings and documents, and the slide's own thumbnail is as it was.
   await expect(page.locator('#studies-accordion .ol-row[data-object-kind="key-images"]')).toHaveCount(1);
   await expect(page.locator("#studies-accordion .thumb-item")).toHaveCount(thumbs);
   const touched = await page.evaluate(({ from, base, label }) => window.__dvSource.requestLog.slice(from).filter((r) => (r.sopInstanceUID === base && r.action !== "studies.wsiTile") || r.sopInstanceUID === label).map((r) => r.action), { from: before, ...sops });

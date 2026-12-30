@@ -65,7 +65,7 @@ export function viewerPage(element) {
     note: (n = 0) => textOf(pane(n) && pane(n).querySelector(".viewer-not-here")),
     /** The series of the series panel that have images, in order. */
     series: () => [...element.querySelectorAll(".thumb-item")],
-    /** The rows of "Findings, documents", in order, whether the list is open or not: [{ kind, name, open() }]. */
+    /** The rows of the list of findings and documents, in order, whether the list is open or not: [{ kind, name, open() }]. */
     objects: () => [...element.querySelectorAll(".ol-row")].map((row) => {
       const button = row.querySelector(".ol-open");
       return { kind: row.dataset.objectKind, name: button.dataset.olName, open: () => button.click() };

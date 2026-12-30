@@ -63,6 +63,7 @@
 .hud-key { pointer-events: auto; cursor: pointer; display: block; margin: 0 0 4px auto; width: 24px; height: 24px; border-radius: 50%;
   border: 1px solid rgba(255,255,255,.35); background: rgba(0,0,0,.55); color: #fff; padding: 0; font-size: 12px; }
 .hud-key:hover { background: rgba(0,0,0,.8); border-color: rgba(255,255,255,.65); }
+.hud-key.is-noted { border-color: #fff; }
 .hud-key.is-key { color: #ffb547; border-color: #ffb547; }
 .kis-menu { position: fixed; z-index: 2000; background: #222; border: 1px solid #555; border-radius: 3px; padding: 2px 0; min-width: 170px; }
 .kis-menu button { display: block; width: 100%; text-align: left; background: none; border: 0; color: #eee; padding: 5px 12px; font-size: 12px; }

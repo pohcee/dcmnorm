@@ -106,3 +106,14 @@ for (const [name, { fromVolume = false, ...options }] of Object.entries(STACKS))
     }
   });
 }
+
+test("the MPR button stays on the row in a window 1440 px wide, whatever the patient is called", async ({ page }, testInfo) => {
+  const { timeScan } = await kit();
+  await open(page, testInfo, timeScan({}));
+  await page.evaluate(() => {
+    DV.root.querySelector('[data-meta="name"] .meta-value').textContent = "SYNTHETIC-DOUBLE-NAME^WITH A LONG ONE^MIDDLE"; // eslint-disable-line no-undef
+  });
+  await expect(page.locator("#btn-toolbar-more")).toBeVisible();
+  await expect(page.locator("#btn-tool-mpr-toggle")).toBeInViewport();
+  await expect(page.locator("#btn-mpr-select")).not.toHaveAttribute("data-tb-over", /.*/);
+});

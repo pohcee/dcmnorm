@@ -1,5 +1,5 @@
 /**
- * The viewer sidebar's tabs, and what the reader has found in the opened study. That is in the list "Findings, documents" above the
+ * The viewer sidebar's tabs, and what the reader has found in the opened study. That is in the list below the
  * study's series (src/viewer/object-list.js), not in a tab of its own: "findings" as a tab means Series with that list open.
  *
  *   - Key images: the #key-images-strip section, drawn and owned by src/viewer/key-images.js (study.key_images only).
@@ -199,7 +199,7 @@
     }
   }
 
-  // The open study's list "Findings, documents".
+  // The open study's list of what is no image.
   const listOfFindings = () => (ctx && ctx.grid.seriesPanel ? ctx.grid.seriesPanel.listOf(ctx.studyUid) : null);
   const isListOpen = () => !!listOfFindings() && listOfFindings().isOpen;
   const rememberTab = () => {
@@ -221,7 +221,11 @@
       }
       if (pane) pane.hidden = !on;
     }
-    if (remember) rememberTab();
+    if (remember) {
+      rememberTab();
+      if (DV.sidebar) DV.sidebar.show(); // asked for, it is seen
+      if (name === "findings" && listOfFindings()) DV.reveal(listOfFindings().host, { block: "start" });
+    }
     if (tab === "segments") for (const panel of [DV.segmentationPanel, DV.parametricMapPanel]) if (panel) panel.refresh();
   }
 
@@ -259,9 +263,9 @@
     const objects = listOfFindings();
     if (!objects) return;
     const { sops, unsaved } = files(list || records());
-    const ki = KI();
+    const own = KI() && KI().own();
     const listed = new Set(objects.objects().flatMap((object) => object.sops)); // one just saved comes into the study after its measurements name it
-    const now = `${[...sops].map((sop) => `${sop}${listed.has(sop) ? "" : "?"}`).join()}|${unsaved ? 1 : 0}|${ki && ki.unsavedCount() ? 1 : 0}`;
+    const now = `${[...sops].map((sop) => `${sop}${listed.has(sop) ? "" : "?"}`).join()}|${unsaved ? 1 : 0}|${JSON.stringify(own && [own.count > 0, own.isHeld, [...own.notes]])}`;
     if (now === ctx.counted) return;
     ctx.counted = now;
     objects.render();

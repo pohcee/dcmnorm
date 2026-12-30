@@ -27,6 +27,14 @@ function currentThumbnailDrag() {
   return spThumbnailDrag;
 }
 
+// What a study is of: the kinds of its images. A report, key images or a presentation state say so only where there is nothing else.
+const NO_IMAGES = new Set(["KO", "PR", "SR", "DOC", "SEG", "RTSTRUCT", "RTPLAN", "RTRECORD", "RTINTENT", "RTSEGANN", "REG", "FID", "PLAN", "ANN", "RWV", "AU", "SMR", "STAIN", "TEXTUREMAP"]);
+function modalitiesOf(modalities) {
+  const all = [...new Set((modalities || []).filter(Boolean))];
+  const ofImages = all.filter((modality) => !NO_IMAGES.has(String(modality).trim().toUpperCase()));
+  return ofImages.length ? ofImages : all;
+}
+
 // The mark of a whole slide image in the list: three levels of a pyramid, each in a channel's colour when it has several.
 function slideBadge({ slide, slideChannels: channels }) {
   const levels = slide.levels.length;
@@ -55,7 +63,7 @@ class SeriesPanel {
     // on screen is expanded once, so the reader may collapse it again while it stays there.
     this._shownStudyUids = new Set();
 
-    this._openLists = new Map(); // studyUid -> whether its list "Findings, documents" is open, also over a new render()
+    this._openLists = new Map(); // studyUid -> whether its list of what is no image is open, also over a new render()
     this.onListToggled = null; // (open, byReader) => void, of the open study's: set by findings-panel.js
 
     // Set by viewer-main.js.
@@ -222,6 +230,7 @@ class SeriesPanel {
     if (!record || !record.built || !entry || !entry.loaded) return;
     this._buildThumbGrid(entry, record.$body.find(".thumb-grid"));
     this.setActiveThumbnails(this._lastActiveThumbnailList);
+    this._showModalities(record, entry);
     if (!this.arrivalOf) return;
     // Its header line may have been corrected, or known only now.
     const { StudyDescription, StudyDate } = entry.metadata;
@@ -229,9 +238,15 @@ class SeriesPanel {
     const desc = StudyDescription || (known ? t("(No description)") : "");
     record.$panel.find(".study-panel-desc").text(desc).attr("title", desc);
     record.$panel.find(".study-panel-date").text(seriesPanelFormatStudyDate(StudyDate) || (known ? t("Unknown date") : ""));
-    const modalities = [...new Set(entry.seriesList.map((series) => series.modality).filter(Boolean))];
-    if (modalities.length || known) record.$panel.find(".study-panel-modality").text(modalities.join(", ") || t("N/A"));
     this.refreshArrival();
+  }
+
+  // Once its series are known: those of its images. What a summary says may name what its reports and key image notes are too.
+  _showModalities(record, entry) {
+    const all = entry.seriesList || [];
+    const ofImages = all.filter((series) => series.slide || (series.instances || []).some((inst) => inst.kind === "image"));
+    const modalities = modalitiesOf((ofImages.length ? ofImages : all).map((series) => series.modality));
+    if (modalities.length || SeriesPanel._hasHeader(entry)) record.$panel.find(".study-panel-modality").text(modalities.join(", ") || t("N/A"));
   }
 
   // Asks again about every study that is loaded: what may be shown changes with the metadata and the windows.
@@ -281,7 +296,7 @@ class SeriesPanel {
     const known = this._isKnown(summary, isCurrent);
     const dateLabel = seriesPanelFormatStudyDate(summary.studyDate) || (known ? t("Unknown date") : "");
     const descLabel = summary.studyDescription || (known ? t("(No description)") : "");
-    const modalityLabel = (summary.modalities || []).join(", ") || (known ? t("N/A") : "");
+    const modalityLabel = modalitiesOf(summary.modalities).join(", ") || (known ? t("N/A") : "");
 
     const collapsedClass = isCurrent ? "" : "collapsed";
     const $panel = $(`
@@ -303,8 +318,8 @@ class SeriesPanel {
         </div>
         <div id="${bodyId}" class="panel-collapse collapse ${isCurrent ? "in" : ""}" role="tabpanel">
           <div class="panel-body">
-            <div class="object-list"></div>
             <div class="thumb-grid"></div>
+            <div class="object-list"></div>
           </div>
         </div>
         <a role="button" data-dv-toggle="collapse" href="#${bodyId}" class="study-panel-toggle-row ${collapsedClass}"
@@ -345,7 +360,7 @@ class SeriesPanel {
     }
   }
 
-  // "Findings, documents" (object-list.js), above the study's thumbnails. The open study's has the reader's measurements and key images in it.
+  // What the study has that is no image (object-list.js), below its thumbnails. The open study's has the reader's measurements and key images in it.
   _buildList(record, studyUid, isCurrent) {
     record.list = new DV.ObjectList({
       host: record.$body.find(".object-list")[0],
@@ -452,6 +467,7 @@ class SeriesPanel {
     record.built = true;
     record.$body.find(".thumb-grid").empty(); // it may say that the study failed to load
     this._buildThumbGrid(loadedEntry, record.$body.find(".thumb-grid"));
+    this._showModalities(record, loadedEntry);
     // A revealThumbnail() call that arrived before this study's own thumbnails existed yet (its
     // panel was still collapsed/unbuilt) queued the index here instead of scrolling immediately -
     // now that the grid is actually built, try again.
@@ -580,6 +596,7 @@ class SeriesPanel {
     const kind = seriesInfo.representative ? seriesInfo.representative.kind : null;
     const mediaElem = $(item).find(".series-thumb-media");
     const asked = (item.dvPicture = (item.dvPicture || 0) + 1);
+    this._sizePictures(mediaElem[0]);
     const show = (src) => {
       if (item.dvPicture !== asked) return;
       const $img = mediaElem.find("img");
@@ -596,6 +613,28 @@ class SeriesPanel {
     if (kind === "image" || kind === "kos" || kind === "pr") {
       this.studyStore.loadThumbnail(entry, seriesInfo).then((result) => show(result && result.imageSrc), () => show(null));
     } else show(null);
+  }
+
+  // The pictures are made as large as they are seen in a wide sidebar; they stay when it is narrow again.
+  _sizePictures(media) {
+    const { StudyStore } = DV;
+    if (!StudyStore || this.studyStore.isThumbnailLarge || media.clientWidth <= StudyStore.THUMBNAIL_SIZE.width * 1.2) return false;
+    this.studyStore.isThumbnailLarge = true;
+    return true;
+  }
+
+  /** The sidebar has another width. */
+  resized() {
+    const media = this.$container.find(".series-thumb-media")[0];
+    if (!media || !this._sizePictures(media)) return;
+    this.panels.forEach((record, studyUid) => {
+      const entry = record.built ? this.studyStore.getEntry(studyUid) : null;
+      if (!entry) return;
+      record.$body.find(".thumb-item").each((_, el) => {
+        const series = entry.seriesList[Number(el.dataset.index)];
+        if (series) this._loadPicture(entry, series, el);
+      });
+    });
   }
 
   _setThumbIcon(mediaElem, kind) {

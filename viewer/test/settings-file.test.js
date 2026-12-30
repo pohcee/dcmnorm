@@ -155,5 +155,7 @@ test("a sidebar's width that can't be is not taken, and none is in the file", as
   const { read, key } = SETTINGS.screen;
   assert.deepEqual(read({ sidebarWidth: 300 }), { sidebarWidth: 300 });
   for (const sidebarWidth of [20, 5000, "300", null]) assert.equal(read({ sidebarWidth }), null, String(sidebarWidth));
+  assert.deepEqual(read({ sidebarHidden: true }), { sidebarHidden: true });
+  assert.equal(read({ sidebarHidden: "yes" }), null);
   assert.deepEqual(takeSettings(memory({ [key]: JSON.stringify({ sidebarWidth: 300 }) })), {}); // it suits these screens alone
 });

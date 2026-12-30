@@ -488,6 +488,7 @@ body.dv-phone .thumb-item {
 }
 
 body.dv-phone .series-thumb-media {
+  aspect-ratio: auto;
   height: 104px;
 }
 

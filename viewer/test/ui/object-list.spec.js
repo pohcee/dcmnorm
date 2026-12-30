@@ -2,7 +2,7 @@ const { test, expect } = require("./fixtures");
 const { storagePage } = require("./storage-page");
 const { openList, openRow, rows } = require("./list-helpers");
 
-// "Findings, documents (n)" above the thumbnails (src/viewer/object-list.js), and the width of the sidebar it is in (sidebar-width.js).
+// The list of findings and documents below the thumbnails (src/viewer/object-list.js), and the width of the sidebar it is in (sidebar-width.js).
 
 const LONG = "Follow-up of a small nodule in the right upper lobe, compared with the examination before";
 const list = (page) => page.locator("#viewer .object-list").first();
@@ -18,7 +18,9 @@ async function open(page, options) {
     s.extra[0].header["0008103E"] = { vr: "LO", Value: [name] };
     s.study.list(s.extra, {});
     await s.arrive([...s.made.objects, ...s.extra].map((o) => o.sop));
-    await s.open(given);
+    // One that takes key images has the star.
+    const sink = { kind: "host", capabilities: new Set(["kos"]), store: async (objects) => ({ stored: objects.map((o) => o.sopInstanceUid), failed: [] }) };
+    await s.open(given && given.sink ? { ...given, sink } : given);
   }, { name: LONG, options });
   await expect(list(page).locator(".ol-count")).toHaveText("4");
 }
@@ -28,11 +30,13 @@ test("one closed list holds what is no image, by type; the image series are not 
   await expect(list(page).locator(".ol-body")).toBeHidden();
   await expect(page.locator("#viewer .thumb-item")).toHaveCount(3);
   await expect(page.locator("#viewer .thumb-item .thumb-modality").filter({ hasText: /SR|KO|PR|DOC/ })).toHaveCount(0);
-  const above = await list(page).boundingBox();
-  expect(above.y).toBeLessThan((await page.locator("#viewer .thumb-item").first().boundingBox()).y);
+  const below = await list(page).boundingBox();
+  expect(below.y).toBeGreaterThan((await page.locator("#viewer .thumb-item").last().boundingBox()).y);
+  await expect(list(page).locator(".ol-title")).toHaveText("Documents, Key images, Presentation states");
+  await expect(page.locator("#viewer .study-panel-modality")).toHaveText("CT"); // that of the images, not SR, KO or PR
 
   await openList(list(page));
-  await expect(list(page).locator(".ol-heading-name")).toHaveText(["Documents", "Key image notes · KO", "Presentation states · PR"]);
+  await expect(list(page).locator(".ol-heading-name")).toHaveText(["Documents", "Key images · KO", "Presentation states · PR"]);
   // One line each, whatever the name.
   const heights = await list(page).locator(".ol-open").evaluateAll((all) => all.map((el) => el.getBoundingClientRect().height));
   expect(Math.max(...heights) - Math.min(...heights)).toBeLessThan(1);
@@ -130,6 +134,102 @@ test("the sidebar is as wide as it was dragged, also after a reload, and its own
   await page.keyboard.press("End");
   await page.setViewportSize({ width: 1000, height: 700 });
   await expect.poll(async () => Number(await edge(page).getAttribute("aria-valuenow"))).toBeLessThanOrEqual(501);
+});
+
+test("key images are in one place, and the star says the same as the icon", async ({ page }) => {
+  await open(page, { sink: true });
+  const pane = page.locator("#viewer .viewport-pane").first();
+  const [star, icon] = [pane.locator(".hud-key"), pane.locator('.hud-objects [data-object-kind="key-images"]')];
+  const show = (i) => page.evaluate(async (i) => {
+    const [c] = DV.viewportGrid.controllers; // eslint-disable-line no-undef
+    c.selectedSeriesImageIndex = i;
+    c.onSelectionChanged();
+    await c.renderCurrentSeriesImage();
+  }, i);
+  await openList(list(page));
+  const strip = page.locator("#key-images-strip");
+  await expect(strip).toBeHidden(); // none of the reader's own: nothing is said of them beside the note
+  // The third image is in the note, the first in none.
+  await show(2);
+  await expect(icon).toHaveCount(1);
+  await expect(star).toHaveClass(/is-noted/);
+  await expect(star).toHaveAttribute("aria-pressed", "false");
+  await expect(star).toHaveAttribute("title", /KEY WORDS/);
+  await show(0);
+  await expect(icon).toHaveCount(0);
+  await expect(star).not.toHaveClass(/is-noted/);
+  await star.click();
+  await expect(star).toHaveClass(/is-key/);
+  await expect(icon).toHaveCount(1);
+  await expect(strip.locator(".kis-title")).toHaveText(/Yours \(1\)/);
+  await expect(list(page).locator(".ol-heading-name", { hasText: "Key images" })).toHaveCount(1);
+  await expect(list(page).locator(".ol-count")).toHaveText("5");
+  await star.click();
+  await expect(icon).toHaveCount(0);
+  await expect(star).not.toHaveClass(/is-key/);
+  await expect(strip).toBeHidden();
+  await expect(list(page).locator(".ol-count")).toHaveText("4");
+  // Stored: the reader's own note is no row beside its images, and what is marked since counts, not what it says.
+  await show(2);
+  await page.evaluate(() => {
+    const { sop } = window.__s.extra[2];
+    const [c] = DV.viewportGrid.controllers; // eslint-disable-line no-undef
+    const image = c.getSelectedImageInstance();
+    DV.KeyImages.setItems([{ kind: "instance", study: window.__s.made.studyUid, series: image.seriesInstanceUID, sop: image.sopInstanceUID }]); // eslint-disable-line no-undef
+    DV.KeyImages.setStored({ [`${image.sopInstanceUID}:0`]: sop }); // eslint-disable-line no-undef
+  });
+  await expect(star).toHaveClass(/is-key/);
+  await expect(icon).toHaveCount(1);
+  await expect(list(page).locator(".ol-count")).toHaveText("4");
+  await expect(rows(page, { kind: "key-images" })).toHaveCount(0);
+  await expect(strip.locator(".kis-tile.is-stored")).toHaveCount(1);
+  await show(0);
+  await star.click();
+  await show(2);
+  await star.click();
+  await expect(star).not.toHaveClass(/is-key|is-noted/);
+  await expect(icon).toHaveCount(0);
+  await expect(strip.locator(".kis-tile")).toHaveCount(1);
+});
+
+test("the thumbnails are as large as a wide sidebar has room for, and are made anew for it", async ({ page }) => {
+  await open(page);
+  const media = page.locator("#viewer .series-thumb-media").first();
+  const size = () => media.evaluate((el) => [el.offsetWidth, el.offsetHeight]);
+  const [width, height] = await size();
+  expect(Math.abs(height - 92)).toBeLessThanOrEqual(1);
+  const natural = () => media.locator("img").evaluate((el) => el.naturalWidth);
+  const was = await natural();
+  await edge(page).focus();
+  await page.keyboard.press("End");
+  await expect.poll(async () => (await size())[0]).toBeGreaterThan(2 * width);
+  const [wideWidth, wideHeight] = await size();
+  expect(wideWidth / wideHeight).toBeCloseTo(width / height, 1);
+  await expect.poll(natural).toBeGreaterThan(was);
+});
+
+test("the sidebar can be hidden, also after a reload, and what asks for it shows it", async ({ page }) => {
+  await open(page);
+  const fold = page.locator("#viewer .sidebar-fold");
+  const stage = () => page.locator("#viewer .viewer-card-viewport").evaluate((el) => el.offsetWidth);
+  const was = await stage();
+  await fold.click();
+  await expect(card(page)).toBeHidden();
+  await expect(fold).toHaveAttribute("aria-expanded", "false");
+  expect(await stage()).toBeGreaterThan(was + 100);
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem("dv-viewer-screen")))).toEqual({ sidebarHidden: true });
+  await open(page);
+  await expect(card(page)).toBeHidden();
+  await page.evaluate(() => DVFindingsPanel.showTab("findings")); // eslint-disable-line no-undef
+  await expect(card(page)).toBeVisible();
+  await expect(list(page).locator(".ol-body")).toBeInViewport();
+  expect(await page.evaluate(() => localStorage.getItem("dv-viewer-screen"))).toBe(null);
+  await fold.focus();
+  await page.keyboard.press("Enter");
+  await expect(card(page)).toBeHidden();
+  await fold.click();
+  await expect(card(page)).toBeVisible();
+  await expect.poll(stage).toBe(was);
 });
 
 test("dragged to a pane, it is the row's own report that is shown", async ({ page }) => {

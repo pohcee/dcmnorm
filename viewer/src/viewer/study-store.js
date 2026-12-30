@@ -1952,6 +1952,9 @@ class StudyStore {
   static CINE_PREFETCH_CACHE_SHARE = 0.5;
   static PDF_CACHE_FRAME_INDEX = 0;
   static THUMBNAIL_CACHE_FRAME_INDEX = -1;
+  static LARGE_THUMBNAIL_CACHE_FRAME_INDEX = -2;
+  static THUMBNAIL_SIZE = Object.freeze({ width: 220, height: 120 });
+  static LARGE_THUMBNAIL_SIZE = Object.freeze({ width: 660, height: 360 });
 
   // options (all for a study warmer - the viewer passes none; the node tests use headless):
   // - headless: no panes and nothing kept in memory. Task runners write OPFS only (no blob URLs,
@@ -1980,6 +1983,7 @@ class StudyStore {
     // "thumb|<seriesId>|<sop>:<frame>:<window>" -> {imageSrc, mimeType} | null. An entry a series no longer uses (its
     // picture changed) keeps its object URL unrevoked: an <img> on the page may still show it (docs/viewer.md limits).
     this.thumbnailCache = new Map();
+    this.isThumbnailLarge = false; // for a wide sidebar (SeriesPanel)
     this.thumbnailKeyBySeries = new Map(); // seriesId -> the thumbnailCache key it last asked for
     this.thumbnailInFlightPromises = new Map();
 
@@ -3891,7 +3895,7 @@ class StudyStore {
 
     // Keyed by what it shows too: a series whose representative changes (a reload adding a slide's THUMBNAIL) asks for its
     // new picture, and an older one still in flight fills only its own, no longer asked-for, entry.
-    const cacheKey = `thumb|${seriesInfo.id}|${ref.sopInstanceUID}${contentMark("", "", ref.sopInstanceUID)}:${ref.frameIndex || 0}:${ref.windowCenter},${ref.windowWidth}`;
+    const cacheKey = `thumb|${seriesInfo.id}|${ref.sopInstanceUID}${contentMark("", "", ref.sopInstanceUID)}:${ref.frameIndex || 0}:${ref.windowCenter},${ref.windowWidth}${this.isThumbnailLarge ? ":large" : ""}`;
     const previousKey = this.thumbnailKeyBySeries.get(seriesInfo.id);
     if (previousKey && previousKey !== cacheKey) this.thumbnailCache.delete(previousKey);
     this.thumbnailKeyBySeries.set(seriesInfo.id, cacheKey);
@@ -3901,7 +3905,7 @@ class StudyStore {
     const promise = new Promise((resolve, reject) => {
       const task = {
         sequence: this.queue.length, priority: 0, cacheKey, type: "thumbnail", studyEntry: entry,
-        seriesInfo, ref,
+        seriesInfo, ref, isLarge: this.isThumbnailLarge,
         deferred: { resolve, reject },
       };
       task.priority = this.getPriorityForTask(task);
@@ -3916,7 +3920,8 @@ class StudyStore {
   }
 
   async _runThumbnailTask(task) {
-    const { ref, seriesInfo } = task;
+    const { ref, seriesInfo, isLarge = false } = task;
+    const [size, cacheIndex] = isLarge ? [StudyStore.LARGE_THUMBNAIL_SIZE, StudyStore.LARGE_THUMBNAIL_CACHE_FRAME_INDEX] : [StudyStore.THUMBNAIL_SIZE, StudyStore.THUMBNAIL_CACHE_FRAME_INDEX];
     // A PR-windowed reference is a different rendering of the same image than that image's own
     // plain thumbnail (or another PR's), so it can't share the OPFS cache slot keyed only by
     // (study, series, sop, frame) - skip persistent caching for it and ask the source each
@@ -3926,7 +3931,7 @@ class StudyStore {
     try {
       let cachedThumb = null;
       if (!windowed && typeof DV.opfsThumbnailCache !== "undefined" && DV.opfsThumbnailCache.get) {
-        cachedThumb = await DV.opfsThumbnailCache.get(ref.studyInstanceUID, ref.seriesInstanceUID, ref.sopInstanceUID, StudyStore.THUMBNAIL_CACHE_FRAME_INDEX);
+        cachedThumb = await DV.opfsThumbnailCache.get(ref.studyInstanceUID, ref.seriesInstanceUID, ref.sopInstanceUID, cacheIndex);
       }
       let result = null;
       if (cachedThumb && cachedThumb.dataBytes) {
@@ -3942,8 +3947,8 @@ class StudyStore {
           seriesInstanceUID: ref.seriesInstanceUID,
           sopInstanceUID: ref.sopInstanceUID,
           frameIndex: ref.frameIndex || 0,
-          viewportWidth: 220,
-          viewportHeight: 120,
+          viewportWidth: size.width,
+          viewportHeight: size.height,
           format: "jpeg",
           priority: this.priorityClass || "thumbnail",
         };
@@ -3959,7 +3964,7 @@ class StudyStore {
           }
           this.markThumbnailCached(seriesInfo);
           if (!windowed && !this.closed && typeof DV.opfsThumbnailCache !== "undefined" && DV.opfsThumbnailCache.set) {
-            await DV.opfsThumbnailCache.set(ref.studyInstanceUID, ref.seriesInstanceUID, ref.sopInstanceUID, StudyStore.THUMBNAIL_CACHE_FRAME_INDEX, response);
+            await DV.opfsThumbnailCache.set(ref.studyInstanceUID, ref.seriesInstanceUID, ref.sopInstanceUID, cacheIndex, response);
           }
         } else {
           this.markThumbnailFailed(seriesInfo);

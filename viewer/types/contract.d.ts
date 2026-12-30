@@ -476,7 +476,7 @@ export interface ReaderSettings {
    * What suits the screens it was set on, such as a panel's width; everything else is the reader's on any workstation. A host may
    * keep it for each set of monitors, and give the one for those of now. Not in a SettingsFile.
    */
-  screen?: { /** Pixels: 140 to 600. */ sidebarWidth?: number };
+  screen?: { /** Pixels: 140 to 600. */ sidebarWidth?: number; /** The reader hid the sidebar. */ sidebarHidden?: boolean };
 }
 
 // The rules of the text on the images (docs/viewer.md "Text on the images").
