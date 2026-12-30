@@ -7,6 +7,7 @@ use j2k::{
 };
 
 use crate::codestream::{lacks_image_data, locate, with_end_marker};
+use crate::stuffing::or_corrected;
 use crate::threads::per_call_threads;
 use crate::{DecodedComponent, DecodedImage};
 
@@ -87,14 +88,17 @@ fn warn_of_missing_data(codestream: &[u8]) {
 ///
 /// An image that lacks part of its data is decoded too, with a warning in the log.
 pub fn decode(codestream: &[u8]) -> Result<DecodedImage, String> {
-    let codestream = with_end_marker(codestream);
-    let view = parse_view(&codestream)?;
+    or_corrected(with_end_marker(codestream), decode_as_is)
+}
+
+fn decode_as_is(codestream: &[u8]) -> Result<DecodedImage, String> {
+    let view = parse_view(codestream)?;
     let mut decoder = J2kDecoder::from_view(view).map_err(|e| e.to_string())?;
     decoder.set_cpu_decode_parallelism(decode_parallelism());
     let decoded = decoder
         .decode_native_components()
         .map_err(|e| format!("j2k decode failed: {e}"))?;
-    warn_of_missing_data(&codestream);
+    warn_of_missing_data(codestream);
 
     let mut components = Vec::with_capacity(decoded.planes().len());
     for plane in decoded.planes() {
@@ -143,8 +147,33 @@ pub fn decode_into(
         )));
     }
 
-    let codestream = with_end_marker(codestream);
-    let view = parse_view(&codestream).map_err(DecodeIntoError::Failed)?;
+    // Another layout is no fault of the codestream's, so there is nothing to correct then.
+    or_corrected(
+        with_end_marker(codestream),
+        |codestream| match decode_into_as_is(
+            codestream,
+            out,
+            bytes_per_sample,
+            components,
+            width,
+            height,
+        ) {
+            Err(DecodeIntoError::Failed(error)) => Err(error),
+            done => Ok(done),
+        },
+    )
+    .map_err(DecodeIntoError::Failed)?
+}
+
+fn decode_into_as_is(
+    codestream: &[u8],
+    out: &mut [u8],
+    bytes_per_sample: u32,
+    components: u16,
+    width: u32,
+    height: u32,
+) -> Result<(), DecodeIntoError> {
+    let view = parse_view(codestream).map_err(DecodeIntoError::Failed)?;
     let info = view.info();
     let (actual_w, actual_h) = info.dimensions;
     let actual_components = info.components;
@@ -193,7 +222,7 @@ pub fn decode_into(
     let decoded = decoder
         .decode_native_components()
         .map_err(|e| DecodeIntoError::Failed(format!("j2k decode failed: {e}")))?;
-    warn_of_missing_data(&codestream);
+    warn_of_missing_data(codestream);
 
     let planes = decoded.planes();
     if planes.len() != usize::from(components)

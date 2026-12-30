@@ -13,6 +13,7 @@ pub mod classic;
 pub mod codestream;
 pub mod htj2k;
 pub mod openjpeg;
+mod stuffing;
 pub mod threads;
 
 /// One decoded component plane: `width * height` samples in row-major order.

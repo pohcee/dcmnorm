@@ -12,6 +12,8 @@ use std::borrow::Cow;
 
 use j2k::{DecodeSettings, J2kDecoder, J2kView};
 
+use crate::stuffing::or_corrected;
+
 /// The JP2 signature box: length 12, type `jP  `, content `0D0A870A`.
 pub const JP2_SIGNATURE: [u8; 12] = [
     0x00, 0x00, 0x00, 0x0C, 0x6A, 0x50, 0x20, 0x20, 0x0D, 0x0A, 0x87, 0x0A,
@@ -397,9 +399,12 @@ fn packets_missing(codestream: &[u8]) -> Option<bool> {
     let end = codestream.windows(2).rposition(|marker| marker == EOC)?;
     // With the end marker `j2k` takes missing packets for empty ones.
     let settings = DecodeSettings::strict().with_partial_codestream(true);
-    J2kView::parse_with_settings(&codestream[..end], settings)
-        .and_then(J2kDecoder::from_view)
-        .and_then(|mut decoder| decoder.codestream_completeness())
+    let read = |codestream: &[u8]| {
+        J2kView::parse_with_settings(&codestream[..end], settings)
+            .and_then(J2kDecoder::from_view)
+            .and_then(|mut decoder| decoder.codestream_completeness())
+    };
+    or_corrected(Cow::Borrowed(codestream), read)
         .ok()
         .map(|completeness| !completeness.is_complete())
 }
