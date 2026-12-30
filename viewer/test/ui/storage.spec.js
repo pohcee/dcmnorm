@@ -179,6 +179,32 @@ test("an object that failed before its header came has a place in its series tha
   await near(page, 40);
 });
 
+// It is the image that the pane shows already, so nothing is drawn anew for it.
+for (const isAsked of [false, true]) {
+  test(`while the study is listed, a pane ${isAsked ? "stays at an image that was asked for" : "goes to the first image"}`, async ({ page }) => {
+    await storagePage(page, { list: false });
+    const third = await page.evaluate(async (ask) => {
+      const s = window.__s;
+      const { stack } = s.made;
+      s.study.list(stack.slice(2), { listing: "partial", summary: s.summary });
+      await s.arrive(stack.slice(2).map((o) => o.sop));
+      await s.open();
+      const [c] = window.DV.viewportGrid.controllers;
+      for (let i = 0; i < 100 && !c.shownSopInstanceUID; i += 1) await new Promise((r) => setTimeout(r, 50));
+      if (ask) await c.applyViewState({ study: s.made.studyUid, series: stack[2].series, sop: stack[2].sop });
+      const was = c.shownSopInstanceUID === stack[2].sop;
+      s.study.list(s.made.objects, { listing: "complete", summary: s.summary });
+      await s.arrive(s.made.objects.map((o) => o.sop));
+      return was;
+    }, isAsked);
+    expect(third).toBe(true);
+    await expect.poll(() => page.evaluate(() => window.DV.viewportGrid.controllers[0].selectedSeries.instances.length)).toBe(5);
+    await near(page, isAsked ? 56 : 40);
+    await page.waitForTimeout(500);
+    await near(page, isAsked ? 56 : 40);
+  });
+}
+
 test("frames of a multi-frame object are shown while it is partial", async ({ page }) => {
   await storagePage(page);
   await page.evaluate(async () => {

@@ -56,3 +56,17 @@ test("a scan of few values, and a mask that its window shows, stay as they are",
   expect(await at(page)).toEqual([0, 128, 256]);
   await expect(note(page)).toBeHidden();
 });
+
+test("the window and the image of a saved view win, also where the window is the file's own", async ({ page }) => {
+  await open(page, [0, 0, 0, 7, 0, 0]);
+  for (const window of [{ center: 128, width: 256 }, { center: 4, width: 8 }]) {
+    await page.evaluate((window) => {
+      const c = DV.viewportGrid.activeController;
+      const { sopInstanceUID: sop, seriesInstanceUID: series } = c.selectedSeries.instances[1];
+      return c.applyViewState({ study: c.studyEntry.studyInstanceUID, series, sop, view: { window } });
+    }, window);
+    await page.waitForTimeout(700);
+    expect(await at(page)).toEqual([1, window.center, window.width]);
+    await expect(note(page)).toBeHidden();
+  }
+});

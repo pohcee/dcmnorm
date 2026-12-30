@@ -63,8 +63,8 @@
  *   seriesValues(studyUid, seriesUid)  optional (the WasmSource has it): of a series whose images hold two values in all, as far as
  *                                    they were decoded -> {low, high, seen, marked: [{sop, frameIndex, pixels}]}, else null; "seriesvalues"
  *                                    ({studyUid, seriesUid}) tells of a change (docs/viewer.md "Two values")
- *   seriesExpected(studyUid)         optional (the storage source has it): {series UID: how many objects it will have} of a study
- *                                    whose list isn't complete, or null
+ *   seriesExpected(studyUid)         optional (the storage source has it): {series UID: how many objects it will have} of a study,
+ *                                    as far as that is known (a series may be missing), or null
  *   samePatient(openStudyUid, studyUid)
  *                                    optional -> boolean, at once: the source knows which studies are one patient's
  *                                    (the host named them). true: that study may be shown beside the open one, whatever

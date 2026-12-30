@@ -1171,7 +1171,9 @@ function hpPickBySelector(ctx, pane) {
     const view = hpPickView(ctx, pane);
     if (view) return view;
   }
-  const matches = ctx.diagnostic.filter((index) => hpSelectorMatches(pane, ctx.list[index], ctx.info[index].plane));
+  // A dose is hung where the pane asks for one.
+  const from = hpText(pane.modality).toUpperCase() === "RTDOSE" ? ctx.ranked : ctx.diagnostic;
+  const matches = from.filter((index) => hpSelectorMatches(pane, ctx.list[index], ctx.info[index].plane));
   const index = hpNextUnused(ctx, matches.slice(Number(pane.rank) || 0));
   return index == null ? null : hpTake(ctx, index);
 }

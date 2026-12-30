@@ -104,3 +104,12 @@ test("a series that has been made of sets since goes to its first set; a pane th
     assert.equal(sets.indexOf(pane.selectedSeries), expected);
   }
 });
+
+test("a pane that was given an image stays there, whatever is listed before it", async () => {
+  const { pane, drawn, list } = await opened(7);
+  pane.holdImage();
+  list(1, 3, 7);
+  pane.settleOnFirstImage(false);
+  pane.settleOnFirstImage(true);
+  assert.deepEqual(drawn, ["i7"]);
+});

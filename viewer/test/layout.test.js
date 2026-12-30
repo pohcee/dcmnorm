@@ -43,6 +43,7 @@ class Pane {
     this.empty();
     this.reservedMessage = message;
   }
+  holdImage() {}
   clearReserved() {
     this.reservedMessage = null;
   }

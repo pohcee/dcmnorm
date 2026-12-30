@@ -835,7 +835,8 @@ What a reader sees while a study is arriving:
   were acquired. Of a PET/CT it hangs both scans: while the panes so far show only one of them, the largest stack of the other comes before a second PET (one without
   attenuation correction) or a second CT. A radiotherapy dose is hung only when the study has nothing else.
 - A series that is opened while its images are still being listed starts at one of them. It goes to its first image once that is known (an image numbered 1, or the
-  whole series is listed), within two minutes, and only while the reader has done nothing in the pane and gone to no other image.
+  whole series is listed), within two minutes, and only while the reader has done nothing in the pane and gone to no other image. An image that was asked for
+  (a link in a report, a saved view, a layout that names it) stays, also while the pane still waits for it.
 - A slide opens once the study's list is complete and all of its files are here. Until then its pane waits, and what it says
   after 10 seconds is "Images of this slide are still arriving"; "No slide image in this series" is only said once nothing
   more of it is to come.
@@ -858,7 +859,7 @@ on. Its two values, 0 and 7, say, are then the same gray, and the series looks e
 in all (at least 16 images, or all of a shorter series) is shown with a window of those two instead, black and white, when its files' own window leaves less than a
 tenth of the grays between them. The pane says **Two values** near its top; the tooltip, and a click, say which and why, with a button to the image that holds most
 of the mask. When the pane opened on an image that holds nothing of it and the reader has done nothing there since, it goes to that image by itself once all images
-are decoded. A window that the reader, a protocol or a presentation state gives counts before it, and nothing is said then. One picture with a third value ends it,
+are decoded. A window that the reader, a protocol, a saved view or a presentation state gives counts before it, and nothing is said then. One picture with a third value ends it,
 so a scan never has it. The files, their values and what is measured on them stay as they are. MPR, 3D and thumbnails keep the files' window.
 `source.seriesValues(studyUid, seriesUid)` gives `{ low, high, seen, marked }` for such a series, or null.
 

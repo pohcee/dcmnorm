@@ -166,4 +166,17 @@ test("a radiotherapy dose isn't hung beside the scan, and is what opens when the
   const plan = (seriesList) => planHanging({ protocol: BUILTIN_PROTOCOLS.find((p) => p.id === "builtin:mr"), current: { studyUid: "1", seriesList }, prior: null });
   assert.deepEqual(plan([dose, ...scans]).map((a) => (a.empty ? null : a.seriesIndex)).filter((i) => i != null), [1, 2]);
   assert.equal(plan([dose])[0].seriesIndex, 0);
+  const own = { ...BUILTIN_PROTOCOLS.find((p) => p.id === "builtin:ct"), panes: [{ modality: "RTDOSE" }, {}] };
+  const hung = planHanging({ protocol: own, current: { studyUid: "1", seriesList: [dose, ...scans] }, prior: null });
+  assert.deepEqual([hung[0].seriesIndex, hung[1].seriesIndex], [0, 1], "a protocol that asks for it gets it");
+});
+
+test("a protocol that names a Secondary Capture gets it, however late it ranks, and with counts for none or some of the series", () => {
+  const stack = (uid, imageCount, seriesDescription, sopClassUID = "1.2.840.10008.5.1.4.1.1.4") => ({ modality: "MR", imageCount, seriesInstanceUID: uid, seriesDescription, sopClassUID, parallelStack: true, imageOrientation: "1\\0\\0\\0\\1\\0" });
+  const seriesList = [stack("big", 300, "t1"), stack("map", 60, "perfusion map", `${SC}.4`), stack("small", 40, "t2")];
+  const protocol = { ...BUILTIN_PROTOCOLS.find((p) => p.id === "builtin:ct"), panes: [{ descriptions: ["perfusion map"] }, {}] };
+  for (const expected of [null, {}, { big: 300 }, { big: 300, map: 60, small: 40 }]) {
+    const hung = planHanging({ protocol, current: { studyUid: "1", seriesList, expected }, prior: null });
+    assert.deepEqual(hung.map((a) => a.seriesIndex), [1, 0], JSON.stringify(expected));
+  }
 });

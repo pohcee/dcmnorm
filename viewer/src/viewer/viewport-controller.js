@@ -1427,6 +1427,11 @@ class ViewportController {
     };
   }
 
+  // The pane was given an image to show, or waits for it: that is where it stays, as if the reader had gone there.
+  holdImage() {
+    this._endOpening();
+  }
+
   _endOpening() {
     if (this._opening) this._opening.off();
     this._opening = null;
@@ -1783,6 +1788,8 @@ class ViewportController {
   // was decoded to say, and one whose own window shows them apart.
   _twoValuesWindow(selected) {
     const { source, selectedSeries } = this;
+    // The window of a saved view counts, also where it is the file's own.
+    if (this._givenWindowOf && selectedSeries && this._givenWindowOf.seriesInstanceUID === selectedSeries.seriesInstanceUID) return null;
     if (!selected || !selectedSeries || selected.seriesInstanceUID !== selectedSeries.seriesInstanceUID || !source || typeof source.seriesValues !== "function" || !this.studyEntry) return null;
     const values = source.seriesValues(this.studyEntry.studyInstanceUID, selected.seriesInstanceUID);
     if (!values || values.seen < Math.min(TWO_VALUES_SEEN, this._frameTotal())) return null;
@@ -4530,11 +4537,13 @@ class ViewportController {
         const images = prLocation && ref.sop ? this.findSeriesAndImageIndexForSop(ref.sop) : null;
         const selecting = this._selectSeriesIndex(seriesIndex, prLocation ? { state: target.presentationState, home: images } : {});
         const attempt = this._seriesSelectionCount;
+        if (ref.sop) this.holdImage();
         await selecting;
         // Another selection replaced this one while it loaded: its view is not put on what the pane shows now.
         if (attempt !== this._seriesSelectionCount || isStale()) return false;
       }
       // Instance and frame within what the series (or PR group) now shows.
+      if (target.window) this._givenWindowOf = this.selectedSeries;
       if (ref.sop) {
         const images = DV.getSeriesImageInstances(this.selectedSeries);
         const imageIndex = images.findIndex((inst) => inst.sopInstanceUID === ref.sop);
@@ -4605,7 +4614,7 @@ class ViewportController {
         const shown = this.currentWindowCenter != null && this.currentWindowWidth != null
           ? { center: Number(this.currentWindowCenter), width: Number(this.currentWindowWidth) }
           : null;
-        if (DVViewState.windowDiffers(target.window, shown)) await this.updateWindowLevel(target.window.center, target.window.width);
+        if (this._twoValues || DVViewState.windowDiffers(target.window, shown)) await this.updateWindowLevel(target.window.center, target.window.width);
       }
 
       // Last, against the pane's fit scale for what is now shown (pan is stored in image pixels).
@@ -4754,6 +4763,7 @@ class ViewportController {
     if (index === VC_WINDOW_LEVEL_DEFAULT_INDEX || index === VC_WINDOW_LEVEL_AUTO_INDEX) {
       const auto = index === VC_WINDOW_LEVEL_AUTO_INDEX;
       this.autoWindowLevelActive = auto;
+      this._givenWindowOf = null;
       if (auto && this.mprController && this.mprController.active) {
         // MPR has no per-image render pass to hook - compute once over the resident volume.
         const source = this._resolveGpuProbeSource();
@@ -6699,7 +6709,9 @@ class ViewportController {
       this.setStatusText(t("Referenced image was not found in this study."));
       return;
     }
-    this._selectSeriesIndex(location.seriesIndex, { byReader: true })
+    const selecting = this._selectSeriesIndex(location.seriesIndex, { byReader: true });
+    this.holdImage();
+    selecting
       .then(() => {
         this.selectedSeriesImageIndex = location.imageIndex;
         this.selectedFrameIndex = 0;
@@ -7530,6 +7542,7 @@ class ViewportController {
     const isStillOn = keepsState && !!this.activePresentationStatePlan
       && DV.getSeriesImageInstances(seriesList[index]).some((inst) => this.activePresentationStatePlan.referencedSopSet.has(inst.sopInstanceUID));
     this._stateHeld = null;
+    this._givenWindowOf = null;
     if (!isStillOn) this._dropPresentationState();
     // A presentation state is shown over the series of its images.
     const home = this._openStateOf(index, state ? [state] : document && document.sops, given);

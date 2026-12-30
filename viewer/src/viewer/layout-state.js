@@ -297,9 +297,13 @@ class LayoutState {
         waits = this._hearReader(controller, wanted);
         const there = () => controller.studyEntry === entry && controller.seriesIndex === index;
         await this._until(() => controller.destroyed || there(), loading);
+        if (wanted.sop && there()) controller.holdImage();
         onSelected();
         await loading;
-      } else controller.userAssigned = true;
+      } else {
+        controller.userAssigned = true;
+        if (wanted.sop) controller.holdImage();
+      }
       onSelected();
       if (this._closed || controller.destroyed || isStale() || controller.seriesIndex !== index) return;
       if (waits && waits.isEnded) return;
