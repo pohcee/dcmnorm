@@ -4154,8 +4154,43 @@ pub(crate) fn ensure_native_render_object<'a>(
     }
 
     let _scope = perf::scope("render.transcode_to_explicit_vr_le");
-    let transcoded = transcode_in_memory(object.clone(), uids::EXPLICIT_VR_LITTLE_ENDIAN)?;
+    // A transcode refuses frames that are cut off; what is left of them is to be shown.
+    let encoded = without_cut_off_frames(object).unwrap_or_else(|| object.clone());
+    let transcoded = transcode_in_memory(encoded, uids::EXPLICIT_VR_LITTLE_ENDIAN)?;
     Ok(Cow::Owned(transcoded))
+}
+
+/// A copy of a JPEG 2000 object in which only the whole tile-parts are left of the frames that are cut off, so that all
+/// frames can be decoded. `None` if no frame is, or the frames' fragments can't be located. For showing alone.
+fn without_cut_off_frames(object: &DefaultDicomObject) -> Option<DefaultDicomObject> {
+    if !is_jpeg2000_transfer_syntax(object.meta().transfer_syntax()) {
+        return None;
+    }
+    let number_of_frames = read_render_metadata(object).ok()?.number_of_frames;
+    // Every frame has a fragment. A file that claims more frames than that is for the transcode to refuse.
+    if number_of_frames > object.get(tags::PIXEL_DATA)?.fragments()?.len() {
+        return None;
+    }
+    let left: Vec<Option<Vec<u8>>> = (0..number_of_frames)
+        .map(|frame_index| jpeg2000_whole_part_of_cut_off_frame(object, frame_index))
+        .collect();
+    if left.iter().all(Option::is_none) {
+        return None;
+    }
+    let fragments = left
+        .into_iter()
+        .enumerate()
+        .map(|(frame_index, left)| {
+            left.or_else(|| Some(jpeg2000_frame_bytes(object, frame_index)?.into_owned()))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let mut copy = clone_without_pixel_data(object);
+    copy.put(DataElement::new(
+        tags::PIXEL_DATA,
+        VR::OB,
+        PixelFragmentSequence::new(Vec::new(), fragments),
+    ));
+    Some(copy)
 }
 
 /// Decodes just frame `frame_index` of an encapsulated (compressed) object, returning a
@@ -4190,9 +4225,13 @@ fn try_decode_single_frame_object(
         ))
     })?;
 
+    // Only here, where a frame is decoded to be shown: a transcode refuses a frame that is cut off.
+    let cut_off = jpeg2000_whole_part_of_cut_off_frame(object, frame_index);
+
     if is_jpeg2000_transfer_syntax(source_uid)
         && !is_htj2k_transfer_syntax(source_uid)
         && kakadu_ffi_enabled()
+        && cut_off.is_none()
     {
         // Route classic JPEG2000 through full transcode to leverage the Kakadu decode path
         // (HTJ2K never uses Kakadu - it decodes right here through the registry's OpenHTJ2K adapter).
@@ -4220,10 +4259,16 @@ fn try_decode_single_frame_object(
             let components = jpeg2000_component_mismatch(object, frame_index);
             // and a BitsStored below the codestream precision (pohcee/dcmnorm#29)
             let precision = jpeg2000_precision_mismatch(object, frame_index);
-            if components.is_some() || precision.is_some() {
+            if components.is_some() || precision.is_some() || cut_off.is_some() {
                 let mut corrected = single_frame_encapsulated_object(object, frame_index)
                     .map(|corrected| (corrected, 0))
                     .unwrap_or_else(|| (object.clone(), frame_index));
+                if let Some(left) = cut_off {
+                    let pixel_data = PixelFragmentSequence::new(Vec::new(), vec![left]);
+                    corrected
+                        .0
+                        .put(DataElement::new(tags::PIXEL_DATA, VR::OB, pixel_data));
+                }
                 if let Some(actual_components) = components {
                     apply_jpeg2000_component_correction(&mut corrected.0, actual_components);
                 }
@@ -4382,14 +4427,28 @@ pub(crate) fn jpeg2000_frame_defect(
     object: &DefaultDicomObject,
     frame_index: usize,
 ) -> Option<dcmnorm_jpeg2000::codestream::Defect> {
+    dcmnorm_jpeg2000::codestream::defect(&jpeg2000_frame_bytes(object, frame_index)?)
+}
+
+/// The whole tile-parts of frame `frame_index`, if it is a JPEG 2000 codestream that is cut off.
+fn jpeg2000_whole_part_of_cut_off_frame(
+    object: &DefaultDicomObject,
+    frame_index: usize,
+) -> Option<Vec<u8>> {
+    let bytes = jpeg2000_frame_bytes(object, frame_index)?;
+    dcmnorm_jpeg2000::codestream::whole_part_of_cut_off(&bytes)
+}
+
+/// The stored bytes of frame `frame_index` of a JPEG 2000 object. `None` for any other transfer syntax, and when the
+/// frame's fragments can't be located.
+fn jpeg2000_frame_bytes(object: &DefaultDicomObject, frame_index: usize) -> Option<Cow<'_, [u8]>> {
     if !is_jpeg2000_transfer_syntax(object.meta().transfer_syntax()) {
         return None;
     }
     let range = encapsulated_frame_fragment_range(object, frame_index)?;
-    let fragments = object.get(tags::PIXEL_DATA)?.fragments()?.get(range)?;
-    match fragments {
-        [one] => dcmnorm_jpeg2000::codestream::defect(one),
-        many => dcmnorm_jpeg2000::codestream::defect(&many.concat()),
+    match object.get(tags::PIXEL_DATA)?.fragments()?.get(range)? {
+        [one] => Some(Cow::Borrowed(one)),
+        many => Some(Cow::Owned(many.concat())),
     }
 }
 

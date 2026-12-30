@@ -398,7 +398,8 @@ impl FrameDecoder {
     /// What was wrong with the last frame given to [`Self::decode_into`], which decoded it nevertheless:
     /// - `"end_marker_missing"`: its JPEG 2000 codestream lacks only the end marker (EOC). Its samples are right.
     /// - `"image_data_missing"`: part of its JPEG 2000 image data isn't there. It has less detail than it should, or
-    ///   blank parts, and nothing in the samples tells: say so wherever it is shown.
+    ///   blank parts, and nothing in the samples tells: say so wherever it is shown. A codestream that is cut off gives
+    ///   this too, if a tile-part of it is there in full. A transcode refuses that one.
     pub fn warning(&self) -> Option<&'static str> {
         self.warning
     }
@@ -503,7 +504,7 @@ impl FrameDecoder {
 
     fn decode_encapsulated(&mut self, span: &[u8], out: &mut [u8]) -> Result<(), FrameDecodeError> {
         let items = span_items(span)?;
-        let codestream: Cow<'_, [u8]> = match items.as_slice() {
+        let mut codestream: Cow<'_, [u8]> = match items.as_slice() {
             [one] => Cow::Borrowed(one),
             many => Cow::Owned(many.concat()),
         };
@@ -520,6 +521,9 @@ impl FrameDecoder {
                 }
                 uses_mct = j2k_codestream::uses_mct(located.codestream);
                 self.warning = j2k_codestream::defect(located.codestream).map(Defect::as_str);
+            }
+            if let Some(left) = j2k_codestream::whole_part_of_cut_off(&codestream) {
+                codestream = Cow::Owned(left);
             }
         }
 
