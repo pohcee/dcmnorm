@@ -285,7 +285,7 @@ class SeriesPanel {
 
     const collapsedClass = isCurrent ? "" : "collapsed";
     const $panel = $(`
-      <div class="panel panel-default study-panel">
+      <div class="panel panel-default study-panel${isCurrent ? " is-open-study" : ""}">
         <div class="panel-heading" role="tab">
           <a role="button" data-dv-toggle="collapse" href="#${bodyId}" class="study-panel-header-link ${collapsedClass}">
             <span class="study-panel-desc" dir="auto" title="${DV.escapeHtml(descLabel)}">${DV.escapeHtml(descLabel)}</span>
@@ -365,7 +365,7 @@ class SeriesPanel {
       if (pictures) record.list.host.querySelector(".ol-pictures").append(pictures);
     }
     if (this._openLists.get(studyUid)) record.list.setOpen(true);
-    $(record.list.host).on("dragstart", ".ol-row", (event) => this._dragged(event, studyUid, Number(event.currentTarget.dataset.index)));
+    $(record.list.host).on("dragstart", ".ol-row", (event) => this._dragged(event, studyUid, Number(event.currentTarget.dataset.index), event.currentTarget.querySelector(".ol-open").getAttribute("data-ol-sop")));
     $(record.list.host).on("dragend", ".ol-row", () => { spThumbnailDrag = null; });
   }
 
@@ -396,8 +396,7 @@ class SeriesPanel {
   // A row's name: a presentation state, key images and a document are shown themselves, whichever of their series they are; else the series.
   _showObject(studyUid, object) {
     const grid = DV.viewportGrid;
-    const isOne = object.canShow && ["presentation-state", "key-images", "document"].includes(object.kind);
-    const controller = isOne && grid ? grid.activeController : null;
+    const controller = DV.studyObjects.isShownItself(object) && grid ? grid.activeController : null;
     if (!controller) {
       if (this.onThumbnailClick) this.onThumbnailClick({ studyUid, seriesIndex: object.seriesIndex, viewRequestedAt: performance.now() });
       return;
@@ -408,9 +407,10 @@ class SeriesPanel {
     });
   }
 
-  _dragged(event, studyUid, seriesIndex) {
+  // `sop`: the object of a row in the list, which may be one of several in its series.
+  _dragged(event, studyUid, seriesIndex, sop) {
     const dt = event.originalEvent.dataTransfer;
-    dt.setData("application/json", JSON.stringify({ studyUid, seriesIndex }));
+    dt.setData("application/json", JSON.stringify({ studyUid, seriesIndex, sop }));
     dt.effectAllowed = "copy";
     // Readable during dragenter/dragover, which the data above is not: the fusion drop zone says at once
     // whether this series can fuse on a pane (fusion.js PaneFusion.attachDropZone).

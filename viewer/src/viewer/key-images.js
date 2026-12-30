@@ -671,7 +671,7 @@
         openItem(event.currentTarget.getAttribute("data-key"));
       }
     });
-    $("#studies-accordion").on("contextmenu.dvKeyImages", ".thumb-item, .ol-row", onThumbContextMenu);
+    $("#studies-accordion").on("contextmenu.dvKeyImages", ".thumb-item", onThumbContextMenu);
     $(document).on("click.dvKeyImages keydown.dvKeyImages", (event) => {
       if (event.type === "keydown" && (event.key !== "Escape" || !DV.eventElement(event))) return;
       if (!$(event.target).closest(".kis-menu").length) closeMenu();

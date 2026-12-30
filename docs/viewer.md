@@ -2572,7 +2572,7 @@ below it are in a row, with nothing between them. A series that has images and o
 - The icon turns it on and off where it is, and is filled while it is on. The name shows it in the active pane; a row can be dragged to a pane as a thumbnail can.
 - Where a study has several segmentations, parametric maps or CAD results, the icon at their heading turns all of them on, or off again.
 - One that can't be shown is there too, dimmed, with the reason in its tip. One that didn't arrive has a warning sign and, where that can help, "Try again".
-- The sidebar is wider or narrower by dragging its edge (or the arrow keys on it), up to half of the viewer. That is remembered for the screens it was set on; a double click undoes it.
+- The sidebar is wider or narrower by dragging its edge (or the arrow keys on it), up to half of the viewer. That is remembered for the screens it was set on; a double click, or Enter, undoes it.
 - `badges.add({ target: "series" })` of an [extension](#extensions) is on the rows as on the thumbnails. (Feature `findings-documents`.)
 
 <a id="on-this-image"></a>**On this image.** Presentation states, segmentations, parametric maps, CAD reports and key image notes are about images that are in the

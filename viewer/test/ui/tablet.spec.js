@@ -152,6 +152,23 @@ test("upright: the series list opens over the images, which keep their size; a c
   await expect(card).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(card).toBeHidden();
+  // The name of a row in "Findings, documents" is a choice too; holding it, for the whole name, is none.
+  const document_ = page.locator("#viewer .ol-row[data-object-kind='document']").first();
+  await tap(toggle);
+  await tap(page.locator("#viewer .ol-head").first());
+  await expect(document_).toBeVisible();
+  await document_.locator(".ol-open").evaluate(async (el) => {
+    const to = { bubbles: true, cancelable: true, pointerType: "touch" };
+    el.dispatchEvent(new PointerEvent("pointerdown", to));
+    await new Promise((done) => setTimeout(done, 700));
+    el.dispatchEvent(new PointerEvent("pointerup", to));
+    el.click();
+  });
+  await expect(page.locator("#viewer .ol-tip")).toHaveCount(1);
+  await page.waitForTimeout(200);
+  await expect(card).toBeVisible();
+  await tap(document_.locator(".ol-open"));
+  await expect(card).toBeHidden();
 });
 
 test("on its side the series list is a column, which the toggle folds and brings back; turning keeps the panes", async ({ page }) => {

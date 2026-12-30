@@ -1080,7 +1080,7 @@ class ViewportGrid {
     controller.onDisplayChanged = () => this._scheduleDisplayRefresh();
 
     // Any pane is a drop target regardless of selection - dragstart payload format (JSON
-    // {studyUid, seriesIndex} under "application/json") comes from series-panel.js's thumbnails.
+    // {studyUid, seriesIndex, sop?} under "application/json") comes from series-panel.js's thumbnails.
     const viewportArea = controller.$root.find(".viewport-area");
     viewportArea.on("dragover", (event) => {
       event.preventDefault();
@@ -1103,7 +1103,12 @@ class ViewportGrid {
       const paneIndex = this.controllers.indexOf(controller);
       if (paneIndex < 0) return;
       this.setActiveIndex(paneIndex);
-      this.activateSeriesInPane(paneIndex, payload.studyUid, payload.seriesIndex, viewRequestedAt).catch((error) => {
+      const study = payload.sop ? this.studyStore.getEntry(payload.studyUid) : null;
+      const object = study ? DV.studyObjects.list(study).find(({ sop }) => sop === payload.sop) : null;
+      const showing = object && DV.studyObjects.isShownItself(object)
+        ? DV.studyObjects.setShown(object, true, controller) // as a click on its row does
+        : this.activateSeriesInPane(paneIndex, payload.studyUid, payload.seriesIndex, viewRequestedAt);
+      showing.catch((error) => {
         console.error(error);
         controller.setStatusText(error.message || t("Failed to load series"));
       });

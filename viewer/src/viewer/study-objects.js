@@ -17,6 +17,7 @@
  *   setShown(object, on, controller, by)  -> Promise<boolean>     a presentation state, key images and a document in that pane; the rest everywhere
  *   isTogether(object)      whether several of its kind can be on at once, everywhere: segmentations, maps, CAD marks
  *   setAllShown(objects, on, controller)  -> Promise
+ *   isShownItself(object)   whether a click on its name shows it alone, whichever of its series it is; of the rest the series
  *   menuState(controller)   the menu "On this image" (viewport-context-menu.js), or null
  *   perform(id, controller) what was chosen in it
  *   PaneIcons               the icons over a pane's image: nothing longer goes there
@@ -109,7 +110,14 @@
     const all = allOf(entry);
     const [gone, failed] = [outdated, failing].map((of) => (entry && of.get(entry)) || null);
     if (!gone && !failed) return all;
-    return all.filter(({ sops }) => !sops.some((sop) => (gone && gone.has(sop)) || (failed && failed.has(sop) && hasFailed(entry, sop))));
+    const isIn = ({ sops }, of, is = () => true) => !!of && sops.some((sop) => of.has(sop) && is(sop));
+    return all.filter((object) => !isIn(object, gone)).map((object) => (isIn(object, failed, (sop) => hasFailed(entry, sop)) ? unread(entry, object) : object));
+  }
+
+  // One that failed is still of the study, and says no more than its series does.
+  function unread(entry, object) {
+    const { seriesDescription, seriesNumber } = entry.seriesList[object.seriesIndex];
+    return { ...object, name: textOf(seriesDescription) || t("Series {number}", { number: seriesNumber }), date: "", images: new Map(), canShow: false, reason: "" };
   }
 
   function allOf(entry) {
@@ -152,7 +160,7 @@
       } else if (!seen.size) {
         // A series of nothing else is there all the same, and says what it is.
         const [{ sopInstanceUID: sop }] = states;
-        out.push(one("presentation-state", sop, headerOf(entry, sop) || {}, { sops: states.map((inst) => inst.sopInstanceUID), canShow: false, reason: t("This presentation state refers only to other presentation states, not to images.") }));
+        out.push(one("presentation-state", sop, headerOf(entry, sop) || {}, { sops: states.map((inst) => inst.sopInstanceUID), canShow: false, reason: DV.whyNoPresentationState(series, entry) === "none" ? t("It names no image") : t("This presentation state refers only to other presentation states, not to images.") }));
       }
     }
     const reports = DV.cadMarks ? DV.cadMarks.reportSopsOf(entry) : new Set();
@@ -415,7 +423,8 @@
     return controller.showPresentationState(object.sop);
   }
 
-  const isTogether = ({ kind, canShow }) => canShow && ["segmentation", "parametric-map", "cad"].includes(kind);
+  const isTogether = (object) => ["segmentation", "parametric-map", "cad"].includes(object.kind) && object.canShow && statusOf(object).canShow;
+  const isShownItself = ({ kind, canShow }) => canShow && ["presentation-state", "key-images", "document"].includes(kind);
   const setAllShown = (objects, on, controller) => Promise.all(objects.filter((object) => isShown(object) !== on).map((object) => setShown(object, on, controller)));
 
   // ---- the menu "On this image" ----
@@ -608,6 +617,6 @@
     });
   }
 
-  DV.studyObjects = { list, onPane, onSeries, statusOf, isShown, isShownIn: isOnIn, setShown, isTogether, setAllShown, menuState, perform, PaneIcons, paintThumbs, follow, changed, on, close };
+  DV.studyObjects = { list, onPane, onSeries, statusOf, isShown, isShownIn: isOnIn, setShown, isTogether, isShownItself, setAllShown, menuState, perform, PaneIcons, paintThumbs, follow, changed, on, close };
   if (typeof module !== "undefined" && module.exports) module.exports = DV.studyObjects;
 })((globalThis.DV = globalThis.DV || {}));

@@ -40,4 +40,9 @@ test("measurements by the stored object that they are in: those of none first", 
   assert.deepEqual(byFile([a, b, c, d]), [{ sop: "", records: [b] }, { sop: "1.2", records: [a, d] }, { sop: "1.3", records: [c] }]);
   assert.deepEqual(byFile([a]), [{ sop: "1.2", records: [a] }]);
   assert.deepEqual(byFile([]), []);
+  // Two files of one presentation state are one row.
+  const { byObject } = require("../src/viewer/findings-panel.js");
+  const state = { sop: "1.2", sops: ["1.2", "1.3"] };
+  assert.deepEqual(byObject(byFile([a, b, c, d]), [state]), [{ sop: "", object: null, records: [b] }, { sop: "1.2", object: state, records: [a, d, c] }]);
+  assert.deepEqual(byObject(byFile([c]), []), [{ sop: "1.3", object: null, records: [c] }]);
 });

@@ -1,5 +1,5 @@
 /**
- * How wide the sidebar is: dragged at its edge, or with the arrow keys there; a double click gives it its own width again. It is one of the reader's settings, of the
+ * How wide the sidebar is: dragged at its edge, or with the arrow keys there; a double click, or Enter, gives it its own width again. It is one of the reader's settings, of the
  * screens it was set on: `sidebarWidth` in `screen` (src/config/settings.js).
  *
  *   new DV.SidebarWidth({ shell, handle, storage })   shell: .viewer-shell, whose --dv-sidebar-w it is; handle: .sidebar-edge; storage() -> as a Storage
@@ -21,15 +21,21 @@
         this._off.push(() => handle.removeEventListener(type, fn));
       };
       on("pointerdown", (event) => this._begin(event));
-      on("pointermove", (event) => this._drag && this._set(this._drag.width + event.clientX - this._drag.x));
+      on("pointermove", (event) => this._drag && this._set(this._drag.width + (event.clientX - this._drag.x) / this._drag.scale));
       on("pointerup", () => this._end());
       on("pointercancel", () => this._end({ isKept: false }));
-      on("dblclick", () => {
-        this._set(null);
-        this._keep();
-      });
+      on("dblclick", () => this._reset());
       on("keydown", (event) => this._key(event));
       this.follow();
+      // The window or the page's layout makes it another width too.
+      this._sizes = new ResizeObserver(() => this._say());
+      this._sizes.observe(shell);
+      this._sizes.observe(handle);
+    }
+
+    _reset() {
+      this._set(null);
+      this._keep();
     }
 
     _begin(event) {
@@ -38,7 +44,7 @@
       this.handle.focus({ preventScroll: true });
       this.handle.setPointerCapture(event.pointerId);
       // From what is seen: a narrow window has less than what was set.
-      this._drag = { x: event.clientX, width: this._seen(), was: this.width };
+      this._drag = { x: event.clientX, width: this._seen(), was: this.width, scale: this.shell.getBoundingClientRect().width / this.shell.offsetWidth || 1 }; // a host may show the viewer scaled
     }
 
     _end({ isKept = true } = {}) {
@@ -50,6 +56,12 @@
     }
 
     _key(event) {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        event.stopPropagation();
+        this._reset();
+        return;
+      }
       const to = { ArrowLeft: this._seen() - STEP, ArrowRight: this._seen() + STEP, Home: MIN, End: MAX }[event.key];
       if (to === undefined || event.ctrlKey || event.metaKey || event.altKey) return;
       event.preventDefault();
@@ -66,7 +78,11 @@
       this.width = width === null ? null : clamp(width); // null: its own (viewer.css, tablet.css)
       if (this.width === null) this.shell.style.removeProperty("--dv-sidebar-w");
       else this.shell.style.setProperty("--dv-sidebar-w", `${this.width}px`);
-      this.handle.setAttribute("aria-valuenow", String(Math.round(this._seen())));
+      this._say();
+    }
+
+    _say() {
+      if (this.handle.offsetWidth) this.handle.setAttribute("aria-valuenow", String(Math.round(this._seen())));
     }
 
     _kept() {
@@ -83,7 +99,9 @@
       const { sidebarWidth: was, ...others } = this._kept();
       if ((was ?? null) === this.width) return;
       try {
-        this.storage().setItem(KEY, JSON.stringify(this.width === null ? others : { ...others, sidebarWidth: this.width }));
+        const kept = this.width === null ? others : { ...others, sidebarWidth: this.width };
+        if (Object.keys(kept).length) this.storage().setItem(KEY, JSON.stringify(kept));
+        else this.storage().removeItem(KEY); // so that a host's other viewers take it back too
       } catch {
         // a private window: it isn't remembered
       }
@@ -97,6 +115,7 @@
 
     close() {
       for (const off of this._off) off();
+      this._sizes.disconnect();
       this.shell.style.removeProperty("--dv-sidebar-w");
     }
   }

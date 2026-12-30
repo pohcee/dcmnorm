@@ -1195,6 +1195,7 @@ body {
   list-style: none;
 }
 .ol-row {
+  cursor: pointer;
   position: relative;
   display: flex;
   align-items: center;
@@ -1289,7 +1290,7 @@ body {
 }
 /* The host has the series list off, but not the findings (src/config/apply.js). */
 .no-series .thumb-grid,
-.no-series .study-panel:not(:first-child) {
+.no-series .study-panel:not(.is-open-study) {
   display: none;
 }
 @media (pointer: coarse) {
@@ -1639,6 +1640,13 @@ body {
   padding: 4px;
 }
 
+/* They are dragged to a pane. The reset (scripts/build-css.mjs) takes back what the attribute alone does. */
+.thumb-item[draggable="true"],
+.ol-row[draggable="true"] {
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-user-drag: element;
+}
 .thumb-item {
   border: 1px solid var(--border-color);
   border-radius: 6px;

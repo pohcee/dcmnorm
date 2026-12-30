@@ -82,6 +82,13 @@ test.describe("write path: Save", () => {
     const rows = page.locator("#findings-measurements .fm-row");
     await expect(rows).toHaveCount(1);
     await expect(rows.locator("button.fm-del")).toHaveCount(1); // own: not read-only
+    // Its file's row is drawn anew when it is turned on or off, and keeps the keyboard.
+    const icon = prThumbs(page).locator(".ol-icon");
+    const was = await icon.getAttribute("aria-pressed");
+    await icon.focus();
+    await page.keyboard.press("Enter");
+    await expect(icon).toHaveAttribute("aria-pressed", was === "true" ? "false" : "true");
+    await expect(icon).toBeFocused();
     await expect(page.locator("#findings-measurements .fm-owner")).toHaveCount(0);
     await expect(badge(page)).toHaveText("");
     await expect(prThumbs(page)).toHaveCount(1);

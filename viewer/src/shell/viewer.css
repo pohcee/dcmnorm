@@ -2765,7 +2765,7 @@
 .dv-viewer:not(#_) .ol-heading-name > :last-child:not(:first-child) { flex: none; }
 .dv-viewer:not(#_) .object-list:has(.ol-row) #findings-measurements.is-empty { display: none; }
 .dv-viewer:not(#_) .ol-rows { margin: 0; padding: 0; list-style: none; }
-.dv-viewer:not(#_) .ol-row { position: relative; display: flex; align-items: center; min-height: 24px; border-radius: 4px; }
+.dv-viewer:not(#_) .ol-row { cursor: pointer; position: relative; display: flex; align-items: center; min-height: 24px; border-radius: 4px; }
 .dv-viewer:not(#_) .ol-row:hover { background: color-mix(in srgb, var(--primary-color) 15%, transparent); }
 .dv-viewer:not(#_) .ol-row.active { box-shadow: inset 2px 0 0 var(--primary-color); }
 .dv-viewer:not(#_) .ol-row.selected { background: color-mix(in srgb, var(--primary-color) 25%, transparent); }
@@ -2782,7 +2782,7 @@
 .dv-viewer:not(#_) .ol-tip.is-above { top: auto; bottom: 100%; }
 .dv-viewer:not(#_) .ol-tip-about { color: #9aa4b1; }
 .dv-viewer:not(#_) .ol-tip-reason { color: #ffb547; }
-.dv-viewer:not(#_) .no-series .thumb-grid, .dv-viewer:not(#_) .no-series .study-panel:not(:first-child) { display: none; }
+.dv-viewer:not(#_) .no-series .thumb-grid, .dv-viewer:not(#_) .no-series .study-panel:not(.is-open-study) { display: none; }
 @media (pointer: coarse) {
   .dv-viewer:not(#_) .ol-head, .dv-viewer:not(#_) .ol-row { min-height: 40px; }
   .dv-viewer:not(#_) .ol-icon { width: 36px; height: 36px; line-height: 36px; }
@@ -2837,6 +2837,7 @@
 .dv-viewer:not(#_) .study-panel-toggle-row .glyphicon { font-size: 11px; transition: transform 120ms ease; }
 .dv-viewer:not(#_) .study-panel-toggle-row:not(.collapsed) .glyphicon { transform: rotate(180deg); }
 .dv-viewer:not(#_) .study-panel .panel-body { padding: 4px; }
+.dv-viewer:not(#_) .thumb-item[draggable="true"], .dv-viewer:not(#_) .ol-row[draggable="true"] { user-select: none; -webkit-user-select: none; -webkit-user-drag: element; }
 .dv-viewer:not(#_) .thumb-item { border: 1px solid var(--border-color); border-radius: 6px; background: var(--navbar-bg); color: var(--text-light); padding: 8px; cursor: pointer; min-height: 108px; }
 .dv-viewer:not(#_) .thumb-item.active { border-color: var(--primary-color); box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary-color) 25%, transparent); }
 .dv-viewer:not(#_) .thumb-item .line-small { font-size: 11px; line-height: 1.1; color: var(--text-muted); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

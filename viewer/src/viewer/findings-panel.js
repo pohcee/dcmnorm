@@ -20,7 +20,7 @@
  *   DVFindingsPanel.enableTab("report" | "segments"): the Report tab (src/viewer/report-tab.js), or the Segments tab
  *     (src/viewer/segmentation-panel.js), is there; until then it is not a tab
  *     (a remembered one reads as Series, the arrow keys skip it)
- * Pure helpers (node tests): imageLabel(record), seriesHeading(info), groupMeasurements(records, seriesInfo), byFile(records),
+ * Pure helpers (node tests): imageLabel(record), seriesHeading(info), groupMeasurements(records, seriesInfo), byFile(records), byObject(files, objects),
  *   normalizeTab, tabs(), enableTab, TAB_KEY.
  */
 (function (root, factory) {
@@ -128,6 +128,18 @@
     return [...files].map(([sop, own]) => ({ sop, records: own })).filter((file) => file.records.length);
   }
 
+  // Files of one object of the list are one: a save makes several of one presentation state where its images have other values. [{ sop, object or null, records }]
+  function byObject(files, objects) {
+    const out = new Map();
+    for (const { sop, records } of files) {
+      const object = (sop && objects.find((one) => one.sops.includes(sop))) || null;
+      const key = object ? object.sop : sop;
+      if (out.has(key)) out.get(key).records.push(...records);
+      else out.set(key, { sop, object, records: [...records] });
+    }
+    return [...out.values()];
+  }
+
   // Makes an optional tab available (its button is the caller's to show). In the page, a tab remembered from an earlier
   // session that is this one is shown again.
   let onEnable = null;
@@ -137,7 +149,7 @@
     if (onEnable) onEnable(name);
   }
 
-  const api = { TAB_KEY, normalizeTab, tabs, enableTab, imageLabel, seriesHeading, groupMeasurements, byFile };
+  const api = { TAB_KEY, normalizeTab, tabs, enableTab, imageLabel, seriesHeading, groupMeasurements, byFile, byObject };
 
   if (typeof window === "undefined" || typeof document === "undefined") return api;
 
@@ -305,12 +317,14 @@
     const selected = c && c.measureOverlay ? c.measureOverlay.selectedId : null;
     const head = `<div class="fm-head">${icon("length")}<span>${esc(t("Measurements ({n})", { n: list.length }))}</span></div>`;
     host.classList.toggle("is-empty", !list.length);
+    const objects = listOfFindings();
+    const fill = (html) => (objects ? objects.fill(host, html) : (host.innerHTML = html));
     if (!list.length) {
       host.innerHTML = `${head}<div class="fm-hint">${measureHint()}</div>`;
       return;
     }
     const heads = fileRows(list);
-    host.innerHTML = head + byFile(list).map((file, i) => heads[i] + groupMeasurements(file.records, seriesInfo)
+    fill(head + ownObjects(list).map((file, i) => heads[i] + groupMeasurements(file.records, seriesInfo)
       .map((g) => {
         const rows = g.records
           .map((r) => {
@@ -331,16 +345,16 @@
           .join("");
         return `<div class="fm-group"><div class="fm-series" dir="auto" title="${esc(g.heading)}">${esc(g.heading)}</div><ul class="fm-list">${rows}</ul></div>`;
       })
-      .join("")).join("");
+      .join("")).join(""));
   }
+
+  const ownObjects = (list) => byObject(byFile(list), listOfFindings() ? listOfFindings().objects() : []);
 
   // Above the measurements of each file: that they aren't saved, or the file's own row, which turns it on and off as a presentation state.
   function fileRows(list) {
     const objects = listOfFindings();
-    const all = objects ? objects.objects() : [];
-    return byFile(list).map(({ sop, records: own }) => {
+    return ownObjects(list).map(({ sop, object, records: own }) => {
       if (!sop) return own.every((r) => r.readOnly) ? "" : `<div class="ol-heading">${esc(t("Yours, not saved yet"))}</div>`;
-      const object = all.find((one) => one.sops.includes(sop));
       return object ? `<ul class="ol-rows">${objects.rowOf(object)}</ul>` : "";
     });
   }

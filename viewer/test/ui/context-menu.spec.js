@@ -21,8 +21,8 @@ async function open(page, host) {
     grid.setActiveIndex(0);
   }, FIRST);
   await expect(page.locator("#viewer .viewport-pane").nth(1)).toHaveAttribute("data-picture", /^(full|reduced)$/);
-  // The sidebar is at the first series again, and still.
-  await expect.poll(() => sidebar(page)).toBeLessThan(100);
+  // The sidebar is at the first series again, below the list of findings and documents, and still.
+  await expect.poll(() => sidebar(page)).toBeLessThan(140);
   let last = -1;
   await expect
     .poll(async () => {

@@ -8,7 +8,7 @@
  * DV.ObjectList
  *   new ObjectList({ host, studyUid, isOpenStudy, show, textOf, tryAgain, onToggled })   host: the element it fills
  *     show(object)         shows its series in the active pane    textOf(series) -> what is said of one still arriving, or that failed
- *   render(entry), refresh(entry) (when something changed), setOpen(open, { byReader }), isOpen, elementOf(seriesIndex), setActive(indices), close()
+ *   render(entry), refresh(entry) (when something changed), setOpen(open, { byReader }), isOpen, elementOf(seriesIndex), setActive(indices), fill(el, html), close()
  *   ObjectList.isListed(series)   whether a series is in the list and has no thumbnail: none of its objects is an image
  *   ObjectList.groupsOf(objects), ObjectList.split(names), ObjectList.rowHtml(object, ...)
  */
@@ -63,7 +63,7 @@
     return { name: object.name, about: [modality, object.date.replace("T", " ")].filter(Boolean).join(" · "), reason: object.reason || "" };
   }
 
-  // `can`: whether the icon turns it on and off. A document's doesn't: there is something else in the pane instead.
+  // The name is no <button>: browsers don't drag a row by one. `can`: whether the icon turns it on and off. A document's doesn't: there is something else in the pane instead.
   function rowHtml(object, { modality = "", isOn = false, name = [object.name, ""] } = {}) {
     const can = object.canShow && !["document", "other"].includes(object.kind);
     const { about, reason } = tipOf(object, modality);
@@ -73,7 +73,7 @@
       ? `<button type="button" class="ol-icon${isOn ? " is-on" : ""}" ${at} data-ol-toggle aria-pressed="${isOn}" aria-label="${esc(object.name)}">${icon}</button>`
       : `<span class="ol-icon${isOn ? " is-on" : ""}">${icon}</span>`;
     return `<li class="ol-row${object.canShow ? "" : " is-unshown"}" draggable="true" data-study-uid="${esc(object.study)}" data-index="${object.seriesIndex}" data-object-kind="${esc(object.kind)}">
-      ${toggle}<button type="button" class="ol-open" ${at} data-ol-name="${esc(object.name)}" data-ol-about="${esc(about)}" data-ol-reason="${esc(reason)}" aria-label="${esc([object.name, about, reason].filter(Boolean).join(", "))}"><span class="ol-start" dir="auto">${esc(name[0])}</span>${name[1] ? `<span class="ol-end" dir="auto">${esc(name[1])}</span>` : ""}</button>
+      ${toggle}<span role="button" tabindex="0" class="ol-open" ${at} data-ol-name="${esc(object.name)}" data-ol-about="${esc(about)}" data-ol-reason="${esc(reason)}" aria-label="${esc([object.name, about, reason].filter(Boolean).join(", "))}"><span class="ol-start" dir="auto">${esc(name[0])}</span>${name[1] ? `<span class="ol-end" dir="auto">${esc(name[1])}</span>` : ""}</span>
       <span class="ol-badges"></span><span class="ol-failed" hidden><i class="fas fa-exclamation-triangle" aria-hidden="true"></i></span><button type="button" class="ol-again btn btn-xs btn-default" hidden>${esc(t("Try again"))}</button></li>`;
   }
 
@@ -106,6 +106,12 @@
       host.addEventListener("pointerdown", (event) => this._held(event));
       host.addEventListener("pointerup", () => clearTimeout(this._holding));
       host.addEventListener("keydown", (event) => {
+        if ((event.key === "Enter" || event.key === " ") && event.target.matches(".ol-open")) {
+          event.preventDefault();
+          event.stopPropagation(); // not the images' keys
+          event.target.click();
+          return;
+        }
         if (event.key === "Escape" && this.tip) {
           event.stopPropagation();
           this._closeTip();
@@ -134,7 +140,8 @@
     rowOf(object, names = null) {
       const series = this.entry && this.entry.seriesList[object.seriesIndex];
       const isPdf = object.kind === "document" && !!series && (series.instances || []).some((inst) => inst.sopInstanceUID === object.sop && inst.kind === "pdf");
-      return rowHtml({ ...object, isPdf }, { modality: (series && series.modality) || "", isOn: DV.studyObjects.isShown(object), name: names || undefined });
+      const { isOn, canShow, reason } = DV.studyObjects.statusOf(object); // as it is now: one may have failed since
+      return rowHtml({ ...object, isPdf, canShow, reason }, { modality: (series && series.modality) || "", isOn, name: names || undefined });
     }
 
     render(entry = this.entry) {
@@ -156,18 +163,33 @@
         }).join("");
         if (this._html.get(el) === html) continue;
         this._html.set(el, html);
-        // The keyboard stays on the row where it was.
-        const focused = el.contains(el.ownerDocument.activeElement) ? el.ownerDocument.activeElement : null;
-        const was = focused && [focused.getAttribute("data-ol-sop"), focused.className.split(" ")[0]];
-        this._closeTip();
-        el.innerHTML = html;
-        if (was && was[0]) {
-          const again = [...el.querySelectorAll(`.${was[1]}`)].find((one) => one.getAttribute("data-ol-sop") === was[0]);
-          if (again) again.focus({ preventScroll: true });
-        }
+        this._fill(el, html);
       }
+      this._decorate();
+    }
+
+    // The keyboard stays on the row where it was.
+    _fill(el, html) {
+      const focused = el.contains(el.ownerDocument.activeElement) ? el.ownerDocument.activeElement : null;
+      const was = focused && [focused.getAttribute("data-ol-sop"), focused.className.split(" ")[0]];
+      this._closeTip();
+      el.innerHTML = html;
+      if (!was || !was[0]) return;
+      const again = [...el.querySelectorAll(`.${was[1]}`)].find((one) => one.getAttribute("data-ol-sop") === was[0]);
+      if (again) again.focus({ preventScroll: true });
+    }
+
+    // What the rows' own html doesn't have.
+    _decorate() {
       this.refreshArrival();
       this.setActive(this.active);
+      if (DV.viewerExtensions) DV.viewerExtensions.paint();
+    }
+
+    /** `html` with rows of rowOf() in `el`, an element in the list that another part draws. */
+    fill(el, html) {
+      this._fill(el, html);
+      this._decorate();
     }
 
     rows() {
@@ -203,6 +225,9 @@
         sign.hidden = !failed;
         sign.title = failed ? [text.reason, text.title].filter(Boolean).join("\n") : "";
         row.querySelector(".ol-again").hidden = !(failed && text.again);
+        const name = row.querySelector(".ol-open");
+        name.dataset.olArrival = sign.title;
+        name.setAttribute("aria-label", [name.dataset.olName, name.dataset.olAbout, name.dataset.olReason, sign.title].filter(Boolean).join(", "));
       }
     }
 
@@ -268,6 +293,7 @@
     _held(event) {
       clearTimeout(this._holding);
       this._wasHeld = false;
+      if (event.pointerType !== "touch") this._closeTip(); // the row may be dragged from here
       const row = event.pointerType === "touch" && event.target.closest(".ol-row");
       if (!row) return;
       this._holding = setTimeout(() => {
@@ -284,7 +310,7 @@
       tip.className = "ol-tip";
       tip.setAttribute("aria-hidden", "true"); // the button's own name says it all
       tip.dvOf = button;
-      for (const [key, name] of [["olName", "ol-tip-name"], ["olAbout", "ol-tip-about"], ["olReason", "ol-tip-reason"]]) {
+      for (const [key, name] of [["olName", "ol-tip-name"], ["olAbout", "ol-tip-about"], ["olReason", "ol-tip-reason"], ["olArrival", "ol-tip-reason"]]) {
         if (!button.dataset[key]) continue;
         const line = doc.createElement("div");
         line.className = name;
