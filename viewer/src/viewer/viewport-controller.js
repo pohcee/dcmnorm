@@ -1409,25 +1409,21 @@ class ViewportController {
   }
 
   // A series that is opened begins at its first image, but which one that is isn't known while its images are still being
-  // listed, in any order: until then, for OPENING_MS at most, and until the reader does anything in the pane or presses a
-  // key, the pane goes to it once it is known (settleOnFirstImage). A mask goes to where it holds something, however long that
+  // listed, in any order: until then, for OPENING_MS at most, and until the reader does anything in the pane or goes to
+  // another image or frame, the pane goes to it once it is known (settleOnFirstImage). A mask goes to where it holds something, however long that
   // takes to be known (_goToMarkedUnasked).
   _watchOpening() {
     this._endOpening();
     const [image] = DV.getSeriesImageInstances(this.selectedSeries);
     const root = this.$root && this.$root[0];
     if (!image || !root || !root.addEventListener || !this.source) return;
-    const { doc } = this;
-    const touched = (event) => {
-      if (event.type !== "keydown" || !["Alt", "Shift", "Control", "Meta"].includes(event.key)) this._endOpening();
-    };
-    const inputs = [[root, "pointerdown"], [root, "wheel"], [doc, "keydown"]];
-    for (const [target, type] of inputs) target.addEventListener(type, touched, true);
+    const touched = () => this._endOpening();
+    for (const type of ["pointerdown", "wheel"]) root.addEventListener(type, touched, true);
     this._opening = {
       sop: image.sopInstanceUID,
       isSet: !!(this.selectedSeries.virtual && this.selectedSeries.virtual.set),
       until: Date.now() + ViewportController.OPENING_MS,
-      off: () => { for (const [target, type] of inputs) target.removeEventListener(type, touched, true); },
+      off: () => { for (const type of ["pointerdown", "wheel"]) root.removeEventListener(type, touched, true); },
     };
   }
 
@@ -1444,7 +1440,12 @@ class ViewportController {
       || (this.mprController && this.mprController.active) || (this.tileMode && this.tileMode.active) || !!this.activePresentationStatePlan;
     if (isOther) this._endOpening();
     if (isOther || opening.isSettled || Date.now() > opening.until) return;
-    const [first] = DV.getSeriesImageInstances(this.selectedSeries);
+    // One that failed before anything was known of it, not even its number, has the first place in the list.
+    const { source } = this;
+    const failed = (image) => typeof source.instanceState === "function" && (source.instanceState(image.studyInstanceUID, image.sopInstanceUID) || {}).state === "failed";
+    const images = DV.getSeriesImageInstances(this.selectedSeries);
+    const at = Math.max(0, images.findIndex((image) => !failed(image)));
+    const first = images[at];
     const isFirstKnown = isListed || (first.InstanceNumber != null && first.InstanceNumber !== "" && Number(first.InstanceNumber) <= 1);
     if (!isFirstKnown) return;
     opening.isSettled = true;
@@ -1458,7 +1459,7 @@ class ViewportController {
     }
     if (first.sopInstanceUID === opening.sop) return;
     opening.sop = first.sopInstanceUID;
-    this.selectedSeriesImageIndex = 0;
+    this.selectedSeriesImageIndex = at;
     this.selectedFrameIndex = 0;
     this.applyDefaultFrameRateForSelection();
     this.renderCurrentSeriesImage().catch((error) => {
@@ -5156,6 +5157,7 @@ class ViewportController {
 
     const shownKey = this._frameKey(selected, requestFrameIndex);
     this.shownSopInstanceUID = selected.sopInstanceUID;
+    if (this._opening && (this._opening.sop !== selected.sopInstanceUID || requestFrameIndex > 0)) this._endOpening();
     if (DV.studyArrival) DV.studyArrival.viewChanged();
 
     const finishRenderUi = ({ drawn = true } = {}) => {

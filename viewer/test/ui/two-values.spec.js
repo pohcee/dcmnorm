@@ -11,6 +11,7 @@ async function folder(series) {
   const { image } = await kit();
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "dv-two-"));
   series.forEach((levels, s) => levels.forEach((level, i) => fs.writeFileSync(path.join(tmp, `${s}-${i}.dcm`), image(1, s + 1, i + 1, { levels: [level] }).bytes)));
+  made.push(tmp);
   return tmp;
 }
 const pane = (page) => page.locator("#viewport-grid .viewport-pane").first();
@@ -21,8 +22,10 @@ const open = async (page, levels) => {
   const tmp = await folder([levels]);
   await openFolder(page, tmp);
   await expect(pane(page)).toHaveAttribute("data-picture", "full", { timeout: 30000 });
-  fs.rmSync(tmp, { recursive: true, force: true });
 };
+// Not before the page is done with them: it goes on reading the images after the first is shown.
+const made = [];
+test.afterEach(() => { for (const tmp of made.splice(0)) fs.rmSync(tmp, { recursive: true, force: true }); });
 
 test("a mask is shown in black and white, at an image that holds some of it, and the pane says so", async ({ page }) => {
   await open(page, [0, 0, 0, 7, 0, 0]);

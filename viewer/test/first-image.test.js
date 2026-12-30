@@ -17,22 +17,21 @@ const VC = context.DV.ViewportController;
 
 const image = (n) => ({ kind: "image", sopInstanceUID: `i${n}`, seriesInstanceUID: "s", InstanceNumber: n });
 const seriesOf = (...numbers) => ({ seriesInstanceUID: "s", modality: "MR", instances: numbers.map(image) });
-const press = (type, key) => Object.assign(new Event(type), { key });
+const press = (type) => new Event(type);
 
 async function opened(...numbers) {
   const root = new EventTarget();
-  const doc = new EventTarget();
   const drawn = [];
   const pane = Object.create(VC.prototype);
   Object.assign(pane, {
-    $root: [root], doc, source: { studyState: () => null }, studyEntry: { seriesList: [seriesOf(...numbers)] }, mprController: { active: false },
+    $root: [root], source: { studyState: () => null }, studyEntry: { seriesList: [seriesOf(...numbers)] }, mprController: { active: false },
     _paneWindowGone: () => false, _clearLoadFailure() {}, applyDefaultFrameRateForSelection() {}, _setDisplayRuleNow() {}, clearViewport() {}, setViewerToolMode() {}, onSelectionChanged() {}, paintToolbar() {},
     isImageSelectionActive: () => true, renderCurrentSeriesImage: async () => { drawn.push(pane.shownSopInstanceUID); },
   });
   Object.defineProperty(pane, "shownSopInstanceUID", { get: () => pane.selectedSeries.instances[pane.selectedSeriesImageIndex].sopInstanceUID });
   await pane._selectSeriesIndex(0);
   return {
-    pane, drawn, root, doc,
+    pane, drawn, root,
     // More of the series is listed: the image that is shown stays (followShownImage).
     list(...now) {
       const sop = pane.shownSopInstanceUID;
@@ -55,6 +54,14 @@ test("goes to image 1 as soon as it is listed, once", async () => {
   assert.deepEqual(drawn, ["i7", "i1"]);
 });
 
+test("not to an image that failed before its number was known", async () => {
+  const { pane, drawn, list } = await opened(7);
+  list(0, 1, 7);
+  pane.source.instanceState = (study, sop) => ({ state: sop === "i0" ? "failed" : "here" });
+  pane.settleOnFirstImage(true);
+  assert.deepEqual(drawn, ["i7", "i1"]);
+});
+
 test("a series whose numbers begin later: once all of it is listed", async () => {
   const { pane, drawn, list } = await opened(17);
   list(11, 12, 17);
@@ -67,7 +74,6 @@ test("stays where the reader has done something, went on, or has looked at it fo
   const cases = {
     "a click": ({ root }) => root.dispatchEvent(press("pointerdown")),
     "the wheel": ({ root }) => root.dispatchEvent(press("wheel")),
-    "a key": ({ doc }) => doc.dispatchEvent(press("keydown", "w")),
     "another image": ({ pane }) => { pane.selectedSeriesImageIndex = 1; },
     "MPR": ({ pane }) => { pane.mprController.active = true; },
     "a long look": ({ pane }) => { pane._opening.until = Date.now() - 1; },
@@ -79,11 +85,6 @@ test("stays where the reader has done something, went on, or has looked at it fo
     v.pane.settleOnFirstImage(true);
     assert.deepEqual(v.drawn, ["i7"], name);
   }
-  const v = await opened(7);
-  v.list(1, 7);
-  v.doc.dispatchEvent(press("keydown", "Shift"));
-  v.pane.settleOnFirstImage(true);
-  assert.deepEqual(v.drawn, ["i7", "i1"], "a modifier alone does nothing");
 });
 
 test("a series that has been made of sets since goes to its first set; a pane that was opened with another set stays there", async () => {

@@ -159,3 +159,11 @@ test("a PET/CT opens with one stack of each, however many PETs there are and wha
   // The prior's pane is the prior's.
   assert.equal(plan(all, null, { studyUid: "0", seriesList: [stack("PT", 100, "old")] })[1].study, "prior");
 });
+
+test("a radiotherapy dose isn't hung beside the scan, and is what opens when there is nothing else", () => {
+  const dose = { modality: "RTDOSE", imageCount: 1, seriesInstanceUID: "dose" };
+  const scans = [160, 80].map((imageCount) => ({ modality: "MR", imageCount, seriesInstanceUID: `mr${imageCount}`, parallelStack: true }));
+  const plan = (seriesList) => planHanging({ protocol: BUILTIN_PROTOCOLS.find((p) => p.id === "builtin:mr"), current: { studyUid: "1", seriesList }, prior: null });
+  assert.deepEqual(plan([dose, ...scans]).map((a) => (a.empty ? null : a.seriesIndex)).filter((i) => i != null), [1, 2]);
+  assert.equal(plan([dose])[0].seriesIndex, 0);
+});

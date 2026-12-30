@@ -325,6 +325,11 @@ test("the storage is told what the panes wait for, and never asked for the whole
     const { made } = window.__s;
     return { stack: made.stack.map(of), multiframe: of(made.multiframe), single: of(made.single), frames: made.multiframe.frames };
   });
+  // The second pane is given the series of many frames: as a Secondary Capture it would be hung after the single image.
+  await page.evaluate(() => {
+    const [first, second] = window.DV.viewportGrid.controllers;
+    return second.loadStudySeries(first.studyEntry, 1);
+  });
   const rest = [{ series: stack[0].series, priority: "visible" }, { series: multiframe.series, priority: "visible" }];
   await expect.poll(last).toEqual([
     { sop: stack[0].sop, priority: "interactive" },

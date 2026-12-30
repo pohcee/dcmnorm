@@ -232,7 +232,7 @@ function protocolLabel(protocol) {
 
 // ---- Small helpers ----
 
-const HP_NON_DIAGNOSTIC_MODALITIES = new Set(["SC", "OT", "DOC", "KO", "PR", "SR", "SEG", "RTSTRUCT", "M3D", "ANN"]);
+const HP_NON_DIAGNOSTIC_MODALITIES = new Set(["SC", "OT", "DOC", "KO", "PR", "SR", "SEG", "RTSTRUCT", "RTPLAN", "RTDOSE", "M3D", "ANN"]);
 const HP_STACK_MODALITIES = new Set(["CT", "MR", "PT"]);
 // Not letters on either side, so "t1_localizer", "SCOUT2" and "Topogram 0.6" all match but "descout" does not.
 const HP_LOCALIZER_DESCRIPTION = /(?<![a-z])(scout|topogram|localizer|localiser|locator|surview|scanogram)s?(?![a-z])/i;
