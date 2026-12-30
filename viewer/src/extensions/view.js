@@ -95,10 +95,14 @@ export function createView({ DV, placeOf, live }) {
   }
 
   // Those of the kept view are on, the study's others off. What isn't in the study and saved stays as it is.
-  function showSegmentations(study, { segmentations: wanted }, lacks) {
+  async function showSegmentations(study, { segmentations: wanted }, lacks) {
     if (!wanted) return;
     const all = storedSegmentations(study);
     for (const { record, sop } of all) DV.segmentations.setVisible({ segmentation: record.id }, wanted.includes(sop));
+    // Whether one can be shown is known once its header is read. One that is still arriving is not waited for.
+    const { source } = DV.segmentations;
+    const isArriving = (sop) => typeof source.instanceState === "function" && (source.instanceState(study, sop) || {}).state === "arriving";
+    await Promise.all(all.filter(({ sop }) => wanted.includes(sop) && !isArriving(sop)).map(({ record }) => DV.segmentations.describe(record)));
     const isShown = (uid) => all.some(({ record, sop }) => sop === uid && record.state !== "failed" && record.state !== "unshown");
     if (!wanted.every(isShown)) lacks.add("segmentations");
   }
@@ -256,8 +260,9 @@ export function createView({ DV, placeOf, live }) {
     const shown = await controller.applyViewState(ref, { byReader: true });
     if (untiled && !shown && gridOf() === grid && !controller.destroyed) controller._afterTileModeChange();
     if (saved && there()) sayLacking(controller, saved, shown ? how : null, lacks);
-    if (shown && saved && there()) showSegmentations(uid, saved, lacks);
+    const segmentations = shown && saved && there() ? showSegmentations(uid, saved, lacks) : null;
     if (shown && how && there()) await showFusion(controller, saved, lacks, there);
+    await segmentations;
     return !!shown;
   }
 
@@ -274,7 +279,10 @@ export function createView({ DV, placeOf, live }) {
     const missed = () => void lacks.add("fusion");
     const layers = PaneFusion.for(controller);
     const canColour = !PaneFusion.unavailableReason(controller);
-    layers.setBaseColormap(canColour ? base : null);
+    // Those of a presentation state are on its images only.
+    const state = controller.activePresentationStatePlan;
+    const images = state && state.colours ? state.referencedSopSet : null;
+    layers.setBaseColormap(canColour ? base : null, { images });
     if (layers.baseColormap !== base) missed();
     if (!overlay) return void (layers.overlay && layers.removeOverlay());
     const isHere = overlay.study === DV.getStudyUid() || gridOf().seriesPanel.panels.has(overlay.study);
@@ -286,7 +294,7 @@ export function createView({ DV, placeOf, live }) {
       if (layers.overlay) layers.removeOverlay();
       return missed();
     }
-    const started = layers.startOverlay(entry, series, overlay);
+    const started = layers.startOverlay(entry, series, { ...overlay, images });
     const shown = layers.overlay;
     if (!shown || shown.seriesInfo !== series) {
       if (shown) layers.removeOverlay(); // another one, that was there before

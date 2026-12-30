@@ -25,6 +25,7 @@ import type {
   StudyStorage,
   ViewerConfig,
   ViewerExtension,
+  SettingsFile,
   ViewerStores,
   ViewPlace,
   WorkerReadable,
@@ -195,6 +196,19 @@ export interface ViewerSession {
   readonly objects: StudyObjects;
   /** Changes the config: what `partial` names, the rest stays. `null` puts the viewer's own back (ViewerConfig). */
   configure(partial: ViewerConfig): void;
+  /**
+   * The reader's own settings and hanging protocols, as "Export my settings" and "Import my settings" have them. Feature
+   * "settings-file".
+   */
+  readonly settings: {
+    export(): Promise<SettingsFile>;
+    /**
+     * Uses `file` (the object, or its JSON text). `settings`: the names of those used. `protocols`: those stored; one that
+     * the reader has already isn't stored again. `skipped`, in the viewer's language: what can't be used, and why. Rejects
+     * with the code "not-settings" or "newer-settings", and then nothing has changed.
+     */
+    import(file: SettingsFile | string): Promise<{ settings: string[]; protocols: Protocol[]; skipped: string[] }>;
+  };
   readonly hanging: {
     /** Shows a protocol in "Manage my protocols"; whether there is one. */
     edit(id: string): boolean;

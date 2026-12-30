@@ -6914,7 +6914,8 @@ class ViewportController {
     if (!this.studyEntry) return false;
     const isShown = (sop) => this._isStateHere(sop) && !!this._locatePresentationState(sop);
     if (this.activePresentationStatePlan) {
-      if (this.activePresentationStateSops.some(isShown)) return false;
+      const still = this.activePresentationStateSops.find(isShown);
+      if (still) return this._followStateHeader(still);
       this._holdPresentationState();
       const states = typeof this.source.instanceState === "function" ? this._stateHeld.sops.map((sop) => this.source.instanceState(this.studyEntry.studyInstanceUID, sop)) : [];
       const state = states.find((one) => one && one.state === "failed") || states.find(Boolean);
@@ -6925,6 +6926,21 @@ class ViewportController {
     if (!sop) return false;
     this._stateHeld = null;
     this.showPresentationState(sop, { stays: true }).catch((error) => console.warn("[viewer] a presentation state could not be shown again", error));
+    return true;
+  }
+
+  // The state that is on has another header by now: it is shown by that one, at the image that the pane is at. -> whether it has
+  _followStateHeader(sop) {
+    const { metadata, seriesList } = this.studyEntry;
+    if (metadata === this._stateMetadata) return false;
+    this._stateMetadata = metadata;
+    const at = this._locatePresentationState(sop);
+    const state = DV.getDisplayablePresentationStateInstances(seriesList[at.index], this.studyEntry)[at.displayableIndex];
+    if (JSON.stringify(state.prMetadataList) === this._stateHeaders) return false;
+    this._dropPresentationState();
+    this._setPresentationState(state);
+    this.onSelectionChanged();
+    if (state.plan.colours) this._showStateColours(state.plan.colours);
     return true;
   }
 
@@ -6968,7 +6984,7 @@ class ViewportController {
     if (!isStill()) return;
     let why;
     try {
-      why = await DV.colourStates.show(this, colours, isStill);
+      why = await DV.colourStates.show(this, colours, isStill, plan.referencedSopSet);
     } catch (error) {
       console.warn("[viewer] the colours of a presentation state could not be shown", error);
       why = (error && error.message) || t("failed to load");
@@ -7330,6 +7346,8 @@ class ViewportController {
     this._setDisplayRuleNow(pendingRule === undefined ? null : pendingRule);
 
     this.clearViewport({ resetImageCache: false });
+    // The view was reset: the displayed area of a state that stayed on is applied anew.
+    if (isStillOn) Object.assign(this, { pendingPresentationStateCropApply: true, appliedPresentationStateCropKey: null });
     if (this.isImageSelectionActive()) {
       this.setViewerToolMode(this.getDefaultToolMode());
     }
@@ -7890,6 +7908,8 @@ class ViewportController {
     this.selectedPresentationStateSopUid = state.sopInstanceUID;
     this.activePresentationStatePlan = plan;
     this.activePresentationStateSops = state.prMetadataList.map((pr) => String(pr.SOPInstanceUID || "").trim());
+    this._stateMetadata = this.studyEntry.metadata;
+    this._stateHeaders = JSON.stringify(state.prMetadataList);
     this.pendingPresentationStateCropApply = true;
     this.appliedPresentationStateCropKey = null;
     this.activePresentationStateWarmedSeriesIds = state.contributingSeriesIds;

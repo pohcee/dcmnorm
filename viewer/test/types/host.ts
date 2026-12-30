@@ -247,6 +247,9 @@ export async function show(element: Element, storage: StudyStorage, files: File[
     await session.hanging.saveCurrentAs({ name: "A pair", studies: [{ modalities: ["CT", "PT"] }, { modalities: ["SM"] }] });
     session.on("protocols-changed", ({ source, protocols, added, reordered }) => source === "viewer" && console.log(protocols.length, added.join(), reordered));
     console.log(session.hanging.list().length, (await session.hanging.refresh()).length);
+    const mine = await session.settings.export();
+    const { settings: used, protocols: added, skipped } = await session.settings.import(JSON.stringify(mine));
+    console.log(mine.settings.brush?.size, used.join(), added[0]?.id, skipped.join());
     const { protocol: imported, notes } = await session.hanging.importDicom(await session.hanging.exportDicom("p1"), { scope: "personal" });
     console.log(imported.studies?.length, notes.join());
   const { studyUid } = await session.opened;

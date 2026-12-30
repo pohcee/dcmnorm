@@ -473,6 +473,7 @@ class PaneFusion {
     this.controller = controller;
     this.baseColormap = null; // colormaps.js id, or null (grayscale)
     this.overlay = null;
+    this.images = null; // Set of SOP Instance UIDs: the layers are a presentation state's, for these images only. null: for all
     this.adjust = "base"; // which layer a W/L drag adjusts (Shift: the other one)
     this._bar = null; // the colour bar (a button: it opens the fusion menu)
     this._loadToken = 0;
@@ -483,6 +484,15 @@ class PaneFusion {
 
   get active() {
     return !!(this.overlay || this.baseColormap);
+  }
+
+  // Whether the layers are for what the pane shows: a plane is of all images of its series.
+  isOfShown() {
+    if (!this.images) return true;
+    const { controller: c, images } = this;
+    if (c.mprController && c.mprController.active) return DV.getSeriesImageInstances(c.selectedSeries).every((inst) => images.has(inst.sopInstanceUID));
+    const selected = c.getSelectedImageInstance();
+    return !!selected && images.has(selected.sopInstanceUID);
   }
 
   // The layers as a kept view has them (src/extensions/saved-view.js `fusion`), or null: none, or none drawn, as in 3D.
@@ -508,9 +518,11 @@ class PaneFusion {
 
   // ---- layers ----
 
-  setBaseColormap(id) {
+  // images: of a presentation state, the ones it is for.
+  setBaseColormap(id, { images = null } = {}) {
     // Fusion and colour maps are never tiled: tile mode goes off first.
     if (id && typeof this.controller.setTileGrid === "function") this.controller.setTileGrid("1x1");
+    this.images = images;
     this.baseColormap = id && DV.cmFindColormap(id) ? id : null;
     this._baseLut = this.baseColormap ? DV.cmBuildLookupTable(this.baseColormap) : null;
     this._sync();
@@ -531,6 +543,7 @@ class PaneFusion {
   }
 
   // look: { colormap, opacity, window, hidden, transparentBelow } of an overlay that was kept (kept()) or saved (colour-state.js); each left out: the modality's own.
+  // images: as setBaseColormap's.
   // stack: true starts it also over a stack that shows it on its planes only.
   async startOverlay(studyEntry, seriesInfo, look = {}) {
     const c = this.controller;
@@ -544,6 +557,7 @@ class PaneFusion {
     }
     if (typeof c.setTileGrid === "function") c.setTileGrid("1x1"); // fusion is never tiled
     this.removeOverlay({ quiet: true });
+    this.images = look.images || null;
     // Unconfirmed: the overlay loads but stays hidden until the reader aligns the pair; say how now.
     const unconfirmed = fsnUnconfirmedMessage(transform);
     if (unconfirmed) this._refuse(`${DV.getSeriesDisplayLabel(seriesInfo)}: ${unconfirmed}`);
@@ -601,6 +615,7 @@ class PaneFusion {
   stop({ redraw = true } = {}) {
     this.removeOverlay({ quiet: true });
     this.baseColormap = null;
+    this.images = null;
     this._baseLut = null;
     const renderer = this.controller.mprController && this.controller.mprController.gpuRenderer;
     if (renderer && renderer.releaseFusionResources) renderer.releaseFusionResources();
@@ -708,7 +723,7 @@ class PaneFusion {
 
   beginWindowDrag(event) {
     const ov = this.overlay;
-    if (!ov || ov.hidden || ov.state !== "ready" || !ov.window) return false; // hidden: the drag is the base's
+    if (!ov || ov.hidden || ov.state !== "ready" || !ov.window || !this.isOfShown()) return false; // hidden: the drag is the base's
     const overlayLayer = (this.adjust === "overlay") !== !!(event && event.shiftKey);
     if (!overlayLayer) return false;
     this._dragStart = { ...ov.window };
@@ -725,6 +740,10 @@ class PaneFusion {
   // GpuVolumeRenderer.drawPlane's `fusion` params for the pane's next plane, or null (draw it plain).
   drawParams() {
     if (!this.active) return null;
+    if (!this.isOfShown()) {
+      this._scheduleHud();
+      return null;
+    }
     const ov = this.overlay;
     let overlay = null;
     if (ov && ov.state === "ready" && ov.renderer && ov.window) {
@@ -968,7 +987,7 @@ class PaneFusion {
   // The overlay's value under the cursor (" · PT SUVbw 3.21"), or "".
   probeSuffix(clientX, clientY) {
     const ov = this.overlay;
-    if (!ov || ov.hidden || ov.state !== "ready" || !ov.renderer || !ov.renderer.volumeMeta || !ov.transform || ov.transform.unconfirmed || this.waitsFor()) return "";
+    if (!ov || ov.hidden || ov.state !== "ready" || !ov.renderer || !ov.renderer.volumeMeta || !ov.transform || ov.transform.unconfirmed || this.waitsFor() || !this.isOfShown()) return "";
     const point = DV.plgScreenPointToPatient(this.controller, clientX, clientY);
     if (!point) return "";
     const meta = ov.renderer.volumeMeta;
@@ -1284,7 +1303,7 @@ class PaneFusion {
     const area = this._area();
     if (!area) return;
     const hud = this._hudButton();
-    if (!this.active) {
+    if (!this.active || !this.isOfShown()) {
       if (hud) {
         hud.classList.add("hidden");
         hud.removeAttribute("data-tone");

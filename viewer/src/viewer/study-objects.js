@@ -11,7 +11,8 @@
  *         images   Map: SOP Instance UID -> its frames from 0 (a Set), or null for all of them. What the headers say.
  *         reason   why it can't be shown, "" when it can
  *   onPane(controller)      [{ object, isOn, canShow, reason }]   what is of the images that a pane shows, whether it is on or not
- *   onSeries(entry, series) [{ object, isOn }]                    the same of a whole series, by the headers alone
+ *   onSeries(entry, series) [{ object, isOn, canShow, reason }]   the same of a whole series, by the headers alone
+ *   statusOf(object)        { isOn, canShow, reason } as it is now, in any pane. One can be on with a reason: not all of it is seen
  *   isShown(object)         whether it is on in any pane; isShownIn(controller, object): in that one
  *   setShown(object, on, controller, by)  -> Promise<boolean>     a presentation state, key images and a document in that pane; the rest everywhere
  *   menuState(controller)   the menu "On this image" (viewport-context-menu.js), or null
@@ -192,7 +193,7 @@
 
   const storeOf = (object) => (object.kind === "segmentation" ? DV.segmentations : object.kind === "parametric-map" ? DV.parametricMaps : null);
   // Of its study's list alone: one that was saved over has none.
-  const recordOf = (object) => object.record || (storeOf(object) ? storeOf(object).records(object.study).find((r) => r.id === object.sop || r.sop === object.sop) : null) || null;
+  const recordOf = (object) => object.record || (storeOf(object) ? storeOf(object).records(object.study).find((r) => r.id === object.sop || r.sop === object.sop) || storeOf(object).joinedInto(object.sop) : null) || null;
   const panes = () => ((DV.viewportGrid && DV.viewportGrid.controllers) || []).filter((c) => c && !c.destroyed && c.studyEntry);
   const cadOf = (object) => ({ studyStore: DV.studyStore, studyEntry: { studyInstanceUID: object.study } });
 
@@ -203,12 +204,21 @@
     return !!shown && shown.sopInstanceUID === object.sop;
   }
 
-  function isShown(object) {
+  const isBadRecord = ({ state }) => state === "unshown" || state === "failed";
+  function statusOf(object) {
     const record = recordOf(object);
-    if (record) return record.visible;
-    if (object.kind === "cad" && object.canShow) return DV.cadMarks.isOn(cadOf(object));
-    return panes().some((controller) => controller.studyEntry.studyInstanceUID === object.study && isOnIn(controller, object));
+    if (record) {
+      const canShow = !isBadRecord(record);
+      return { isOn: record.visible && canShow, canShow, reason: record.problem || (record.isPartial ? t("Too large to show whole") : "") };
+    }
+    const { canShow, reason } = object;
+    if (object.kind === "cad" && canShow) return { isOn: DV.cadMarks.isOn(cadOf(object)), canShow, reason };
+    return { isOn: panes().some((controller) => controller.studyEntry.studyInstanceUID === object.study && isOnIn(controller, object)), canShow, reason };
   }
+  const isShown = (object) => statusOf(object).isOn;
+  // A CAD report at the images with `headers`: some of its marks may have no place there.
+  const statusOfCad = (entry, object, headers) => ({ ...statusOf(object), ...(headers.some((header) => DV.cadMarks.isUnplaced(entry, object.sop, header)) ? { reason: t("Some marks can't be placed on this version of the image") } : {}) });
+  const ofSlide = (object, status) => (object.kind === "presentation-state" ? { ...status, canShow: false, reason: t("Presentation states of slides can't be shown yet") } : status);
 
   // ---- what is of an image ----
 
@@ -278,22 +288,26 @@
     const { studyEntry: entry } = controller;
     const flat = shown.filter((one) => !one.series);
     const out = [];
+    const seen = new Set(); // the files of one pyramid are one
     for (const object of [...list(entry), ...unlisted(entry)]) {
       if (!isOnImages(object)) continue;
       const record = recordOf(object);
       if (record) {
+        if (seen.has(record)) continue;
+        seen.add(record);
         if (!isRecordOf(object, record, entry.studyInstanceUID, shown)) continue;
-        const isBad = record.state === "unshown" || record.state === "failed";
-        out.push({ object: record.state === "ready" ? { ...object, name: record.title || object.name } : object, isOn: record.visible && !isBad, canShow: !isBad, reason: record.problem || "" });
+        out.push({ object: record.state === "ready" ? { ...object, name: record.title || object.name } : object, ...statusOf(object) });
         continue;
       }
-      const isOf = object.kind === "cad" && object.canShow
-        ? flat.some(({ metadata }) => metadata && DV.cadMarks.isAbout(entry, object.sop, metadata))
-        : flat.some(({ sop, frame, slide }) => (slide ? slide.sops.some((one) => object.images.has(one)) : isNamed(object, sop, frame)));
+      if (object.kind === "cad" && object.canShow) {
+        const about = flat.map(({ metadata }) => metadata).filter((header) => header && DV.cadMarks.isAbout(entry, object.sop, header));
+        if (about.length) out.push({ object, ...statusOfCad(entry, object, about) });
+        continue;
+      }
+      const isOf = flat.some(({ sop, frame, slide }) => (slide ? slide.sops.some((one) => object.images.has(one)) : isNamed(object, sop, frame)));
       if (!isOf) continue;
-      const isOfSlide = object.kind === "presentation-state" && flat.some(({ slide }) => slide);
-      const isOn = object.kind === "cad" ? isShown(object) : isOnIn(controller, object);
-      out.push({ object, isOn, canShow: object.canShow && !isOfSlide, reason: isOfSlide ? t("Presentation states of slides can't be shown yet") : object.reason });
+      const status = { ...statusOf(object), isOn: isOnIn(controller, object) };
+      out.push({ object, ...(flat.some(({ slide }) => slide) ? ofSlide(object, status) : status) });
     }
     return out.sort((a, b) => ON_IMAGES.indexOf(a.object.kind) - ON_IMAGES.indexOf(b.object.kind));
   }
@@ -302,13 +316,20 @@
     const images = new Set(DV.getSeriesImageInstances(series).map((inst) => inst.sopInstanceUID));
     if (!images.size && !series.slide) return [];
     const isIn = (sop) => images.has(sop) || (!!series.slide && DV.slideOwnsSop(series, sop));
-    return list(entry).filter((object) => {
-      if (!isOnImages(object)) return false;
-      if (object.kind === "cad" && object.canShow) return [...images].some((sop) => DV.cadMarks.isAbout(entry, object.sop, headerOf(entry, sop) || {}));
+    const seen = new Set();
+    return list(entry).flatMap((object) => {
+      if (!isOnImages(object)) return [];
+      if (object.kind === "cad" && object.canShow) {
+        const about = [...images].map((sop) => headerOf(entry, sop) || {}).filter((header) => DV.cadMarks.isAbout(entry, object.sop, header));
+        return about.length ? [{ object, ...statusOfCad(entry, object, about) }] : [];
+      }
       const record = recordOf(object);
       const on = record && record.model && record.model.on;
-      return (!!on && !object.images.size && on.series === series.seriesInstanceUID) || [...object.images.keys()].some(isIn);
-    }).map((object) => ({ object, isOn: isShown(object) }));
+      if (!(!!on && !object.images.size && on.series === series.seriesInstanceUID) && ![...object.images.keys()].some(isIn)) return [];
+      if (record && seen.has(record)) return [];
+      seen.add(record);
+      return [{ object, ...(series.slide ? ofSlide(object, statusOf(object)) : statusOf(object)) }];
+    });
   }
 
   // ---- turning on and off ----
@@ -331,13 +352,14 @@
     const at = controller.isImageSelectionActive() ? controller.getSelectedImageInstance() : null;
     const frame = controller.selectedFrameIndex;
     const isSame = !!controller.studyEntry && controller.studyEntry.studyInstanceUID === object.study;
-    if (on) await openDocument(object, controller);
-    else {
-      const place = at && controller.findSeriesAndImageIndexForSop(at.sopInstanceUID);
-      if (!place) return false;
-      await controller._selectSeriesIndex(place.seriesIndex, { byReader: true });
-    }
-    if (isSame && at && !controller.destroyed && controller.isImageSelectionActive()) {
+    const place = !on && at ? controller.findSeriesAndImageIndexForSop(at.sopInstanceUID) : null;
+    if (!on && !place) return false;
+    const opening = on ? openDocument(object, controller) : controller._selectSeriesIndex(place.seriesIndex, { byReader: true });
+    // What is selected by now is what is being opened; anything else after it is the reader's.
+    const selected = () => [controller.selectedSeries, controller.selectedSeriesImageIndex, controller.selectedFrameIndex];
+    const opened = selected();
+    await opening;
+    if (isSame && at && selected().every((v, i) => v === opened[i]) && !controller.destroyed && controller.isImageSelectionActive()) {
       const images = DV.getSeriesImageInstances(controller.selectedSeries);
       const isThere = (inst) => inst.sopInstanceUID === at.sopInstanceUID;
       const own = images.findIndex((inst) => isThere(inst) && (inst.initialFrameIndex || 0) === frame);
@@ -356,7 +378,7 @@
   async function setShown(object, on, controller, by = "reader") {
     const record = recordOf(object);
     if (record) {
-      if (record.state === "unshown" || record.state === "failed") return false;
+      if (isBadRecord(record)) return false;
       return storeOf(object).setVisible(object.kind === "segmentation" ? { segmentation: record.id } : { parametricMap: record.id }, on, by);
     }
     if (object.kind === "document" || (object.kind === "cad" && !object.canShow)) return on ? openDocument(object, controller) : false;
@@ -418,6 +440,8 @@
     }).filter(({ count }) => count);
   }
   const iconHtml = ({ kind, isOn, count }) => `<i class="fas fa-${ICONS[kind]}${isOn ? " is-on" : ""}" data-object-kind="${kind}" aria-hidden="true"></i>${count > 1 ? `<small aria-hidden="true">${count}</small>` : ""}`;
+  // `isBad`: something can't be shown, or not all of it.
+  const iconsHtml = (icons, isBad = false) => icons.map(iconHtml).join("") + (icons.length && (isBad || icons.some((icon) => icon.isBad)) ? '<i class="fas fa-exclamation-triangle is-warning" aria-hidden="true"></i>' : "");
   const titleOf = (all) => all.map(({ object, isOn }) => (isOn ? t("{name}: on", { name: object.name }) : t("{name}: off", { name: object.name }))).join("\n");
 
   let revision = 0; // of what is on, and what is known of the objects
@@ -445,9 +469,7 @@
       // The pane has no size yet, or its image isn't known: asked again the next time.
       const isKnown = !!at && shownIn(c).length > 0;
       Object.assign(this, { _key: isKnown || !at ? at : null, _list: seriesList, _metadata: metadata });
-      const icons = iconsOf(all);
-      const isBad = icons.some((icon) => icon.isBad) || c.presentationStateNotes().isPartial;
-      const html = icons.map(iconHtml).join("") + (isBad && icons.length ? '<i class="fas fa-exclamation-triangle is-warning" aria-hidden="true"></i>' : "");
+      const html = iconsHtml(iconsOf(all), c.presentationStateNotes().isPartial);
       const title = titleOf(all);
       if (html === this._html && title === this.el.title) return;
       this._html = html;
@@ -472,7 +494,7 @@
       const media = item.querySelector(".series-thumb-media");
       if (!series || !media) continue;
       const all = onSeries(entry, series);
-      const html = iconsOf(all).map(iconHtml).join("");
+      const html = iconsHtml(iconsOf(all));
       let el = media.querySelector(".thumb-objects");
       if (!html) {
         if (el) el.remove();
@@ -548,13 +570,13 @@
   function follow(store) {
     let was = "";
     store.on(() => {
-      const now = store.all().map(({ id, state, visible, title, problem }) => [id, state, visible, title, problem].join()).join("|");
+      const now = store.all().map(({ id, state, visible, title, problem, isPartial }) => [id, state, visible, title, problem, isPartial].join()).join("|");
       if (now === was) return;
       was = now;
       changed();
     });
   }
 
-  DV.studyObjects = { list, onPane, onSeries, isShown, isShownIn: isOnIn, setShown, menuState, perform, PaneIcons, paintThumbs, follow, changed, on, close };
+  DV.studyObjects = { list, onPane, onSeries, statusOf, isShown, isShownIn: isOnIn, setShown, menuState, perform, PaneIcons, paintThumbs, follow, changed, on, close };
   if (typeof module !== "undefined" && module.exports) module.exports = DV.studyObjects;
 })((globalThis.DV = globalThis.DV || {}));

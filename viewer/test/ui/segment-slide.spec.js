@@ -156,3 +156,24 @@ test("zoomed in, only the tiles in view are read", async ({ page }) => {
   expect(got.read).toBeLessThan(got.all / 3);
   await expectInPlace(page, { pixel: 1 });
 });
+
+test("a level of a pyramid that is turned on before a larger one is read stays on in the one that they become", async ({ page }) => {
+  const small = `${F.SLIDE_STUDY}.77.2`;
+  const dir = writeSlideFiles(tmp, "late", [...slide, ...[mask({ columns: 4100, rows: 3070 }), mask({ columns: 1367, rows: 1023, sop: small })].map((bytes, i) => ({ name: `MASK/${i}`, bytes }))]);
+  await page.addInitScript(() => { globalThis.__go = new Promise((resolve) => { globalThis.__release = resolve; }); });
+  await page.goto(`${process.env.DV_UITEST_WEB}/${process.env.DV_UITEST_PAGE}`);
+  await page.evaluate((small) => {
+    const { describe } = DV.SegmentationStore.prototype;
+    DV.SegmentationStore.prototype.describe = function (record) { return record.sop === small || record.isOwn ? describe.call(this, record) : globalThis.__go.then(() => describe.call(this, record)); };
+  }, small);
+  await openFolder(page, dir);
+  await expect.poll(() => page.evaluate((small) => { const r = DV.segmentations && DV.segmentations.record(small); return !!r && r.state; }, small), { timeout: 30000 }).toBe("ready");
+  await page.evaluate((small) => { DV.segmentations.setVisible({ segmentation: small }, true); globalThis.__release(); }, small);
+  await expect.poll(() => page.evaluate(() => DV.segmentations.all().map((r) => [r.sop, r.visible, r.slide && r.slide.levels.length]))).toEqual([[expect.not.stringContaining(small), true, 2]]);
+  // Each of the two files is that one, for the menu once.
+  expect(await page.evaluate(() => {
+    const { objects } = DV.viewerExtensions;
+    return [objects.list().map(({ shown }) => shown), DV.studyObjects.onPane(DV.viewportGrid.activeController).length];
+  })).toEqual([[true, true], 1]);
+  expect(await page.evaluate(async (small) => [await DV.viewerExtensions.objects.setShown(small, false), DV.segmentations.all()[0].visible], small)).toEqual([true, false]);
+});

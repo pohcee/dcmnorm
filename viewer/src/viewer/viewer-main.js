@@ -419,6 +419,8 @@ function followConfig(mine, changed) {
   initStudyTools(mine); // a feature that wasn't allowed until now
   if (window.DVFindingsPanel) DVFindingsPanel.configChanged();
   if (DV.KeyImages) DV.KeyImages.refresh();
+  if (DV.segmentations) DV.segmentations.settingsChanged();
+  if (DV.segmentationEditor) DV.segmentationEditor.settingsChanged();
   // What is open and no longer offered ends. A menu shows what there was.
   if (changed) {
     if (DV.ViewportContextMenu) DV.ViewportContextMenu.close();
@@ -636,6 +638,7 @@ function startViewer(source, studyUid, { station = null, events = null, askedAt 
     DVDateFormat.onChange(() => followDateFormat(mine)),
   ];
   initStudyTools(mine);
+  const settingsMenu = DVSettingsFile.menu({ store: hangingStore, setStatus: mine.say });
   DVDocumentsWindow.init({ grid: viewportGrid, studyStore, source: studySource, setStatus: mine.say });
 
   let pageLeaving = false;
@@ -714,6 +717,7 @@ function startViewer(source, studyUid, { station = null, events = null, askedAt 
       () => loadEvents && loadEvents.close(),
       () => revealGate && revealGate.close(),
       () => hangingController && hangingController.close(),
+      () => settingsMenu.close(),
       () => protocolChanges.close(),
       () => ownStore && ownStore.close(),
       () => DV.toolbarOverflow && DV.toolbarOverflow.destroy(),
@@ -863,8 +867,18 @@ async function importProtocol(bytes, given) {
   return DVHangingFiles.keep(store, await DVHangingFiles.fromFile(new Uint8Array(bytes)), given.scope);
 }
 
+// session.settings: the reader's settings and protocols as a file has them (settings-file.js), and taken from one.
+async function exportSettings() {
+  if (!hangingController) throw new Error("no study is open");
+  return DVSettingsFile.make(hangingController.store);
+}
+async function importSettings(file) {
+  if (!hangingController) throw new Error("no study is open");
+  return DVSettingsFile.take(file, hangingController.store);
+}
+
 // What other files use.
-Object.assign(DV, { setStatusText, clearStatusTextOf, getStudyUid, getViewportSize, wirePage, startViewer, editProtocol, saveProtocol, exportProtocol, importProtocol, listProtocols, refreshProtocols });
+Object.assign(DV, { exportSettings, importSettings, setStatusText, clearStatusTextOf, getStudyUid, getViewportSize, wirePage, startViewer, editProtocol, saveProtocol, exportProtocol, importProtocol, listProtocols, refreshProtocols });
 for (const [name, get] of Object.entries({
   studySource: () => studySource,
   studyStore: () => studyStore,

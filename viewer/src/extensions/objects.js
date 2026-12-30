@@ -4,7 +4,7 @@
 //   createObjects({ DV, live }) -> { objects, showObject }
 //     objects()                those of the open study, and of the others that a pane shows
 //     showObject(sop, shown)   -> Promise: whether it is so now. What belongs to a pane (a presentation state, key images, a document) is turned on in the
-//                              active one, and off in all.
+//                              active one; the first two go off in all, a document can't be turned off.
 
 export function createObjects({ DV, live }) {
   const there = () => (live() && DV.studyObjects && DV.viewportGrid ? DV.viewportGrid : null);
@@ -18,10 +18,10 @@ export function createObjects({ DV, live }) {
   }
 
   const objects = () =>
-    all().map((object) => ({
-      sop: object.sop, study: object.study, series: object.seriesUid, kind: object.kind, name: object.name, date: object.date,
-      shown: DV.studyObjects.isShown(object), canShow: object.canShow, reason: object.reason,
-    }));
+    all().map((object) => {
+      const { isOn, canShow, reason } = DV.studyObjects.statusOf(object);
+      return { sop: object.sop, study: object.study, series: object.seriesUid, kind: object.kind, name: object.name, date: object.date, shown: isOn, canShow, reason };
+    });
 
   async function showObject(sop, shown) {
     const grid = there();

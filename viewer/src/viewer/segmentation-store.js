@@ -318,6 +318,11 @@
       return this.all().find((r) => r.id === id) || null;
     }
 
+    /** The record that has the file `sop` as another level of its pyramid, or null. */
+    joinedInto(sop) {
+      return this._joined.has(sop) ? this.record(this._joined.get(sop)) : null;
+    }
+
     find(ref) {
       const record = ref && this.record(ref.segmentation);
       const segment = record && record.model && ref.segment ? record.model.segment(ref.segment) : null;
@@ -609,6 +614,7 @@
       const [large, small] = sizeOf(other) > sizeOf(record) ? [other, record] : [record, other];
       const levels = [...large.slide.levels, ...small.slide.levels].sort((a, b) => b.model.grid.planes[0].columns - a.model.grid.planes[0].columns);
       large.slide.levels = levels;
+      if (small.visible !== this.startsShown) large.visible = small.visible; // the reader's choice
       large.slide.references = [...new Set([...large.slide.references, ...small.slide.references])];
       for (const level of levels) {
         level.model.segments = large.model.segments;
@@ -1105,6 +1111,14 @@
       } catch {
         // a private window: it isn't remembered
       }
+      this._tell();
+    }
+
+    /** The host's preferences came, or the reader's settings were taken from a file. */
+    settingsChanged() {
+      const next = { ...DEFAULT_STYLE, ...this._readStyle() };
+      if (["mode", "width", "opacity"].every((name) => next[name] === this.style[name])) return;
+      this.style = next;
       this._tell();
     }
 

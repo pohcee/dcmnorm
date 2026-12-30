@@ -313,6 +313,9 @@ function isAbout(entry, sop, header) {
   return !!all && sopsOf(header).some((one) => all.images.has(one));
 }
 
+/** Whether the report has marks for that image that can't be placed on it. */
+const isUnplaced = (entry, sop, header) => ((studyOf(entry) && resultsOf(studyOf(entry), header)) || []).some(({ report, hasUnplaced }) => report.sop === sop && hasUnplaced);
+
 // ---- drawing ----
 
 const ring = ([x, y], radius) => Array.from({ length: 24 }, (_, i) => [x + radius * Math.cos((i * Math.PI) / 12), y + radius * Math.sin((i * Math.PI) / 12)]);
@@ -567,6 +570,6 @@ if (DV.studyViews) {
   });
 }
 
-DV.cadMarks = { readReport, reportsOf, placeOf, framesOf, resultsOf, reportSopsOf, isAbout, isOn: (of) => choiceOf(of).marks, show: (of, marks) => choose(of, { marks: !!marks }), linesOf, groupsOf, menuState, perform, CadLayer };
+DV.cadMarks = { readReport, reportsOf, placeOf, framesOf, resultsOf, reportSopsOf, isAbout, isUnplaced, isOn: (of) => choiceOf(of).marks, show: (of, marks) => choose(of, { marks: !!marks }), linesOf, groupsOf, menuState, perform, CadLayer };
 if (typeof module !== "undefined" && module.exports) module.exports = DV.cadMarks;
 })((globalThis.DV = globalThis.DV || {}));

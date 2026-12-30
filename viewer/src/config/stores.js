@@ -11,9 +11,12 @@
 //   allowed(name)                     config.allow, asked again whenever something is about to go to the host
 //   memoryRegistrations()             a store for this page, in the host's one's place (frCreateMemoryRegistrationStore)
 //   sinkStoresRegistrations(), storeRegistration(record, instances)   the session's sink
-//   onPreferences()                   the preferences are there
+//   onPreferences()                   the preferences are there, or came anew
+//   onUnsaved()                       the host didn't take the reader's settings; once, until it takes them again
 //   deadlines                         ms: { open, answer }
 // }
+
+import { SETTINGS, settingOf, written } from "./settings.js";
 
 const METHODS = {
   protocols: ["list", "create", "update", "remove", "reorder"],
@@ -469,42 +472,98 @@ function identityOf(host, deps, deadlines) {
   };
 }
 
-// The viewer's keys in Storage -> their names in the host's preferences.
-const PREFERENCES = { "dv-viewer-sidebar-tab": "sidebarTab", "dv-identity-name": "readerName" };
-
-function preferencesOf(host, deps) {
+// The reader's settings (settings.js) at the host. One save at a time, each with the newest of everything that isn't saved
+// yet: an older value never lands last, also when the host is late: the next one waits for it, however long. What a save
+// failed with goes with the next one.
+function preferencesOf(host, deps, deadlines) {
   const held = {};
-  const chosen = new Set(); // set by the reader since: the stored value comes too late
+  const unsaved = new Map(); // name -> the value that the host has yet to take
+  const setAt = {}; // name -> which change it was
+  let changes = 0;
   let closed = false;
-  const loading = new Promise((resolve) => resolve(host.load())).then(
-    (stored) => {
-      if (closed || !isObject(stored)) return;
-      for (const name of Object.values(PREFERENCES)) {
-        if (!chosen.has(name) && typeof stored[name] === "string") held[name] = stored[name];
-      }
-      deps.onPreferences();
-    },
-    (error) => {
+  let isSaving = false;
+  let isUnsaid = true; // the reader has not been told yet that saving fails
+  let asked = 0; // the newest load()
+
+  const load = async () => {
+    const mine = ++asked;
+    const before = changes;
+    let stored;
+    try {
+      stored = await host.load();
+    } catch (error) {
       if (!closed) deps.warn(`stores.preferences.load() failed: ${why(error)}`);
-    },
-  );
+      return;
+    }
+    if (closed || mine !== asked || !isObject(stored)) return;
+    for (const [name, setting] of Object.entries(SETTINGS)) {
+      if (unsaved.has(name) || setAt[name] > before) continue; // set by the reader since: the stored value comes too late
+      const value = setting.read(stored[name]);
+      if (value !== null) held[name] = written(setting, value);
+      else if (stored[name] === null) delete held[name]; // taken back
+    }
+    deps.onPreferences();
+  };
+
+  const save = async () => {
+    if (isSaving || !unsaved.size) return;
+    isSaving = true;
+    const sent = new Map(unsaved);
+    let isFailed = false;
+    const failed = (error) => {
+      deps.warn(`stores.preferences.save() failed: ${why(error)}`);
+      if (isUnsaid && !closed && deps.onUnsaved) deps.onUnsaved();
+      isUnsaid = false;
+    };
+    try {
+      const saving = new Promise((resolve) => resolve(host.save(Object.fromEntries(sent))));
+      if ((await within(deadlines.answer, () => saving)) === LATE) failed("it has not answered yet");
+      await saving;
+      isUnsaid = true;
+      for (const [name, value] of sent) if (unsaved.get(name) === value) unsaved.delete(name);
+    } catch (error) {
+      isFailed = true;
+      failed(error);
+    }
+    isSaving = false;
+    // What came meanwhile. After a failure only that, not the same again.
+    if (isFailed ? [...unsaved].some(([name, value]) => sent.get(name) !== value) : unsaved.size) void save();
+  };
+
   const set = (key, value) => {
-    const name = PREFERENCES[key];
+    const [name, setting] = settingOf(key) || [];
     if (!name || closed) return;
-    chosen.add(name);
+    setAt[name] = ++changes;
     if (held[name] === value) return;
     held[name] = value;
-    new Promise((resolve) => resolve(host.save({ [name]: value }))).catch((error) =>
-      deps.warn(`stores.preferences.save() failed: ${why(error)}`),
-    );
+    unsaved.set(name, value !== null && setting.isObject ? JSON.parse(value) : value);
+    void save();
   };
+
+  let unfollow = null;
+  if (typeof host.onChange === "function") {
+    try {
+      unfollow = host.onChange(() => void (closed || load()));
+    } catch (error) {
+      deps.warn(`stores.preferences.onChange() failed: ${why(error)}`);
+    }
+  }
+  const loading = load();
   return {
     loading,
-    getItem: (key) => held[PREFERENCES[key]] ?? null,
+    /** Once they are there, or the viewer has waited long enough. */
+    ready: () => within(deadlines.open, () => loading).then(() => {}),
+    getItem: (key) => held[(settingOf(key) || [])[0]] ?? null,
     setItem: (key, value) => set(key, String(value)),
     removeItem: (key) => set(key, null),
     close() {
-      closed = true;
+      closed = true; // what isn't saved yet still goes to the host
+      if (typeof unfollow !== "function") return;
+      try {
+        unfollow();
+      } catch (error) {
+        deps.warn(`stores.preferences.onChange(): ${why(error)}`);
+      }
     },
   };
 }
@@ -555,7 +614,7 @@ export function readStores(given) {
 export function adaptStores(given, deps) {
   const { stores, problems } = readStores(given);
   const deadlines = { ...DEADLINES, ...(deps.deadlines || {}) };
-  const preferences = stores.preferences ? preferencesOf(stores.preferences, deps) : null;
+  const preferences = stores.preferences ? preferencesOf(stores.preferences, deps, deadlines) : null;
   const plugins = {};
   if (stores.protocols) plugins.protocolStore = protocolStore(stores.protocols, deps, deadlines);
   if (stores.states) plugins.stateStore = stateStore(stores.states, deadlines);

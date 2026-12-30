@@ -21,6 +21,8 @@
 //                     on screen; .list() -> the reader's and the organisation's; .refresh() -> Promise of them, read again
 //                     where they are kept (session.on("protocols-changed") tells of changes); .exportDicom(id) -> Promise of the bytes of a DICOM Hanging Protocol file;
 //                     .importDicom(bytes, { scope }) -> Promise of { protocol, notes }, the protocol of such a file saved
+//   session.settings  .export() -> Promise of the reader's settings and own protocols (SettingsFile), to keep or to take to
+//                     another computer; .import(file) -> Promise of what was used of one
 //   session.openStudy(studyUid)   with a storage: the session goes on with another study of it (docs/viewer.md "The next
 //                     study"). -> Promise of true once it is laid out, or of false when the reader was asked (work
 //                     no draft can keep, an extension's objection) and stays;
@@ -453,9 +455,23 @@ export async function mount(element, options = {}) {
     });
     session.segmentations = viewerExtensions.segmentations;
     session.parametricMaps = viewerExtensions.parametricMaps;
-    session.objects = viewerExtensions.objects;
+    const { objects } = viewerExtensions;
+    session.objects = Object.freeze({
+      list: () => (closing ? [] : objects.list()),
+      setShown: async (sop, shown) => (closing ? false : objects.setShown(sop, shown)),
+    });
     session.configure = (partial) => {
       if (!closing) viewerConfig.configure(partial);
+    };
+    session.settings = {
+      export: async () => {
+        if (closing) throw new Error("the viewer is closed");
+        return DV.exportSettings();
+      },
+      import: async (file) => {
+        if (closing) throw new Error("the viewer is closed");
+        return DV.importSettings(file);
+      },
     };
     session.hanging = {
       edit: (id) => !closing && DV.editProtocol(id),

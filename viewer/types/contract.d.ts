@@ -289,7 +289,7 @@ export type DragToolId = "scroll" | "window" | "zoom" | "pan" | "rotate" | "cros
 export type ToolId = DragToolId | MeasureToolId | SegmentToolId
   | "segment" | "segment-range" | "segment-interpolate" | "segment-cleanup" | "segment-copy" | "segment-undo"
   | "measure" | "navigate" | "cine" | "time" | "sets" | "transform" | "mpr" | "link" | "fusion" | "cad" | "overlay" | "tiles" | "metadata"
-  | "histogram" | "save-image" | "save-image-dicom" | "save-movie" | "layout" | "protocol";
+  | "histogram" | "settings" | "save-image" | "save-image-dicom" | "save-movie" | "layout" | "protocol";
 export type CommandId = MeasureToolId | SegmentToolId
   | "segment-interpolate" | "segment-islands" | "segment-holes" | "segment-smooth"
   | "segment-copy-previous" | "segment-copy-next" | "segment-undo" | "segment-redo" | `window-preset-${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9}`
@@ -424,9 +424,43 @@ export interface ViewerStores {
     remove(id: string, version?: number): Promise<unknown>;
     storeToStudy?(id: string): Promise<unknown>;
   };
-  /** The reader's own settings. Never patient data. */
-  preferences?: { load(): Promise<object | null | void>; save(partial: object): Promise<unknown> };
+  /**
+   * The reader's own settings, to have them on every workstation. Never patient data. Keep the members you don't know, and
+   * give all of them back.
+   */
+  preferences?: {
+    load(): Promise<ReaderSettings | object | null | void>;
+    /** Only the members that changed. Each replaces the stored one whole, also an object. One call at a time. */
+    save(partial: Partial<ReaderSettings>): Promise<unknown>;
+    /** The host calls `listener` when they were changed elsewhere: they are loaded again. -> a function that ends it. */
+    onChange?(listener: () => void): () => void;
+  };
   identity?: { current(): Identity | null | Promise<Identity | null> };
+}
+
+/** What the reader set in the viewer. Later versions have more. */
+export interface ReaderSettings {
+  sidebarTab?: string;
+  /** Only without `stores.identity`. `null`: taken back. */
+  readerName?: string | null;
+  /** How segments are drawn. */
+  segmentLook?: { mode?: "both" | "outline" | "fill"; width?: number; opacity?: number };
+  /** The brush for segments: `size` and `spread` from 0 to 1. */
+  brush?: { size?: number; ball?: boolean; spread?: number; through?: boolean };
+  /**
+   * What suits the screens it was set on, such as a panel's width; everything else is the reader's on any workstation. A host may
+   * keep it for each set of monitors, and give the one for those of now. Not in a SettingsFile.
+   */
+  screen?: object;
+}
+
+/** The file of "Export my settings": without the reader's name, and never patient data. */
+export interface SettingsFile {
+  type: "dcmnorm-viewer-settings";
+  version: 1;
+  settings: Omit<ReaderSettings, "readerName" | "screen">;
+  /** The reader's own hanging protocols, without `id` and `version`. */
+  protocols: Partial<Protocol>[];
 }
 
 /** A saved state as the viewer makes it. Opaque but for these. */
@@ -558,8 +592,8 @@ export interface StudyObjects {
   /** Of the open study, and of the others that a pane shows, in the order of their series. */
   list(): StudyObject[];
   /**
-   * Turns one on or off. A presentation state, key images and a document come in the active pane, a presentation state over the series of its images; the first two
-   * go in every pane. The rest is on or off in all panes. -> whether it is so now: a document can't be turned off, something else is shown instead.
+   * Turns one on or off. A presentation state, key images and a document come in the active pane, a presentation state over the series of its images. Turning
+   * the first two off affects every pane. The rest is on or off in all panes. -> whether it is so now: a document can't be turned off, something else is shown instead.
    */
   setShown(sop: string, shown: boolean): Promise<boolean>;
 }
@@ -1445,4 +1479,4 @@ export type Feature =
   | "save" | "document-titles" | "layout-4x4" | "persistence" | "playback" | "mpr-volumes"
   | "compact-chrome" | "status-slot" | "linked-windows" | "quiet-open" | "touch-input" | "phone-layout" | "tablet-layout"
   | "languages" | "ranged-reads" | "paired-protocols" | "saved-states" | "protocol-files" | "protocol-changes"
-  | "own-annotations" | "image-renders" | "labeling" | "model-runs" | "label-reviews" | "segmentations" | "slide-regions" | "parametric-maps" | "page-view" | "slide-levels" | "all-frame-marks" | "colour-marks" | "start-sources" | "time-points" | "series-sets" | "measurement-reports" | "colour-states" | "cad-marks" | "study-objects";
+  | "own-annotations" | "image-renders" | "labeling" | "model-runs" | "label-reviews" | "segmentations" | "slide-regions" | "parametric-maps" | "page-view" | "slide-levels" | "all-frame-marks" | "colour-marks" | "start-sources" | "time-points" | "series-sets" | "measurement-reports" | "colour-states" | "cad-marks" | "settings-file" | "study-objects";

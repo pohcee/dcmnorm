@@ -160,10 +160,13 @@ test("the host reads which objects are shown and turns them on and off, and a ke
   await toImage(page, 1);
   const got = await page.evaluate(async () => {
     const { session } = window.__s;
-    const until = (what) => new Promise((resolve) => { const off = session.on(what, () => { off(); resolve(true); }); });
+    // A new listener is first told what there is now: what comes after that is the news.
+    const until = (what, isIt) => new Promise((resolve) => { const off = session.on(what, (detail) => { if (isIt(detail)) queueMicrotask(() => { off(); resolve(true); }); }); });
     const [before] = session.objects.list();
     const off = session.view.state();
-    const told = [until("objects-changed"), until("view-changed")];
+    const heard = [];
+    const told = [until("objects-changed", ({ objects }) => heard.push(objects[0].shown) && objects[0].shown), until("view-changed", (place) => place.view.segmentations.includes(before.sop))];
+    await new Promise((resolve) => setTimeout(resolve, 50));
     const done = await session.objects.setShown(before.sop, true);
     await Promise.all(told);
     const on = session.view.state();
@@ -177,10 +180,45 @@ test("the host reads which objects are shown and turns them on and off, and a ke
     const older = { ...on.view };
     delete older.segmentations; // as one from before is: they are left as they are
     await session.view.open({ ...on, view: older });
-    return { before, after, kept: [off.view.segmentations, on.view.segmentations], done, reopened, hidden, last: session.objects.list()[0].shown, unknown: await session.objects.setShown("1.2.3", true) };
+    return { before, after, heard, kept: [off.view.segmentations, on.view.segmentations], done, reopened, hidden, last: session.objects.list()[0].shown, unknown: await session.objects.setShown("1.2.3", true) };
   });
   expect(got.before).toMatchObject({ kind: "segmentation", shown: false, canShow: true, reason: "" });
   expect(got.after).toEqual({ ...got.before, shown: true, name: got.after.name });
+  expect(got.heard).toEqual([false, true]);
   expect(got.kept).toEqual([[], [got.before.sop]]);
   expect(got).toMatchObject({ done: true, reopened: [false, true], hidden: true, last: false, unknown: false });
+});
+
+test("a segmentation that can't be read says so at the image, on the thumbnail and to the host, and isn't restored; a closed session has no objects", async ({ page }) => {
+  await store(page, (S) => [S.segFile("binary")]);
+  await page.evaluate(() => window.__s.session.close());
+  await page.evaluate(async () => {
+    await window.__s.begin();
+    const { source } = DV.segmentations;
+    const ask = source.wsRequest.bind(source);
+    source.wsRequest = (what, ...rest) => (what === "studies.segmentation" ? Promise.reject(new Error("it is torn")) : ask(what, ...rest));
+    DV.segmentations.replaced(new Set(DV.segmentations.all().map((r) => r.sop))); // its header may have been read already
+  });
+  await expect(pane(page)).toHaveAttribute("data-picture", /./, { timeout: 30000 });
+  const got = await page.evaluate(async () => {
+    const { session } = window.__s;
+    const [{ sop }] = session.objects.list();
+    const place = session.view.state();
+    let missing = [];
+    await session.view.open({ ...place, view: { ...place.view, segmentations: [sop] } }, { onMissing: (parts) => { missing = parts; } });
+    return { missing, said: session.objects.list()[0], on: await session.objects.setShown(sop, true) };
+  });
+  expect(got).toMatchObject({ missing: ["segmentations"], on: false, said: { shown: false, canShow: false, reason: expect.stringContaining("it is torn") } });
+  await toImage(page, 1);
+  await expect(pane(page).locator(".hud-objects .is-warning")).toBeVisible();
+  await expect(icons(page).thumb).not.toHaveClass(/is-on/);
+  await expect(page.locator("#viewer .thumb-objects .is-warning").first()).toBeVisible();
+  const closed = await page.evaluate(async () => {
+    const { session } = window.__s;
+    const [{ sop }] = session.objects.list();
+    await session.close();
+    await window.__s.begin();
+    return [session.objects.list(), await session.objects.setShown(sop, true)];
+  });
+  expect(closed).toEqual([[], false]);
 });

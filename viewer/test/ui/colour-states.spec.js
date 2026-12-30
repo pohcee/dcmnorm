@@ -236,3 +236,41 @@ for (const [name, stacks] of Object.entries({ "a colour map": [{ ...PET, series:
     await expect(page.locator(".hud-fusion").first()).not.toContainText("only on planes");
   });
 }
+
+test("the colours of a state are on its own images only, and there again when the reader comes back to them", async ({ page }, testInfo) => {
+  await open(page, testInfo, [{ ...PET, series: 1 }]);
+  await start(page, "PT");
+  await page.evaluate(() => {
+    DV.viewportGrid.controllers[0].updateWindowLevel(900, 1500);
+    DV.PaneFusion.for(DV.viewportGrid.controllers[0]).setBaseColormap("hot-metal-blue");
+    // Saved for the first three images, as another program may.
+    const { getSeriesImageInstances } = DV;
+    DV.getSeriesImageInstances = (series) => getSeriesImageInstances(series).slice(0, 3);
+  });
+  expect(await save(page)).toBe(true);
+  await page.reload();
+  await page.waitForFunction(() => !!globalThis.DcmnormViewer);
+  await startOnOpfs(page, FOLDER);
+  await openState(page);
+  await expect.poll(() => layers(page), { timeout: 30000 }).toMatchObject({ base: "hot-metal-blue" });
+  const isColour = async () => {
+    const data = await picture(page);
+    return data.some((v, i) => i % 4 === 0 && Math.abs(v - data[i + 2]) > 20);
+  };
+  const to = (n) => page.evaluate(async (n) => {
+    const c = DV.viewportGrid.controllers[0];
+    c.selectedSeriesImageIndex = n;
+    c.onSelectionChanged();
+    await c.renderCurrentSeriesImage();
+  }, n);
+  const bar = page.locator(".fusion-colorbar").first();
+  await to(2);
+  await expect.poll(isColour).toBe(true);
+  await expect(bar).toBeVisible();
+  await to(3);
+  await expect.poll(isColour).toBe(false);
+  await expect(bar).toBeHidden();
+  await to(1);
+  await expect.poll(isColour).toBe(true);
+  await expect(bar).toBeVisible();
+});
