@@ -11,7 +11,7 @@
  * A protocol holds rules, never UIDs, dates or patient data, so it is safe to cache and works on any study.
  *
  * `studies` says which studies a protocol is for: one rule, or up to four for one that hangs several studies of a patient (a
- * PET/CT and a slide; a mammogram, the one before it and the baseline). Panes name them in the rules' order: "current", "prior",
+ * PET/CT and a slide; a mammogram, the one before it and the oldest). Panes name them in the rules' order: "current", "prior",
  * "third", "fourth" (HP_ROLES). A rule is of one of two sorts:
  *   { modalities, bodyParts, descriptions }  another kind of study, whichever is older: the closest in date
  *   { prior: 1 | 2 | ... | "oldest" }        an earlier study like the first rule's (selectPriors): the nth most recent, or the
@@ -160,9 +160,9 @@ const BUILTIN_PROTOCOLS = hpDeepFreeze([
     id: "builtin:mg-mlo", scope: "builtin", name: "Mammography: MLO compare", enabled: true, auto: false, match: { modalities: ["MG"] }, layout: "2x2", link: false,
     panes: [HP_MG_PANE("prior", "R", "MLO"), HP_MG_PANE("prior", "L", "MLO"), HP_MG_PANE("current", "R", "MLO"), HP_MG_PANE("current", "L", "MLO")],
   },
-  // The current study, the prior and the baseline (the oldest one), one a screen; on one window 3x4, the oldest row on top.
+  // The current study, the prior and the oldest one, one a screen; on one window 3x4, the oldest row on top.
   {
-    id: "builtin:mg-baseline", scope: "builtin", name: "Mammography: with baseline", enabled: true, auto: false, match: { modalities: ["MG"] },
+    id: "builtin:mg-baseline", scope: "builtin", name: "Mammography: with oldest prior", enabled: true, auto: false, match: { modalities: ["MG"] },
     studies: [{ modalities: ["MG"] }, { prior: 1 }, { prior: "oldest" }],
     layout: "2x2", screens: [{ layout: "2x2" }, { layout: "2x2" }, { layout: "2x2" }], fold: "rows", link: false,
     panes: [
@@ -218,7 +218,7 @@ function protocolLabel(protocol) {
       case "builtin:mg": return t("Mammography");
       case "builtin:mg-cc": return t("Mammography: CC compare");
       case "builtin:mg-mlo": return t("Mammography: MLO compare");
-      case "builtin:mg-baseline": return t("Mammography: with baseline");
+      case "builtin:mg-baseline": return t("Mammography: with oldest prior");
       case "builtin:default": return t("Single series");
       case "builtin:mpr-quad": return t("MPR quad");
       case "builtin:mpr-3d": return t("MPR + 3D");

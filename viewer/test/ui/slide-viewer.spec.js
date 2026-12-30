@@ -1670,3 +1670,15 @@ test("in the series list a slide has the mark of a pyramid, in colours with seve
     await page.locator(".thumb-item").first().screenshot({ path: testInfo.outputPath(`${name}.png`) });
   }
 });
+
+test("a rule's study date top right is there without an open slide, the slide's own values are not", async ({ page }) => {
+  await openFolder(page, folder("extras-only"));
+  await expect.poll(() => page.evaluate(() => { const c = DV.viewportGrid && DV.viewportGrid.activeController; return !!c && !!c.selectedSeries && c._slideOwnsPane(); }), { timeout: 30000 }).toBe(true);
+  await page.evaluate(() => DV.viewerConfig.configure({ overlay: { version: 1, rules: [{ id: "r", match: {}, corners: { tr: [[{ value: "study" }], [{ value: "magnification" }]] } }] } }));
+  const hud = page.locator(".viewport-pane.active .slide-hud");
+  await expect(hud).toHaveClass(/hidden/);
+  await expect(hud.locator(".hud-study-date")).toBeVisible();
+  await expect(hud.locator(".slide-hud-mag-row")).toBeHidden();
+  await expect(hud.locator(".slide-inset")).toBeHidden();
+  await expect(hud.locator(".slide-extras")).toBeHidden();
+});

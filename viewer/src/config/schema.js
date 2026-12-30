@@ -9,6 +9,8 @@
 //   readKey(text), keyOfEvent(event) -> "Shift+ArrowUp", the one way a key is written; null for what is no key
 // The ID lists are the contract's: a new one can be added, renaming or removing one is a major contract change.
 
+import { readSet } from "../overlay-rules/check.js";
+
 const frozen = (list) => Object.freeze(list);
 
 /** The measuring tools, by their own name (src/viewer/measurements.js). Hiding "measure" hides them all. */
@@ -183,6 +185,8 @@ export const ALLOW = frozen([
   "keyImages",
   "registrationStore",
   "editOrgProtocols",
+  "editOverlays",
+  "editOrgOverlays",
   "exportImage",
   "exportMovie",
 ]);
@@ -340,7 +344,12 @@ function readPresets(list, where, say) {
 }
 
 function readOverlay(value, say) {
-  if (!Array.isArray(value)) return void say(`overlay: must be a list, not ${shown(value)}`);
+  if (isObject(value)) {
+    const { set, problems } = readSet(value);
+    problems.forEach((text) => say(`overlay: ${text}`));
+    return set || undefined;
+  }
+  if (!Array.isArray(value)) return void say(`overlay: must be { version, rules } or a list of corners, not ${shown(value)}`);
   const out = [];
   const used = new Set();
   value.forEach((part, i) => {
@@ -512,6 +521,7 @@ export function mergeConfig(config, partial) {
   const out = { ...config };
   for (const [key, given] of Object.entries(partial)) {
     if (given === null && key !== "notice") delete out[key];
+    else if (key === "overlay") out[key] = given; // rules are one whole
     else out[key] = key === "shortcuts" ? { ...out[key], ...given } : merged(out[key], given);
   }
   return out;

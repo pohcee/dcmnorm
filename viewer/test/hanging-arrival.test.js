@@ -159,7 +159,7 @@ function viewer({ protocols = [TOMO_MLO], seriesKnown: knownBy = null, loadMs = 
     paneLink: { enabled: false, resetPaneLinks() {} },
     surfaces: new Map(),
     surfaceControllers: () => grid.controllers,
-    setSurfaceCalibration() {},
+    setSurfaceCalibration() {}, refreshStudyText() {},
     setLayout(layout) {
       grid.layout = layout;
       grid.controllers = Array.from({ length: ViewportGrid.PANE_COUNT_BY_LAYOUT[layout] }, (_, i) => pane(i));

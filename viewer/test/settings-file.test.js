@@ -123,6 +123,33 @@ test("another file changes nothing", async () => {
   assert.equal(one.storage.kept.get("dv-viewer-sidebar-tab"), "series");
 });
 
+test("a file with very many protocols: the first 200, in time, and it is said", async () => {
+  const one = await computer();
+  const protocols = Array.from({ length: 5000 }, (_, i) => P("Same name", { match: { modalities: ["CT"], descriptions: [`w${i}`] } }));
+  const started = performance.now();
+  const taken = await one.take({ type: "dcmnorm-viewer-settings", version: 1, settings: {}, protocols });
+  assert.equal(taken.protocols.length, 200);
+  assert.deepEqual(taken.skipped, ["Only the first 200 hanging protocols of the file are used."]);
+  assert.ok(performance.now() - started < 10000, `${performance.now() - started} ms`);
+});
+
+test("what of the text on the images changed is said, and what is wrong with it", async () => {
+  const one = await computer();
+  const file = { type: "dcmnorm-viewer-settings", version: 1, settings: { overlays: {} } };
+  const { putSettings } = await import("../src/config/settings.js");
+  const taking = one.take(file);
+  globalThis.DV.viewerConfig.putSettings = async () => ({ used: ["overlays"], unused: [], rules: { problems: ["rule \"x\" is wrong"], changed: 2, isOff: true } });
+  const taken = await taking;
+  assert.deepEqual(taken.skipped, ['Text on the images: rule "x" is wrong']);
+  assert.equal(F.said(taken), "Your settings were imported. 2 rules for the text on the images were added or changed. The viewer's own text on the images is switched off by this file. Text on the images: rule \"x\" is wrong");
+  assert.ok(F.said({ ...taken, skipped: Array.from({ length: 30 }, (_, i) => `n${i}`) }).endsWith("n19 And 10 more."));
+  // A value that says something else when it is read again is kept as it was checked.
+  let reads = 0;
+  const storage = memory();
+  putSettings(storage, { segmentLook: { get width() { return (reads += 1) === 1 ? 2 : 1e9; } } });
+  assert.equal(storage.kept.get("dv-viewer-segments"), '{"width":2}');
+});
+
 test("a sidebar's width that can't be is not taken, and none is in the file", async () => {
   const { SETTINGS, takeSettings } = await import("../src/config/settings.js");
   const { read, key } = SETTINGS.screen;

@@ -1,0 +1,5 @@
+{
+  "type": "module",
+  "private": true,
+  "description": "The rules of the text on the images are ES modules; this tells Node so."
+}

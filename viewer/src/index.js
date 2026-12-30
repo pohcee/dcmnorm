@@ -23,6 +23,10 @@
 //                     .importDicom(bytes, { scope }) -> Promise of { protocol, notes }, the protocol of such a file saved
 //   session.settings  .export() -> Promise of the reader's settings and own protocols (SettingsFile), to keep or to take to
 //                     another computer; .import(file) -> Promise of what was used of one
+//   session.overlayRules  the rules of the text on the images: .get() -> those that count, in order; .explain(pane) -> which rule
+//                     gave each corner of a pane; .edit() shows the editor. session.on("overlay-rules-changed") tells of changes
+//   session.setStudyRoles(roles)  what the host calls the patient's studies, { [studyUid]: "baseline" }: all of them at
+//                     once, as options.studyRoles; openStudy(uid, { studyRoles }) takes those for the next study
 //   session.openStudy(studyUid)   with a storage: the session goes on with another study of it (docs/viewer.md "The next
 //                     study"). -> Promise of true once it is laid out, or of false when the reader was asked (work
 //                     no draft can keep, an extension's objection) and stays;
@@ -439,9 +443,11 @@ export async function mount(element, options = {}) {
     const { on } = session;
     session.on = (name, fn) => {
       const isRead = viewerExtensions.EVENTS.includes(name);
-      if (name !== "closed" && !isRead) return on(name, fn);
+      const isRules = name === "overlay-rules-changed";
+      if (name !== "closed" && !isRead && !isRules) return on(name, fn);
       if (typeof fn !== "function") throw new TypeError("session.on needs a function");
       if (isRead) return closing ? () => {} : viewerExtensions.hear(name, fn);
+      if (isRules) return closing ? () => {} : viewerConfig.overlays.on(fn);
       if (ended) queueMicrotask(() => fn(ended));
       listeners.add(fn);
       return () => listeners.delete(fn);
@@ -472,6 +478,14 @@ export async function mount(element, options = {}) {
         if (closing) throw new Error("the viewer is closed");
         return DV.importSettings(file);
       },
+    };
+    session.overlayRules = {
+      get: () => (closing ? [] : viewerConfig.overlays.get()),
+      explain: (pane) => (closing ? null : viewerConfig.overlays.explain(pane)),
+      edit: () => !closing && viewerConfig.overlays.edit(),
+    };
+    session.setStudyRoles = (roles) => {
+      if (!closing) viewerConfig.setStudyRoles(roles);
     };
     session.hanging = {
       edit: (id) => !closing && DV.editProtocol(id),
@@ -508,6 +522,7 @@ export async function mount(element, options = {}) {
       check();
       if (open.uid === studyUid && !open.failed) {
         viewerExtensions.withdraw(); // nobody leaves it any more
+        if (given && given.studyRoles) viewerConfig.setStudyRoles(given.studyRoles);
         await session.opened;
         return true;
       }
@@ -530,6 +545,7 @@ export async function mount(element, options = {}) {
         }
         viewerExtensions.leave(); // while everything the panels are about is still there
         check();
+        viewerConfig.setStudyRoles(given && given.studyRoles); // the words were for the studies of the one that was left
         followed(studyUid, openStudy(studyUid));
       } finally {
         held();

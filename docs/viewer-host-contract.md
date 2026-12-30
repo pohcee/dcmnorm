@@ -213,6 +213,7 @@ session.features             // FEATURES of the package: see Versions
   | `all-frame-marks` | `allFrames: true`, without `frame`, in `annotations.list()`: a mark on every frame of its image |
   | `start-sources` | `mount`'s `startScreen.sources` ([docs/viewer.md](viewer.md#the-start-screens-sources)), `sources.js`, and `rest: false` of a handle's `onDemand` (§3.5) |
   | `settings-file` | `session.settings.export()` and `import(file)`: the reader's settings and own protocols as one JSON object ([docs/viewer.md](viewer.md#settings-that-travel)), the tool ID `settings`; `segmentLook` and `brush` in `stores.preferences` and its `onChange` (§9.2) |
+  | `overlay-rules` | the text on the images by rules: `config.overlay` as `{ version, rules }`, `allow.editOverlays` and `editOrgOverlays` (§9.1), `stores.overlays` (§9.2), `studyRoles` of `mount` and `openStudy`, `session.overlayRules`, `session.setStudyRoles`, the event `overlay-rules-changed` (§8), `dcmnorm-viewer/overlay-rules` ([docs/viewer.md](viewer.md#text-on-the-images)); a viewer without it takes only the list form of `config.overlay` and names the rest on the console as unknown |
   | `series-sets` | a series of several b-values, echoes and the like is listed as its sets, and `set` in `view.state()`, in `view-changed` and in a series badge's reference says which (§9.3, [docs/viewer.md](viewer.md#sets-of-one-series)); a viewer without it lists the series once |
   | `measurement-reports` | measurements for reports: `annotations.toDicom()` and `trackingUid` of an annotation (§9.3), and a measurement report (SR, TID 1500) that is saved with them, unless the host has `reporting`; `config.measurementReport` decides otherwise (§9.1) |
   | `colour-states` | a pane's colour map and a fusion are saved, and shown again: `kind: "gsps"`, SOP classes `1.2.840.10008.5.1.4.1.1.11.3` (Pseudo-Color Softcopy Presentation State) and `1.2.840.10008.5.1.4.1.1.11.4` (Blending Softcopy Presentation State) ([docs/viewer.md](viewer.md#colour-states)) |
@@ -752,6 +753,7 @@ interface PaneState { study?: string; series?: string; sop?: string; frame?: num
 | `layout-changed` | Layout, pane contents or active pane changed | `LayoutState` (as in `docs/viewer.md` "Layout") |
 | `playback` | A pane's cine started, stopped, or began or ended buffering | `playing` (any pane), `panes` (how many), `started` (this pane plays), `study`, `series`, `sop`, `buffering` (this pane waits for decoded frames); `fps` and `clock` while it plays |
 | `protocols-changed` | 1.3: the reader's or the organisation's protocols are others now, wherever that was done | `source`: `"viewer"` or `"store"`, `protocols`: all of them, `added`, `updated`, `removed`: ids, `reordered` |
+| `overlay-rules-changed` | The kept rules of the text on the images are others now (feature `overlay-rules`) | `scope`: `"org"` or `"personal"`, `source`: `"viewer"` or `"store"`, `set`: all of that scope, or `null` |
 | `annotations-changed` | Measurements or annotations changed | `study`, `annotations`: all of them, as `annotations.list()` (§9.3) |
 | `key-images-changed` | Key images changed | `study`, `keyImages`: all of them |
 | `segmentations-changed` | A segmentation was read, hidden or changed (feature `segmentations`) | `study`, `segmentations`: all of them; `changes[]`: what was done since the last time, and `by` whom, `"reader"` or `"code"` |
@@ -852,7 +854,8 @@ interface ViewerConfig {
   windowPresets?: Record<Modality, { name: string; center: number; width: number }[]>;
   panels?:    { hide?: PanelId[]; open?: PanelId[] };
   patientBar?: PatientField[];                                // which, in this order; always the name (§7 rule 4)
-  overlay?:   { corner: "tl" | "tr" | "bl" | "br"; fields: OverlayField[] }[];
+  overlay?:   OverlaySet                                      // rules: docs/viewer.md "Text on the images"
+              | { corner: "tl" | "tr" | "bl" | "br"; fields: OverlayField[] }[];
   dateFormat?: "YYYYMMDD" | "YYYY-MM-DD" | "MM/DD/YYYY" | "DD/MM/YYYY";
   language?:  string;                                         // BCP 47, e.g. "es-419"; English by default
   messages?:  Record<string, string | { one?: string; other: string }>;  // English text -> the host's translation
@@ -861,7 +864,7 @@ interface ViewerConfig {
   cadMarks?:  boolean;                                        // marks of CAD reports on from the start; else the reader turns them on
   segmentation?: { labels?: SegmentLabel[]; overlap?: "replace" | "allow"; encoding?: string; shown?: boolean };   // shown: the study's are on from the start
   notice?:    string | null;                                  // e.g. "Not for diagnostic use"
-  allow?:     Partial<Record<"save" | "measure" | "keyImages" | "registrationStore" | "editOrgProtocols" | "exportImage" | "exportMovie", boolean>>;
+  allow?:     Partial<Record<"save" | "measure" | "keyImages" | "registrationStore" | "editOrgProtocols" | "editOverlays" | "editOrgOverlays" | "exportImage" | "exportMovie", boolean>>;
 }
 ```
 
@@ -872,7 +875,7 @@ interface ViewerConfig {
   English text, before the catalog's; a missing one is English. Both are read when the viewer is mounted, and hold in the
   windows on other screens. The viewer never chooses a language by itself. Data, units, codes, what the host gives and what
   is written into saved objects are never translated ([docs/viewer.md](viewer.md#languages)).
-- `allow` hides the feature, it doesn't grey it out. It isn't access control: that's the host's, behind its sink and stores.
+- `allow` hides the feature, it doesn't grey it out. Each is true by default but `editOrgOverlays`, which a host turns on for those who may. It isn't access control: that's the host's, behind its sink and stores.
 - Every ID (`ToolId`, `CommandId`, `PanelId`, ...) is listed in the package's types. Renaming one is a major contract change.
 
 ### 9.2 Stores
@@ -885,6 +888,8 @@ stores: {
   registrations?: { list(studyUids: string[]); put(r); remove(id, version?); storeToStudy?(id) },
   preferences?:   { load(): Promise<object>; save(partial): Promise<void>;
                     onChange?(listener: () => void): () => void },                                        // onChange: 1.4
+  overlays?:      { load(): Promise<{ org?, personal? }>; save(scope, set, version): Promise<version>;    // feature overlay-rules
+                    onChange?(listener: () => void): () => void },
   identity?:      { current(): { name: string; id?: string } | null },
 }
 ```
@@ -914,11 +919,15 @@ stores: {
 - `preferences` holds the reader's own settings: `sidebarTab`, `readerName`, and since 1.4 `segmentLook` and `brush`, which are objects.
   Without it they're kept in the browser. Never patient data. A host MUST keep members that it doesn't know and give all of them back. `save(partial)`
   merges the top level only: a member replaces the stored one whole, also an object, and the viewer always sends it whole. The viewer
-  calls `save` again only after the last call was answered (or 10 s). `save` SHOULD reject when the settings could not be
+  calls `save` again only after the last call was answered, however late; after 10 s the reader is told that the settings are not saved yet. `save` SHOULD reject when the settings could not be
   kept (a browser's storage that is full, say): the reader is told. With `onChange` the viewer loads them again when they were changed elsewhere;
   of two windows that change the same member, the last save stands. What depends on the monitors is in the member `screen` alone (an object; `sidebarWidth`, in pixels, is in it):
   a host MAY keep that for each set of monitors, and gives the one for those of now; all other members are the reader's on any workstation. A host that keeps them in the browser keeps them on that computer: only a store at a
   server takes them to another workstation.
+
+- `overlays` holds the rules of the text on the images, `{ set, version }` for `"org"` and for `"personal"`. `save` MUST reject with `status: 409` when
+  the stored set isn't of the given version any more, and MUST refuse `"org"` for whoever may not change it: `allow` only hides the button. Rules are
+  the same for every patient and hold no patient data. Without this store the reader's rules are the member `overlays` of `preferences`.
 
 ### 9.3 Extensions
 
@@ -1218,6 +1227,7 @@ replaced or deleted by that application's own rules, the host leaves them out of
 dcmnorm-viewer            mount, types
 dcmnorm-viewer/prepare    headless: plan, prepare, canDecode, load (§5)
 dcmnorm-viewer/hanging    headless: protocols and priors (§6, §9.2)
+dcmnorm-viewer/overlay-rules  headless: the rules of the text on the images (§9.1)
 dcmnorm-viewer/surface    the page for a second screen (§7)
 dcmnorm-viewer/testing    conformance kit
 ```

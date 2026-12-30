@@ -112,7 +112,7 @@ function viewer({ rows, lists, protocol, named = false }) {
   const grid = {
     source: named ? { related() {} } : {}, studyStore: store, controllers: [], layout: null, activeController: null, surfaces: new Map(),
     paneLink: { enabled: false, resetPaneLinks() {}, registry: { onChange(run) { heard.add(run); return () => heard.delete(run); } } },
-    surfaceControllers: () => grid.controllers, setSurfaceCalibration() {},
+    surfaceControllers: () => grid.controllers, setSurfaceCalibration() {}, refreshStudyText() {},
     setLayout(layout) { Object.assign(grid, { layout, controllers: Array.from({ length: ViewportGrid.PANE_COUNT_BY_LAYOUT[layout] }, pane) }); },
     async activateSeriesInPane(index, studyUid, seriesIndex) {
       shown[index].push(studyUid);

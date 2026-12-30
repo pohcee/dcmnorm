@@ -8,6 +8,8 @@ import type {
 } from "dcmnorm-viewer";
 import { canDecode, createPreparer, WORKERS_UNAVAILABLE } from "dcmnorm-viewer/prepare";
 import { describe, planOpen, selectPrior, selectProtocol, validate } from "dcmnorm-viewer/hanging";
+import { DEFAULT_RULES, EXAMPLES, resolve, studyRole, validate as checkRules } from "dcmnorm-viewer/overlay-rules";
+import type { OverlaySet } from "dcmnorm-viewer/overlay-rules";
 import { conformanceReport, createFakeStorage, part10, runConformance, syntheticStudy, uid, withLevels } from "dcmnorm-viewer/testing";
 import type { ConformanceHost } from "dcmnorm-viewer/testing";
 import { dicomweb, dicomwebStudy, gcs, idc, idcStudy } from "dcmnorm-viewer/sources";
@@ -150,7 +152,20 @@ export const stores: ViewerStores = {
     remove: async () => {},
   },
   preferences: { load: async () => ({}), save: async () => {} },
+  overlays: {
+    load: async () => ({ org: { set: DEFAULT_RULES, version: 1 }, personal: null }),
+    save: async (scope, set, version) => {
+      if (scope === "org" || !checkRules(set).valid) throw Object.assign(new Error("not allowed"), { status: 403 });
+      return Number(version ?? 0) + 1;
+    },
+    onChange: (listener) => {
+      addEventListener("online", listener);
+      return () => removeEventListener("online", listener);
+    },
+  },
 };
+const corners = resolve({ personal: { version: 1, rules: [...EXAMPLES] } }, { headers: [{ Modality: "CT" }], view: "stack", study: studyRole({ studyInstanceUID: "1", studyDate: "20260101", modalities: ["CT"] }, { studyInstanceUID: "2", studyDate: "20250101", modalities: ["CT"] }) });
+console.log(corners.bl.lines.map((line) => line.map(({ shown }) => shown).join(" · ")).join());
 export const config: ViewerConfig = {
   tools: { hide: ["tiles", "measure-text"], mouse: { left: "measure", middle: "pan", right: null, wheel: "zoom" } },
   shortcuts: { "tool-zoom": "Shift+Z", "key-image": null, "window-preset-9": "F9" },
@@ -248,8 +263,19 @@ export async function show(element: Element, storage: StudyStorage, files: File[
     session.on("protocols-changed", ({ source, protocols, added, reordered }) => source === "viewer" && console.log(protocols.length, added.join(), reordered));
     console.log(session.hanging.list().length, (await session.hanging.refresh()).length);
     const mine = await session.settings.export();
-    const { settings: used, protocols: added, skipped } = await session.settings.import(JSON.stringify(mine));
-    console.log(mine.settings.brush?.size, used.join(), added[0]?.id, skipped.join());
+    const { settings: used, protocols: added, skipped, notes: remarks } = await session.settings.import(JSON.stringify(mine));
+    console.log(mine.settings.brush?.size, used.join(), added[0]?.id, skipped.join(), remarks.join());
+    const rules: OverlaySet = {
+      version: 1,
+      rules: [
+        { id: "ct", match: { modalities: ["CT"], study: ["baseline", { prior: "oldest" }] }, corners: { bl: [[{ tag: "SliceThickness", after: " mm", decimals: 1 }, { value: "window" }]], tr: [] } },
+      ],
+    };
+    session.configure({ overlay: rules, allow: { editOverlays: true, editOrgOverlays: false } });
+    session.setStudyRoles({ "1.2.3": "baseline", "1.2.4": ["nadir", "outside"] });
+    const offRules = session.on("overlay-rules-changed", ({ scope, source, set }) => console.log(scope, source, set?.rules.length));
+    console.log(session.overlayRules.get()[0]?.rule.id, session.overlayRules.explain(0)?.corners.bl.rule, session.overlayRules.edit());
+    offRules();
     const { protocol: imported, notes } = await session.hanging.importDicom(await session.hanging.exportDicom("p1"), { scope: "personal" });
     console.log(imported.studies?.length, notes.join());
   const { studyUid } = await session.opened;

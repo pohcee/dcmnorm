@@ -16,6 +16,8 @@ const ROOT = path.join(__dirname, "..");
 const SOURCES = ["src", "app"];
 // language.js translates the markup by its keys; jquery.js and the vendored packages are not the viewer's words.
 const SKIP = [/^src\/messages\//, /^src\/viewer\/i18n\.js$/, /^src\/shell\/language\.js$/, /^src\/shell\/jquery\.js$/, /\/vendor\//];
+// Files whose functions are given the translator, as `t`: they also run without a viewer.
+const GIVEN = ["src/overlay-rules/roles.js"];
 const MARKUP = "src/shell/markup.js";
 const ATTRIBUTES = ["title", "aria-label", "placeholder", "alt"];
 const VOID = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"]);
@@ -97,6 +99,12 @@ function textsOfCode(code, file) {
       }
     }
   });
+  if (GIVEN.includes(file)) {
+    for (const scope of scopes.scopes) {
+      const variable = scope.type === "function" && scope.set.get("t");
+      if (variable && variable.defs.some((def) => def.type === "Parameter")) translators.set(variable, "t");
+    }
+  }
   const parents = new Map();
   walk(ast, (node, parent) => parents.set(node, parent));
   const record = (kind, call) => {

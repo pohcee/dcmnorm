@@ -327,6 +327,13 @@ test("preferences: objects go to the host and come back as such, without what ca
   assert.deepEqual(saved, [{ brush: { size: 0.1, ball: true, spread: 0.2, through: false } }]);
 });
 
+test("preferences: rules of a newer viewer are held as they are, so that they aren't written over", async () => {
+  const overlays = { version: 2, rules: [{ id: "x" }] };
+  const { preferences } = await adapt({ preferences: { load: async () => ({ overlays }), save: async () => {} } });
+  await preferences.ready();
+  assert.deepEqual(JSON.parse(preferences.getItem("dv-viewer-overlays")), overlays);
+});
+
 test("preferences: one save at a time, the newest value last, also after the viewer closed", async () => {
   const calls = [];
   const save = (partial) => {

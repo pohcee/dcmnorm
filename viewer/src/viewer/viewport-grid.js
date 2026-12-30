@@ -63,6 +63,7 @@ class ViewportGrid {
     this.veiled = false;
     // (studyEntry) => { text, title } to say beside the date of a prior, or null (HangingController).
     this.priorNote = null;
+    this.relatedStudies = null; // HangingController: () -> { rows, settled }
     // Optional hook called after any pane/selection change (layout, active pane, series switch).
     this.onPanesChanged = null;
     // Something was drawn in a pane, or taken from it: (controller).
@@ -1273,11 +1274,18 @@ class ViewportGrid {
       const $own = controller.$root.find(".hud-study-date");
       if ($own.text() !== own) $own.text(own);
       $own.toggleClass("hidden", !own);
-      if (DV.viewerConfig) DV.viewerConfig.paintPane(controller.$root[0], entry && entry.metadata);
+      if (DV.viewerConfig) DV.viewerConfig.paintPane(controller);
     });
     this._updatePatientLines();
     // The documents window and its button follow the study of the active pane (src/viewer/documents-window.js).
     if (this.onStudyContext) this.onStudyContext();
+  }
+
+  // The open study and the patient's others, for what a pane says of its own (src/overlay-rules/roles.js). settled: the others are all known.
+  studiesBeside() {
+    const open = this.currentStudyUid ? this.studyStore.getEntry(this.currentStudyUid) : null;
+    const { rows = [], settled = false } = this.relatedStudies ? this.relatedStudies() : {};
+    return { open: open && DV.studySummary(open), others: rows, settled };
   }
 
   // Whose study a pane or its overlay shows, in its HUD, when the source says it is the open patient's and its header

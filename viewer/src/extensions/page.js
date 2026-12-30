@@ -759,6 +759,7 @@ const api = {
 
   /** What the pane shows may be another view now. Said often: it costs nothing while nobody listens. */
   viewMayHaveChanged(controller) {
+    viewerConfig.followView(controller);
     if (session && session.grid && controller === session.grid.activeController) mayHaveChanged("view-changed");
   },
 
@@ -822,6 +823,7 @@ const api = {
 
   /** The pane says it shows something else (or nothing): its lines are never those of another image. */
   paneShows(controller, anything) {
+    viewerConfig.followView(controller);
     const mine = session;
     if (!mine) return;
     safely(() => {

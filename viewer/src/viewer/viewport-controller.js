@@ -821,6 +821,7 @@ class ViewportController {
       if (rect && (rect.width === 0 || rect.height === 0)) return;
       // No room for every line of the HUD: viewer.css .pane-low says which stay.
       if (rect) this.$root.toggleClass("pane-low", rect.height < VC_LOW_PANE_PX);
+      if (rect && DV.viewerConfig && DV.viewerConfig.paneResized) DV.viewerConfig.paneResized(this, rect.height);
       if (this._isPdfShown()) this._pdfView.relayout();
       this.scheduleViewportRender();
       this._renderMeasurements();

@@ -89,7 +89,7 @@
         const option = (value, label) => $which.append($("<option></option>").val(value).text(label));
         option(1, t("The most recent one"));
         for (let n = 2; n <= Math.min(HP_MAX_PRIOR, Math.max(3, Number(rule.prior) || 0)); n++) option(n, t("Number {n}, the newest first", { n }));
-        option("oldest", t("The oldest one (baseline)"));
+        option("oldest", t("The oldest one"));
         $which.val(String(rule.prior)).on("change", () => {
           rule.prior = $which.val() === "oldest" ? "oldest" : Number($which.val());
           onChange();

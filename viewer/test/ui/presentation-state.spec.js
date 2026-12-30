@@ -155,3 +155,14 @@ test("a state of other states says so", async ({ page }) => {
   await expect(page.locator(".viewer-placeholder").first()).toHaveText("This presentation state refers only to other presentation states, not to images.");
   await expect(page.locator(".viewer-placeholder").first()).toBeVisible();
 });
+
+test("a corner with the reader's own text keeps the icons, under it", async ({ page }) => {
+  await open(page, ([first]) => [{ sops: first }]);
+  await expect(icons(page)).toBeVisible();
+  await page.evaluate(() => DV.viewerConfig.putSettings({ overlays: { version: 1, rules: [{ id: "own", corners: { tl: [[{ text: "Own text" }], [{ value: "patientId" }]] } }] } }));
+  const line = page.locator(".viewport-hud-top-left .hud-line").last();
+  await expect(line).toHaveText("SYN-A");
+  await expect(icons(page)).toBeVisible();
+  const [text, icon] = await Promise.all([line.boundingBox(), page.locator(".hud-objects").first().boundingBox()]);
+  expect(icon.y).toBeGreaterThanOrEqual(text.y + text.height - 1);
+});
