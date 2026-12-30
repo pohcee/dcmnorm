@@ -834,7 +834,7 @@ What a reader sees while a study is arriving:
   another turns out to be larger, and no series is hung twice. Series saved as Secondary Capture (a workstation's color maps and reformats) come after those that
   were acquired.
 - A series that is opened while its images are still being listed starts at one of them. It goes to its first image once that is known (an image numbered 1, or the
-  whole series is listed), within 30 seconds, and only while the reader has done nothing in the pane and pressed no key.
+  whole series is listed), within two minutes, and only while the reader has done nothing in the pane and pressed no key.
 - A slide opens once the study's list is complete and all of its files are here. Until then its pane waits, and what it says
   after 10 seconds is "Images of this slide are still arriving"; "No slide image in this series" is only said once nothing
   more of it is to come.

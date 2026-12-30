@@ -621,7 +621,7 @@ const PDF_SCROLL_PX = 60;
 class ViewportController {
   // How long a frame that couldn't be shown stays black before it is asked for again (_retryUnshownFrames).
   static UNSHOWN_RETRY_MS = 10000;
-  static OPENING_MS = 30000; // for how long a series that is opened may still go to its first image
+  static OPENING_MS = 120000; // for how long a series that is opened may still go to its first image
 
   constructor({ index, studyStore, source, template, container, onSelectionChanged, onActivate, onInteraction, paneLink }) {
     this.index = index;
