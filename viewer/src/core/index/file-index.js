@@ -125,7 +125,7 @@ function cachedMatchesHeader(cached, metadata) {
   const values = cached.values;
   const enhanced = metadata.PerFrameFunctionalGroupsSequence !== undefined || metadata.SharedFunctionalGroupsSequence !== undefined;
   if (values && values.slope && values.slope.length && !enhanced && !pixel.hasModalityLutSequence && metadata.ModalityLUTSequence === undefined) {
-    const slope = num(metadata.RescaleSlope);
+    const slope = num(metadata.RescaleSlope) ?? num(metadata.DoseGridScaling); // render.rs resolve_rescale
     const intercept = num(metadata.RescaleIntercept);
     if (!near(Number.isFinite(slope) ? slope : 1, values.slope[0]) || !near(Number.isFinite(intercept) ? intercept : 0, values.intercept[0])) return false;
   }

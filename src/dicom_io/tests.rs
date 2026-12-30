@@ -6674,42 +6674,130 @@ fn deferred_bulk_data_json_handles_defined_length_items_and_thresholds() {
 }
 
 #[test]
-fn writing_a_short_form_vr_value_longer_than_16_bits_fails_instead_of_corrupting_the_file() {
-    // Explicit VR short-form VRs (LO, PN, CS, ...) carry a 16-bit length field. A value longer
-    // than 65535 bytes used to be written with its length silently truncated, producing a file
-    // whose remaining elements are misparsed from the middle of that value. It must fail.
-    let mut object = read_dicom_file(fixture_path("mr_small.dcm")).unwrap();
-    object.put_str(
-        tags::STUDY_DESCRIPTION,
-        dcmnorm_core::VR::LO,
-        "X".repeat(70_000),
-    );
-    let error = write_dicom_bytes(&mut object)
-        .expect_err("a 70000-byte LO cannot be written in Explicit VR Little Endian");
-    assert!(
-        error.to_string().contains("16-bit length")
-            || format!("{error:?}").contains("WriteHeaderTooLong"),
-        "unexpected error: {error} ({error:?})"
-    );
+#[allow(deprecated)] // Big endian is retired.
+fn a_text_value_longer_than_16_bits_is_written_as_un_in_explicit_vr() {
+    use dcmnorm_core::value::DataSetSequence;
+    // PS3.5 6.2.2. Seen in RT Dose files, whose DVH Data (DS) is as long as that.
+    let text = ["0.01", "12.345"].repeat(8_000).join("\\");
+    let sequence = |object: &mut dcmnorm_object::DefaultDicomObject| {
+        let item = InMemDicomObject::from_element_iter([
+            DataElement::new(tags::DVH_DATA, VR::DS, PrimitiveValue::from(text.as_str())),
+            DataElement::new(
+                tags::DVH_NUMBER_OF_BINS,
+                VR::IS,
+                PrimitiveValue::from("8000"),
+            ),
+        ]);
+        object.put(DataElement::new(
+            tags::DVH_SEQUENCE,
+            VR::SQ,
+            DataSetSequence::from(vec![item]),
+        ));
+    };
+    let check = |object: &dcmnorm_object::DefaultDicomObject, vr: VR| {
+        let items = object.element(tags::DVH_SEQUENCE).unwrap().items().unwrap();
+        let data = items[0].element(tags::DVH_DATA).unwrap();
+        assert_eq!(data.vr(), vr);
+        let bytes = data.to_bytes().unwrap();
+        assert_eq!(std::str::from_utf8(&bytes).unwrap().trim_end(), text);
+        let bins = items[0].element(tags::DVH_NUMBER_OF_BINS).unwrap();
+        assert_eq!(bins.to_str().unwrap().trim(), "8000");
+        assert!(object.element(tags::PIXEL_DATA).is_ok());
+    };
 
-    // the same value fits in Implicit VR (32-bit lengths), so writing that still succeeds
-    let mut object = read_dicom_file(fixture_path("sr.dcm")).unwrap();
-    object.put_str(
-        tags::STUDY_DESCRIPTION,
-        dcmnorm_core::VR::LO,
-        "X".repeat(70_000),
+    let mut implicit = read_dicom_file(fixture_path("rtdose.dcm")).unwrap();
+    sequence(&mut implicit);
+    check(
+        &read_dicom_bytes(&write_dicom_bytes(&mut implicit).unwrap()).unwrap(),
+        VR::DS,
     );
-    let bytes = write_dicom_bytes(&mut object).unwrap();
-    let roundtrip = read_dicom_bytes(&bytes).unwrap();
+    for uid in [
+        uids::EXPLICIT_VR_LITTLE_ENDIAN,
+        uids::EXPLICIT_VR_BIG_ENDIAN,
+    ] {
+        let mut explicit = transcode_dcmnorm_object(&implicit, uid).unwrap();
+        let read = read_dicom_bytes(&write_dicom_bytes(&mut explicit).unwrap()).unwrap();
+        check(&read, VR::UN);
+        // And back.
+        let mut again = transcode_dcmnorm_object(&read, uids::IMPLICIT_VR_LITTLE_ENDIAN).unwrap();
+        check(
+            &read_dicom_bytes(&write_dicom_bytes(&mut again).unwrap()).unwrap(),
+            VR::DS,
+        );
+    }
+}
+
+#[test]
+fn a_dose_grid_of_32_bits_is_decoded_in_its_unit() {
+    use crate::dicom_io::render::decode_frame_grayscale_values;
+    let object = read_dicom_file(fixture_path("rtdose.dcm")).unwrap();
+    let stored = object
+        .element(tags::PIXEL_DATA)
+        .unwrap()
+        .to_bytes()
+        .unwrap();
+    let scaling: f64 = object
+        .element(tags::DOSE_GRID_SCALING)
+        .unwrap()
+        .to_float64()
+        .unwrap();
+    let (metadata, values) = decode_frame_grayscale_values(&object, 7).unwrap();
     assert_eq!(
-        roundtrip
-            .element(tags::STUDY_DESCRIPTION)
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .len(),
-        70_000
+        (metadata.bits_allocated, metadata.number_of_frames),
+        (32, 15)
     );
+    let pixels = usize::from(metadata.rows) * usize::from(metadata.cols);
+    assert_eq!(values.len(), pixels);
+    for (value, chunk) in values.iter().zip(stored[7 * pixels * 4..].chunks_exact(4)) {
+        let raw = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        assert!((value - f64::from(raw) * scaling).abs() < 1e-9);
+    }
+    assert!(values.iter().any(|value| *value > 0.0));
+
+    // Signed, with fewer bits stored than allocated; and what isn't gray stays refused.
+    let small = |bits_stored: u16, signed: u16, photometric: &str| {
+        let mut one = object.clone();
+        for (tag, value) in [
+            (tags::ROWS, 1),
+            (tags::COLUMNS, 3),
+            (tags::BITS_STORED, bits_stored),
+            (tags::HIGH_BIT, bits_stored - 1),
+            (tags::PIXEL_REPRESENTATION, signed),
+        ] {
+            one.put(DataElement::new(tag, VR::US, PrimitiveValue::from(value)));
+        }
+        one.put_str(tags::NUMBER_OF_FRAMES, VR::IS, "1");
+        one.put_str(tags::PHOTOMETRIC_INTERPRETATION, VR::CS, photometric);
+        one.remove_element(tags::DOSE_GRID_SCALING);
+        let bytes: Vec<u8> = [-2i32, 5, 0x7000_0000]
+            .iter()
+            .flat_map(|value| value.to_le_bytes())
+            .collect();
+        one.put(DataElement::new(
+            tags::PIXEL_DATA,
+            VR::OW,
+            PrimitiveValue::from(bytes),
+        ));
+        decode_frame_grayscale_values(&one, 0).map(|(_, values)| values)
+    };
+    let top = f64::from(0x7000_0000);
+    assert_eq!(small(32, 1, "MONOCHROME2").unwrap(), [-2.0, 5.0, top]);
+    assert_eq!(
+        small(32, 0, "MONOCHROME2").unwrap(),
+        [4_294_967_294.0, 5.0, top]
+    );
+    assert_eq!(small(20, 1, "MONOCHROME2").unwrap(), [-2.0, 5.0, 0.0]);
+    assert!(small(32, 0, "PALETTE COLOR").is_err());
+
+    // Painting over it isn't supported, and must not pass for done.
+    let boxes = [BoundingBox {
+        x: 0,
+        y: 0,
+        width: BoxLength::Pixels(1),
+        height: BoxLength::Pixels(1),
+    }];
+    let uid = uids::EXPLICIT_VR_LITTLE_ENDIAN;
+    assert!(redact_dicom_pixels_to_transfer_syntax(&object, uid, &boxes, [0, 0, 0]).is_err());
 }
 
 /// Walk the encapsulated Pixel Data of a written Explicit VR Little Endian file, returning its

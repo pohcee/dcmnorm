@@ -151,6 +151,8 @@ function pixelUnit(metadata, modality = "") {
     const isHu = /^(HU)?$/i.test(suvFirst(m.RescaleType) || "");
     return isHu ? { factor: 1, unit: "HU", ucum: "[hnsf'U]" } : none;
   }
+  // A dose's values are times its Dose Grid Scaling (src/dicom_io/render.rs resolve_rescale).
+  if (kind === "RTDOSE") return String(suvFirst(m.DoseUnits) || "").toUpperCase() === "GY" ? { factor: 1, unit: "Gy", ucum: "Gy", digits: 2 } : none;
   if (kind !== "PT") return none;
   const suv = suvBodyWeightFactor({ ...m, Modality: "PT" });
   if (suv.factor > 0) return { factor: suv.factor, unit: "SUVbw", ucum: "g/ml{SUVbw}", digits: 2 };

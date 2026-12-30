@@ -9,7 +9,8 @@ const AVAILABLE_TRANSFER_SYNTAX = "00083002";
 const ROWS = "00280010";
 const COLUMNS = "00280011";
 const BITS_ALLOCATED = "00280100";
-// The most bits a stored sample may take: a texture's samples are 16 bits.
+const PHOTOMETRIC = "00280004";
+// The most bits a stored sample may take. Uncompressed gray may have 32 (a dose grid): its texture's samples are 16 bits all the same.
 const MAX_BITS_ALLOCATED = 16;
 
 /** The first value of an element of DICOM JSON (PS3.18 F.2), or null. Tags are written in either case. */
@@ -42,6 +43,8 @@ export function canDecodeWith(wasm) {
     if (!(Number(valueOf(header, ROWS)) > 0 && Number(valueOf(header, COLUMNS)) > 0)) return true;
     const encapsulated = syntax.encapsulatedPixelData || VIDEO_TRANSFER_SYNTAXES.has(ts);
     if (encapsulated && !syntax.canDecodePixelData) return refused;
-    return Number(valueOf(header, BITS_ALLOCATED)) > MAX_BITS_ALLOCATED ? refused : true;
+    const bits = Number(valueOf(header, BITS_ALLOCATED));
+    const isGray = /^MONOCHROME/.test(String(valueOf(header, PHOTOMETRIC) || "MONOCHROME2").trim());
+    return bits > MAX_BITS_ALLOCATED && !(bits === 32 && isGray && !encapsulated) ? refused : true;
   };
 }

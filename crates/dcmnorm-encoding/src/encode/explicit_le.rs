@@ -125,8 +125,16 @@ impl Encode for ExplicitVRLittleEndianEncoder {
             | VR::UL
             | VR::US => {
                 let length = de.length().0;
+                // PS3.5 6.2.2: a value that is longer than this length field can say is written
+                // with VR UN, which has a 32-bit one.
                 if length > u16::MAX as u32 {
-                    return WriteHeaderTooLongSnafu { length }.fail();
+                    if de.length().is_undefined() {
+                        return WriteHeaderTooLongSnafu { length }.fail();
+                    }
+                    return self.encode_element_header(
+                        to,
+                        DataElementHeader::new(de.tag(), VR::UN, de.length()),
+                    );
                 }
                 let mut buf = [0u8; 8];
                 LittleEndian::write_u16(&mut buf[0..], de.tag().group());
@@ -669,34 +677,29 @@ mod tests {
         Ok(())
     }
 
-    /// Regression test for upstream dicom-rs bff112e6 (OVF_6 of Enet4/dicom-rs#768): a short-form
-    /// VR has only a 16-bit length field, so a longer value used to have its length silently
-    /// truncated (`as u16`), writing a header that disagrees with the bytes that follow and
-    /// corrupting the rest of the file. It must be rejected instead.
+    /// A short-form VR has only a 16-bit length field. A longer value used to have its length
+    /// silently truncated (upstream dicom-rs bff112e6, OVF_6 of Enet4/dicom-rs#768), which corrupted
+    /// the rest of the file. PS3.5 6.2.2 has it written with VR UN.
     #[test]
-    fn short_form_vr_header_rejects_lengths_over_16_bits() {
+    fn short_form_vr_header_over_16_bits_is_written_as_un() {
         let enc = ExplicitVRLittleEndianEncoder::default();
 
         let mut out = Vec::new();
-        let result = enc.encode_element_header(
-            &mut out,
-            DataElementHeader::new(Tag(0x0010, 0x0010), VR::PN, Length(0x1_0000)),
+        let header = |length| DataElementHeader::new(Tag(0x0010, 0x0010), VR::PN, Length(length));
+        let written = enc
+            .encode_element_header(&mut out, header(0x1_0000))
+            .expect("a longer value has a VR of its own");
+        assert_eq!(written, 12);
+        assert_eq!(
+            out,
+            [0x10, 0x00, 0x10, 0x00, b'U', b'N', 0, 0, 0x00, 0x00, 0x01, 0x00]
         );
-        assert!(
-            matches!(
-                result,
-                Err(crate::encode::Error::WriteHeaderTooLong {
-                    length: 0x1_0000,
-                    ..
-                })
-            ),
-            "expected WriteHeaderTooLong, got {:?}",
-            result
-        );
-        assert!(
-            out.is_empty(),
-            "nothing should be written for a rejected header"
-        );
+
+        // Text has no undefined length: as UN it would be a sequence.
+        let mut out = Vec::new();
+        let result = enc.encode_element_header(&mut out, header(u32::MAX));
+        assert!(result.is_err());
+        assert!(out.is_empty());
 
         // the largest length that still fits is written as-is
         let mut out = Vec::new();
