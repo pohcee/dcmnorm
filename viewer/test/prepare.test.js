@@ -1519,7 +1519,7 @@ test("canDecode: from the header alone, what the worker then does", async () => 
     }
   }
   assert.ok(shown > 25, `${shown} files shown`);
-  assert.ok(refused.includes("rtdose.dcm"), String(refused));
+  assert.ok(!refused.includes("rtdose.dcm"), "a dose grid of 32 bits is decoded");
 });
 
 test("canDecode: an unknown syntax, one named in the header, none at all, an object without pixels", () => {

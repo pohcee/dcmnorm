@@ -1681,7 +1681,10 @@ pub(crate) fn read_render_metadata(
             }
         });
 
-    if bits_allocated != 1 && bits_allocated != 8 && bits_allocated != 16 {
+    // 32 bits are those of a dose grid (RT Dose, PS3.3 C.8.8.3): gray values and nothing else.
+    let is_grayscale =
+        samples_per_pixel == 1 && photometric_interpretation.starts_with("MONOCHROME");
+    if !matches!(bits_allocated, 1 | 8 | 16) && !(bits_allocated == 32 && is_grayscale) {
         return Err(RenderError::UnsupportedBitsAllocated(bits_allocated));
     }
 
@@ -1749,6 +1752,7 @@ fn frame_layout(metadata: &RenderMetadata) -> Result<(usize, usize), RenderError
         1 => samples_per_frame.div_ceil(8),
         8 => samples_per_frame,
         16 => samples_per_frame * 2,
+        32 => samples_per_frame * 4,
         other => return Err(RenderError::UnsupportedBitsAllocated(other)),
     };
     let too_large = || RenderError::InvalidPixelDataLength {
@@ -2129,6 +2133,29 @@ fn decode_grayscale_values(
             }
             Ok(values)
         }
+        32 => {
+            let expected = pixel_count * 4;
+            if frame_bytes.len() < expected {
+                return Err(RenderError::InvalidPixelDataLength {
+                    expected,
+                    actual: frame_bytes.len(),
+                });
+            }
+
+            // The stored bits go to the top of the word and back, which also carries the sign.
+            let unused = 32 - u32::from(metadata.bits_stored.clamp(1, 32));
+            let is_signed = metadata.pixel_representation != 0;
+            Ok(frame_bytes[..expected]
+                .chunks_exact(4)
+                .map(|chunk| {
+                    let raw = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                    match is_signed {
+                        true => f64::from((raw << unused) as i32 >> unused),
+                        false => f64::from(raw << unused >> unused),
+                    }
+                })
+                .collect())
+        }
         other => Err(RenderError::UnsupportedBitsAllocated(other)),
     }
 }
@@ -2378,7 +2405,8 @@ pub(super) fn read_lut_from_sequence(
 
 /// The object's Rescale Slope and Intercept for `frame_index`: the top-level attributes first,
 /// then the frame's Pixel Value Transformation functional group (see
-/// [`functional_group_numeric_value`]); `(1.0, 0.0)` when absent. Ignores a Modality LUT
+/// [`functional_group_numeric_value`]); `(1.0, 0.0)` when absent. The slope of an RT Dose, which has
+/// no Rescale Slope, is its Dose Grid Scaling: the values are then in its Dose Units. Ignores a Modality LUT
 /// Sequence, which [`apply_modality_lut`] prefers when present.
 pub(crate) fn resolve_rescale(object: &DefaultDicomObject, frame_index: usize) -> (f64, f64) {
     let slope = object
@@ -2391,6 +2419,12 @@ pub(crate) fn resolve_rescale(object: &DefaultDicomObject, frame_index: usize) -
                 tags::PIXEL_VALUE_TRANSFORMATION_SEQUENCE,
                 tags::RESCALE_SLOPE,
             )
+        })
+        .or_else(|| {
+            object
+                .get(tags::DOSE_GRID_SCALING)
+                .and_then(|element| first_numeric_value(element.to_str().ok().as_deref()))
+                .filter(|scaling| *scaling > 0.0)
         })
         .unwrap_or(1.0);
     let intercept = object

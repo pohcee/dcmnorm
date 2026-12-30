@@ -15,6 +15,8 @@ const CASES = [
   ["SUV by lean body mass", { Modality: "PT", Units: "GML", SUVType: "LBM" }, 2.5, "2.50 g/ml", "g/ml"],
   ["CT", { Modality: "CT" }, 50.4, "50 HU", "HU"],
   ["CT in another unit", { Modality: "CT", RescaleType: "MGML" }, 50.4, "50", ""],
+  ["dose", { Modality: "RTDOSE", DoseUnits: "GY", DoseGridScaling: "0.001" }, 45.678, "45.68 Gy", "Gy"],
+  ["relative dose", { Modality: "RTDOSE", DoseUnits: "RELATIVE" }, 0.5, "0.5", ""],
   ["MR", { Modality: "MR" }, 2.345, "2.35", ""],
 ];
 

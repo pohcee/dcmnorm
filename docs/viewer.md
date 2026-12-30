@@ -3590,7 +3590,7 @@ const id = await session.parametricMaps.create({
 - The reader can't draw or correct a map, only choose how it is shown.
 - The colors and the range that the reader sets aren't written into the file.
 - A slide's map is on its slide only, not in the MPR of anything. A saved picture of a slide has no maps.
-- Height maps and the dose of a radiotherapy plan aren't shown over images.
+- Height maps and the dose of a radiotherapy plan aren't shown over images. The dose grid itself is shown as images, with its values in Gy (Dose Grid Scaling) where its Dose Units say so.
 
 ## Registering a prior
 

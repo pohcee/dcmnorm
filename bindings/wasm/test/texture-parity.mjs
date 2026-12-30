@@ -322,9 +322,10 @@ async function main() {
     [fixture("mr_jpegls_lossless.dcm"), {}],
     [fixture("mr_rle.dcm"), {}],
     [fixture("jpeg_extended_12bit.dcm"), {}],
-    // the same error from both: RGB, 32-bit, an out-of-range frame
+    // 32-bit samples (RT Dose), reduced to 16 bits with the rescale to match
+    [fixture("rtdose.dcm"), {}],
+    // the same error from both: RGB, an out-of-range frame
     [fixture("explicit_vr_be.dcm"), {}, ERROR],
-    [fixture("rtdose.dcm"), {}, ERROR],
     [fixture("us2.dcm"), { frameIndex: 227 }, ERROR],
   ];
   for (const [file, options, expectError] of grayscaleCases) {
