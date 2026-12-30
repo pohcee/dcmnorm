@@ -355,11 +355,19 @@
     const place = !on && at ? controller.findSeriesAndImageIndexForSop(at.sopInstanceUID) : null;
     if (!on && !place) return false;
     const opening = on ? openDocument(object, controller) : controller._selectSeriesIndex(place.seriesIndex, { byReader: true });
-    // What is selected by now is what is being opened; anything else after it is the reader's.
+    // What is selected by now is what is being opened; anything else after it is the reader's, also when they come back to it.
     const selected = () => [controller.selectedSeries, controller.selectedSeriesImageIndex, controller.selectedFrameIndex];
     const opened = selected();
-    await opening;
-    if (isSame && at && selected().every((v, i) => v === opened[i]) && !controller.destroyed && controller.isImageSelectionActive()) {
+    let isMoved = false;
+    const watch = () => { isMoved = isMoved || !selected().every((v, i) => v === opened[i]); };
+    controller.selectionWatches.add(watch);
+    try {
+      await opening;
+      watch();
+    } finally {
+      controller.selectionWatches.delete(watch);
+    }
+    if (isSame && at && !isMoved && !controller.destroyed && controller.isImageSelectionActive()) {
       const images = DV.getSeriesImageInstances(controller.selectedSeries);
       const isThere = (inst) => inst.sopInstanceUID === at.sopInstanceUID;
       const own = images.findIndex((inst) => isThere(inst) && (inst.initialFrameIndex || 0) === frame);

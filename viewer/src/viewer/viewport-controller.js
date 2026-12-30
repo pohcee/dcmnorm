@@ -624,6 +624,7 @@ class ViewportController {
     // The StudySource (study-source.js) every request of this pane goes through.
     this.source = source;
     this.onSelectionChanged = onSelectionChanged || (() => {});
+    this.selectionWatches = new Set(); // () => void: before an image is drawn, whoever chose it (study-objects.js showKeyImages)
     this.onActivate = onActivate || (() => {});
     // Cross-pane linking (see pane-link-controller.js) - fired via
     // _notifyLinkInteraction() at this pane's own natural "the user just changed something"
@@ -4774,6 +4775,7 @@ class ViewportController {
   // is not an error for any of the callers that log a failed render.
   async renderCurrentSeriesImage(overrideWindowCenter, overrideWindowWidth) {
     if (this.destroyed) return;
+    for (const watch of this.selectionWatches) watch();
     // A slide draws itself (a resize, or any other repaint of this pane): what the new view needs is requested too. A
     // window given here (a W/L preset, a number key, linked W/L, updateWindowLevel) is the slide's window from now on.
     const slide = this._openSlideViewport();

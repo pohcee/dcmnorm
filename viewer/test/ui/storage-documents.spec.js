@@ -250,3 +250,19 @@ test("an image that key images name says so, and shows them and its series again
   await expect.poll(at).toEqual([named, 1]);
   await expect(star).toHaveClass(/is-on/);
 });
+
+test("who goes to another image while key images are turned off stays where they went, also after coming back", async ({ page }) => {
+  await openDocument(page, "key object");
+  await expect(pane(page).locator('.hud-objects [data-object-kind="key-images"]')).toHaveClass(/is-on/);
+  const [opened, after] = await page.evaluate(async () => {
+    const c = DV.viewportGrid.controllers[0];
+    const [key] = DV.studyObjects.list(c.studyEntry).filter(({ kind }) => kind === "key-images");
+    const done = DV.studyObjects.setShown(key, false, c);
+    const first = c.selectedSeriesImageIndex;
+    c.navigateSeriesImages(1);
+    c.navigateSeriesImages(-1);
+    await done;
+    return [first, c.selectedSeriesImageIndex];
+  });
+  expect(after).toBe(opened);
+});
