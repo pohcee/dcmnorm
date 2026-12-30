@@ -126,6 +126,8 @@ test("stacks that are still arriving rank by how many images they will have, Sec
   assert.deepEqual(rankDiagnosticSeries(list), [1, 2, 3, 0, 4]);
   assert.deepEqual(rankDiagnosticSeries(list, { two: 10, one: 50, scout: 90 }), [2, 1, 3, 0, 4]);
   assert.deepEqual(rankDiagnosticSeries([s("a", 5, { virtual: { part: 1 } }), s("b", 9)], { a: 50, b: 9 }), [1, 0], "a part of a series has what it has");
+  const cine = (sopClassUID) => s("cine", 1, { sopClassUID, imageOrientation: null, instances: [{ numberOfFrames: 40 }] });
+  assert.deepEqual(rankDiagnosticSeries([cine(`${SC}.2`), s("scout", 1, { imageOrientation: null })]), [0, 1], "one object of many frames ranks like any other");
 });
 
 test("a pane that names no series keeps the one of the last plan, also one that stands in for a prior", () => {

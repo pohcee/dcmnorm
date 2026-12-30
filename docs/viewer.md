@@ -831,8 +831,8 @@ What a reader sees while a study is arriving:
   the reader has done anything in the viewer.
 - A protocol that names no series hangs the stacks with the most images first, by how many they will have where the source says that
   ([`expected.series`](viewer-host-contract.md#31-snapshot)), so that the same ones are hung whatever is listed first. A pane keeps the series it has when
-  another turns out to be larger, and no series is hung twice. Series saved as Secondary Capture (a workstation's color maps and reformats) come after those that
-  were acquired. Of a PET/CT it hangs both scans: while the panes so far show only one of them, the largest stack of the other comes before a second PET (one without
+  another turns out to be larger, and no series is hung twice. Series of single images saved as Secondary Capture (a workstation's color maps and reformats) come
+  after those that were acquired. Of a PET/CT it hangs both scans: while the panes so far show only one of them, the largest stack of the other comes before a second PET (one without
   attenuation correction) or a second CT. A radiotherapy dose is hung only when the study has nothing else.
 - A series that is opened while its images are still being listed starts at one of them. It goes to its first image once that is known (an image numbered 1, or the
   whole series is listed), within two minutes, and only while the reader has done nothing in the pane and gone to no other image. An image that was asked for

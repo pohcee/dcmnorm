@@ -323,8 +323,9 @@ function hpIsStack(series) {
 }
 
 // Pictures saved as Secondary Capture although their modality is that of a scan: a workstation's color maps and reformats.
+// Not one object of many frames: a cine of a system that has no other class for it is often all there is of what was acquired.
 const HP_SECONDARY_CAPTURE = /^1\.2\.840\.10008\.5\.1\.4\.1\.1\.7(\.|$)/;
-const hpIsSecondaryCapture = (series) => HP_SECONDARY_CAPTURE.test(hpText(series.sopClassUID));
+const hpIsSecondaryCapture = (series) => HP_SECONDARY_CAPTURE.test(hpText(series.sopClassUID)) && !(series.instances || []).some((inst) => Number(inst.numberOfFrames) > 1);
 
 // How many images a series has, or will have once all of it is listed (`expected`: {series UID: how many}, of a study that
 // is still arriving). Of a part of a series that isn't known: what it has.
