@@ -1140,6 +1140,17 @@ function hpTake(ctx, index, view, pane) {
 
 const hpNextUnused = (ctx, indexes) => indexes.find((index) => !ctx.used.has(index));
 
+// The next diagnostic series for a pane that asks for none of its own. A PET/CT shows both of its scans: while only one of them
+// is hung, the largest stack of the other comes before another PET (one without attenuation correction, say).
+const HP_PET_CT = { CT: "PT", PT: "CT" };
+function hpNextDiagnostic(ctx) {
+  const modality = (index) => hpText(ctx.list[index].modality).toUpperCase();
+  const hung = new Set([...ctx.used].map(modality));
+  const other = hung.size === 1 ? HP_PET_CT[[...hung][0]] : null;
+  const scan = other && ctx.diagnostic.find((index) => !ctx.used.has(index) && hpIsStack(ctx.list[index]) && !hpIsSecondaryCapture(ctx.list[index]) && modality(index) === other);
+  return scan ?? hpNextUnused(ctx, ctx.diagnostic);
+}
+
 // A pane with `view` shows an MPR of one stack, and every view pane of that study shares it, but for one whose selector
 // is for another (the CT's planes beside the PET's). With a rank, the stack of that rank among those that match; a pane
 // without one takes that stack only when there is no other.
@@ -1333,7 +1344,14 @@ function planHanging({ protocol, current, prior, others = null, paneCount, prior
   };
   // A prior's pane has a series of the open study only while there is no such prior.
   const mayHold = ({ pane }) => (hpIsPriorPane(pane) ? !paired && hpRole(pane) === "prior" && !given.prior : !(pane.active && Number.isInteger(activeSeriesIndex)) && !hpNamesSeries(pane) && typeof pane.sameAsPane !== "number");
-  for (const slot of hung) if (!slot.pane.view && mayHold(slot)) slot.held = heldAt(slot.protoIndex);
+  for (const slot of hung) {
+    if (slot.pane.view || !mayHold(slot)) continue;
+    // A second PET gives way to the CT that has come since, and the other way round.
+    const kept = hpIsPriorPane(slot.pane) && held && held[slot.protoIndex] ? cur.list[held[slot.protoIndex].seriesIndex] : null;
+    const next = kept ? cur.list[hpNextDiagnostic(cur)] : null;
+    const isMissing = next && HP_PET_CT[hpText(kept.modality).toUpperCase()] === hpText(next.modality).toUpperCase() && ![...cur.used].some((index) => cur.list[index].modality === next.modality);
+    if (!isMissing) slot.held = heldAt(slot.protoIndex);
+  }
 
   // Current selectors.
   for (const slot of currentSlots) {
@@ -1360,7 +1378,7 @@ function planHanging({ protocol, current, prior, others = null, paneCount, prior
   // Current panes that matched nothing, then panes beyond the protocol's.
   for (const slot of currentSlots) {
     if (slot.assignment || slot.waiting) continue;
-    const index = hpNextUnused(cur, cur.diagnostic);
+    const index = hpNextDiagnostic(cur);
     slot.assignment = index == null ? null : hpTake(cur, index);
     if (slot.assignment && marking && hpNamesSeries(slot.pane)) slot.assignment.fallback = true;
   }
@@ -1445,7 +1463,7 @@ function planHanging({ protocol, current, prior, others = null, paneCount, prior
       } else if (!slot.assignment && slot.held) {
         slot.assignment = slot.held;
       } else if (!slot.assignment) {
-        const index = hpNextUnused(cur, cur.diagnostic);
+        const index = hpNextDiagnostic(cur);
         slot.assignment = index == null ? null : hpTake(cur, index);
         // A series of the open study where the prior's is to go: one of the prior that comes later is better.
         if (slot.assignment && marking) slot.assignment.fallback = true;

@@ -1425,6 +1425,7 @@ class ViewportController {
     for (const [target, type] of inputs) target.addEventListener(type, touched, true);
     this._opening = {
       sop: image.sopInstanceUID,
+      isSet: !!(this.selectedSeries.virtual && this.selectedSeries.virtual.set),
       until: Date.now() + ViewportController.OPENING_MS,
       off: () => { for (const [target, type] of inputs) target.removeEventListener(type, touched, true); },
     };
@@ -1447,10 +1448,10 @@ class ViewportController {
     const isFirstKnown = isListed || (first.InstanceNumber != null && first.InstanceNumber !== "" && Number(first.InstanceNumber) <= 1);
     if (!isFirstKnown) return;
     opening.isSettled = true;
-    // One that is made of sets since: of its first set.
+    // One that is made of sets since it was opened: of its first set.
     const { seriesList } = this.studyEntry;
     const index = seriesList.findIndex((one) => one.seriesInstanceUID === this.selectedSeries.seriesInstanceUID);
-    if (isListed && this.selectedSeries.virtual && this.selectedSeries.virtual.set && seriesList[index] !== this.selectedSeries) {
+    if (isListed && !opening.isSet && this.selectedSeries.virtual && this.selectedSeries.virtual.set && seriesList[index] !== this.selectedSeries) {
       this._pendingDisplayRule = this.displayRule;
       this._selectSeriesIndex(index).catch((error) => console.error(error));
       return;

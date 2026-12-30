@@ -140,3 +140,22 @@ test("a pane that names no series keeps the one of the last plan, also one that 
   const withPrior = plan([30, 9, 5, 4, 99], first, { studyUid: "p", seriesList: list(7) });
   assert.deepEqual([withPrior[3].study, withPrior[3].studyUid], ["prior", "p"], "the prior's own pane is the prior's once there is one");
 });
+
+test("a PET/CT opens with one stack of each, however many PETs there are and whatever came first", () => {
+  const stack = (modality, imageCount, uid) => ({ modality, imageCount, seriesInstanceUID: uid, parallelStack: true, imageOrientation: "1\\0\\0\\0\\1\\0" });
+  const protocol = BUILTIN_PROTOCOLS.find((p) => p.id === "builtin:ct");
+  const pets = [stack("PT", 213, "a"), stack("PT", 213, "b")];
+  const plan = (seriesList, held = null, prior = null) => planHanging({ protocol, current: { studyUid: "1", seriesList }, prior, held });
+  const shown = (list, answer) => answer.map((a) => (a.empty ? null : `${a.study === "prior" ? "prior " : ""}${list[a.seriesIndex].seriesInstanceUID}`));
+  const all = [...pets, stack("CT", 175, "ct")];
+  assert.deepEqual(shown(all, plan(all)), ["a", "ct"]);
+  const first = plan(pets);
+  assert.deepEqual(shown(pets, first), ["a", "b"], "no CT yet");
+  assert.deepEqual(shown(all, plan(all, first)), ["a", "ct"], "it came");
+  const cts = [stack("CT", 300, "thin"), stack("CT", 100, "thick"), stack("PT", 213, "pet")];
+  assert.deepEqual(shown(cts, plan(cts)), ["thin", "pet"]);
+  assert.deepEqual(shown(cts, plan(cts, plan(cts.slice(0, 2)))), ["thin", "pet"]);
+  assert.deepEqual(shown(cts.slice(0, 2), plan(cts.slice(0, 2))), ["thin", "thick"], "a CT alone as before");
+  // The prior's pane is the prior's.
+  assert.equal(plan(all, null, { studyUid: "0", seriesList: [stack("PT", 100, "old")] })[1].study, "prior");
+});

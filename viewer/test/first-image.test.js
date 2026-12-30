@@ -85,3 +85,20 @@ test("stays where the reader has done something, went on, or has looked at it fo
   v.pane.settleOnFirstImage(true);
   assert.deepEqual(v.drawn, ["i7", "i1"], "a modifier alone does nothing");
 });
+
+test("a series that has been made of sets since goes to its first set; a pane that was opened with another set stays there", async () => {
+  for (const [wasSet, expected] of [[false, 0], [true, 1]]) {
+    const { pane } = await opened(7);
+    const sets = [1, 2].map((index) => ({ ...seriesOf(index === 1 ? 1 : 7), virtual: { set: { index, count: 2 } } }));
+    if (wasSet) {
+      pane.studyEntry.seriesList = sets;
+      await pane._selectSeriesIndex(1);
+    }
+    pane.studyEntry.seriesList = sets;
+    pane.selectedSeries = sets[1];
+    pane.selectedSeriesImageIndex = 0;
+    pane.settleOnFirstImage(true);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.equal(sets.indexOf(pane.selectedSeries), expected);
+  }
+});
