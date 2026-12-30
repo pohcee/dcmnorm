@@ -65,7 +65,7 @@ export interface TextureExportResult {
   layerWindowFromRange: boolean[];
   layerInvert: boolean[];
   /** What was wrong with a source frame that was decoded nevertheless, as `FrameDecoder.warning` (the worst, if there
-   *  are several: 'image_data_missing' before 'end_marker_missing'). Absent if nothing. */
+   *  are several: 'image_data_missing', 'completeness_unknown', 'end_marker_missing'). Absent if nothing. */
   warning?: string;
   /** 'framestack' only: `warning` of each layer. Empty if none has one. */
   layerWarnings: (string | null)[];

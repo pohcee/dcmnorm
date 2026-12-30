@@ -1851,7 +1851,9 @@ pub fn render_volume(
     jpeg_quality: u8,
 ) -> Result<RenderFrameOutput, VolumeRenderError> {
     let rendered = render_volume_pixels(volume, params)?;
-    encode_pixels(&rendered, params, output_format, jpeg_quality)
+    let mut output = encode_pixels(&rendered, params, output_format, jpeg_quality)?;
+    output.warning = volume.warning;
+    Ok(output)
 }
 
 /// Renders several views of one volume, such as the steps of a turntable, and passes them on in
@@ -1898,7 +1900,9 @@ pub fn render_volume_views(
         } else {
             render_volume_pixels(volume, view)?
         };
-        sink(encode_pixels(&rendered, view, output_format, jpeg_quality)?)?;
+        let mut output = encode_pixels(&rendered, view, output_format, jpeg_quality)?;
+        output.warning = volume.warning;
+        sink(output)?;
     }
     Ok(())
 }

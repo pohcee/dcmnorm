@@ -17,12 +17,12 @@ use napi_derive::napi;
 
 use dcmnorm::dicom_io::{
     catch_api_panic, decode_document, dictionary_vr, document_to_dicom_json, encode_document,
-    keyword_for_tag, list_transfer_syntax_support, read_dataset_document, render_source_frame,
-    source_to_dicom_json, tag_for_keyword, transcode_source, transcode_source_to_path,
-    write_dicom_bytes, write_document, write_document_to_path, write_header, ApiError,
-    BulkDataUriBuilder, BulkDataUriRequest, BulkSource, DatasetReadOptions, DicomJsonBulkDataMode,
-    DicomJsonExportOptions, DicomSource, RenderPipelineOptions, WriteDocumentOptions,
-    WriteHeaderOptions,
+    frame_warnings_source, keyword_for_tag, list_transfer_syntax_support, read_dataset_document,
+    render_source_frame, source_to_dicom_json, tag_for_keyword, transcode_source,
+    transcode_source_to_path, write_dicom_bytes, write_document, write_document_to_path,
+    write_header, ApiError, BulkDataUriBuilder, BulkDataUriRequest, BulkSource, DatasetReadOptions,
+    DicomJsonBulkDataMode, DicomJsonExportOptions, DicomSource, FrameWarning,
+    RenderPipelineOptions, WriteDocumentOptions, WriteHeaderOptions,
 };
 
 #[napi(object)]
@@ -52,6 +52,13 @@ pub struct NativeRendered {
     pub pixels: Buffer,
     pub overlays: Vec<NativeOverlay>,
     pub selected_overlay_index: Option<u32>,
+    pub warning: Option<String>,
+}
+
+#[napi(object)]
+pub struct NativeFrameWarning {
+    pub frame_index: u32,
+    pub warning: String,
 }
 
 /// What a `dataset*` call resolves to: `error`, or one of the payloads.
@@ -61,6 +68,7 @@ pub struct NativeResult {
     pub data: Option<Buffer>,
     pub text: Option<String>,
     pub rendered: Option<NativeRendered>,
+    pub frame_warnings: Option<Vec<NativeFrameWarning>>,
     /// `datasetRead`: where the top-level PixelData element starts in the source (see
     /// `DatasetDocument::pixel_data_element_offset`), or null.
     pub pixel_data_element_offset: Option<i64>,
@@ -83,6 +91,7 @@ pub enum Payload {
     Document(Vec<u8>, Option<u64>),
     Text(String),
     Rendered(dcmnorm::dicom_io::RenderFrameOutput),
+    FrameWarnings(Vec<FrameWarning>),
 }
 
 /// A source as the JS layer passes it: a path or the object's bytes (a stream is collected
@@ -138,6 +147,7 @@ impl Task for DatasetTask {
             data: None,
             text: None,
             rendered: None,
+            frame_warnings: None,
             pixel_data_element_offset: None,
         };
         match output {
@@ -149,6 +159,13 @@ impl Task for DatasetTask {
                 result.pixel_data_element_offset = offset.map(|offset| offset as i64);
             }
             Ok(Payload::Text(text)) => result.text = Some(text),
+            Ok(Payload::FrameWarnings(warnings)) => {
+                let warnings = warnings.into_iter().map(|w| NativeFrameWarning {
+                    frame_index: w.frame_index as u32,
+                    warning: w.warning.to_owned(),
+                });
+                result.frame_warnings = Some(warnings.collect());
+            }
             Ok(Payload::Rendered(rendered)) => {
                 result.rendered = Some(NativeRendered {
                     width: u32::from(rendered.width),
@@ -169,6 +186,7 @@ impl Task for DatasetTask {
                     selected_overlay_index: rendered
                         .selected_overlay_index
                         .map(|index| index as u32),
+                    warning: rendered.warning.map(str::to_owned),
                     pixels: rendered.bytes.into(),
                 })
             }
@@ -413,6 +431,20 @@ pub struct NativeRenderParams {
     pub overlay_index: Option<u32>,
     pub overlay_color: Option<String>,
     pub region: Option<crate::RenderRegion>,
+}
+
+/// Internal (see `dcmnorm.js` `frameWarnings`).
+#[napi]
+pub fn dataset_frame_warnings(
+    path: Option<String>,
+    bytes: Option<Buffer>,
+) -> AsyncTask<DatasetTask> {
+    let source = SourceArg::new(path, bytes);
+    task(move || {
+        Ok(Payload::FrameWarnings(frame_warnings_source(
+            source.source()?,
+        )?))
+    })
 }
 
 /// Internal (see `dcmnorm.js` `renderPixels`): one frame's 8-bit display pixels.

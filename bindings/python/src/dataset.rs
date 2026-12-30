@@ -21,12 +21,12 @@ use pyo3::types::{PyBytes, PyDict, PyList};
 
 use ::dcmnorm::dicom_io::{
     catch_api_panic, decode_document, dictionary_vr, document_to_dicom_json, encode_document,
-    keyword_for_tag, list_transfer_syntax_support, read_dataset_document, render_source_frame,
-    source_to_dicom_json, tag_for_keyword, transcode_source, transcode_source_to_path,
-    write_dicom_bytes, write_document, write_document_to_path, ApiError, ApiErrorKind,
-    BulkDataUriBuilder, BulkDataUriRequest, BulkSource, DatasetReadOptions, DicomJsonBulkDataMode,
-    DicomJsonExportOptions, DicomSource, RenderFrameOutput, RenderPipelineOptions,
-    WriteDocumentOptions,
+    frame_warnings_source, keyword_for_tag, list_transfer_syntax_support, read_dataset_document,
+    render_source_frame, source_to_dicom_json, tag_for_keyword, transcode_source,
+    transcode_source_to_path, write_dicom_bytes, write_document, write_document_to_path, ApiError,
+    ApiErrorKind, BulkDataUriBuilder, BulkDataUriRequest, BulkSource, DatasetReadOptions,
+    DicomJsonBulkDataMode, DicomJsonExportOptions, DicomSource, RenderFrameOutput,
+    RenderPipelineOptions, WriteDocumentOptions,
 };
 
 use crate::DcmnormError;
@@ -458,8 +458,22 @@ fn dataset_transcode<'py>(
     Ok(bytes.map(|bytes| PyBytes::new(py, &bytes)))
 }
 
+/// Internal (see `dcmnorm.frame_warnings`): `[(frame_index, warning)]`.
+#[pyfunction]
+#[pyo3(name = "_dataset_frame_warnings", signature = (source))]
+fn dataset_frame_warnings(
+    py: Python<'_>,
+    source: &Bound<'_, PyAny>,
+) -> PyResult<Vec<(usize, &'static str)>> {
+    let warnings = with_source(py, source_from(source)?, frame_warnings_source)?;
+    Ok(warnings
+        .into_iter()
+        .map(|w| (w.frame_index, w.warning))
+        .collect())
+}
+
 /// Internal (see `dcmnorm.render_pixels`): `(width, height, channels, pixels, overlays,
-/// selected_overlay_index)`.
+/// selected_overlay_index, warning)`.
 #[pyfunction]
 #[pyo3(name = "_dataset_render", signature = (source, frame_index, params))]
 fn dataset_render<'py>(
@@ -520,6 +534,7 @@ fn dataset_render<'py>(
         PyBytes::new(py, &rendered.bytes),
         overlays,
         rendered.selected_overlay_index,
+        rendered.warning,
     );
     Ok(tuple.into_pyobject(py)?.into_any())
 }
@@ -586,6 +601,7 @@ pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(dataset_write, module)?)?;
     module.add_function(wrap_pyfunction!(dataset_transcode, module)?)?;
     module.add_function(wrap_pyfunction!(dataset_render, module)?)?;
+    module.add_function(wrap_pyfunction!(dataset_frame_warnings, module)?)?;
     module.add_function(wrap_pyfunction!(transfer_syntax_support, module)?)?;
     module.add_function(wrap_pyfunction!(keyword_of, module)?)?;
     module.add_function(wrap_pyfunction!(vr_of, module)?)?;

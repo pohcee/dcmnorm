@@ -169,6 +169,10 @@ pub struct RenderFrameOutput {
     pub overlays: Vec<OverlaySummary>,
     /// Which overlay (by `OverlaySummary::index`) was actually composited into `bytes`, if any.
     pub selected_overlay_index: Option<usize>,
+    /// What was wrong with the source frame that `bytes` show, which was decoded nevertheless, as
+    /// [`FrameDecoder::warning`](crate::dicom_io::FrameDecoder::warning) says it: `"image_data_missing"`,
+    /// `"completeness_unknown"` or `"end_marker_missing"`. Of a plane or a view of a volume, that of the volume.
+    pub warning: Option<&'static str>,
 }
 
 // pub(crate): shared with dicom_io::volume, which decodes/reformats a series' frames into a 3D
@@ -241,6 +245,19 @@ pub fn render_dicom_frame_pixels(
 }
 
 fn render_dicom_frames_impl(
+    object: &DefaultDicomObject,
+    output_format: RenderOutputFormat,
+    options: &RenderPipelineOptions,
+    rendered_pixels: bool,
+) -> Result<Vec<RenderFrameOutput>, RenderError> {
+    let mut outputs = render_requested_frame(object, output_format, options, rendered_pixels)?;
+    for output in &mut outputs {
+        output.warning = frame_warning(object, options.frame_index);
+    }
+    Ok(outputs)
+}
+
+fn render_requested_frame(
     object: &DefaultDicomObject,
     output_format: RenderOutputFormat,
     options: &RenderPipelineOptions,
@@ -374,6 +391,7 @@ fn raw_frame_output(
             bytes,
             overlays,
             selected_overlay_index: None,
+            warning: None,
         },
         options.region.as_ref(),
         metadata.planar_configuration == 1,
@@ -415,6 +433,18 @@ fn finish_frame(
 }
 
 pub fn render_all_dicom_frames(
+    object: &DefaultDicomObject,
+    output_format: RenderOutputFormat,
+    options: &RenderPipelineOptions,
+) -> Result<Vec<RenderFrameOutput>, RenderError> {
+    let mut outputs = render_every_frame(object, output_format, options)?;
+    for (frame_index, output) in outputs.iter_mut().enumerate() {
+        output.warning = frame_warning(object, frame_index);
+    }
+    Ok(outputs)
+}
+
+fn render_every_frame(
     object: &DefaultDicomObject,
     output_format: RenderOutputFormat,
     options: &RenderPipelineOptions,
@@ -532,6 +562,7 @@ pub(super) fn for_each_video_frame(
             bytes: final_frame.bytes,
             overlays: Vec::new(),
             selected_overlay_index: None,
+            warning: frame_warning(object, frame_index),
         })
     };
     #[cfg(not(target_arch = "wasm32"))]
@@ -3977,9 +4008,10 @@ pub(crate) fn encode_rendered_frame(
         bits_allocated: 8,
         format: output_format,
         bytes,
-        // Callers attach the real overlay discovery/selection results after calling this.
+        // Callers attach the real overlay discovery/selection results and the warning after calling this.
         overlays: Vec::new(),
         selected_overlay_index: None,
+        warning: None,
     })
 }
 
@@ -4133,6 +4165,7 @@ pub fn try_extract_passthrough_jpeg_frame(
         bytes: bytes.clone(),
         overlays: Vec::new(),
         selected_overlay_index: None,
+        warning: None,
     }))
 }
 
@@ -4421,13 +4454,22 @@ fn clone_without_pixel_data(object: &DefaultDicomObject) -> DefaultDicomObject {
     working
 }
 
-/// What is wrong with frame `frame_index` of a JPEG 2000 object that is decoded nevertheless. `None` for any other
-/// transfer syntax, and when the frame's fragments can't be located.
+/// What is wrong with frame `frame_index` of a JPEG 2000 object. `None` for any other transfer syntax, and for a frame
+/// that the object doesn't have.
 pub(crate) fn jpeg2000_frame_defect(
     object: &DefaultDicomObject,
     frame_index: usize,
 ) -> Option<dcmnorm_jpeg2000::codestream::Defect> {
-    dcmnorm_jpeg2000::codestream::defect(&jpeg2000_frame_bytes(object, frame_index)?)
+    if !is_jpeg2000_transfer_syntax(object.meta().transfer_syntax()) {
+        return None;
+    }
+    object.get(tags::PIXEL_DATA)?.fragments()?;
+    match jpeg2000_frame_bytes(object, frame_index) {
+        Some(bytes) => dcmnorm_jpeg2000::codestream::defect(&bytes),
+        // Its fragments can't be told from those of the other frames.
+        None => (frame_index < super::io::number_of_frames(object))
+            .then_some(dcmnorm_jpeg2000::codestream::Defect::CompletenessUnknown),
+    }
 }
 
 /// The whole tile-parts of frame `frame_index`, if it is a JPEG 2000 codestream that is cut off.
@@ -4452,11 +4494,48 @@ fn jpeg2000_frame_bytes(object: &DefaultDicomObject, frame_index: usize) -> Opti
     }
 }
 
-/// What is wrong with the stored bytes of frame `frame_index` (from 0), although it is decoded: the same as
-/// [`FrameDecoder::warning`](crate::dicom_io::FrameDecoder::warning) after that frame. `None` for a frame without a fault
-/// that is known. Only the frame's marker segments are read.
+/// What is wrong with the stored bytes of frame `frame_index` (from 0): the same as
+/// [`FrameDecoder::warning`](crate::dicom_io::FrameDecoder::warning) after that frame, but also given for a frame that a
+/// decoder refuses. `None` for a JPEG 2000 frame means that it was checked and has everything. Frames of other transfer
+/// syntaxes aren't checked: always `None`. Reads the frame's marker segments and packet headers, and decodes no samples.
 pub fn frame_warning(object: &DefaultDicomObject, frame_index: usize) -> Option<&'static str> {
     jpeg2000_frame_defect(object, frame_index).map(dcmnorm_jpeg2000::codestream::Defect::as_str)
+}
+
+/// A frame that is decoded although something is wrong with its stored bytes; see [`frame_warnings`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FrameWarning {
+    /// From 0.
+    pub frame_index: usize,
+    /// `"image_data_missing"` (its samples are not those of the image that was encoded), `"end_marker_missing"` (they
+    /// are) or `"completeness_unknown"` (it can't be told; most of these can't be decoded either), as
+    /// [`FrameDecoder::warning`](crate::dicom_io::FrameDecoder::warning).
+    pub warning: &'static str,
+}
+
+/// The [`frame_warning`] of every frame that has one, in the order of the frames. Decodes no samples.
+///
+/// This tells what a transcode, a redaction or a movie took from `object`: call it on the source. In the new object the
+/// frames look whole, so what is wrong with them can't be found there any more. A frame that is cut off is listed too, but
+/// a transcode refuses it.
+///
+/// A JPEG 2000 frame that isn't listed was checked and has everything. Frames of other transfer syntaxes are not checked.
+/// Nor are frames listed that NumberOfFrames claims beyond the number of fragments: they have no data and can't be decoded.
+pub fn frame_warnings(object: &DefaultDicomObject) -> Vec<FrameWarning> {
+    // Every frame has a fragment, whatever NumberOfFrames says.
+    let fragments = object
+        .get(tags::PIXEL_DATA)
+        .and_then(|element| element.fragments())
+        .map_or(0, |fragments| fragments.len());
+    (0..fragments)
+        .filter_map(|frame_index| {
+            let warning = frame_warning(object, frame_index)?;
+            Some(FrameWarning {
+                frame_index,
+                warning,
+            })
+        })
+        .collect()
 }
 
 /// A one-frame encapsulated copy of `object` holding only frame `frame_index`'s fragments (and

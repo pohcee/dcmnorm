@@ -165,6 +165,7 @@ export declare class FrameDecoder {
   /**
    * What was wrong with the last frame decoded, which was decoded nevertheless; null if nothing.
    * `'end_marker_missing'`: its JPEG 2000 codestream lacks only the end marker (EOC), and its samples are right.
+   * `'completeness_unknown'`: it can't be told whether part of its JPEG 2000 image data is missing.
    * `'image_data_missing'`: part of its JPEG 2000 image data isn't there, so it has less detail than it should or
    * blank parts. Say so wherever it is shown.
    */
@@ -297,6 +298,9 @@ export declare function convertSlideFileNative(path: string, outputDir: string, 
  * its source path/bytes in inline mode.
  */
 export declare function datasetDocumentToJson(document: Buffer, sourcePath: string | undefined | null, sourceBytes: Buffer | undefined | null, options: NativeJsonOptions): Promise<unknown>
+
+/** Internal (see `dcmnorm.js` `frameWarnings`). */
+export declare function datasetFrameWarnings(path?: string | undefined | null, bytes?: Buffer | undefined | null): Promise<unknown>
 
 /** Internal (see `dcmnorm.js` `read`): the data set of a path or bytes, in the binary form. */
 export declare function datasetRead(path: string | undefined | null, bytes: Buffer | undefined | null, untilPixelData: boolean, loadBulkData: boolean): Promise<unknown>
@@ -866,6 +870,11 @@ export interface NativeFramesResult {
   warning?: string
 }
 
+export interface NativeFrameWarning {
+  frameIndex: number
+  warning: string
+}
+
 /** Options of `toDicomJson`, as `dcmnorm.js` passes them. */
 export interface NativeJsonOptions {
   includeTags?: Array<number>
@@ -898,6 +907,7 @@ export interface NativeRendered {
   pixels: Buffer
   overlays: Array<NativeOverlay>
   selectedOverlayIndex?: number
+  warning?: string
 }
 
 export interface NativeRenderParams {
@@ -920,6 +930,7 @@ export interface NativeResult {
   data?: Buffer
   text?: string
   rendered?: NativeRendered
+  frameWarnings?: Array<NativeFrameWarning>
   /**
    * `datasetRead`: where the top-level PixelData element starts in the source (see
    * `DatasetDocument::pixel_data_element_offset`), or null.
@@ -1290,6 +1301,11 @@ export interface RenderedFrame {
    * including whenever `passthrough` was requested but the frame didn't qualify.
    */
   passthrough: boolean
+  /**
+   * What was wrong with the source frame, which was decoded nevertheless, as `FrameDecoder.warning`; of a plane or a
+   * view of a volume, the volume's. Absent if nothing was.
+   */
+  warning?: string
 }
 
 export interface RenderedMovie {
@@ -1715,7 +1731,7 @@ export interface TextureExportResult {
   layerInvert: Array<boolean>
   /**
    * What was wrong with a source frame that was decoded nevertheless, as `FrameDecoder.warning` (the worst, if there
-   * are several: `'image_data_missing'` before `'end_marker_missing'`). Absent if nothing.
+   * are several: `'image_data_missing'`, `'completeness_unknown'`, `'end_marker_missing'`). Absent if nothing.
    */
   warning?: string
   /** `framestack` only: `warning` of each layer. Empty if none has one. */

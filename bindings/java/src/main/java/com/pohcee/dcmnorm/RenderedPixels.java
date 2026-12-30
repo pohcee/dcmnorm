@@ -35,6 +35,7 @@ public final class RenderedPixels {
     private final byte[] pixels;
     private final List<OverlaySummary> overlays;
     private final Integer selectedOverlayIndex;
+    private final String warning;
 
     /** Constructed by native code (src/dataset.rs, {@code nativeRenderPixels}). */
     RenderedPixels(String metadataJson, byte[] pixels) {
@@ -55,6 +56,7 @@ public final class RenderedPixels {
         this.overlays = parsed;
         Object selected = metadata.get("selectedOverlayIndex");
         this.selectedOverlayIndex = selected == null ? null : Json.asInt(selected);
+        this.warning = (String) metadata.get("warning");
     }
 
     public int getWidth() {
@@ -93,6 +95,12 @@ public final class RenderedPixels {
     /** Which overlay was composited into the pixels, or {@code null}. */
     public Integer getSelectedOverlayIndex() {
         return selectedOverlayIndex;
+    }
+
+    /** What was wrong with the source frame, which was decoded nevertheless, as {@link FrameDecoder#getWarning()}.
+     * {@code null} if nothing was. */
+    public String getWarning() {
+        return warning;
     }
 
     /**

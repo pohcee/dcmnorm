@@ -9,12 +9,13 @@ use dcmnorm_dictionary::tags;
 use dcmnorm_object::DefaultDicomObject;
 
 use super::{
-    build_volume, build_volume_from_objects, check_dicom_logic, frame_warning, index_frames,
-    pack_dicom_frame_stack_texture, pack_dicom_frame_texture, pack_volume_texture,
-    read_dicom_bytes, redact_dicom_pixels_to_transfer_syntax, render_all_dicom_frames,
-    render_dicom_frame, transcode_dcmnorm_object, transcode_dicom_bytes, transcode_dicom_file,
-    write_dicom_bytes, FrameDecoder, IndexFramesOptions, RenderOutputFormat, RenderPipelineOptions,
-    TextureCompression,
+    build_volume, build_volume_from_objects, check_dicom_logic, frame_warning, frame_warnings,
+    frame_warnings_source, index_frames, pack_dicom_frame_stack_texture, pack_dicom_frame_texture,
+    pack_volume_texture, read_dicom_bytes, read_dicom_file, redact_dicom_pixels_to_transfer_syntax,
+    render_all_dicom_frames, render_all_dicom_video_frames, render_dicom_frame,
+    render_dicom_frame_pixels, transcode_dcmnorm_object, transcode_dicom_bytes,
+    transcode_dicom_file, write_dicom_bytes, DicomSource, FrameDecoder, FrameWarning,
+    IndexFramesOptions, RenderOutputFormat, RenderPipelineOptions, TextureCompression,
 };
 
 /// One tile in 12 tile-parts, 64x64, one component of 12 bits.
@@ -236,6 +237,95 @@ fn a_frame_can_be_asked_for_its_warning_alone() {
     let cine = object(0.0, &[WHOLE.to_vec(), incomplete(), without_end_marker()]);
     let warnings = [0, 1, 2, 3].map(|frame| frame_warning(&cine, frame));
     assert_eq!(warnings, [None, MISSING, Some("end_marker_missing"), None]);
+}
+
+const END: Option<&str> = Some("end_marker_missing");
+const UNKNOWN: Option<&str> = Some("completeness_unknown");
+
+/// What writes new pixels from these can find out that a frame lacks some.
+#[test]
+fn rendered_frames_carry_their_warning() {
+    let cine = object(
+        0.0,
+        &[
+            WHOLE.to_vec(),
+            incomplete(),
+            without_end_marker(),
+            cut_off(),
+        ],
+    );
+    let wanted = [None, MISSING, END, MISSING];
+    let options = |frame_index| RenderPipelineOptions {
+        frame_index,
+        ..Default::default()
+    };
+    for format in [RenderOutputFormat::Png, RenderOutputFormat::Raw] {
+        let all = render_all_dicom_frames(&cine, format, &options(0)).unwrap();
+        assert_eq!(all.iter().map(|f| f.warning).collect::<Vec<_>>(), wanted);
+        for (frame, warning) in wanted.iter().enumerate() {
+            let one = render_dicom_frame(&cine, format, &options(frame)).unwrap();
+            assert_eq!(one.warning, *warning, "{frame}");
+        }
+    }
+    let pixels = render_dicom_frame_pixels(&cine, &options(1)).unwrap();
+    assert_eq!(pixels.warning, MISSING);
+    let movie = render_all_dicom_video_frames(&cine, &options(0)).unwrap();
+    assert_eq!(movie.iter().map(|f| f.warning).collect::<Vec<_>>(), wanted);
+}
+
+#[test]
+fn the_warnings_of_all_frames() {
+    let listed = |object: &DefaultDicomObject| {
+        let warnings = frame_warnings(object);
+        let pair = |w: &FrameWarning| (w.frame_index, w.warning);
+        warnings.iter().map(pair).collect::<Vec<_>>()
+    };
+    let whole = || WHOLE.to_vec();
+    assert_eq!(listed(&object(0.0, &[whole(), whole()])), []);
+    let unreadable = WHOLE[..60].to_vec();
+    let frames = [whole(), incomplete(), without_end_marker(), unreadable];
+    let mut cine = object(0.0, &frames);
+    let wanted = [(1, MISSING), (2, END), (3, UNKNOWN)].map(|(i, w)| (i, w.unwrap()));
+    assert_eq!(listed(&cine), wanted);
+    let bytes = write_dicom_bytes(&mut cine).unwrap();
+    let from_source = frame_warnings_source(DicomSource::Bytes(&bytes)).unwrap();
+    assert_eq!(from_source, frame_warnings(&cine));
+
+    // 4 fragments for 3 frames, and nothing says which is whose.
+    cine.put_str(tags::NUMBER_OF_FRAMES, VR::IS, "3");
+    let unknown = UNKNOWN.unwrap();
+    assert_eq!(listed(&cine), [(0, unknown), (1, unknown), (2, unknown)]);
+    // Frames that aren't there take no time.
+    cine.put_str(tags::NUMBER_OF_FRAMES, VR::IS, "1000000000");
+    assert_eq!(listed(&cine).len(), 4);
+
+    // The source of a transcode tells; the new object can't.
+    let source = object(0.0, &[incomplete()]);
+    assert_eq!(listed(&source), [(0, "image_data_missing")]);
+    let new = transcode_dcmnorm_object(&source, "1.2.840.10008.1.2.1").unwrap();
+    assert_eq!(listed(&new), []);
+}
+
+/// Every JPEG 2000 file of the tests that decodes was checked in full, and none is called incomplete by mistake.
+#[test]
+fn whole_files_have_no_warnings() {
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/test/files");
+    let mut checked = 0;
+    for entry in std::fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        if !name.ends_with(".dcm") || name == "jpeg2000_missing_data.dcm" {
+            continue;
+        }
+        let Ok(object) = read_dicom_file(&path) else {
+            continue;
+        };
+        if super::io::is_jpeg2000_transfer_syntax(object.meta().transfer_syntax()) {
+            assert_eq!(frame_warnings(&object), [], "{name}");
+            checked += 1;
+        }
+    }
+    assert!(checked > 3, "{checked}");
 }
 
 #[test]

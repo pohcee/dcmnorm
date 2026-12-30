@@ -185,6 +185,16 @@ export interface RenderedPixels {
   pixels: Buffer;
   overlays: Array<{ index: number; group: number; rows: number; columns: number; overlayType?: string; label?: string }>;
   selectedOverlayIndex?: number;
+  /** As `FrameDecoder.warning`: what was wrong with the frame, which was decoded nevertheless. Absent if nothing was. */
+  warning?: "end_marker_missing" | "completeness_unknown" | "image_data_missing";
+}
+
+/** A frame whose stored bytes have something wrong with them. */
+export interface FrameWarning {
+  /** From 0. */
+  frameIndex: number;
+  /** As `FrameDecoder.warning`. */
+  warning: "end_marker_missing" | "completeness_unknown" | "image_data_missing";
 }
 
 export declare function read(source: DicomSource, options?: ReadOptions): Promise<DicomDataset>;
@@ -201,6 +211,11 @@ export declare function writeHeader(dataset: DicomDataset, options?: WriteHeader
 export declare function renderPixels(source: DicomSource, frameIndex?: number, params?: RenderParams): Promise<RenderedPixels>;
 export declare function transcodeTo(source: DicomSource, transferSyntaxUid: string, outputPath: string): Promise<void>;
 export declare function transcodeTo(source: DicomSource, transferSyntaxUid: string, outputPath?: null): Promise<Buffer>;
+/**
+ * The frames that have a warning, in order. Ask this of the source of a transcode: the new file looks whole. Only JPEG 2000
+ * frames are checked, without decoding them; one that isn't listed has everything.
+ */
+export declare function frameWarnings(source: DicomSource): Promise<FrameWarning[]>;
 export declare function sopClassName(uid: string): string | null;
 
 /**
@@ -231,7 +246,7 @@ export interface DecodedFrame {
   /** width * height * (2 | 4) bytes. */
   data: Buffer;
   /** As `FrameDecoder.warning`: what was wrong with the frame, which was decoded nevertheless; null if nothing. */
-  warning: "end_marker_missing" | "image_data_missing" | null;
+  warning: "end_marker_missing" | "completeness_unknown" | "image_data_missing" | null;
 }
 
 /**

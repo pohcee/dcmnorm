@@ -852,7 +852,7 @@ plane and a 3D view when any image of their series does, tiles and a slide when 
 image that lacks only its end marker is whole and has no such words. An image that is cut off before its first tile-part ends
 has nothing to show, and is an error. A fused series isn't looked at.
 `source.frameWarnings(studyUid, sopUid)` gives `[{frameIndex, warning}]` for the frames decoded so far, or null: `warning` is
-`"image_data_missing"` or `"end_marker_missing"`, as dcmnorm's `FrameDecoder.warning`. A source of a host's own that has this
+`"image_data_missing"`, `"completeness_unknown"` or `"end_marker_missing"`, as dcmnorm's `FrameDecoder.warning`. A source of a host's own that has this
 method (it is optional) gets the words too. The textures of the source say the same: `texture.warning`, a stack's
 `texture.layerWarnings`, and a volume's `texture.sliceWarnings` in the order of its slices. Assets that were
 [prepared](viewer-host-contract.md) with an earlier version say nothing of it: prepare those of JPEG 2000 images again.

@@ -523,7 +523,7 @@ function toBuffer(dataset, options = {}) {
 
 /**
  * Render frame `frameIndex` to 8-bit display pixels - no image encoding: resolves to
- * `{ width, height, channels, pixels, overlays, selectedOverlayIndex }`, `pixels` a Buffer of
+ * `{ width, height, channels, pixels, overlays, selectedOverlayIndex, warning }`, `pixels` a Buffer of
  * `width * height * channels` bytes (1 channel gray, 3 RGB interleaved), rows top to bottom.
  * Params: `windowCenter`/`windowWidth`, `voiLut`, `modalityLut`, `iccProfile`, `outputWidth`,
  * `outputHeight`, `showOverlays`, `overlayIndex`, `overlayColor`, `region` ({x, y, width,
@@ -533,6 +533,16 @@ async function renderPixels(source, frameIndex = 0, params = {}) {
   const [path, bytes] = await sourceArgs(source);
   const result = unwrap(await native.datasetRenderPixels(path, bytes, frameIndex, params));
   return result.rendered;
+}
+
+/**
+ * The frames of a source whose stored bytes have something wrong with them: resolves to `[{ frameIndex, warning }]` in
+ * the order of the frames, `warning` as `FrameDecoder.warning`. Ask this of the source of a transcode: the new file
+ * looks whole. Only JPEG 2000 frames are checked, without decoding them.
+ */
+async function frameWarnings(source) {
+  const [path, bytes] = await sourceArgs(source);
+  return unwrap(await native.datasetFrameWarnings(path, bytes)).frameWarnings;
 }
 
 /** Transcode a source to `transferSyntaxUid`: to `outputPath`, or (null) resolve to the bytes. */
@@ -649,6 +659,7 @@ module.exports = {
   toBuffer,
   renderPixels,
   transcodeTo,
+  frameWarnings,
   indexFrames,
   decodeFrame,
   convertSlideFile,
