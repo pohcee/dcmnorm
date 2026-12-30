@@ -7,13 +7,13 @@ test("normalizeTab: report is series until enableTab(\"report\"), then report", 
   delete require.cache[require.resolve("../src/viewer/findings-panel.js")];
   const P = require("../src/viewer/findings-panel.js");
   assert.equal(P.normalizeTab("report"), "series");
-  assert.equal(P.normalizeTab("findings"), "findings");
-  assert.deepEqual(P.tabs(), ["series", "findings"]);
+  assert.equal(P.normalizeTab("findings"), "series", "the list above the series, not a tab");
+  assert.deepEqual(P.tabs(), ["series"]);
   P.enableTab("report");
   assert.equal(P.normalizeTab("report"), "report");
-  assert.deepEqual(P.tabs(), ["series", "findings", "report"]);
+  assert.deepEqual(P.tabs(), ["series", "report"]);
   P.enableTab("report");
-  assert.deepEqual(P.tabs(), ["series", "findings", "report"], "once");
+  assert.deepEqual(P.tabs(), ["series", "report"], "once");
   P.enableTab("nonsense");
   assert.equal(P.normalizeTab("nonsense"), "series", "only known tabs can be enabled");
   assert.equal(P.normalizeTab(null), "series");
@@ -32,4 +32,12 @@ test("the Report tab's state line: unsaved changes, else when and by whom it was
   assert.equal(R.stateText({ dirty: true, queued: true, saved: null }), "Unsaved changes", "typed since");
   assert.equal(R.stateText({ dirty: true, failed: "the disk is full", saved: null }), "Not saved: the disk is full");
   assert.equal(R.init({}), false, "no page under node");
+});
+
+test("measurements by the stored object that they are in: those of none first", () => {
+  const { byFile } = require("../src/viewer/findings-panel.js");
+  const [a, b, c, d] = [{ id: 1, gsps: "1.2" }, { id: 2 }, { id: 3, gsps: "1.3" }, { id: 4, gsps: "1.2" }];
+  assert.deepEqual(byFile([a, b, c, d]), [{ sop: "", records: [b] }, { sop: "1.2", records: [a, d] }, { sop: "1.3", records: [c] }]);
+  assert.deepEqual(byFile([a]), [{ sop: "1.2", records: [a] }]);
+  assert.deepEqual(byFile([]), []);
 });

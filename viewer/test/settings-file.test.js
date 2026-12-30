@@ -122,3 +122,11 @@ test("another file changes nothing", async () => {
   await assert.rejects(one.take({ type: "dcmnorm-viewer-settings", version: 2, settings: { sidebarTab: "report" } }), { code: "newer-settings" });
   assert.equal(one.storage.kept.get("dv-viewer-sidebar-tab"), "series");
 });
+
+test("a sidebar's width that can't be is not taken, and none is in the file", async () => {
+  const { SETTINGS, takeSettings } = await import("../src/config/settings.js");
+  const { read, key } = SETTINGS.screen;
+  assert.deepEqual(read({ sidebarWidth: 300 }), { sidebarWidth: 300 });
+  for (const sidebarWidth of [20, 5000, "300", null]) assert.equal(read({ sidebarWidth }), null, String(sidebarWidth));
+  assert.deepEqual(takeSettings(memory({ [key]: JSON.stringify({ sidebarWidth: 300 }) })), {}); // it suits these screens alone
+});

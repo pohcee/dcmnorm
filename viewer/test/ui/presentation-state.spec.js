@@ -2,6 +2,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { test, expect } = require("./fixtures");
+const { openRow } = require("./list-helpers");
 const { initPage, opfsStudy, startOnOpfs } = require("./write-helpers");
 
 // Presentation states as some vendors write them: no Referenced Series Sequence, a window for each image, and empty sequences
@@ -40,7 +41,7 @@ async function open(page, states) {
   await opfsStudy(page, "states", folder);
   fs.rmSync(dir, { recursive: true, force: true });
   await startOnOpfs(page, "states");
-  await page.locator(".thumb-item", { hasText: "Windows" }).first().click();
+  await openRow(page, { kind: "presentation-state" });
 }
 
 const pane = (page) => page.evaluate(() => {

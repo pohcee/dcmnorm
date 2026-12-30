@@ -1330,7 +1330,8 @@ config: {
 - **`windowPresets`** replaces the viewer's own windows of a modality. The windows in the image itself always come first.
 - **`panels`**: `series`, `findings`, `segments`, `report`, `documents`. `open` is the tab the sidebar starts with, the first of the
   list there is; the reader's own choice is neither asked for nor overwritten. `documents` can be hidden, not opened: it is
-  a window of its own, which a browser only opens on a click.
+  a window of its own, which a browser only opens on a click. `findings` is no tab but the [list above the series](#findings-documents): `open` has it open, and
+  hidden it is without the measurements and key images of now; the study's own objects stay in it.
 - **`patientBar`**: `name`, `id`, `sex`, `birthDate`, `accession`, in this order. The name is put first when it is left out.
   The tools make room for these fields. Where the bar is too narrow for that the fields have a row of their own, and when that
   is too short too, `accession`, `sex` and `birthDate` leave it, in this order. The name's tooltip has them all, and so has **Info > Metadata** (the
@@ -1478,7 +1479,8 @@ stores: {
   - `save` gets the members that changed. Each replaces the stored one **whole**, also an object: merge the top level only.
     The next call comes when this one was answered. With two windows open the last save of a member stands.
   - `screen` is for what depends on the monitors (a panel's width, say); every other member is the reader's on any
-    workstation. A host may keep `screen` for each set of monitors and give the one for those of now. No setting is in it yet.
+    workstation. A host may keep `screen` for each set of monitors and give the one for those of now. In it: `sidebarWidth`, in
+    pixels, where the reader dragged the edge of the sidebar.
   - When `save` rejects or doesn't answer, the reader is told once, and the next save has what is missing too.
   - An answer of `load` that comes late is applied to what is on the screen. What the reader set meanwhile stands.
   - `onChange(listener)`, if there is one: call `listener` when the settings were changed elsewhere, and they are loaded again.
@@ -2472,7 +2474,7 @@ old one. Only your own objects are superseded, never another user's.
   study saves nothing.
 - **One measurement in two versions.** The same measurement in several of them is shown once if it is the same in all,
   or if one was made from the other (changed in one save, unchanged in the other: the changed one). If it was changed in
-  both, each version is shown, marked "one of 2 versions" in the measurement's list, in Findings and in the Report tab.
+  both, each version is shown, marked "one of 2 versions" in the list of findings and in the Report tab.
   Delete one, or keep both: a save keeps what is shown. Neither is ticked for the report by itself until you choose; a
   report with both says by each that it is one of 2 versions of one measurement.
 - **Deleted in one place, kept in another.** A measurement or key image whose deletion was saved stays deleted, also
@@ -2548,24 +2550,36 @@ and, of a fusion, both series with the opacity.
   unconfirmed one, or "Use scanner coordinates", is refused, and the menu says why.
 - What the standard has no place for isn't in it: a colour map of the series underneath a fusion, an inverted picture, zoom, an MPR plane. That a PET leaves the
   series underneath as it is where it has no uptake is kept for this viewer; another one may darken it there.
-- A state opens from its series in the panel, like any presentation state, also one that another program made, with that program's own colours. A fusion
+- A state opens from [the list](#findings-documents), like any presentation state, also one that another program made, with that program's own colours. A fusion
   opens when both series are here. Where the colours can't be drawn (a series that isn't a volume, a browser without WebGL2, the other series missing or
   not registered), the images are shown with the state's window, and a line on the pane says "Shown without its colours" and the reason. Of a series whose
   colours show in MPR only (several images at one position, uneven spacing, a tilted gantry), the pane says "only on planes", and MPR has them.
 - They are saved where the sink takes `"gsps"`. A storage that takes objects by their SOP class has to take `1.2.840.10008.5.1.4.1.1.11.3` and
   `1.2.840.10008.5.1.4.1.1.11.4`. (Feature `colour-states`.)
 
-<a id="presentation-states"></a>**Presentation states of other systems.** One opens from its series in the panel, or from [its icon](#on-this-image) at an image that it is of: over that image's own
+<a id="presentation-states"></a>**Presentation states of other systems.** One opens from [the list](#findings-documents), or from [its icon](#on-this-image) at an image that it is of: over that image's own
 series, with its window, displayed area, lines, ellipses and texts at the images that it names. The others of the series are there too, as they are without it.
 - Some vendors leave out the list of the images (Referenced Series Sequence, which the standard requires). They are then the ones that its windows, areas and marks name.
 - A state without marks looks like the plain images, so the menu of its icon says what it holds ("Window settings only, no marks"). What a state says that isn't shown is named too:
   rotation or flip, a shutter, inverted greys, and marks of a kind that isn't drawn.
 - One that can't be shown says why: its images aren't in the study, it is only of other states, or it names no images.
 
-<a id="on-this-image"></a>**What a study has beside its images.** Presentation states, segmentations, parametric maps, CAD reports and key image notes are about images that are in the
+<a id="findings-documents"></a>**Findings, documents.** What a study has that is no image is in one list above its series, closed at first: "Findings, documents (4)". The images' series
+below it are in a row, with nothing between them. A series that has images and other objects keeps its thumbnail.
+- In it, each with an icon and the newest first: your measurements, documents (reports and PDFs), key image notes and key images, presentation states, segmentations, parametric maps, CAD
+  results, others. A prior's list has the prior's.
+- Each is one line. A long name is cut, and is whole in a tip: under the pointer, by keyboard focus, or where a finger is held. Names that start the same keep their ends.
+- The icon turns it on and off where it is, and is filled while it is on. The name shows it in the active pane; a row can be dragged to a pane as a thumbnail can.
+- Where a study has several segmentations, parametric maps or CAD results, the icon at their heading turns all of them on, or off again.
+- One that can't be shown is there too, dimmed, with the reason in its tip. One that didn't arrive has a warning sign and, where that can help, "Try again".
+- The sidebar is wider or narrower by dragging its edge (or the arrow keys on it), up to half of the viewer. That is remembered for the screens it was set on; a double click undoes it.
+- `badges.add({ target: "series" })` of an [extension](#extensions) is on the rows as on the thumbnails. (Feature `findings-documents`.)
+
+<a id="on-this-image"></a>**On this image.** Presentation states, segmentations, parametric maps, CAD reports and key image notes are about images that are in the
 study. An image that one of them is of says so with small icons under the pane's first lines, whether it is on or not, and so does the thumbnail of its series.
 - One icon for each kind, with their number if there are several. It is filled while one of them is on. A warning sign beside them: something can't be shown, or not all of it.
-- A click opens "On this image", which the pane's menu has too: each by its name, to turn on or off where it is, with the reason of what can't be shown and the notes of what is on. Only
+- A click opens "On this image", which the pane's menu has too: each by its name, to turn on or off where it is, with the reason of what can't be shown and the notes of what is on. What is turned on is on at every
+  image that it is of. "Turn all on" is for all segmentations, parametric maps and CAD results of the series. Only
   this menu has longer texts; over the image there are none.
 - Key images are shown alone, one after the other, and turning them off gives the whole series back at the same image. A CAD report of another kind than mammography opens as a report.
 - `objects.list()` has these and the documents: `{ sop, study, series, kind, name, date, shown, canShow, reason }`. `kind` is `"presentation-state"`, `"segmentation"`,
@@ -2721,7 +2735,7 @@ out as it is on a desktop, and a desktop's layout and mouse are as they were.
   the rest. At the bottom one row of tools: Scroll, Window/Level, Zoom, Pan, Measure, Layout and "More tools" with every other
   one, and under it the status line as one thin row, which scrolls sideways. Every target is 44 px.
 - **On its side:** the same top row, 40 px high, and the tools as a column at the right, so that the images keep the height.
-- **The series list** (and Findings) is a drawer over the images, closed at first: the series button opens it, choosing a
+- **The series list**, with the findings and documents, is a drawer over the images, closed at first: the series button opens it, choosing a
   series or tapping beside it closes it.
 - **A tap on the active tool** opens its settings (window presets, zoom, the measuring tools) as a sheet.
 - **One pane at first,** whatever the hanging protocol; the reader can choose more with Layout. Upright, 1x2, 1x3 and 1x4
@@ -2779,7 +2793,7 @@ tablet is what it does for a phone (above).
   Choosing a series by any other means ends the wait at once, and a load that does not settle in 5 s no longer holds
   the wheel. An event with no vertical movement (a horizontal swipe, Shift+wheel) does nothing, in any tool (Zoom, MPR and 3D too). A Scroll drag is
   unchanged. A series the reader chose (the wheel, the next and previous series buttons, a thumbnail, a report's image
-  reference, a key image, a measurement of the Findings tab) stays in its pane when a host's other screens
+  reference, a key image, a measurement in the list of findings) stays in its pane when a host's other screens
   come later and the protocol is fitted again: the main window keeps as many panes as that takes. The same goes for MPR
   or 3D the reader opened in a pane the protocol hung without it, and for an overlay the reader fused or removed.
   `src/viewer/wheel-series.js`.
@@ -2896,14 +2910,13 @@ kept from save to save, the shape as an SCOORD selected from the base level with
 its points as a MULTIPOINT and their number. Counts, densities and classes use the private scheme `99DV`. The viewer's own
 records are in the object's private block, so it re-opens them as editable work (another reader's are read-only, theirs);
 the next save of the series supersedes it, and deleting them all writes an empty SR in its place. They are not written as
-DICOM Microscopy Bulk Simple Annotations, and stay out of the report's references and the Findings panel's measurement links.
+DICOM Microscopy Bulk Simple Annotations, and stay out of the report's references and the measurement links of the list of findings.
 
 **Key images.** K on a slide marks the base-level instance with no frame; the key image object stays standard. The
 view (centre, zoom, level, focal plane and optical path) is kept only in the viewer's draft, and opening the key image
 restores it. A key image that references any other level, the OVERVIEW or the LABEL opens the slide fitted, and never
 shows the label. The key image's picture in the panel is the slide's thumbnail. A key object selection series that
-references a slide (any of its instances) opens that slide in the slide viewport, and its series thumbnail is the
-slide's thumbnail: never one base-level tile as an image, never the LABEL. When such a document also references other
+references a slide (any of its instances) opens that slide in the slide viewport: never one base-level tile as an image, never the LABEL. When such a document also references other
 images, those are shown and the slide opens from its own series; the status line says so.
 
 **Large slides.**
@@ -3189,11 +3202,11 @@ frames of an ultrasound loop, [whole slides](#segmentations-on-slides). `dcmnorm
   another frame of reference it follows the registration, and like the series itself it isn't shown while nobody has confirmed that.
 - **In 3D** segments are solid, over the tissue, without it or not at all ("Segments" in the 3D panel). A ray stops at the first one, so an opaque segment hides what is behind it; its
   opacity makes it clearer. The crop box and the clip plane cut segments as well. MPR and 3D need WebGL2: a plane that a server makes has no segments.
-- **The Segments tab** (beside Findings, there when the study has a segmentation) lists every segment with its color, name, code and volume, or
+- **The Segments tab** (beside Series, there when the study has a segmentation) lists every segment with its color, name, code and volume, or
   its area when it is on one image. The eye hides one, or all of a segmentation; a click on a name goes to the image that has the most of it. How segments
   are drawn is remembered in the browser. A volume is given over parallel slices, each as thick
   as half the way to its neighbors, so uneven distances are right too.
-- **In the series list** a segmentation has its own icon. A click shows it on its images, and says so when they aren't here. "Show as plain
+- **In [the list](#findings-documents) above the series** a click on a segmentation's name shows it on its images, and says so when they aren't here. "Show as plain
   frames" in the tab lists its frames as images, as they are stored. A hanging protocol doesn't choose one for a pane.
 - A saved picture of a pane (Save Image, Save to study, `view.capture`) and a movie of a loop have the segments that are shown.
 - The header is read first and then the frames, those of the image on the screen before the others, so a file of 100 MB shows its first slice
@@ -3424,7 +3437,7 @@ fused or shown in colors.
 - **In MPR** a map is at its place in the patient, in every plane, looked up in its own pixels. In a slab it is the value nearest to the middle of the slab, never a mean.
   Over a fused series of another frame of reference it follows the registration once somebody has confirmed that.
 - **In 3D** the highest value along each ray is shown over the tissue, or of a map around 0 the one farthest from it. The lower half of the range fades out. The crop box and the clip plane cut maps too.
-- **In the series list** a map has its own icon. A click shows it on its images. When they aren't in the study it is shown as the images that it has.
+- **In [the list](#findings-documents) above the series** a click on a map's name shows it on its images. When they aren't in the study it is shown as the images that it has.
 - A saved picture of a pane (Save Image, Save to study, `view.capture`) and a movie have the maps that are shown, with their scale.
 - Up to 512 MB of values are held, as 32-bit numbers. Of a larger map the images in view and some around them are read; it isn't in MPR and 3D, and the tab says so.
 - A `source` of the host's own shows maps when it has the capability `parametricMaps` (`studies.parametricMap` and `studies.parametricMapFrames`; see `viewer/src/viewer/study-source.js`); the package's own do.

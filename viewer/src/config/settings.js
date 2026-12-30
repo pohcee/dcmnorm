@@ -39,7 +39,7 @@ export const SETTINGS = Object.freeze({
   },
   // What suits the screens it was set on, and not the reader wherever they are (a panel's width, say): a member of this
   // one, so that a host can keep it for each set of monitors. Whoever sets a member writes the others back.
-  screen: { key: "dv-viewer-screen", isObject: true, travels: false, read: members({}) },
+  screen: { key: "dv-viewer-screen", isObject: true, travels: false, read: members({ sidebarWidth: (value) => isBetween(value, 140, 600) }) },
 });
 
 /** The setting that Storage's `key` is -> [name, setting], or null. */

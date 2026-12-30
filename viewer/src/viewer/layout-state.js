@@ -510,7 +510,7 @@ class PhoneLayout {
   // A tap on the tool that is in use already opens its settings (its chevron is not on a phone's row).
   static TOOL_PANELS = { "btn-tool-window": "btn-tool-window-toggle", "btn-tool-zoom": "btn-tool-zoom-toggle", "btn-tool-measure": "btn-tool-measure-toggle", "btn-tool-segment": "btn-tool-segment-toggle" };
   // What, chosen in the series list, is what the reader wanted from it.
-  static CHOSEN = ".thumb-item, .fm-open, .kis-tile";
+  static CHOSEN = ".thumb-item, .ol-open, .fm-open, .kis-tile";
   static OVERLAYS = ["dv-series-open", "dv-details-open", "dv-sheet-open"];
 
   // Pure, for node tests.

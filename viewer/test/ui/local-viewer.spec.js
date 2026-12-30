@@ -2,6 +2,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { test, expect } = require("./fixtures");
+const { openRow, rows } = require("./list-helpers");
 const { repoFile, openFolder, openFiles } = require("./write-helpers");
 
 // The local viewer (docs/viewer.md): app/index.html opens studies from files on
@@ -207,8 +208,7 @@ test.describe("local viewer", () => {
     await page.evaluate(() => DV.viewportGrid.controllers[0].setMprView("stack"));
 
     // The PDF instance: drawn by pdf.js in the pane.
-    const pdfThumb = page.locator(`.thumb-item[data-study-uid="${STUDY_A1}"]`, { has: page.locator(".thumb-title", { hasText: /^Series 5$/ }) });
-    await pdfThumb.click();
+    await openRow(page, { kind: "document" });
     await expect(page.locator(".viewer-pdf .viewer-pdf-page canvas").first()).toBeVisible({ timeout: 30000 });
 
     // Server-only features are absent (reading bar, notes, reporting), and a document has no Save Movie.
@@ -284,7 +284,8 @@ test.describe("local viewer", () => {
     // Focus 1: the DICOMDIR lists only series 1 and 2 of A1 (and a file that is not there); every other series, the
     // prior's included, is found by reading the headers. The viewer program files and README are skipped silently.
     const thumb = (n) => page.locator(`.thumb-item[data-study-uid="${STUDY_A1}"]`, { has: page.locator(".thumb-title", { hasText: new RegExp(`^Series ${n}$`) }) });
-    for (const n of [1, 2, 3, 4, 5, 6]) await expect(thumb(n), `series ${n}`).toBeVisible({ timeout: 30000 });
+    for (const n of [1, 2, 3, 4, 6]) await expect(thumb(n), `series ${n}`).toBeVisible({ timeout: 30000 });
+    await expect(rows(page, { kind: "document" }).first(), "series 5, a PDF").toBeAttached();
     await expect(thumb(1).locator(".thumb-instance-count")).toHaveText("3");
     await expect(thumb(6).locator(".thumb-instance-count")).toHaveText("12");
     await expect(page.locator("#studies-accordion")).toContainText("CT CHEST PRIOR SYNTHETIC");
@@ -342,7 +343,7 @@ test.describe("local viewer", () => {
     await page.evaluate(() => DV.viewportGrid.controllers[0].setMprView("stack"));
 
     // The PDF.
-    await thumb(5).click();
+    await openRow(page, { kind: "document" });
     await expect(page.locator(".viewer-pdf .viewer-pdf-page canvas").first()).toBeVisible({ timeout: 30000 });
 
     // Focus 2: only the chosen patient, ever.

@@ -3,6 +3,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { test, expect } = require("./fixtures");
+const { openRow } = require("./list-helpers");
 const { openFolder, writeSlideFiles } = require("./write-helpers");
 const { load, pane, region, settle } = require("./segment-helpers");
 
@@ -144,7 +145,7 @@ test("zoomed in, only the tiles in view are read; its series in the list shows i
   expect(read.read).toBeGreaterThan(0);
   expect(read.read).toBeLessThan(read.all / 5);
   await expectInPlace(page, { pixel: 1 });
-  await page.locator(".thumb-item", { hasText: "Slide map" }).first().click();
+  await openRow(page, { kind: "parametric-map" });
   await expect(page.locator("#status-text")).toHaveText("Slide map is shown on its images");
   await expect(pane(page).locator(".viewer-map-bar")).toHaveCount(1);
 });

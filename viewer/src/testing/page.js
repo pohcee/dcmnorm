@@ -63,8 +63,13 @@ export function viewerPage(element) {
     studyMissing: () => textOf(element.querySelector("#arrival-status")),
     /** Why pane n shows no image: which one it waits for, or that it failed. */
     note: (n = 0) => textOf(pane(n) && pane(n).querySelector(".viewer-not-here")),
-    /** The series of the series panel, in order. */
+    /** The series of the series panel that have images, in order. */
     series: () => [...element.querySelectorAll(".thumb-item")],
+    /** The rows of "Findings, documents", in order, whether the list is open or not: [{ kind, name, open() }]. */
+    objects: () => [...element.querySelectorAll(".ol-row")].map((row) => {
+      const button = row.querySelector(".ol-open");
+      return { kind: row.dataset.objectKind, name: button.dataset.olName, open: () => button.click() };
+    }),
     /** The patient line. */
     patient: () => textOf(element.querySelector("#patient-info-meta")),
     /** The measurements that are drawn in pane n. */

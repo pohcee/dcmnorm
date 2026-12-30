@@ -2,6 +2,7 @@
 // them, turned into masks and back, and saved.
 const fs = require("node:fs");
 const { test, expect } = require("./fixtures");
+const { openRow } = require("./list-helpers");
 const { addBall, c, masks, open, openBall, openFresh, pane, saveAs, read, settle, view } = require("./segment-helpers");
 const { openFiles } = require("./write-helpers");
 
@@ -90,7 +91,7 @@ test("contours lie on the images at their own points, and their inside is in MPR
 
 test("a click on the structure set shows it on its images; without them it says so, and is there once they come", async ({ page }, testInfo) => {
   const S = await openBall(page, testInfo, { structures: true });
-  await page.locator(".thumb-item", { hasText: "RTSTRUCT" }).first().click();
+  await openRow(page, { kind: "segmentation" });
   await expect(page.locator("#status-text")).toHaveText("Plan contours is shown on its images");
   expect(await c(page, (c) => c.selectedSeries.seriesInstanceUID)).toBe(S.BALL.series);
   const metadata = await page.evaluate(() => DV.studyStore.getEntry(DV.getStudyUid()).metadata);

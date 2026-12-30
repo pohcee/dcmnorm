@@ -121,7 +121,7 @@ test("a report that the reader has scrolled stays when the slide comes", async (
   await page.locator("#viewer .viewport-pane").first().hover();
   await page.mouse.wheel(0, 50);
   await slideComes(page);
-  await expect(page.locator("#viewer .thumb-item")).toHaveCount(2);
+  await expect(page.locator("#viewer .thumb-item")).toHaveCount(1); // the report is in the list
   await page.waitForTimeout(1000);
   expect(await pane(page)).toMatchObject({ series: report });
 });

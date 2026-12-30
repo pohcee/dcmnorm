@@ -96,7 +96,7 @@ for (const [name, size] of Object.entries(SIZES)) {
       expect(card.width).toBeGreaterThanOrEqual(200);
       for (const tab of await boxes(page, ".sidebar-tabs .btn")) {
         expect(tab.height).toBeGreaterThanOrEqual(40);
-        // Its name whole: "Findings (0)" too.
+        // Its name whole.
         expect(await page.locator(`#viewer #${tab.id}`).evaluate((el) => el.scrollWidth <= el.clientWidth + 1), tab.id).toBe(true);
       }
     }

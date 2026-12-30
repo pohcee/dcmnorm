@@ -523,7 +523,7 @@
       const ref = items.find((r) => refKey(r) === tile.getAttribute("data-key"));
       if (ref) showPicture(tile.querySelector(".kis-pic"), thumbFor(ref));
     });
-    // The Findings tab's count (findings-panel.js).
+    // The count of "Findings, documents" (object-list.js).
     try {
       document.dispatchEvent(new CustomEvent("dv:findings-changed"));
     } catch (err) {
@@ -671,7 +671,7 @@
         openItem(event.currentTarget.getAttribute("data-key"));
       }
     });
-    $("#studies-accordion").on("contextmenu.dvKeyImages", ".thumb-item", onThumbContextMenu);
+    $("#studies-accordion").on("contextmenu.dvKeyImages", ".thumb-item, .ol-row", onThumbContextMenu);
     $(document).on("click.dvKeyImages keydown.dvKeyImages", (event) => {
       if (event.type === "keydown" && (event.key !== "Escape" || !DV.eventElement(event))) return;
       if (!$(event.target).closest(".kis-menu").length) closeMenu();
@@ -759,6 +759,7 @@
       refreshStars();
     },
     isActive: () => !!ctx && offered(),
+    unsavedCount: () => (ctx && offered() ? ctx.store.items().filter((r) => ctx.held || !ctx.stored[refKey(r)]).length : 0),
     isOpen: () => !!ctx, // also when the host's config doesn't offer them
     // Objects have other content or were withdrawn (study-views.js): their pictures go, and come anew from the series panel.
     contentReplaced(sops) {

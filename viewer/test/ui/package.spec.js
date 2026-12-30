@@ -9,6 +9,7 @@ const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 const { test, expect } = require("@playwright/test");
 const { CSP, studyFiles } = require("./host-page");
+const { openList } = require("./list-helpers");
 
 const TYPES = {
   ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json",
@@ -86,6 +87,13 @@ async function openStudy(page, given) {
 const seriesOf = (page, n) =>
   page.locator(".thumb-item", { has: page.locator(".thumb-title", { hasText: new RegExp(`^Series ${n}$`) }) });
 
+// Series 5 and 7 are PDFs: in the list above the series.
+async function openPdf(page, n) {
+  const index = await page.evaluate((number) => window.DV.viewportGrid.activeController.studyEntry.seriesList.findIndex((s) => Number(s.seriesNumber) === number), n);
+  await openList(page.locator(".object-list").first());
+  await page.locator(`.object-list .ol-row[data-index="${index}"] .ol-open`).first().click();
+}
+
 // An image in full quality, a volume built in the workers and drawn, and a PDF.
 async function useStudy(page) {
   const pane = page.locator("#viewer .viewport-pane").first();
@@ -109,7 +117,7 @@ async function useStudy(page) {
     )
     .toEqual([true, false, true, "drawPlane"]);
   await page.evaluate(() => window.DV.viewportGrid.controllers[0].setMprView("stack"));
-  await series(5).click();
+  await openPdf(page, 5);
   await expect(page.locator(".viewer-pdf-page canvas").first()).toBeVisible({ timeout: 30000 });
 }
 
@@ -405,7 +413,7 @@ test("a page on a disc with names of its own: the viewer's files, the disc's scr
   await expect(screen.locator("#local-start-message")).toHaveText("That's not this disc. Choose the disc IMAGES_1.");
   await screen.locator("#local-input-folder").setInputFiles(top);
   await page.evaluate(() => window.session.opened);
-  await seriesOf(page, 5).click();
+  await openPdf(page, 5);
   await expect(page.locator("#viewer .viewer-pdf-page canvas").first()).toBeVisible({ timeout: 30000 });
   const refused = () =>
     page.evaluate(() => {
@@ -436,7 +444,7 @@ test("a page on a disc with names of its own: the viewer's files, the disc's scr
 // fixtures.mjs's picturesPdf drawn: the page, and how dark the middle of each of its three pictures is.
 async function picturesSeen(page, at, files) {
   await openStudy(page, files);
-  await seriesOf(page, 7).click();
+  await openPdf(page, 7);
   await expect(page.locator("#viewer .viewport-pane .hud-title").first()).toHaveText("Series 7");
   const canvas = page.locator("#viewer .viewer-pdf-page canvas");
   await expect(canvas).toHaveCount(1, { timeout: 30000 });
@@ -513,7 +521,7 @@ test("the build without ES modules: one PDF after the other, and several at once
   const drawn = {};
   // Each is drawn, and as itself, however often the two take turns.
   for (const n of [5, 7, 5, 7, 5, 7]) {
-    await seriesOf(page, n).click();
+    await openPdf(page, n);
     await expect(page.locator("#viewer .viewport-pane .hud-title").first()).toHaveText(`Series ${n}`);
     await expect(canvas).toHaveCount(1, { timeout: 30000 });
     await expect(page.locator(".viewer-pdf-failed")).toHaveCount(0);
@@ -526,7 +534,7 @@ test("the build without ES modules: one PDF after the other, and several at once
   // The documents window shows both while the pane shows one, and keeps them when the pane goes to the other.
   const [popup] = await Promise.all([page.waitForEvent("popup"), page.locator("#btn-documents").click()]);
   await expect(popup.locator("section[data-kind=pdf] canvas")).toHaveCount(2, { timeout: 30000 });
-  await seriesOf(page, 5).click();
+  await openPdf(page, 5);
   await expect.poll(() => canvas.count().then((n) => n === 1 && picture(canvas)), { timeout: 30000 }).toBe(drawn[5]);
   await expect(popup.locator("section[data-kind=pdf] canvas")).toHaveCount(2);
   await expect(popup.locator(".doc-pdf-failed")).toHaveCount(0);

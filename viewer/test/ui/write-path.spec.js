@@ -1,4 +1,5 @@
 const fs = require("node:fs");
+const { rows } = require("./list-helpers");
 const os = require("node:os");
 const path = require("node:path");
 const { test, expect } = require("./fixtures");
@@ -44,7 +45,7 @@ async function reload(page) {
 
 const badge = (page) => page.locator("#dv-save-badge");
 const saveButton = (page) => page.locator("#dv-btn-save");
-const prThumbs = (page) => page.locator(".thumb-item .thumb-modality", { hasText: /^PR$/ });
+const prThumbs = (page) => rows(page, { kind: "presentation-state" });
 // The save is done: closing the viewer would ask nothing about it.
 const closeAsksNothing = (page) =>
   expect.poll(() => page.evaluate(() => DVStudySave.unsavedText())).toBe(""); // eslint-disable-line no-undef
@@ -597,7 +598,7 @@ test.describe("write path: save image as DICOM", () => {
 });
 
 test.describe("write path: report", () => {
-  const srThumbs = (page) => page.locator(".thumb-item", { has: page.locator(".thumb-modality", { hasText: /^SR$/ }) });
+  const srThumbs = (page) => rows(page, /Report/).filter({ hasNot: page.locator(".fa-file-pdf") }); // not the study's own "Synthetic report"
   const reportTab = (page) => page.locator("#sidebar-tab-report");
 
   test("report saves as SR and re-opens in the tab", async ({ page, consoleErrors }) => {
@@ -628,7 +629,8 @@ test.describe("write path: report", () => {
 
     // The viewer's SR display shows it. (The Series tab also holds the thumbnail the helper waits for after the reload.)
     await page.locator("#sidebar-tab-series").click();
-    await srThumbs(page).first().click();
+    await openFindings(page);
+    await srThumbs(page).first().locator(".ol-open").click();
     await expect(page.locator(".viewer-sr:visible").first()).toContainText("No effusion.");
 
     await reload(page);
@@ -770,7 +772,7 @@ test.describe("write path: report", () => {
   });
 
   test("report with PDF: Also save a PDF adds a Report PDF series that pdf.js draws", async ({ page, consoleErrors }) => {
-    const pdfThumbs = (page) => page.locator(".thumb-item", { hasText: "Report PDF" });
+    const pdfThumbs = (page) => rows(page, /Report/).filter({ has: page.locator(".fa-file-pdf") });
     await open(page, consoleErrors);
     await startOnOpfs(page, FOLDER);
     await addLength(page);
@@ -792,7 +794,8 @@ test.describe("write path: report", () => {
 
     await page.locator("#sidebar-tab-series").click();
     await expect(pdfThumbs(page)).toHaveCount(1);
-    await pdfThumbs(page).first().click();
+    await openFindings(page);
+    await pdfThumbs(page).first().locator(".ol-open").click();
     await expect(page.locator(".viewer-pdf .viewer-pdf-page canvas").first()).toBeVisible({ timeout: 30000 });
     await expect(page.locator(".viewer-pdf-failed")).toHaveCount(0);
     if (process.env.DV_UITEST_SHOT) await page.locator(".viewer-pdf:visible").first().screenshot({ path: process.env.DV_UITEST_SHOT });
@@ -815,23 +818,16 @@ test.describe("write path: report", () => {
     await expect(page.locator("#dv-btn-save")).toBeVisible();
     await expect(reportTab(page)).toBeHidden();
     expect(await page.evaluate(() => DVFindingsPanel.normalizeTab("report"))).toBe("series");
-    // The arrow keys skip the tab that isn't there.
-    await page.locator("#sidebar-tab-series").click();
-    await page.keyboard.press("ArrowRight");
-    await expect(page.locator("#sidebar-tab-findings")).toBeFocused();
-    await page.keyboard.press("ArrowRight");
-    await expect(page.locator("#sidebar-tab-series")).toBeFocused();
-    await page.keyboard.press("ArrowLeft");
-    await expect(page.locator("#sidebar-tab-findings")).toBeFocused();
-    await expect(page.locator("#sidebar-pane-findings")).toBeVisible();
+    // The only tab there is: no tabs.
+    await expect(page.locator("#sidebar-tabs")).toBeHidden();
   });
 
-  test("the arrow keys go over Series, Findings and Report, and wrap", async ({ page, consoleErrors }) => {
+  test("the arrow keys go over Series and Report, and wrap", async ({ page, consoleErrors }) => {
     await open(page, consoleErrors);
     await startOnOpfs(page, FOLDER);
     await expect(reportTab(page)).toBeVisible();
     await page.locator("#sidebar-tab-series").click();
-    for (const [key, id] of [["ArrowRight", "findings"], ["ArrowRight", "report"], ["ArrowRight", "series"], ["ArrowLeft", "report"]]) {
+    for (const [key, id] of [["ArrowRight", "report"], ["ArrowRight", "series"], ["ArrowLeft", "report"]]) {
       await page.keyboard.press(key);
       await expect(page.locator(`#sidebar-tab-${id}`)).toBeFocused();
       await expect(page.locator(`#sidebar-tab-${id}`)).toHaveAttribute("aria-selected", "true");
@@ -844,7 +840,7 @@ test.describe("write path: report", () => {
 // Files picked without a folder open through a FileListProvider with no handle, so the page's sink is a DownloadSink: Save
 // downloads a zip, and the zip re-opens together with the source files (the FileListProvider reads an archive among the picks).
 test.describe("write path: DownloadSink", () => {
-  const koThumbs = (page) => page.locator(".thumb-item .thumb-modality", { hasText: /^KO$/ });
+  const koThumbs = (page) => rows(page, { kind: "key-images" });
   const sourceFiles = () => {
     const out = [];
     const walk = (dir) => {

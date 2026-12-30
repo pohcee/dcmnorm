@@ -261,7 +261,7 @@ for (const { name, style, x: sx, y: sy } of SCALES.slice(0, 2)) {
     // A thumbnail is scrolled to the top of its list.
     const apart = await page.evaluate(() => {
       const list = document.querySelector("#sidebar-pane-series .card-body");
-      const item = document.querySelectorAll(".thumb-item")[2];
+      const item = document.querySelectorAll(".thumb-item")[1]; // there is enough below it
       globalThis.DV.reveal(item, { block: "start" });
       return item.getBoundingClientRect().top - list.getBoundingClientRect().top;
     });
