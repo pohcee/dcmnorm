@@ -473,9 +473,9 @@ const api = {
   async settings() {
     const [mine, storage, rules] = [stores, api.storage(), overlays];
     if (mine && mine.preferences) await mine.preferences.ready();
-    if (rules && rules.whyNot("personal") === "not-loaded") await rules.reload();
+    if (rules && !rules.isLoaded("personal")) await rules.reload();
     if (stores !== mine) throw new Error("the viewer is closed"); // another reader's may be there now
-    if (rules && rules.whyNot("personal") === "not-loaded") throw new Error("the rules of the text on the images are not there yet");
+    if (rules && !rules.isLoaded("personal")) throw new Error("the rules of the text on the images are not there yet, or can't be read");
     const { overlays: _, ...taken } = takeSettings(storage);
     const own = rules && rules.own("personal");
     return own ? { ...taken, overlays: structuredClone(own) } : taken;
@@ -723,7 +723,10 @@ function storeDeps() {
       return !!(sink && sink.capabilities && typeof sink.capabilities.has === "function" && sink.capabilities.has("reg"));
     },
     storeRegistration: (record, instances) => globalThis.DVStudySave.storeRegistration(record, instances),
-    onPreferences: () => api.repaint(),
+    onPreferences: () => {
+      api.repaint();
+      if (overlays) overlays.refresh();
+    },
     onUnsaved: () => DV.setStatusText && DV.setStatusText(globalThis.DVI18n.t("Your settings could not be saved. They count until the viewer is closed.")),
   };
 }

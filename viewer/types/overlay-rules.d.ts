@@ -31,8 +31,8 @@ export function validate(set: unknown): { valid: boolean; errors: string[] };
 export interface OverlayImage {
   /** Flat metadata by keyword, of the image, or of all images that a plane or tiles are made of. */
   headers?: DicomJson[] | object[];
-  /** From 0. */
-  frame?: number;
+  /** From 0; a list has the frame of each of `headers`. */
+  frame?: number | number[];
   /** "stack" without it. */
   view?: OverlayView;
   /** Of `studyRole`; the current study without it. */
@@ -48,7 +48,7 @@ export interface ResolvedCorner {
   lines: ResolvedValue[][];
 }
 
-/** What the corners of a pane say by these rules and the viewer's own. Write `shown` as text, never as markup. */
+/** What the corners of a pane say by these rules and the viewer's own. What is wrong in a set isn't used (`validate` names it). Write `shown` as text, never as markup. */
 export function resolve(
   sets: { org?: OverlaySet | null; personal?: OverlaySet | null },
   image?: OverlayImage,

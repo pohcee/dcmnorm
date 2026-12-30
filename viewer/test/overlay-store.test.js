@@ -139,3 +139,76 @@ test("a host that never answers doesn't keep who asks for the rules again waitin
   assert.equal(store.whyNot("personal"), "not-loaded");
   assert.match(said.join(), /did not answer/);
 });
+
+test("a scope that can't be read keeps nothing of the other away, and is not written over", async () => {
+  const host = server({ version: 2, rules: [] }, set(rule("mine")));
+  const { store, said } = await open({ host, allow: { editOrgOverlays: true } });
+  assert.equal(names(store.sets().personal), "mine");
+  assert.deepEqual([store.whyNot("personal"), store.whyNot("org"), store.isLoaded("personal"), store.isLoaded("org")], ["", "not-loaded", true, false]);
+  assert.match(said.join(), /the rules of org can't be used/);
+  await store.save("personal", set(rule("mine", "new")), store.own("personal"));
+  assert.equal(names(host.held.personal.set), "new");
+  await assert.rejects(store.save("org", set(rule("a")), null), { code: "not-allowed" });
+  assert.equal(host.held.org.set.version, 2);
+  // Both could be read, and one can't any more: what was there counts on.
+  const later = server(set(rule("site")), null);
+  const second = await open({ host: later, allow: { editOrgOverlays: true } });
+  later.held.org = { set: { version: 2, rules: [] }, version: 5 };
+  await assert.rejects(second.store.save("org", set(rule("site", "x")), second.store.own("org")), { code: "not-allowed" });
+  assert.deepEqual([names(second.store.own("org")), later.held.org.set.version], ["site", 2]);
+});
+
+test("rules of a newer viewer in this browser are not written over", async () => {
+  const newer = JSON.stringify({ version: 2, rules: [{ id: "x" }] });
+  const { store, map } = await open({ kept: { "dv-viewer-overlays": newer } });
+  assert.deepEqual([store.own("personal"), store.whyNot("personal"), store.isLoaded("personal")], [null, "not-loaded", false]);
+  await assert.rejects(store.save("personal", set(rule("a")), null, { insist: true }), { code: "not-allowed" });
+  assert.equal(map.get("dv-viewer-overlays"), newer);
+  const broken = await open({ kept: { "dv-viewer-overlays": "{" } });
+  assert.equal(broken.store.whyNot("personal"), "", "of what is no rules nothing is lost");
+});
+
+test("whether the rules are there doesn't hang on whether they can be edited", async () => {
+  let answer;
+  const { store } = await open({ host: { load: () => new Promise((resolve) => (answer = resolve)), save: async () => 1 }, allow: { editOverlays: false } });
+  assert.deepEqual([store.whyNot("personal"), store.isLoaded("personal")], ["off", false]);
+  answer({ personal: { set: set(rule("a")) } });
+  await tick();
+  assert.deepEqual([store.isLoaded("personal"), names(store.own("personal"))], [true, "a"]);
+});
+
+test("settings that come anew: told once, and only of other rules", async () => {
+  const { store, told, map } = await open({ kept: { "dv-viewer-overlays": JSON.stringify(set(rule("a"))) } });
+  store.refresh();
+  assert.equal(told.length, 0);
+  map.set("dv-viewer-overlays", JSON.stringify(set(rule("b"))));
+  store.refresh();
+  store.refresh();
+  assert.deepEqual(told.map(({ scope, source, set: now }) => [scope, source, names(now)]), [["personal", "store", "b"]]);
+  await store.save("personal", set(rule("c")), store.own("personal"));
+  store.refresh();
+  assert.deepEqual(told.map(({ source }) => source), ["store", "viewer"]);
+});
+
+test("a change that is told of while a save is on its way is not missed", async () => {
+  const host = server(set(rule("old")), null);
+  const { store } = await open({ host });
+  const { save, load } = host;
+  let isSlow = false;
+  host.load = async () => {
+    const got = await load();
+    if (isSlow) await tick(20); // it answers after the save
+    return got;
+  };
+  host.save = async (...args) => {
+    host.held.org = { set: set(rule("new")), version: 2 };
+    isSlow = true;
+    host.tell();
+    await tick(5);
+    isSlow = false;
+    return save(...args);
+  };
+  await store.save("personal", set(rule("mine")), null);
+  await tick(40);
+  assert.deepEqual([names(store.sets().org), names(store.sets().personal)], ["new", "mine"]);
+});

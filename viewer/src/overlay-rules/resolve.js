@@ -1,7 +1,7 @@
 // Which rule says what a corner has, and the text of it.
 import { CORNERS, plain } from "./check.js";
 import { DEFAULT_RULES, VALUES } from "./defaults.js";
-import { rawOf, reader, written } from "./header.js";
+import { cut, reader, written } from "./header.js";
 import { ageText, hasRole, roleText } from "./roles.js";
 
 const asIs = (text, params = {}) => text.replace(/\{(\w+)\}/g, (all, name) => (name in params ? String(params[name]) : all));
@@ -17,10 +17,7 @@ function fits(match, image, read) {
     views: (list) => list.includes(view),
     study: (list) => list.some((one) => hasRole(study, one)),
     bodyParts: (list) => list.some((one) => lower(raw("BodyPartExamined")).includes(lower(one))),
-    descriptions: (list) => {
-      const text = lower(`${raw("SeriesDescription")} ${raw("ProtocolName")}`);
-      return list.some((one) => text.includes(lower(one)));
-    },
+    descriptions: (list) => ["SeriesDescription", "ProtocolName"].some((tag) => list.some((one) => lower(raw(tag)).includes(lower(one)))),
     imageTypes: (list) => {
       const types = raw("ImageType").split("\\").map(lower);
       return list.every((one) => types.includes(lower(one)));
@@ -55,9 +52,10 @@ export function rulesInOrder({ org = null, personal = null } = {}) {
 export const fitting = (sets, image, read = reader(image.headers, image.frame)) => rulesInOrder(sets).filter(({ rule }) => fits(rule.match, image, read));
 
 // The plain ones of VALUES.
-function calculated(id, { headers = [], frame = 0, study, values = {} }, t, date) {
-  if (Object.hasOwn(values, id)) return plain(values[id]).trim();
-  const of = (tag) => written(headers.length ? rawOf(headers[0], { tag }, frame) : "", { tag }, date);
+function calculated(id, { headers, frame, study, values = {} }, t, date) {
+  if (Object.hasOwn(values, id)) return values[id];
+  const first = reader((headers || []).slice(0, 1), frame); // of the study: any of its images says it
+  const of = (tag) => written(first({ tag }), { tag }, date);
   const read = {
     studyDate: () => of("StudyDate"),
     studyRole: () => roleText(study, t),
@@ -74,15 +72,15 @@ function calculated(id, { headers = [], frame = 0, study, values = {} }, t, date
 /** The text of one value of a rule, without its before and after; "" for none. */
 export function shownOf(value, image = {}, { t = asIs, date = (text) => text } = {}, read = reader(image.headers, image.frame)) {
   if (value.text !== undefined) return plain(value.text);
-  if (value.tag !== undefined) return written(read(value), value, date);
-  return plain(calculated(value.value, image, t, date));
+  if (value.tag !== undefined) return written(read(value), { ...value, tag: read.tagOf(value) }, date);
+  return cut(plain(calculated(value.value, image, t, date)).trim());
 }
 
 /**
  * What the corners of a pane have.
  *
  * sets: { org, personal }, as readSet gives them. image: { headers, frame, view, study, values }: the flat metadata of the image, or of all that
- * the view is made of; the frame, from 0; one of VIEWS; what rolesOf says of the study; the texts that a host without a viewer
+ * the view is made of; the frame, from 0, or a list with each header's; one of VIEWS; what rolesOf says of the study; the texts that a host without a viewer
  * has for calculated values, by their id.
  * options: t, date(yyyymmdd): the viewer's words and dates.
  * -> { tl, tr, bl, br }, each { rule: its id, scope, lines }. A line is a list of { value | tag | text, own?, before, after, shown }. shown: the

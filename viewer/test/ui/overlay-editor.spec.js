@@ -296,3 +296,52 @@ test("a condition on a patient's attribute doesn't start with this patient's val
     await row.locator("select").selectOption("exists");
   }
 });
+
+test("a low pane keeps the link, a date and a slide's loss warning, wherever a rule puts them", async ({ page }) => {
+  const overlay = {
+    version: 1,
+    rules: [{ id: "deep", match: {}, corners: { tl: [[{ text: "one" }], [{ text: "two" }], [{ value: "studyDate" }], [{ value: "link" }], [{ text: "last" }]], tr: [[{ text: "a" }], [{ text: "b" }], [{ value: "image" }]] } }],
+  };
+  await open(page, { config: { overlay } });
+  await pane(page).evaluate((el) => {
+    el.classList.add("pane-low");
+    el.querySelector(".hud-link").classList.remove("hidden");
+  });
+  const line = (id, n) => hud(page, id).locator(".hud-line").nth(n);
+  await expect(line("top-left", 2)).toBeVisible();
+  await expect(line("top-left", 2)).toContainText("2026-11-01");
+  await expect(line("top-left", 3)).toBeVisible();
+  await expect(line("top-left", 4)).toBeHidden();
+  // The slide's magnification has the warning in it.
+  await expect(line("top-right", 2)).toBeHidden();
+  await line("top-right", 2).evaluate((el) => (el.innerHTML = '<span class="hud-own" data-own="magnification"><span class="slide-lossy">Lossy</span></span>'));
+  await expect(line("top-right", 2)).toBeVisible();
+  await line("top-right", 2).locator(".slide-lossy").evaluate((el) => (el.hidden = true));
+  await expect(line("top-right", 2)).toBeHidden();
+});
+
+test("a condition with two bounds keeps the one that isn't edited; a deleted rule leaves no choices; a file's switch counts", async ({ page }) => {
+  await open(page);
+  await edit(page);
+  const file = (set) => editor(page).locator(".oe-file").setInputFiles({ name: "rules.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(set)) });
+  await file({ version: 1, defaults: false, rules: [{ id: "thin", name: "Thin", match: { attributes: [{ tag: "SliceThickness", min: 1, max: 5 }] }, corners: { tr: [[{ text: "thin" }]] } }] });
+  await expect(editor(page).locator(".oe-said")).toContainText("switched off by this file");
+  const row = editor(page).locator(".oe-attribute");
+  await expect(row.locator(".oe-also")).toHaveText("is at most 5");
+  await row.locator("input").last().fill("2");
+  await expect(row.locator(".oe-also")).toHaveText("is at most 5");
+  await save(page).click();
+  await expect(editor(page)).toHaveCount(0);
+  const kept = () => page.evaluate(() => JSON.parse(localStorage.getItem("dv-viewer-overlays")));
+  expect(await kept()).toMatchObject({ defaults: false, rules: [{ match: { attributes: [{ tag: "SliceThickness", min: 2, max: 5 }] } }] });
+
+  await edit(page);
+  await editor(page).locator(".oe-one").filter({ hasText: /^Thin/ }).click();
+  // The other one of the two instead: it keeps its own value.
+  await row.locator("select").selectOption("max");
+  await expect(row.locator("input").last()).toHaveValue("5");
+  await expect(row.locator(".oe-also")).toHaveCount(0);
+  await expect(editor(page).locator(".oe-choice").first()).toBeVisible();
+  await editor(page).getByRole("button", { name: "Delete this rule" }).click();
+  await expect(editor(page).locator(".oe-choice")).toHaveCount(0);
+});

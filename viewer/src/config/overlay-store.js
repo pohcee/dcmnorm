@@ -2,7 +2,7 @@
 // (stores.overlays), or the reader's alone among the settings (settings.js), without that store.
 //
 //   overlayStore({ host, storage, given, allowed, warn, deadlines, onChange }) ->
-//     { sets(), own(scope), whyNot(scope), save(scope, edited, opened, { insist }), reload(), close() }
+//     { sets(), own(scope), whyNot(scope), save(scope, edited, opened, { insist }), reload(), refresh(), isLoaded(scope), close() }
 //   given(): the config's { org, personal }. The config's rules of a scope count instead of the kept ones.
 //   storage(): where the settings are. onChange({ scope, source: "viewer" | "store", set }): the kept rules of a scope are others now.
 import { readSet } from "../overlay-rules/check.js";
@@ -25,7 +25,7 @@ const asKept = (scope, { rules, ...set }) => ({
 
 export function overlayStore({ host = null, storage, given, allowed, warn, deadlines, onChange }) {
   const { answer } = { ...DEADLINES, ...(deadlines || {}) };
-  let held = {}; // of the host's store: scope -> { set, version }
+  let held = {}; // of the host's store: scope -> { set, version, isUnread: what is there now can't be read }
   let isLoaded = !host;
   let closed = false;
   let asked = 0;
@@ -54,7 +54,16 @@ export function overlayStore({ host = null, storage, given, allowed, warn, deadl
     const mine = ++asked;
     const got = await host.load();
     if (got !== undefined && got !== null && !isObject(got)) throw new Error("load() must give { org, personal }");
-    const next = Object.fromEntries(SCOPES.map((scope) => [scope, read(scope, (got || {})[scope])]));
+    const readOr = (scope) => {
+      try {
+        return read(scope, (got || {})[scope]);
+      } catch (error) {
+        // The other scope counts all the same; of this one what was there before, and nothing is saved over it.
+        if (!closed) warn(`stores.overlays.load() failed: ${why(error)}`);
+        return { set: null, ...held[scope], isUnread: true };
+      }
+    };
+    const next = Object.fromEntries(SCOPES.map((scope) => [scope, readOr(scope)]));
     if (mine === asked && !closed) {
       isLoaded = true;
       take(next, "store");
@@ -85,8 +94,8 @@ export function overlayStore({ host = null, storage, given, allowed, warn, deadl
   }
 
   // Without the host's store: the reader's, as a setting.
-  let parsed = { text: null, set: null };
-  const setting = () => {
+  let parsed = { text: null, set: null, isForeign: false };
+  const kept = () => {
     let text = null;
     try {
       text = storage().getItem(SETTINGS.overlays.key);
@@ -94,25 +103,31 @@ export function overlayStore({ host = null, storage, given, allowed, warn, deadl
       /* storage is blocked: none */
     }
     if (parsed.text !== text) {
-      let set = null;
+      let [set, isForeign] = [null, false];
       try {
-        set = SETTINGS.overlays.read(JSON.parse(text));
+        const value = JSON.parse(text);
+        [set, isForeign] = [SETTINGS.overlays.read(value), SETTINGS.overlays.isForeign(value)];
       } catch {
         /* no rules */
       }
-      parsed = { text, set };
+      parsed = { text, set, isForeign };
     }
-    return parsed.set;
+    return parsed;
   };
+  const setting = () => kept().set;
+  let told = host ? null : setting(); // the setting that onChange has been told of
 
   const own = (scope) => (host ? (held[scope] || {}).set || null : scope === "personal" ? setting() : null);
 
-  /** Why rules of `scope` can't be saved: "off", "config" (the config has them), "no-store", "not-loaded"; "" when they can. */
+  /** Whether what is kept of `scope` is there and can be read. */
+  const isRead = (scope) => (host ? isLoaded && !(held[scope] || {}).isUnread : scope !== "personal" || !kept().isForeign);
+
+  /** Why rules of `scope` can't be saved: "off", "config" (the config has them), "no-store", "not-loaded" (or not to be read); "" when they can. */
   const whyNot = (scope) => {
     if (!allowed(scope === "org" ? "editOrgOverlays" : "editOverlays") || !allowed("editOverlays")) return "off";
     if (given()[scope]) return "config";
     if (scope === "org" && !host) return "no-store";
-    return isLoaded ? "" : "not-loaded";
+    return isRead(scope) ? "" : "not-loaded";
   };
 
   const merged = (scope, edited, opened, stored, insist) => {
@@ -129,17 +144,22 @@ export function overlayStore({ host = null, storage, given, allowed, warn, deadl
     if (!host) {
       const set = merged(scope, edited, opened, setting(), insist);
       storage().setItem(SETTINGS.overlays.key, JSON.stringify(set));
+      told = set;
       onChange({ scope, source: "viewer", set });
       return set;
     }
     for (let i = 1; ; i += 1) {
       // Another window, or another person, may have saved since.
+      const mine = asked + 1; // load()'s
       const stored = (await inTime("load", load))[scope];
+      if (stored.isUnread) throw coded("not-allowed", "these rules can't be saved here", { reason: "not-loaded" });
       const set = merged(scope, edited, opened, stored.set, insist);
       try {
         const version = await inTime("save", () => host.save(scope, set, stored.version));
+        const isOvertaken = asked !== mine; // someone's change was asked for meanwhile
         asked += 1; // what was asked for before this doesn't have it
         if (!closed) take({ ...held, [scope]: { set, version: version ?? stored.version } }, "viewer");
+        if (isOvertaken) void reload();
         return set;
       } catch (error) {
         if (!error || error.status !== 409 || i === TRIES) throw error;
@@ -153,6 +173,15 @@ export function overlayStore({ host = null, storage, given, allowed, warn, deadl
     reload,
     own,
     whyNot,
+    isLoaded: isRead,
+    /** The settings came anew: tells of rules that are others now. */
+    refresh() {
+      if (host || closed) return;
+      const set = setting();
+      if (same(told, set)) return;
+      told = set;
+      onChange({ scope: "personal", source: "store", set });
+    },
     /** What counts: { org, personal }, each a set or null. */
     sets() {
       const { org, personal } = given();

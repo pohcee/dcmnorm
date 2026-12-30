@@ -257,6 +257,7 @@ export function openOverlayEditor({ overlays, controller, words: said, onChange 
             changed();
             drawRule();
             drawValue();
+            drawPalette();
           }),
         );
         if (scope === "org") {
@@ -356,18 +357,24 @@ export function openOverlayEditor({ overlays, controller, words: said, onChange 
     }, { list: "oe-tags", "aria-label": t("Attribute") });
     const $test = $("<select class='form-control input-sm'></select>").attr({ "data-key": `test ${i}`, "aria-label": t("Comparison") });
     for (const [name, label] of Object.entries(TESTS)) $test.append(new Option(label(), name));
+    const keyOf = (name) => (name === "missing" ? "exists" : name);
     const set = (name, text) => {
       const number = Number(text);
       const list = words(text);
       const next = { exists: true, missing: false, min: number, max: number, in: list, contains: list }[name];
       const isRight = Array.isArray(next) ? next.length > 0 && next.length <= LIMITS.list : typeof next === "boolean" || (text.trim() !== "" && Number.isFinite(next));
       if (!isRight) return false;
-      for (const old of ["exists", "min", "max", "in", "contains"]) delete attribute[old];
-      attribute[name === "missing" ? "exists" : name] = next;
+      delete attribute[keyOf(test)]; // only the one that is shown: the attribute may have others
+      attribute[keyOf(name)] = next;
       return true;
     };
     $test.val(test).on("change", () => {
       const name = $test.val();
+      if (keyOf(name) !== keyOf(test) && attribute[keyOf(name)] !== undefined) {
+        delete attribute[keyOf(test)]; // it has that one too, with its value
+        changed();
+        return drawRule();
+      }
       const now = !isOfKind(attribute.tag) ? "" : shownOf({ tag: attribute.tag, ...(attribute.creator ? { creator: attribute.creator } : {}) }, image);
       set(name, name === "min" || name === "max" ? String(parseFloat(now) || 0) : now || "?");
       changed();
@@ -378,6 +385,8 @@ export function openOverlayEditor({ overlays, controller, words: said, onChange 
       const $with = input(`with ${i}`, [].concat(attribute[test]).join(", "), (text) => $with.toggleClass("oe-wrong", !set(test, text)), { "aria-label": t("Value"), maxlength: 2000 });
       $what.append($with);
     }
+    const others = ["in", "contains", "min", "max"].filter((name) => name !== test && attribute[name] !== undefined);
+    if (others.length) $what.append($("<span class='text-muted small oe-also' dir='auto'></span>").text(others.map((name) => `${TESTS[name]()} ${[].concat(attribute[name]).join(", ")}`).join("; ")));
     return $what;
   }
 
@@ -702,14 +711,15 @@ export function openOverlayEditor({ overlays, controller, words: said, onChange 
     if (closed) return;
     if (!read.set || !read.set.rules.length) return void say(t("This file has no rules of the text on the images."));
     const rules = read.set.rules.map(({ scope: _, locked, ...one }) => ({ ...one, ...(locked && scope === "org" ? { locked } : {}) }));
-    const { set } = mergeSets(null, { version: 1, rules }, draft[scope]);
+    const { set } = mergeSets(null, { version: 1, ...(read.set.defaults === false ? { defaults: false } : {}), rules }, draft[scope]);
     if (set.rules.length > LIMITS.rules) return void say(t("There is no room for more."));
+    const isOff = set.defaults === false && draft[scope].defaults !== false;
     draft[scope] = set;
     choose(scope, rules[0].id);
     changed();
     const added = tn("{n} rule was imported. Save to keep it.", "{n} rules were imported. Save to keep them.", rules.length);
     read.problems.forEach((text) => console.warn(`[viewer] ${file.name}: ${text}`));
-    say(read.problems.length ? `${added} ${t("Some of the file can't be used.")}` : added);
+    say([added, isOff && t("The viewer's own text on the images is switched off by this file."), read.problems.length && t("Some of the file can't be used.")].filter(Boolean).join(" "));
   });
 
   // ---- leaving ----

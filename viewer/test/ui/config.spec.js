@@ -1358,6 +1358,16 @@ test.describe("the other stores", () => {
       window.__answer();
     });
     await expect.poll(look).toEqual({ mode: "outline", width: 1, opacity: 0.2, size: 0.1, ball: false });
+
+    // The rules of the text on the images among them: the host's page is told, of other rules only.
+    await page.evaluate(() => {
+      window.__told = [];
+      window.__host.session.on("overlay-rules-changed", ({ scope, source, set }) => window.__told.push([scope, source, set.rules.length]));
+      window.__stored = { overlays: { version: 1, rules: [{ id: "r", match: {}, corners: { tr: [[{ text: "from the host" }]] } }] } };
+      for (let i = 0; i < 2; i += 1) (window.__changed(), window.__answer());
+    });
+    await expect(page.locator("#viewer .viewport-pane").first().locator(".viewport-hud-top-right")).toContainText("from the host");
+    expect(await page.evaluate(() => window.__told)).toEqual([["personal", "store", 1]]);
   });
 
   test("preferences: the reader is told when they can't be saved", async ({ page }) => {

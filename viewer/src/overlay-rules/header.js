@@ -69,23 +69,25 @@ function stepsFor(path) {
   return known.get(path);
 }
 
-/** The text of `tag` (one, or several in turn) in one header, as the file has it; "" for none. */
-export function rawOf(header, { tag, creator }, frame = 0) {
+const NONE = Object.freeze({ text: "", tag: undefined });
+// Of `tag` (one, or several in turn) in one header: the text as the file has it, and which of them has it.
+function foundIn(header, { tag, creator }, frame = 0) {
   for (const path of Array.isArray(tag) ? tag : [tag]) {
     const steps = stepsFor(path);
     if (typeof steps === "string") continue;
     // What describes a frame goes before what the file says of all of them.
     const text = (textOf(inGroups(header, frame, steps, creator)) || textOf(follow(header, steps, creator))).trim();
-    if (text) return text;
+    if (text) return { text, tag: path };
   }
-  return "";
+  return NONE;
 }
 
-/** The same of all images that a view is made of: "" when they don't agree. */
-export function sharedRaw(headers, given, frame = 0) {
-  if (!headers || !headers.length) return "";
-  const first = rawOf(headers[0], given, frame);
-  if (first) for (let i = 1; i < headers.length; i++) if (rawOf(headers[i], given, frame) !== first) return "";
+// The same of all images that a view is made of: nothing when they don't agree. frame: one for all, or a list with each one's.
+function sharedIn(headers, given, frame = 0) {
+  if (!headers || !headers.length) return NONE;
+  const frameOf = (i) => (Array.isArray(frame) ? frame[i] : frame);
+  const first = foundIn(headers[0], given, frameOf(0));
+  if (first.text) for (let i = 1; i < headers.length; i++) if (foundIn(headers[i], given, frameOf(i)).text !== first.text) return NONE;
   return first;
 }
 
@@ -94,21 +96,30 @@ const time = (text) => (/^\d{4}/.test(text) ? `${text.slice(0, 2)}:${text.slice(
 // A value is of any length: no part of this can match the same digits in two ways.
 const isNumeric = (text) => /^[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[-+]?\d+)?$/i.test(text);
 
-/** sharedRaw of `headers`, which looks each attribute up once. */
+/**
+ * What all of `headers` say of an attribute, which is looked up once: read({ tag, creator }) -> its text, "" for none and when they don't
+ * agree; read.tagOf(the same) -> which of several tags has it. frame: from 0, one for all or a list with each header's.
+ */
 export function reader(headers, frame) {
   const found = new Map();
-  return ({ tag, creator }) => {
+  const look = ({ tag, creator }) => {
     const key = JSON.stringify([tag, creator]);
-    if (!found.has(key)) found.set(key, sharedRaw(headers, { tag, creator }, frame));
+    if (!found.has(key)) found.set(key, sharedIn(headers, { tag, creator }, frame));
     return found.get(key);
   };
+  return Object.assign((given) => look(given).text, { tagOf: (given) => look(given).tag });
 }
 
-/** `raw` as a reader wants it. date(yyyymmdd): in the viewer's format. */
+/** `text` in at most `max` characters, the last a "…" where it is cut. */
+export function cut(text, max = LIMITS.text) {
+  const characters = [...text];
+  return characters.length > max ? `${characters.slice(0, max - 1).join("").trimEnd()}…` : text;
+}
+
+/** `raw`, the text of `tag`, as a reader wants it. date(yyyymmdd): in the viewer's format. */
 export function written(raw, { tag, decimals, max = LIMITS.text }, date) {
   if (!raw) return "";
-  const name = String(Array.isArray(tag) ? tag[0] : tag);
-  const steps = stepsOf(name);
+  const steps = stepsFor(tag);
   const keyword = typeof steps === "string" ? "" : steps.at(-1).keyword || "";
   const one = (text) => {
     const value = text.trim();
@@ -119,7 +130,5 @@ export function written(raw, { tag, decimals, max = LIMITS.text }, date) {
     if (decimals !== undefined && isNumeric(value)) return String(Number(Number(value).toFixed(decimals)));
     return value;
   };
-  const text = plain(raw.split("\\").map(one).filter(Boolean).join(", ")).trim();
-  const characters = [...text];
-  return characters.length > max ? `${characters.slice(0, max - 1).join("").trimEnd()}…` : text;
+  return cut(plain(raw.split("\\").map(one).filter(Boolean).join(", ")).trim(), max);
 }

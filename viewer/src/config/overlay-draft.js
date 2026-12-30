@@ -51,7 +51,8 @@ export function put(rule, value, to) {
   const target = to.isNew || to.line === undefined ? null : lines[to.line];
   const next = to.isNew ? lines[to.line] : target; // a new line goes before this one
   const beside = target && to.index !== undefined ? target[to.index] : null;
-  if (beside === moved) return placeOf(rule, moved);
+  // On itself, or beside its own line where it is alone: it is there already.
+  if (beside === moved || (next && next.length === 1 && next[0] === moved)) return placeOf(rule, moved);
   drop(rule, moved);
   const canJoin = target && lines.includes(target) && !isAlone(moved) && !target.some(isAlone);
   if (canJoin && target.length < LIMITS.values) {

@@ -491,6 +491,7 @@ function preferencesOf(host, deps, deadlines) {
       if (unsaved.has(name) || setAt[name] > before) continue; // set by the reader since: the stored value comes too late
       const value = setting.read(stored[name]);
       if (value !== null) held[name] = written(setting, value);
+      else if (setting.isForeign && setting.isForeign(stored[name])) held[name] = JSON.stringify(stored[name]); // so that nobody writes over it
       else if (stored[name] === null) delete held[name]; // taken back
     }
     deps.onPreferences();

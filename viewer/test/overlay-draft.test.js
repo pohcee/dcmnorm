@@ -52,3 +52,15 @@ test("the arrows reach every place", async () => {
   assert.deepEqual(go("down"), { tl: "series", bl: "A / B", tr: "", br: "X" });
   assert.equal(step(rule, placeOf(rule, value), "down"), null);
 });
+
+test("a line of one value that is dropped on itself, or right beside itself, stays", async () => {
+  const { put } = await load();
+  const A = T("A");
+  const rule = { corners: { bl: [[A], [T("B")], [T("C")]] } };
+  for (const to of [{ line: 0 }, { line: 0, isNew: true }, { line: 1, isNew: true }]) {
+    assert.deepEqual(put(rule, A, { corner: "bl", ...to }), { corner: "bl", line: 0, index: 0 }, JSON.stringify(to));
+    assert.equal(said(rule).bl, "A / B / C");
+  }
+  put(rule, A, { corner: "bl", line: 2, isNew: true });
+  assert.equal(said(rule).bl, "B / A / C");
+});

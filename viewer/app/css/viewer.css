@@ -2524,7 +2524,7 @@ body.dv-opening .thumb-progress {
 }
 
 /* A low pane has room for the first two lines of a corner; what warns of something is not among them (.pane-low below). */
-.pane-low .viewport-hud[data-dv-lines] > .hud-line:nth-child(n + 3):not(:has(> [data-own="notes"], > [data-own="study"], > [data-own="lossy"])) {
+.pane-low .viewport-hud[data-dv-lines] > .hud-line:nth-child(n + 3):not(:has(> [data-own="notes"], > [data-own="study"], > [data-own="lossy"], > [data-own="link"], > [data-field="studyDate"], .slide-lossy:not([hidden]))) {
   display: none;
 }
 
@@ -4415,6 +4415,12 @@ body.dv-chrome-compact > .navbar {
 }
 .slide-hud.hidden { display: none; }
 .slide-hud [hidden] { display: none !important; }
+/* A rule's lines are there without an open slide too: which study it is has to be seen while one opens, and when it can't. The
+   slide's own values are of no slide then. */
+.slide-hud.hidden:has(.hud-line) { display: block !important; }
+.slide-hud.hidden > :not(.slide-hud-lines),
+.slide-hud.hidden .slide-hud-lines > :not(.hud-line),
+.slide-hud.hidden :is(.slide-hud-mag-row, .slide-hud-value) { display: none; }
 .slide-hud-lines {
   position: absolute;
   top: 4px;

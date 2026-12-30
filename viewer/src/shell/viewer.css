@@ -3044,7 +3044,7 @@
 .dv-viewer:not(#_) .hud-line > .hud-field[title] { pointer-events: auto; }
 .dv-viewer:not(#_) .hud-line > * + .hud-own[data-own="link"] { margin-left: 6px; }
 .dv-viewer:not(#_) .hud-line > * ~ .hud-own[data-own="link"]::before { display: none !important; }
-.dv-viewer:not(#_) .pane-low .viewport-hud[data-dv-lines] > .hud-line:nth-child(n + 3):not(:has(> [data-own="notes"], > [data-own="study"], > [data-own="lossy"])) { display: none; }
+.dv-viewer:not(#_) .pane-low .viewport-hud[data-dv-lines] > .hud-line:nth-child(n + 3):not(:has(> [data-own="notes"], > [data-own="study"], > [data-own="lossy"], > [data-own="link"], > [data-field="studyDate"], .slide-lossy:not([hidden]))) { display: none; }
 .dv-viewer:not(#_) .viewport-hud .hud-field, .dv-viewer:not(#_) .viewport-hud .hud-title, .dv-viewer:not(#_) .study-panel-desc, .dv-viewer:not(#_) .thumb-item .thumb-title, .dv-viewer:not(#_) .fm-series, .dv-viewer:not(#_) .kis-label { text-align: match-parent; }
 .dv-viewer:not(#_) .viewport-hud .hud-field { color: #cfd8e6; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .dv-viewer:not(#_) .viewport-hud .hud-field:empty { display: none; }
@@ -3352,6 +3352,8 @@
 .dv-viewer:not(#_) .slide-hud { position: absolute; inset: 0; z-index: 6; container-type: inline-size; pointer-events: none; font-size: 11px; line-height: 1.35; color: #fff; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9), 0 0 4px rgba(0, 0, 0, 0.9); }
 .dv-viewer:not(#_) .slide-hud.hidden { display: none; }
 .dv-viewer:not(#_) .slide-hud [hidden] { display: none !important; }
+.dv-viewer:not(#_) .slide-hud.hidden:has(.hud-line) { display: block !important; }
+.dv-viewer:not(#_) .slide-hud.hidden > :not(.slide-hud-lines), .dv-viewer:not(#_) .slide-hud.hidden .slide-hud-lines > :not(.hud-line), .dv-viewer:not(#_) .slide-hud.hidden :is(.slide-hud-mag-row, .slide-hud-value) { display: none; }
 .dv-viewer:not(#_) .slide-hud-lines { position: absolute; top: 4px; right: 38px; display: flex; flex-direction: column; align-items: flex-end; max-width: calc(58% - 50px); }
 @container (max-width: 380px) {
   .dv-viewer:not(#_) .slide-hud-lines { top: 62px; right: 6px; max-width: calc(100% - 12px); }

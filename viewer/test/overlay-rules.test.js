@@ -233,3 +233,55 @@ test("values and rules of any size are done with in time", async () => {
   resolve({ org: many(10) }, { headers: Array.from({ length: 1000 }, () => ({ StationName: "S" })), view: "plane" });
   assert.ok(performance.now() - started < 3000, `${performance.now() - started} ms`);
 });
+
+test("each of several descriptions, tags, frames and calculated texts counts by itself", async () => {
+  const { resolve, studyRole } = await load();
+  const { stepsOf } = await import("../src/overlay-rules/attributes.js");
+  const say = (value, image, options) => texts(resolve({ org: set(rule("r", { tr: [[value]] })) }, image, options).tr)[0];
+  // A phrase is in one of the two, not across them.
+  const header = { ...CT, SeriesDescription: "AXIAL", ProtocolName: "CHEST" };
+  const fits = (text) => resolve({ org: set(rule("r", { tr: [[{ text: "x" }]] }, { descriptions: [text] })) }, { headers: [header] }).tr.rule === "r";
+  assert.deepEqual(["axial", "chest", "axial chest"].map(fits), [true, true, false]);
+  // Written as what it is: here the second tag has it.
+  const date = { date: (d) => `<${d}>` };
+  assert.equal(say({ tag: ["StationName", "StudyDate"] }, { headers: [CT] }, date), "<20260101>");
+  assert.equal(say({ tag: ["StudyDate", "StationName"] }, { headers: [{ StationName: "20260101" }] }, date), "20260101");
+  // Tiles: several frames of one image.
+  const enhanced = { PerFrameFunctionalGroupsSequence: ["1", "2", "1"].map((SliceThickness) => ({ PixelMeasuresSequence: [{ SliceThickness }] })) };
+  const tiles = (...frame) => say({ tag: "SliceThickness" }, { headers: frame.map(() => enhanced), frame, view: "tiles" });
+  assert.deepEqual([tiles(0, 2), tiles(1), tiles(0, 1)], ["1", "2", undefined]);
+  // A calculated text has the same length at most as an attribute's.
+  assert.equal([...say({ value: "studyDescription" }, { headers: [CT], values: { studyDescription: "x".repeat(500) } })].length, 200);
+  const S = (uid) => ({ studyInstanceUID: uid, studyDate: "20260101" });
+  const study = studyRole(S("a"), S("b"), [], { marks: { b: Array.from({ length: 20 }, (_, i) => `word ${i} ${"y".repeat(20)}`) } });
+  assert.equal([...say({ value: "studyRole" }, { headers: [CT], study })].length, 200);
+  // A private tag of letters is no keyword.
+  assert.deepEqual([stepsOf("ABCD1005"), stepsOf("SliceThickness")], [[{ hex: "ABCD1005" }], [{ keyword: "SliceThickness" }]]);
+});
+
+test("a host's own call: what is wrong in a set isn't used, the rest is", async () => {
+  const { resolve } = await load();
+  const org = set(rule("wrong", { tr: [[{ text: "no" }]] }, { nonsense: ["x"] }), rule("right", { tr: [[{ text: "yes" }]] }));
+  assert.equal(resolve({ org }, { headers: [CT] }).tr.rule, "right");
+  assert.equal(resolve({ org: { version: 9, rules: [] }, personal: 3 }, { headers: [CT] }).bl.scope, "builtin");
+});
+
+test("tiles are asked for by image and frame", async () => {
+  const { imageOf } = await import("../src/config/overlay.js");
+  const { DV } = globalThis;
+  const had = { ...DV, grid: globalThis.DVTileGrid };
+  globalThis.DVTileGrid = { GRIDS: { "2x2": [2, 2] } };
+  Object.assign(DV, { getSeriesImageInstances: () => [{ sopInstanceUID: "a" }, { sopInstanceUID: "b" }], studySummary: () => ({ studyInstanceUID: "s" }), hangingRules: {} });
+  const cells = [{ imageIndex: 0, frameIndex: 0 }, { imageIndex: 0, frameIndex: 1 }, { imageIndex: 1, frameIndex: 0 }, null];
+  const controller = {
+    studyEntry: {}, selectedSeries: {}, tileMode: { active: true, grid: "2x2", cellPosition: (i) => cells[i] }, _slideOwnsPane: () => false,
+    getSelectedInstanceMetadata: () => null, findInstanceMetadataBySop: (_, sop) => ({ sop }),
+  };
+  try {
+    const { headers, frame, view } = imageOf(controller, {});
+    assert.deepEqual([view, headers.map(({ sop }) => sop), frame], ["tiles", ["a", "a", "b"], [0, 1, 0]]);
+  } finally {
+    globalThis.DVTileGrid = had.grid;
+    for (const name of ["getSeriesImageInstances", "studySummary", "hangingRules"]) DV[name] = had[name];
+  }
+});

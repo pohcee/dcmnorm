@@ -1574,7 +1574,7 @@ await mount(element, { storage, studyUid, config: { overlay }, studyRoles: { [fi
 ```
 
 **A corner** (`tl`, `tr`, `bl`, `br`) is a list of lines, a line is a list of values, shown with " · " between them. A value that the image
-doesn't have isn't shown, nor a line without any. Where a pane is too low for all its lines, the last ones of plain text are left out, never what the viewer has to say (`study`, `notes`, `lossy`). "Image data missing" and the icons of what the study has about the image are no values: no rule moves or hides them. A value is one of:
+doesn't have isn't shown, nor a line without any. Where a pane is too low for all its lines, the last ones of plain text are left out, never what the viewer has to say (`study`, `notes`, `lossy`, `link`) or the study's date. "Image data missing" and the icons of what the study has about the image are no values: no rule moves or hides them. A value is one of:
 
 - `{ value }`, what the viewer calculates: `series`, `image`, `window`, `zoom`, `link`, `study` (the study's date, or which prior it is),
   `notes` (registration, fusion, what is missing or failed), `lossy`; on slides `magnification`, `slide`, `level`, `focalPlane`, `opticalPath`

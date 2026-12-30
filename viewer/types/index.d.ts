@@ -229,7 +229,7 @@ export interface ViewerSession {
   /** The rules of the text on the images (docs/viewer.md "Text on the images"). Feature "overlay-rules". */
   readonly overlayRules: {
     /** Those that count, in the order they are asked: the first that fits a pane and sets a corner gives it. */
-    get(): { rule: OverlayRule; scope: OverlayRuleScope }[];
+    get(): { rule: OverlayRule; scope: OverlayRuleScope | "builtin" }[];
     /** Which rule gave each corner of a pane (its number, the active one without); `null` when it shows no study. */
     explain(pane?: number): OverlayExplanation | null;
     /** Shows the editor; `false` where `config.allow.editOverlays` is `false` or no study is open. */

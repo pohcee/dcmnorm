@@ -172,11 +172,11 @@ export function stepsOf(path) {
   if (typeof path !== "string" || !path.trim() || path.length > 200) return "must be an attribute's keyword or tag";
   const steps = [];
   for (const part of path.trim().split(".")) {
-    if (KEYWORD.test(part)) {
+    const found = TAG.exec(part.trim()); // first: a private tag may look like a word (ABCD1005)
+    if (!found && KEYWORD.test(part)) {
       steps.push({ keyword: part });
       continue;
     }
-    const found = TAG.exec(part.trim());
     if (!found) return `${JSON.stringify(part)} is neither a keyword nor a tag`;
     const hex = `${found[1]}${found[2]}`.toUpperCase();
     if (isPrivate(hex)) steps.push({ hex });

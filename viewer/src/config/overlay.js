@@ -38,24 +38,28 @@ function viewOf(controller) {
   return controller.isImageSelectionActive() ? "stack" : "document";
 }
 
+// -> { headers, frame }, as `resolve` takes them.
 const all = new WeakMap(); // a series' list of images -> their headers, for as long as the study's metadata is the same
 function headersOf(controller, view) {
   const one = controller.getSelectedInstanceMetadata();
-  if (view !== "plane" && view !== "3d" && view !== "tiles") return one ? [one] : [];
+  const frame = controller.selectedFrameIndex || 0;
+  if (view !== "plane" && view !== "3d" && view !== "tiles") return { headers: one ? [one] : [], frame };
   const images = DV.getSeriesImageInstances(controller.selectedSeries);
   const headerOf = (image) => image && controller.findInstanceMetadataBySop(image.seriesInstanceUID, image.sopInstanceUID);
   if (view === "tiles") {
     const tiles = controller.tileMode;
     const [rows, columns] = globalThis.DVTileGrid.GRIDS[tiles.grid] || [1, 1];
     const shown = Array.from({ length: rows * columns }, (_, i) => tiles.cellPosition(i)).filter(Boolean);
-    return [...new Set(shown.map((cell) => images[cell.imageIndex]))].map(headerOf).filter(Boolean);
+    // Two frames of one image may say different things.
+    const cells = shown.map((cell) => ({ header: headerOf(images[cell.imageIndex]), frame: cell.frameIndex || 0 })).filter(({ header }) => header);
+    return { headers: cells.map(({ header }) => header), frame: cells.map((cell) => cell.frame) };
   }
   const { metadata } = controller.studyEntry;
   const held = all.get(controller.selectedSeries);
-  if (held && held.metadata === metadata && held.count === images.length) return held.headers;
+  if (held && held.metadata === metadata && held.count === images.length) return { headers: held.headers, frame };
   const headers = images.map(headerOf).filter(Boolean);
   all.set(controller.selectedSeries, { metadata, count: images.length, headers });
-  return headers;
+  return { headers, frame };
 }
 
 /** What `resolve` needs of a pane; null when it shows no study. studies: { open, others, settled, marks } (apply.js). */
@@ -65,7 +69,7 @@ export function imageOf(controller, studies, texts = {}) {
   const { open, others, settled, marks } = studies;
   const study = DV.studySummary(controller.studyEntry);
   const role = rolesOf(DV.hangingRules)(open, study, others, { settled, marks });
-  return { headers: headersOf(controller, view), frame: controller.selectedFrameIndex || 0, view, study: role, values: texts };
+  return { ...headersOf(controller, view), view, study: role, values: texts };
 }
 
 /** Changes when a pane may need other text. Asked at every move of a view: it reads no header. */
@@ -183,7 +187,7 @@ const hasWords = (pane, line) =>
 
 /**
  * Where a corner has more lines than half of the pane has room for, the last ones of plain text go. What the viewer has to say (which study
- * it is, what is missing, "Lossy") always stays. `height`: of the pane's image area, when it is another one now.
+ * it is, its date, what is missing, "Lossy") always stays. `height`: of the pane's image area, when it is another one now.
  */
 export function fitLines(pane, height) {
   if (height) heights.set(pane, height);
@@ -194,7 +198,7 @@ export function fitLines(pane, height) {
     const lines = [...box.querySelectorAll(LINES)];
     let over = lines.filter((line) => hasWords(pane, line)).length - most;
     for (const line of lines.reverse()) {
-      const goes = over > 0 && hasWords(pane, line) && !line.querySelector(":scope > .hud-own");
+      const goes = over > 0 && hasWords(pane, line) && !line.querySelector(':scope > .hud-own, :scope > [data-field="studyDate"]');
       if (goes) over -= 1;
       line.toggleAttribute("data-cut", goes);
     }
