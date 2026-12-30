@@ -885,6 +885,97 @@ fn dicom_json_keeps_number_text_and_character_set() {
     }
 }
 
+/// pohcee/dcmnorm#290: letters whose second byte is 0x5C, the code of the backslash, through
+/// writing, reading and DICOM JSON, in every kind of character set that has them and in the
+/// other multi-byte ones. The text is made up.
+#[test]
+fn letters_with_a_backslash_byte_are_kept() {
+    let source = std::fs::read(files_dir().join("mr_small.dcm")).unwrap();
+    let address = "東京都架空区二丁目八番一号";
+    // the character sets, a name, two values, and the bytes the second value ends the first with
+    type Case<'a> = (&'a [&'a str], &'a str, [&'a str; 2], &'a [u8]);
+    let cases: [Case; 9] = [
+        (
+            &["ISO 2022 IR 87"],
+            "目黒^太郎",
+            [address, "目"],
+            b"\x1b(B\\\x1b$BL\\\x1b(B",
+        ),
+        (
+            &["", "ISO 2022 IR 87"],
+            "Meguro^Taro=目黒^太郎",
+            [address, "目"],
+            b"\x1b(B\\\x1b$BL\\\x1b(B",
+        ),
+        (
+            &["ISO 2022 IR 13", "ISO 2022 IR 87"],
+            "ﾒｸﾞﾛ^ﾀﾛｳ=目黒^太郎",
+            [address, "ﾒ"],
+            b"\x1b(B\\\xd2",
+        ),
+        (
+            &["", "ISO 2022 IR 87", "ISO 2022 IR 159"],
+            "目^伙",
+            ["目伙", "伙"],
+            b"\x1b(B\\\x1b$(D0\\\x1b(B",
+        ),
+        (
+            &["", "ISO 2022 IR 58"],
+            "Wang=王^小东",
+            ["虚构市", "路"],
+            b"\\\x1b$)A\xc2\xb7",
+        ),
+        (
+            &["", "ISO 2022 IR 149"],
+            "Hong=홍^길동",
+            ["가상시", "가"],
+            b"\\\x1b$)C\xb0\xa1",
+        ),
+        (&["GBK"], "王^俓", ["二乗", "乗"], b"\\\x81\\"),
+        (&["GB18030"], "王^俓㐂", ["㐂乗", "乗"], b"\\\x81\\"),
+        (
+            &["ISO_IR 192"],
+            "目黒^太郎",
+            [address, "目"],
+            "\\目".as_bytes(),
+        ),
+    ];
+    for (charset, name, values, end) in cases {
+        let mut document = read_bytes(&source, LOAD);
+        for (tag, vr, value) in [
+            (0x0008_0005, VR::CS, strings(charset)),
+            (0x0010_0010, VR::PN, strings(&[name])),
+            (0x0010_1001, VR::PN, strings(&[name, name])),
+            (0x0010_1040, VR::LO, strings(&values)),
+            (0x0010_2160, VR::SH, strings(&values)),
+            (0x0010_4000, VR::LT, strings(&[values[0]])),
+        ] {
+            document.dataset.insert(TreeElement { tag, vr, value });
+        }
+        let bytes = write_bytes(&document, &BulkSource::None);
+        assert!(bytes.windows(end.len()).any(|w| w == end), "{charset:?}");
+        let check = |bytes: &[u8]| {
+            let back = read_bytes(bytes, LOAD);
+            for (tag, value) in [
+                (0x0010_0010, strings(&[name])),
+                (0x0010_1001, strings(&[name, name])),
+                (0x0010_1040, strings(&values)),
+                (0x0010_2160, strings(&values)),
+                (0x0010_4000, strings(&[values[0]])),
+            ] {
+                let read = &back.dataset.get(tag).unwrap().value;
+                assert_eq!(*read, value, "{charset:?} {tag:08X}");
+            }
+            back
+        };
+        let back = check(&bytes);
+        assert_eq!(write_bytes(&back, &BulkSource::None), bytes, "{charset:?}");
+        for format in [DicomJsonFormat::Flat, DicomJsonFormat::Standard] {
+            check(&json_round_trip(&bytes, format, DicomJsonBulkDataMode::Uri).unwrap());
+        }
+    }
+}
+
 /// A truncated Part 10 source read through a random-access reader is an error, not a read of
 /// the whole source; only File-Meta-less and deflated sources are read in full.
 #[test]

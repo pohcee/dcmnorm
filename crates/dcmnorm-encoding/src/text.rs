@@ -16,9 +16,9 @@
 //! | ISO-IR 127 (ISO-8859-6): The Latin/Arabic character set | ✓ | ✓ |
 //! | ISO-IR 138 (ISO-8859-8): The Latin/Hebrew character set | ✓ | ✓ |
 //! | ISO-IR 144 (ISO-8859-5): The Latin/Cyrillic character set | ✓ | ✓ |
-//! | ISO-IR 148 (ISO-8859-9): Latin no. 5, the Turkish character set  | x | x |
+//! | ISO-IR 148 (ISO-8859-9): Latin no. 5, the Turkish character set  | with ISO 2022 | with ISO 2022 |
 //! | ISO-IR 149 (WINDOWS_949): The KS X 1001 character set (Korean) | ✓ | ✓ |
-//! | ISO-IR 159: The JIS X 0212-1990 character set (supplementary Japanese characters) | x | x |
+//! | ISO-IR 159: The JIS X 0212-1990 character set (supplementary Japanese characters) | ✓ | ✓ |
 //! | ISO-IR 166 (WINDOWS_874): The TIS 620-2533 character set (Thai) | ✓ | ✓ |
 //! | ISO-IR 192: The Unicode character set based on the UTF-8 encoding | ✓ | ✓ |
 //! | GB18030: The Simplified Chinese character set | ✓ | ✓ |
@@ -91,6 +91,24 @@ pub trait TextCodec {
     /// feature multiple text values by using the backslash character ('\')
     /// as the value delimiter.
     fn encode(&self, text: &str) -> EncodeResult<Vec<u8>>;
+
+    /// Split the encoded text of an element into its values, each to be [decoded](Self::decode)
+    /// by itself.
+    ///
+    /// The delimiter is the backslash, 0x5C. In multi-byte character sets that byte may also be
+    /// half of a character, as in `目` (JIS X 0208) or `乗` (GBK), where it does not delimit.
+    /// The default is for character sets without such characters: it splits at every 0x5C.
+    /// There is always at least one value, which may be empty.
+    ///
+    /// ```
+    /// use dcmnorm_encoding::text::{SpecificCharacterSet, TextCodec};
+    ///
+    /// let charset = SpecificCharacterSet::from_code("GBK").unwrap();
+    /// assert_eq!(charset.split_values(b"\x81\\\\A"), [&b"\x81\\"[..], &b"A"[..]]);
+    /// ```
+    fn split_values<'a>(&self, text: &'a [u8]) -> Vec<&'a [u8]> {
+        text.split(|byte| *byte == b'\\').collect()
+    }
 }
 
 impl<T: ?Sized> TextCodec for Box<T>
@@ -108,6 +126,10 @@ where
     fn encode(&self, text: &str) -> EncodeResult<Vec<u8>> {
         self.as_ref().encode(text)
     }
+
+    fn split_values<'a>(&self, text: &'a [u8]) -> Vec<&'a [u8]> {
+        self.as_ref().split_values(text)
+    }
 }
 
 impl<T: ?Sized> TextCodec for &'_ T
@@ -124,6 +146,10 @@ where
 
     fn encode(&self, text: &str) -> EncodeResult<Vec<u8>> {
         (**self).encode(text)
+    }
+
+    fn split_values<'a>(&self, text: &'a [u8]) -> Vec<&'a [u8]> {
+        (**self).split_values(text)
     }
 }
 
@@ -213,6 +239,10 @@ impl TextCodec for SpecificCharacterSet {
     fn encode(&self, text: &str) -> EncodeResult<Vec<u8>> {
         self.0.encode(text)
     }
+
+    fn split_values<'a>(&self, text: &'a [u8]) -> Vec<&'a [u8]> {
+        self.0.split_values(text)
+    }
 }
 
 /// An enum type for individual supported character sets.
@@ -284,6 +314,9 @@ impl CharsetImpl {
             "ISO_IR_166" | "ISO_IR 166" | "ISO 2022 IR 166" => Some(IsoIr166),
             "ISO_IR_192" | "ISO_IR 192" => Some(IsoIr192),
             "GB18030" => Some(Gb18030),
+            "ISO_IR_159" | "ISO_IR 159" | "ISO 2022 IR 159" => {
+                crate::iso2022::Iso2022::single("ISO 2022 IR 159").map(Iso2022)
+            }
             "GBK" | "GB2312" | "ISO 2022 IR 58" => Some(Gbk),
             _ => None,
         }
@@ -361,6 +394,63 @@ impl TextCodec for CharsetImpl {
                 .map_err(|message| EncodeCustomSnafu { message }.build()),
         }
     }
+
+    fn split_values<'a>(&self, text: &'a [u8]) -> Vec<&'a [u8]> {
+        match self {
+            CharsetImpl::IsoIr13 => IsoIr13CharacterSetCodec.split_values(text),
+            CharsetImpl::IsoIr87 => IsoIr87CharacterSetCodec.split_values(text),
+            CharsetImpl::IsoIr149 => IsoIr149CharacterSetCodec.split_values(text),
+            CharsetImpl::Gb18030 => Gb18030CharacterSetCodec.split_values(text),
+            CharsetImpl::Gbk => GBKCharacterSetCodec.split_values(text),
+            CharsetImpl::Iso2022(charset) => charset.split_values(text),
+            // the single-byte character sets, and UTF-8, where bytes below 0x80 are only ASCII
+            _ => DefaultCharacterSetCodec.split_values(text),
+        }
+    }
+}
+
+/// Split text in a character set whose two-byte characters begin with one of `lead` and may end
+/// in 0x5C. A pair the character set doesn't have is not a character, so its 0x5C delimits.
+fn split_double_byte<'a>(
+    encoding: &dyn Encoding,
+    lead: fn(u8) -> bool,
+    text: &'a [u8],
+) -> Vec<&'a [u8]> {
+    let mut values = Vec::new();
+    let (mut start, mut i) = (0, 0);
+    while i < text.len() {
+        if text[i] == b'\\' {
+            values.push(&text[start..i]);
+            start = i + 1;
+        } else if lead(text[i]) {
+            i += match text.get(i + 1) {
+                Some(b'\\') => {
+                    let known = encoding
+                        .decode(&text[i..i + 2], DecoderTrap::Strict)
+                        .is_ok();
+                    usize::from(known)
+                }
+                // any other trail byte; the third byte of four in GB18030 is a lead byte again,
+                // with a digit after it
+                Some(trail) if *trail >= 0x30 => 1,
+                _ => 0,
+            };
+        }
+        i += 1;
+    }
+    values.push(&text[start..]);
+    values
+}
+
+/// The character set for text with escape sequences in a data set that declares only `code`.
+/// Code extension takes more than one value of Specific Character Set, but there are files that
+/// name only the set they switch to. `None` for text without escape sequences.
+fn extended(code: &str, text: &[u8]) -> Option<crate::iso2022::Iso2022> {
+    if text.contains(&0x1B) {
+        crate::iso2022::Iso2022::single(code)
+    } else {
+        None
+    }
 }
 
 fn decode_text_trap(
@@ -406,6 +496,44 @@ macro_rules! decl_character_set {
     };
 }
 
+/// Like `decl_character_set`, for a character set with two-byte characters: `$lead` tells their
+/// first bytes, `$extended` is the ISO 2022 term for text that has escape sequences.
+macro_rules! decl_double_byte_character_set {
+    ($typ: ident, $term: literal, $val: expr, $lead: expr, $extended: expr) => {
+        #[derive(Debug, Default, Copy, Clone, Eq, Hash, PartialEq)]
+        #[doc = "Data type for the "]
+        #[doc = $term]
+        #[doc = "character set encoding."]
+        pub struct $typ;
+
+        impl TextCodec for $typ {
+            fn name(&self) -> Cow<'static, str> {
+                Cow::Borrowed($term)
+            }
+
+            fn decode(&self, text: &[u8]) -> DecodeResult<String> {
+                if let Some(charset) = extended($extended, text) {
+                    return Ok(charset.decode(text));
+                }
+                $val.decode(text, DecoderTrap::Call(decode_text_trap))
+                    .map_err(|message| DecodeCustomSnafu { message }.build())
+            }
+
+            fn encode(&self, text: &str) -> EncodeResult<Vec<u8>> {
+                $val.encode(text, EncoderTrap::Strict)
+                    .map_err(|message| EncodeCustomSnafu { message }.build())
+            }
+
+            fn split_values<'a>(&self, text: &'a [u8]) -> Vec<&'a [u8]> {
+                match extended($extended, text) {
+                    Some(charset) => charset.split_values(text),
+                    None => split_double_byte($val, $lead, text),
+                }
+            }
+        }
+    };
+}
+
 /// Data type representing the default character set.
 #[derive(Debug, Default, Copy, Clone, Eq, Hash, PartialEq)]
 pub struct DefaultCharacterSetCodec;
@@ -430,8 +558,15 @@ impl TextCodec for DefaultCharacterSetCodec {
     }
 }
 
-decl_character_set!(IsoIr13CharacterSetCodec, "ISO_IR 13", WINDOWS_31J);
-decl_character_set!(IsoIr87CharacterSetCodec, "ISO_IR 87", ISO_2022_JP);
+// The standard only has the single-byte JIS X 0201 here. The bytes it leaves out are the first
+// ones of Shift JIS, which some writers store under this name.
+decl_double_byte_character_set!(
+    IsoIr13CharacterSetCodec,
+    "ISO_IR 13",
+    WINDOWS_31J,
+    |byte| matches!(byte, 0x81..=0x9F | 0xE0..=0xFC),
+    "ISO 2022 IR 13"
+);
 decl_character_set!(IsoIr100CharacterSetCodec, "ISO_IR 100", ISO_8859_1);
 decl_character_set!(IsoIr101CharacterSetCodec, "ISO_IR 101", ISO_8859_2);
 decl_character_set!(IsoIr109CharacterSetCodec, "ISO_IR 109", ISO_8859_3);
@@ -440,11 +575,67 @@ decl_character_set!(IsoIr126CharacterSetCodec, "ISO_IR 126", ISO_8859_7);
 decl_character_set!(IsoIr127CharacterSetCodec, "ISO_IR 127", ISO_8859_6);
 decl_character_set!(IsoIr138CharacterSetCodec, "ISO_IR 138", ISO_8859_8);
 decl_character_set!(IsoIr144CharacterSetCodec, "ISO_IR 144", ISO_8859_5);
-decl_character_set!(IsoIr149CharacterSetCodec, "ISO_IR 149", WINDOWS_949);
+decl_double_byte_character_set!(
+    IsoIr149CharacterSetCodec,
+    "ISO_IR 149",
+    WINDOWS_949,
+    |byte| byte >= 0x81,
+    "ISO 2022 IR 149"
+);
 decl_character_set!(IsoIr166CharacterSetCodec, "ISO_IR 166", WINDOWS_874);
 decl_character_set!(Utf8CharacterSetCodec, "ISO_IR 192", UTF_8);
-decl_character_set!(Gb18030CharacterSetCodec, "GB18030", GB18030);
-decl_character_set!(GBKCharacterSetCodec, "GBK", GBK);
+decl_double_byte_character_set!(
+    Gb18030CharacterSetCodec,
+    "GB18030",
+    GB18030,
+    |byte| (0x81..=0xFE).contains(&byte),
+    "ISO 2022 IR 58"
+);
+decl_double_byte_character_set!(
+    GBKCharacterSetCodec,
+    "GBK",
+    GBK,
+    |byte| (0x81..=0xFE).contains(&byte),
+    "ISO 2022 IR 58"
+);
+
+/// Data type for the ISO_IR 87 character set encoding.
+#[derive(Debug, Default, Copy, Clone, Eq, Hash, PartialEq)]
+pub struct IsoIr87CharacterSetCodec;
+
+impl TextCodec for IsoIr87CharacterSetCodec {
+    fn name(&self) -> Cow<'static, str> {
+        Cow::Borrowed("ISO_IR 87")
+    }
+
+    fn decode(&self, text: &[u8]) -> DecodeResult<String> {
+        Ok(iso_ir_87().decode(text))
+    }
+
+    fn encode(&self, text: &str) -> EncodeResult<Vec<u8>> {
+        let mut bytes = ISO_2022_JP
+            .encode(text, EncoderTrap::Strict)
+            .map_err(|message| EncodeCustomSnafu { message }.build())?;
+        // G0 returns to ASCII before the end of a value (PS3.5 6.1.2.5.3), which this encoder
+        // leaves out: without it the delimiter after the value reads as part of a character
+        if text
+            .chars()
+            .next_back()
+            .is_some_and(|ch| !(ch.is_ascii() || matches!(ch, '\u{A5}' | '\u{203E}')))
+        {
+            bytes.extend_from_slice(b"\x1b(B");
+        }
+        Ok(bytes)
+    }
+
+    fn split_values<'a>(&self, text: &'a [u8]) -> Vec<&'a [u8]> {
+        iso_ir_87().split_values(text)
+    }
+}
+
+fn iso_ir_87() -> crate::iso2022::Iso2022 {
+    crate::iso2022::Iso2022::single("ISO 2022 IR 87").expect("a known character set")
+}
 
 /// The result of a text validation procedure (please see [`validate_iso_8859`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -545,8 +736,12 @@ mod tests {
     #[test]
     fn iso_ir_87_baseline() {
         let codec = SpecificCharacterSet(CharsetImpl::IsoIr87);
-        test_codec(&codec, "山田^太郎", b"\x1b$B;3ED\x1b(B^\x1b$BB@O:");
-        test_codec(&codec, "やまだ^たろう", b"\x1b$B$d$^$@\x1b(B^\x1b$B$?$m$&");
+        test_codec(&codec, "山田^太郎", b"\x1b$B;3ED\x1b(B^\x1b$BB@O:\x1b(B");
+        test_codec(
+            &codec,
+            "やまだ^たろう",
+            b"\x1b$B$d$^$@\x1b(B^\x1b$B$?$m$&\x1b(B",
+        );
     }
 
     #[test]
@@ -668,5 +863,66 @@ mod tests {
         let rw2 = codec.decode(&gb2312_bytes).expect("decoding");
 
         assert_eq!(rw2, "使其与原始仓库保持一致");
+    }
+
+    fn read(code: &str, bytes: &[u8]) -> Vec<String> {
+        let codec = SpecificCharacterSet::from_code(code).unwrap();
+        let values = codec.split_values(bytes);
+        values.iter().map(|v| codec.decode(v).unwrap()).collect()
+    }
+
+    /// pohcee/dcmnorm#290
+    #[test]
+    fn a_backslash_byte_within_a_character_does_not_split() {
+        assert_eq!(read("GBK", b"\x82\\\xc2\xb7\\\x81\\"), ["俓路", "乗"]);
+        assert_eq!(
+            read("GB18030", b"\x81\x39\xef\x31\\\x81\\\\A"),
+            ["㐂", "乗", "A"]
+        );
+        assert_eq!(read("ISO_IR 13", b"\x83\\\x95\\\\\x8f\\"), ["ソ表", "十"]);
+        assert_eq!(read("ISO_IR 13", b"\xb1\\\xb2"), ["ｱ", "ｲ"]);
+        assert_eq!(read("ISO 2022 IR 87", b"\x1b$BL\\\x1b(B\\A"), ["目", "A"]);
+        assert_eq!(read("ISO 2022 IR 159", b"\x1b$(D0\\\x1b(B\\A"), ["伙", "A"]);
+        assert_eq!(read("ISO_IR 149", b"\xb0\xa1\\\xb3\xaa"), ["가", "나"]);
+        assert_eq!(read("ISO_IR 192", "目\\乗".as_bytes()), ["目", "乗"]);
+        assert_eq!(read("ISO_IR 100", b"\xe9\\\xe8"), ["é", "è"]);
+        // no such character: the backslash delimits
+        assert_eq!(read("ISO_IR 13", b"\xeb\\A").len(), 2);
+        assert_eq!(read("GBK", b"\x81"), ["\\201"]);
+        assert_eq!(read("GBK", b""), [""]);
+    }
+
+    /// Every character ending in 0x5C is one value, wherever it is.
+    #[test]
+    fn no_character_is_split() {
+        for (code, leads) in [
+            ("GBK", 0x81..=0xFEu8),
+            ("GB18030", 0x81..=0xFE),
+            ("ISO_IR 13", 0x81..=0xFC),
+        ] {
+            let codec = SpecificCharacterSet::from_code(code).unwrap();
+            let mut known = 0;
+            for lead in leads {
+                let pair = [lead, b'\\'];
+                let text = codec.decode(&pair).unwrap();
+                if text.chars().count() == 1 {
+                    known += 1;
+                    let two = [&pair[..], b"\\", &pair[..]].concat();
+                    assert_eq!(codec.split_values(&two), [&pair[..], &pair[..]]);
+                }
+            }
+            assert!(known > 30, "{}: {}", code, known);
+        }
+    }
+
+    /// Files that name only the character set their text switches to.
+    #[test]
+    fn a_single_iso_2022_character_set_follows_escape_sequences() {
+        let korean = b"\x1b$)C\xb0\xa1^\x1b$)C\xb3\xaa\\A";
+        assert_eq!(read("ISO 2022 IR 149", korean), ["가^나", "A"]);
+        let chinese = b"\x1b$)A\xd6\xd0\\\x1b$)A\xc2\xb7";
+        assert_eq!(read("ISO 2022 IR 58", chinese), ["中", "路"]);
+        let japanese = b"\xb1\\\x1b$BL\\\x1b(B";
+        assert_eq!(read("ISO 2022 IR 13", japanese), ["ｱ", "目"]);
     }
 }

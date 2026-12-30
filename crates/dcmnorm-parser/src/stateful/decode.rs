@@ -584,27 +584,22 @@ where
             _ => true,
         };
 
-        let parts: Result<_> = if use_charset_declared {
-            self.buffer
-                .split(|v| *v == b'\\')
-                .map(|slice| {
-                    self.text.decode(slice).context(DecodeTextSnafu {
-                        position: self.position,
-                    })
-                })
-                .collect()
+        let codec: &dyn TextCodec = if use_charset_declared {
+            &self.text
         } else {
-            self.buffer
-                .split(|v| *v == b'\\')
-                .map(|slice| {
-                    DefaultCharacterSetCodec
-                        .decode(slice)
-                        .context(DecodeTextSnafu {
-                            position: self.position,
-                        })
-                })
-                .collect()
+            &DefaultCharacterSetCodec
         };
+        // the character set tells which 0x5C bytes are delimiters and which are half of a
+        // character (pohcee/dcmnorm#290)
+        let parts: Result<_> = codec
+            .split_values(&self.buffer)
+            .into_iter()
+            .map(|slice| {
+                codec.decode(slice).context(DecodeTextSnafu {
+                    position: self.position,
+                })
+            })
+            .collect();
 
         self.position += len as u64;
         Ok(PrimitiveValue::Strs(parts?))

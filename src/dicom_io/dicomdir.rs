@@ -49,6 +49,7 @@ use dcmnorm_core::header::{DataElement, Header, Length, Tag};
 use dcmnorm_core::value::{DataSetSequence, PrimitiveValue, Value};
 use dcmnorm_core::VR;
 use dcmnorm_dictionary::uids;
+use dcmnorm_encoding::text::{SpecificCharacterSet, TextCodec};
 use dcmnorm_encoding::transfer_syntax::TransferSyntaxIndex;
 use dcmnorm_object::{DefaultDicomObject, FileMetaTableBuilder, InMemDicomObject, InMemElement};
 use dcmnorm_transcode::TransferSyntaxRegistry;
@@ -1995,8 +1996,8 @@ fn entity_keys(
     for key in keys {
         if let Some(element) = instances
             .iter()
-            .find_map(|r| non_empty_element(&r.entry.dataset, key.tag))
-            .and_then(|e| key_element(e, key))
+            .find_map(|r| Some((non_empty_element(&r.entry.dataset, key.tag)?, *r)))
+            .and_then(|(e, r)| key_element(e, key, &r.entry.dataset))
         {
             out.put(element);
             continue;
@@ -2008,11 +2009,11 @@ fn entity_keys(
                 let fallback = key.fallbacks.iter().find_map(|&tag| {
                     instances
                         .iter()
-                        .find_map(|r| non_empty_element(&r.entry.dataset, tag))
-                        .map(|e| (e, tag))
+                        .find_map(|r| Some((non_empty_element(&r.entry.dataset, tag)?, *r)))
+                        .map(|(e, r)| (e, tag, r))
                 });
-                if let Some((element, from)) = fallback {
-                    let value = element_string(element);
+                if let Some((element, from, source)) = fallback {
+                    let value = element_string(element, &source.entry.dataset);
                     synthesize(
                         &mut out,
                         report,
@@ -2049,7 +2050,7 @@ fn leaf_record(item: &Resolved, report: &mut DicomdirReport, today: &str) -> InM
     let mut out = InMemDicomObject::new_empty();
     for key in leaf_keys(item.record_type) {
         if let Some(element) =
-            lookup_leaf_key(ds, key.tag, item.record_type).and_then(|e| key_element(&e, key))
+            lookup_leaf_key(ds, key.tag, item.record_type).and_then(|e| key_element(&e, key, ds))
         {
             out.put(element);
             continue;
@@ -2066,7 +2067,7 @@ fn leaf_record(item: &Resolved, report: &mut DicomdirReport, today: &str) -> InM
                     .iter()
                     .find_map(|&tag| non_empty_element(ds, tag).map(|e| (e, tag)));
                 if let Some((element, from)) = fallback {
-                    let value = element_string(element);
+                    let value = element_string(element, ds);
                     synthesize(
                         &mut out,
                         report,
@@ -2148,7 +2149,7 @@ fn leaf_record(item: &Resolved, report: &mut DicomdirReport, today: &str) -> InM
     ));
     if let Some(related) = ds
         .get(RELATED_GENERAL_SOP_CLASS_UID)
-        .filter(|e| !element_string(e).is_empty())
+        .filter(|e| !element_string(e, ds).is_empty())
     {
         out.put(DataElement::new(
             REFERENCED_RELATED_GENERAL_SOP_CLASS_UID_IN_FILE,
@@ -2484,13 +2485,34 @@ fn trim_value(s: &str) -> &str {
     s.trim_matches(|c: char| c == ' ' || c == '\0')
 }
 
-fn element_string(element: &InMemElement) -> String {
+/// The text values of a standard attribute that arrived as UN, in the character set of its data
+/// set `ds`. Without one, UTF-8 is tried: more than the default repertoire was stored anyway.
+fn un_text_values(bytes: &[u8], ds: &InMemDicomObject) -> Vec<String> {
+    let charset = ds.specific_character_set();
+    charset
+        .split_values(bytes)
+        .into_iter()
+        .map(|value| {
+            let text = if charset == SpecificCharacterSet::default() {
+                String::from_utf8_lossy(value).into_owned()
+            } else {
+                charset
+                    .decode(value)
+                    .unwrap_or_else(|_| String::from_utf8_lossy(value).into_owned())
+            };
+            trim_value(&text).to_owned()
+        })
+        .collect()
+}
+
+/// The text of `element`, which is from the data set `ds`.
+fn element_string(element: &InMemElement, ds: &InMemDicomObject) -> String {
     if element.vr() == VR::UN {
         // A standard attribute that arrived as UN (Implicit VR converted to Explicit VR by a
         // system that didn't know the tag): its bytes are the text value.
         return element
             .to_bytes()
-            .map(|b| trim_value(&String::from_utf8_lossy(&b)).to_owned())
+            .map(|bytes| un_text_values(&bytes, ds).join("\\"))
             .unwrap_or_default();
     }
     element
@@ -2500,9 +2522,9 @@ fn element_string(element: &InMemElement) -> String {
 }
 
 /// A copy of `element` fit for a record key of type `key`: UN values of standard attributes are
-/// given the key's VR (text split on backslashes, US/UL decoded little endian), so the record
+/// given the key's VR (text split into its values, US/UL decoded little endian), so the record
 /// doesn't carry UN keys. `None` for a UN value that can't be reinterpreted (a sequence).
-fn key_element(element: &InMemElement, key: &Key) -> Option<InMemElement> {
+fn key_element(element: &InMemElement, key: &Key, ds: &InMemDicomObject) -> Option<InMemElement> {
     if element.vr() != VR::UN || key.vr == VR::UN {
         return Some(clean_element(element));
     }
@@ -2522,8 +2544,7 @@ fn key_element(element: &InMemElement, key: &Key) -> Option<InMemElement> {
                 .collect(),
         ),
         _ => {
-            let text = String::from_utf8_lossy(&bytes);
-            let values: Vec<String> = text.split('\\').map(|v| trim_value(v).to_owned()).collect();
+            let values = un_text_values(&bytes, ds);
             if values.len() == 1 {
                 PrimitiveValue::from(values.into_iter().next().unwrap_or_default())
             } else {
@@ -2535,7 +2556,9 @@ fn key_element(element: &InMemElement, key: &Key) -> Option<InMemElement> {
 }
 
 fn get_str(ds: &InMemDicomObject, tag: Tag) -> Option<String> {
-    ds.get(tag).map(element_string).filter(|s| !s.is_empty())
+    ds.get(tag)
+        .map(|e| element_string(e, ds))
+        .filter(|s| !s.is_empty())
 }
 
 /// The element if it has a value: a non-empty primitive, or a sequence with at least one item.
@@ -2545,9 +2568,9 @@ fn non_empty_element(ds: &InMemDicomObject, tag: Tag) -> Option<&InMemElement> {
         Value::Sequence(seq) => !seq.items().is_empty(),
         Value::Primitive(PrimitiveValue::Empty) => false,
         Value::Primitive(PrimitiveValue::Str(_) | PrimitiveValue::Strs(_)) => {
-            !element_string(element).is_empty()
+            !element_string(element, ds).is_empty()
         }
-        Value::Primitive(_) if element.vr() == VR::UN => !element_string(element).is_empty(),
+        Value::Primitive(_) if element.vr() == VR::UN => !element_string(element, ds).is_empty(),
         Value::Primitive(_) => true,
         Value::PixelSequence(_) => false,
     };
@@ -3483,6 +3506,25 @@ mod tests {
             !raw.records[1].elements.contains_key(&(0x0008, 0x0005)),
             "the ASCII STUDY record has none"
         );
+    }
+
+    /// pohcee/dcmnorm#290: 目 is 0x4C 0x5C in JIS X 0208.
+    #[test]
+    fn un_text_is_read_in_the_character_set_of_its_data_set() {
+        let mut d = image("P1", "1.2.1", "1.2.1.1", "1.2.1.1.1", "1");
+        d.put(DataElement::new(
+            SPECIFIC_CHARACTER_SET,
+            VR::CS,
+            PrimitiveValue::Strs(["", "ISO 2022 IR 87"].map(str::to_owned).into()),
+        ));
+        d.put(DataElement::new(
+            PATIENT_NAME,
+            VR::UN,
+            PrimitiveValue::from(b"\x1b$BL\\\x1b(B^A ".to_vec()),
+        ));
+        let (bytes, _) = build_dicomdir(&[entry("IM1", d)], &options()).unwrap();
+        let raw = parse_raw(&bytes);
+        assert_eq!(raw.records[0].text(0x0010, 0x0010).unwrap(), "目^A");
     }
 
     #[test]

@@ -389,6 +389,7 @@ dependencies = [
  "dcmnorm-core",
  "dcmnorm-dictionary",
  "encoding",
+ "encoding-index-japanese",
  "snafu",
 ]
 
