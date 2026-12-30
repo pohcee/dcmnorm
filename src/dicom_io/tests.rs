@@ -6708,7 +6708,7 @@ fn a_text_value_longer_than_16_bits_is_written_as_un_in_explicit_vr() {
     let mut implicit = read_dicom_file(fixture_path("rtdose.dcm")).unwrap();
     sequence(&mut implicit);
     check(
-        &read_dicom_bytes(&write_dicom_bytes(&mut implicit).unwrap()).unwrap(),
+        &read_dicom_bytes(write_dicom_bytes(&mut implicit).unwrap()).unwrap(),
         VR::DS,
     );
     for uid in [
@@ -6716,12 +6716,12 @@ fn a_text_value_longer_than_16_bits_is_written_as_un_in_explicit_vr() {
         uids::EXPLICIT_VR_BIG_ENDIAN,
     ] {
         let mut explicit = transcode_dcmnorm_object(&implicit, uid).unwrap();
-        let read = read_dicom_bytes(&write_dicom_bytes(&mut explicit).unwrap()).unwrap();
+        let read = read_dicom_bytes(write_dicom_bytes(&mut explicit).unwrap()).unwrap();
         check(&read, VR::UN);
         // And back.
         let mut again = transcode_dcmnorm_object(&read, uids::IMPLICIT_VR_LITTLE_ENDIAN).unwrap();
         check(
-            &read_dicom_bytes(&write_dicom_bytes(&mut again).unwrap()).unwrap(),
+            &read_dicom_bytes(write_dicom_bytes(&mut again).unwrap()).unwrap(),
             VR::DS,
         );
     }
