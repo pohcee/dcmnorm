@@ -12,6 +12,7 @@ import init, {
   datasetWrite,
   datasetWriteHeader,
   editTags,
+  frameWarnings,
   listTransferSyntaxes,
   readJson,
   describeWsi,
@@ -595,6 +596,18 @@ async function main() {
     assert.deepStrictEqual(fromUs["00100040"].Value, ["M"]);
     assert.strictEqual(fromUs["0020000D"].Value[0], usJson["0020000D"].Value[0]);
   }
+
+  // Frames of which part isn't there: rendered, and said so.
+  const damaged = readFixture("jpeg2000_missing_data.dcm");
+  const damagedFrames = [{ frameIndex: 1, warning: "image_data_missing" }, { frameIndex: 2, warning: "end_marker_missing" }];
+  assert.deepStrictEqual(frameWarnings(damaged), damagedFrames);
+  assert.deepStrictEqual(
+    [0, 1, 2].map((frameIndex) => renderFrame(damaged, { frameIndex }).warning),
+    [undefined, "image_data_missing", "end_marker_missing"],
+  );
+  assert.deepStrictEqual(frameWarnings(transcode(damaged, "1.2.840.10008.1.2.1")), [], "a new file looks whole");
+  assert.deepStrictEqual(frameWarnings(ctBytes), []);
+  assert.throws(() => frameWarnings(notDicom), /preamble/);
 
   // videoFrameCountNote: nothing for a healthy video or a file that
   // is no video, the numbers for a wrong NumberOfFrames (made by editing it).

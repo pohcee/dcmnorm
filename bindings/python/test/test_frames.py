@@ -243,6 +243,13 @@ def test_warnings():
     stack = dcmnorm.export_frame_stack_texture([dcmnorm.FrameStackSource(path, [0, 1, 2])])
     assert stack.warning == "image_data_missing"
     assert stack.layer_warnings == wanted
+    for frame, warning in enumerate(wanted):
+        assert dcmnorm.render_frame(path, frame_index=frame).warning == warning, frame
+        assert dcmnorm.render_pixels(path, frame).warning == warning, frame
+    listed = [(1, "image_data_missing"), (2, "end_marker_missing")]
+    assert dcmnorm.frame_warnings(path) == listed
+    assert dcmnorm.frame_warnings(data)[0].frame_index == 1
+    assert dcmnorm.frame_warnings(dcmnorm.transcode_to(path, "1.2.840.10008.1.2.1")) == []
 
 
 def test_single_frame_object():

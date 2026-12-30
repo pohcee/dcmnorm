@@ -345,38 +345,41 @@ pub enum Defect {
     /// It lacks its end marker (EOC) and nothing else, so its samples are right: the tile-part headers prove it (see
     /// [`missing_end_marker`]), or every packet is there.
     EndMarkerMissing,
+    /// Whether part of the image is missing can't be told: its headers can't be read. A decoder refuses most of these.
+    CompletenessUnknown,
     /// Part of the image isn't there: see [`lacks_image_data`] and [`whole_part_of_cut_off`]. Its samples are not those
     /// of the image that was encoded.
     ImageDataMissing,
 }
 
 impl Defect {
-    /// `"end_marker_missing"` or `"image_data_missing"`.
+    /// `"end_marker_missing"`, `"completeness_unknown"` or `"image_data_missing"`.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::EndMarkerMissing => "end_marker_missing",
+            Self::CompletenessUnknown => "completeness_unknown",
             Self::ImageDataMissing => "image_data_missing",
         }
     }
 }
 
-/// The [`Defect`] of a raw codestream, or of the one in a JP2 file. Decodes no samples.
+/// The [`Defect`] of a raw codestream, or of the one in a JP2 file. `None` only for a codestream that was read and has
+/// everything. Decodes no samples.
 pub fn defect(fragment: &[u8]) -> Option<Defect> {
     if missing_end_marker(fragment).is_some() {
         return Some(Defect::EndMarkerMissing);
     }
-    if let Some(left) = whole_part_of_cut_off(fragment) {
-        // Without a count of the tile-parts it may turn out that every packet is there.
-        return packets_missing(&left).map(|missing| {
-            if missing {
-                Defect::ImageDataMissing
-            } else {
-                Defect::EndMarkerMissing
-            }
-        });
+    let cut_off = whole_part_of_cut_off(fragment);
+    let checked = match &cut_off {
+        Some(left) => packets_missing(left),
+        None => locate(fragment).and_then(|located| packets_missing(located.codestream)),
+    };
+    match checked {
+        None => Some(Defect::CompletenessUnknown),
+        Some(true) => Some(Defect::ImageDataMissing),
+        // Without a count of the tile-parts it may turn out that every packet of a codestream without end is there.
+        Some(false) => cut_off.map(|_| Defect::EndMarkerMissing),
     }
-    let codestream = locate(fragment)?.codestream;
-    lacks_image_data(codestream).then_some(Defect::ImageDataMissing)
 }
 
 /// Whether a raw codestream that has its end marker lacks some of its packets: a decoder takes what is there for the

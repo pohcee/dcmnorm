@@ -1865,7 +1865,9 @@ pub fn reformat_plane(
         samples_per_pixel: 1,
         bytes: rendered,
     };
-    encode_rendered_frame(&frame, output_format, jpeg_quality).map_err(VolumeError::from)
+    let mut output = encode_rendered_frame(&frame, output_format, jpeg_quality)?;
+    output.warning = volume.warning;
+    Ok(output)
 }
 
 /// Resamples `volume`'s ENTIRE native voxel grid (not an oblique plane/slab - see

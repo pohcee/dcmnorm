@@ -114,8 +114,13 @@ All functions operate synchronously on in-memory `Uint8Array` buffers after `awa
   set for it and nothing reports that (the CLI warns).
   `remove` takes the same paths. An empty value empties the attribute, a sequence too.
 - `transcode(bytes: Uint8Array, transferSyntaxUid: string): Uint8Array` —
+  JPEG 2000 frames that lack image data are converted, and the new file looks whole; `frameWarnings` of the source tells
+  which they are;
   converting a video corrects NumberOfFrames to the frames that are there, without a warning;
   ask `videoFrameCountNote` about the file first if you need to know about missing frames.
+- `frameWarnings(bytes: Uint8Array): FrameWarning[]` — the frames whose stored bytes have something wrong with them, as
+  `{ frameIndex, warning }`, `warning` as that of `FrameDecoder` (below). Only JPEG 2000 frames are checked, without
+  decoding them; one that isn't listed has everything.
 - `videoFrameCountNote(bytes: Uint8Array): string | undefined` — what to know before relying on the
   frames of a video: that NumberOfFrames is not the number the video stream holds (the one that
   counts when converting or rendering), that per-frame attributes are for another number, that only
@@ -240,6 +245,7 @@ All functions operate synchronously on in-memory `Uint8Array` buffers after `awa
   bounded windowed reads), `new FrameDecoder(pixelFacts)` (`decodeInto(span, out)`: one frame's
   span to stored `uint16`/`int16` grey or `rgba8`; `warning` then says what was wrong with a frame that was
   decoded nevertheless: `"end_marker_missing"` for a JPEG 2000 frame that is whole but for its end marker,
+  `"completeness_unknown"` for one of which that can't be told,
   `"image_data_missing"` for one that lacks part of its image data, which has less detail than it should or blank
   parts, so say so wherever it is shown, also for a frame that is cut off after a whole tile-part, which transcoding
   refuses; else `undefined`), `frameDecoderSupport(pixelFacts)` and

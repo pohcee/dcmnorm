@@ -19,6 +19,8 @@ __all__ = [
     "write",
     "render_pixels",
     "transcode_to",
+    "frame_warnings",
+    "FrameWarning",
 ]
 
 _native = None
@@ -34,6 +36,10 @@ def _bind(module):
 BulkDataRef = _namedtuple("BulkDataRef", "tag vr offset length")
 BulkDataRef.__doc__ = """A value left in its source: absolute byte offset and length (-1: undefined,
 for compressed pixel data a read stopped at)."""
+
+FrameWarning = _namedtuple("FrameWarning", "frame_index warning")
+FrameWarning.__doc__ = """A frame (from 0) whose stored bytes have something wrong with them: ``warning`` is as
+``FrameDecoder.warning``."""
 
 DicomElement = _namedtuple("DicomElement", "tag vr type value")
 DicomElement.__doc__ = """One attribute: ``type`` is how ``value`` is held - 'strings' (tuple of str),
@@ -507,13 +513,15 @@ class RenderedPixels:
     """One rendered frame as 8-bit pixels (no image encoding): ``data`` is ``bytes`` of
     ``height * width * channels``, rows top to bottom, 1 channel (gray) or 3 (RGB interleaved).
     ``data`` is the only copy (made once from the native buffer); :meth:`memoryview` and
-    :meth:`to_numpy` view it without copying."""
+    :meth:`to_numpy` view it without copying. ``warning`` is what was wrong with the frame, which was
+    decoded nevertheless, as ``FrameDecoder.warning``; None if nothing was."""
 
-    __slots__ = ("width", "height", "channels", "data", "overlays", "selected_overlay_index")
+    __slots__ = ("width", "height", "channels", "data", "overlays", "selected_overlay_index", "warning")
 
-    def __init__(self, width, height, channels, data, overlays, selected_overlay_index):
+    def __init__(self, width, height, channels, data, overlays, selected_overlay_index, warning=None):
         self.width, self.height, self.channels = width, height, channels
         self.data, self.overlays, self.selected_overlay_index = data, overlays, selected_overlay_index
+        self.warning = warning
 
     @property
     def shape(self):
@@ -635,8 +643,15 @@ def render_pixels(source, frame_index=0, **params):
     ``region`` (``(x, y, width, height)`` in source pixels, cropped before scaling; clamped to the
     frame, raises when empty or entirely outside).
     """
-    width, height, channels, data, overlays, selected = _native._dataset_render(source, frame_index, params)
-    return RenderedPixels(width, height, channels, data, overlays, selected)
+    width, height, channels, data, overlays, selected, warning = _native._dataset_render(source, frame_index, params)
+    return RenderedPixels(width, height, channels, data, overlays, selected, warning)
+
+
+def frame_warnings(source):
+    """The frames of a source whose stored bytes have something wrong with them: a list of :class:`FrameWarning`,
+    in the order of the frames. Ask this of the source of a transcode: the new file looks whole. Only JPEG 2000
+    frames are checked, without decoding them; one that isn't listed has everything."""
+    return [FrameWarning(*entry) for entry in _native._dataset_frame_warnings(source)]
 
 
 def transcode_to(source, transfer_syntax_uid, output=None):

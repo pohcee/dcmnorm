@@ -552,6 +552,7 @@ impl JsFrameDecoder {
 
     /// What was wrong with the last frame given to `decodeInto`, which decoded it nevertheless; `undefined` if nothing.
     /// `"end_marker_missing"`: its JPEG 2000 codestream lacks only the end marker (EOC), and its samples are right.
+    /// `"completeness_unknown"`: it can't be told whether part of its JPEG 2000 image data is missing.
     /// `"image_data_missing"`: part of its JPEG 2000 image data isn't there, so it has less detail than it should or
     /// blank parts. Say so wherever it is shown.
     #[wasm_bindgen(getter)]

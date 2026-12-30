@@ -213,7 +213,7 @@ pub struct TextureMeta {
     pub layer_window_from_range: Vec<bool>,
     pub layer_invert: Vec<bool>,
     /// What was wrong with a source frame that was decoded nevertheless, as `FrameDecoder::warning` says it; the worst
-    /// of them if there are several (`"image_data_missing"` before `"end_marker_missing"`). `None` where only samples
+    /// of them if there are several (`"image_data_missing"`, then `"completeness_unknown"`, then `"end_marker_missing"`). `None` where only samples
     /// were given to pack, not DICOM objects.
     pub warning: Option<&'static str>,
     /// `ContentKind::FrameStack` only: `warning` of each layer, index-aligned with the layers. Empty if none has one.

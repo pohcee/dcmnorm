@@ -279,6 +279,14 @@ export interface RenderedFrame {
   warning?: string;
 }
 
+/** A frame whose stored bytes have something wrong with them. */
+export interface FrameWarning {
+  /** From 0. */
+  frameIndex: number;
+  /** "image_data_missing", "completeness_unknown" or "end_marker_missing", as `FrameDecoder.warning`. */
+  warning: string;
+}
+
 export interface RenderedRgba {
   width: number;
   height: number;
@@ -547,6 +555,9 @@ extern "C" {
 
     #[wasm_bindgen(typescript_type = "TransferSyntaxSupport[]")]
     pub type JsTransferSyntaxList;
+
+    #[wasm_bindgen(typescript_type = "FrameWarning[]")]
+    pub type JsFrameWarningList;
 
     #[wasm_bindgen(typescript_type = "RenderWsiOptions | undefined")]
     pub type JsRenderWsiOptions;
@@ -1119,19 +1130,6 @@ struct MprPlaneInfoJs {
     origin: [f64; 3],
 }
 
-/// `rendered` with what is wrong with the frame that it is of, if anything.
-fn with_warning(
-    rendered: JsRenderedFrame,
-    object: &DefaultDicomObject,
-    frame_index: usize,
-) -> Result<JsRenderedFrame, JsError> {
-    if let Some(warning) = dcmnorm::dicom_io::frame_warning(object, frame_index) {
-        Reflect::set(rendered.as_ref(), &"warning".into(), &warning.into())
-            .map_err(|_| JsError::new("failed to set warning"))?;
-    }
-    Ok(rendered)
-}
-
 fn build_rendered_frame_js(
     rendered: dcmnorm::dicom_io::RenderFrameOutput,
     mime_type: &str,
@@ -1173,6 +1171,10 @@ fn build_rendered_frame_js(
         &Uint8Array::from(rendered.bytes.as_slice()),
     )
     .map_err(|_| JsError::new("failed to set data"))?;
+    if let Some(warning) = rendered.warning {
+        Reflect::set(&result, &"warning".into(), &warning.into())
+            .map_err(|_| JsError::new("failed to set warning"))?;
+    }
 
     Ok(JsValue::from(result).unchecked_into())
 }
@@ -1640,11 +1642,7 @@ impl DicomInstance {
         let (format, mime_type) = parse_render_output_format(format_str.as_deref())?;
         let rendered =
             dcm_render_dicom_frame(&self.object, format, &pipeline_options).map_err(to_js_err)?;
-        with_warning(
-            build_rendered_frame_js(rendered, mime_type)?,
-            &self.object,
-            pipeline_options.frame_index,
-        )
+        build_rendered_frame_js(rendered, mime_type)
     }
 
     /// What to know before relying on the frames of a video: that NumberOfFrames is not the number
@@ -2148,6 +2146,27 @@ pub fn transcode(bytes: &[u8], transfer_syntax_uid: &str) -> Result<Uint8Array, 
     Ok(Uint8Array::from(out.as_slice()))
 }
 
+/// The frames whose stored bytes have something wrong with them, in the order of the frames. Ask this of the source of
+/// a transcode: the new file looks whole. Only JPEG 2000 frames are checked, without decoding them; one that isn't
+/// listed has everything.
+#[wasm_bindgen(js_name = frameWarnings)]
+pub fn frame_warnings(bytes: &[u8]) -> Result<JsFrameWarningList, JsError> {
+    let object = read_dicom_bytes(bytes).map_err(to_js_err)?;
+    let list = js_sys::Array::new();
+    for warning in dcmnorm::dicom_io::frame_warnings(&object) {
+        let entry = Object::new();
+        for (key, value) in [
+            ("frameIndex", JsValue::from_f64(warning.frame_index as f64)),
+            ("warning", warning.warning.into()),
+        ] {
+            Reflect::set(&entry, &key.into(), &value)
+                .map_err(|_| JsError::new("failed to set a warning"))?;
+        }
+        list.push(&entry);
+    }
+    Ok(JsValue::from(list).unchecked_into())
+}
+
 /// Renders a single frame of a DICOM dataset to JPEG, PNG, or raw pixel bytes.
 #[wasm_bindgen(js_name = renderFrame)]
 pub fn render_frame(
@@ -2160,11 +2179,7 @@ pub fn render_frame(
 
     let object = read_dicom_bytes(bytes).map_err(to_js_err)?;
     let rendered = dcm_render_dicom_frame(&object, format, &pipeline_options).map_err(to_js_err)?;
-    with_warning(
-        build_rendered_frame_js(rendered, mime_type)?,
-        &object,
-        pipeline_options.frame_index,
-    )
+    build_rendered_frame_js(rendered, mime_type)
 }
 
 /// What to know before relying on the frames of a video in DICOM `bytes`: that NumberOfFrames is

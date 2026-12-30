@@ -21,6 +21,7 @@ public final class RenderedFrame {
     private final byte[] data;
     private final List<OverlaySummary> overlays;
     private final Integer selectedOverlayIndex;
+    private final String warning;
 
     RenderedFrame(String metadataJson, byte[] data) {
         Map<String, Object> metadata = Json.asMap(Json.parse(metadataJson));
@@ -45,6 +46,7 @@ public final class RenderedFrame {
 
         Object selected = metadata.get("selectedOverlayIndex");
         this.selectedOverlayIndex = selected == null ? null : Json.asInt(selected);
+        this.warning = (String) metadata.get("warning");
     }
 
     /** {@code "image/jpeg"} or {@code "image/png"}. */
@@ -76,5 +78,12 @@ public final class RenderedFrame {
      * #getData()}, or {@code null} if none was. */
     public Integer getSelectedOverlayIndex() {
         return selectedOverlayIndex;
+    }
+
+    /** What was wrong with the source frame, which was decoded nevertheless, as {@link FrameDecoder#getWarning()}; of a
+     * plane or a view of a volume, the volume's.
+     * {@code null} if nothing was. */
+    public String getWarning() {
+        return warning;
     }
 }

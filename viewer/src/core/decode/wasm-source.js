@@ -1320,7 +1320,7 @@ export class WasmStudySource {
 
   /**
    * Frames of an instance that are shown although something is wrong with them, of those that were decoded so far:
-   * [{frameIndex, warning}] (FrameDecoder.warning: "image_data_missing" | "end_marker_missing"), or null when there is none.
+   * [{frameIndex, warning}] (FrameDecoder.warning: "image_data_missing" | "completeness_unknown" | "end_marker_missing"), or null when there is none.
    */
   frameWarnings(studyUid, sopUid) {
     const loaded = this._loaded.get(studyUid);

@@ -203,6 +203,14 @@ async function warnings() {
   const stack = await d.exportFrameStackTexture([{ filePath: file, frameIndices: [0, 1, 2] }]);
   assert.strictEqual(stack.warning, "image_data_missing");
   assert.deepStrictEqual(stack.layerWarnings.map((warning) => warning ?? null), wanted);
+  for (const [frameIndex, warning] of wanted.entries()) {
+    assert.strictEqual((await d.renderFrame(file, { frameIndex })).warning ?? null, warning, `renderFrame ${frameIndex}`);
+    assert.strictEqual((await d.renderPixels(file, frameIndex)).warning ?? null, warning, `renderPixels ${frameIndex}`);
+  }
+  const listed = [{ frameIndex: 1, warning: "image_data_missing" }, { frameIndex: 2, warning: "end_marker_missing" }];
+  assert.deepStrictEqual(await d.frameWarnings(file), listed);
+  assert.deepStrictEqual(await d.frameWarnings(bytes), listed);
+  assert.deepStrictEqual(await d.frameWarnings(await d.transcodeTo(file, "1.2.840.10008.1.2.1")), []);
 }
 
 (async () => {
