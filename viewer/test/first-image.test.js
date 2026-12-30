@@ -57,6 +57,7 @@ test("goes to image 1 as soon as it is listed, once", async () => {
 test("not to an image that failed before its number was known", async () => {
   const { pane, drawn, list } = await opened(7);
   list(0, 1, 7);
+  pane.selectedSeries.instances[0].InstanceNumber = null;
   pane.source.instanceState = (study, sop) => ({ state: sop === "i0" ? "failed" : "here" });
   pane.settleOnFirstImage(true);
   assert.deepEqual(drawn, ["i7", "i1"]);

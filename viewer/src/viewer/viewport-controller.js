@@ -1442,11 +1442,12 @@ class ViewportController {
     if (isOther || opening.isSettled || Date.now() > opening.until) return;
     // One that failed before anything was known of it, not even its number, has the first place in the list.
     const { source } = this;
-    const failed = (image) => typeof source.instanceState === "function" && (source.instanceState(image.studyInstanceUID, image.sopInstanceUID) || {}).state === "failed";
+    const isNumbered = (image) => image.InstanceNumber != null && image.InstanceNumber !== "";
+    const failed = (image) => !isNumbered(image) && typeof source.instanceState === "function" && (source.instanceState(image.studyInstanceUID, image.sopInstanceUID) || {}).state === "failed";
     const images = DV.getSeriesImageInstances(this.selectedSeries);
     const at = Math.max(0, images.findIndex((image) => !failed(image)));
     const first = images[at];
-    const isFirstKnown = isListed || (first.InstanceNumber != null && first.InstanceNumber !== "" && Number(first.InstanceNumber) <= 1);
+    const isFirstKnown = isListed || (isNumbered(first) && Number(first.InstanceNumber) <= 1);
     if (!isFirstKnown) return;
     opening.isSettled = true;
     // One that is made of sets since it was opened: of its first set.

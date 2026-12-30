@@ -208,7 +208,7 @@ class StudyArrival {
     const state = this.stateOf(entry.studyInstanceUID);
     const expected = typeof source.seriesExpected === "function" ? source.seriesExpected(entry.studyInstanceUID) : null;
     const isListed = (uid) => {
-      if (!state || state.listing === "complete") return true;
+      if (!state || (state.listing === "complete" && (state.done || !expected))) return true;
       if (!expected || !expected[uid]) return false;
       const series = ((entry.metadata && entry.metadata.series) || []).find((one) => one.SeriesInstanceUID === uid);
       return !!series && (series.instances || []).length >= expected[uid];
