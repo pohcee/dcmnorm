@@ -50,7 +50,9 @@ use super::dataset_tree::{
     file_object_to_document, tag_from_u32, tag_u32, tree_to_object, BulkReader, BulkRefHandling,
     BulkSource, DatasetDocument, DatasetTree, ReadSeek,
 };
-use super::render::{render_dicom_frame_pixels, RenderFrameOutput, RenderPipelineOptions};
+use super::render::{
+    render_dicom_frame_pixels, FrameWarning, RenderFrameOutput, RenderPipelineOptions,
+};
 use super::types::{
     BulkDataUriBuilder, DicomJsonBulkDataMode, DicomJsonFormat, DicomJsonWriteOptions,
 };
@@ -929,6 +931,12 @@ pub fn write_header(
         out.drain(..128);
     }
     Ok(out)
+}
+
+/// The frames of `source` whose stored bytes have something wrong with them: see
+/// [`frame_warnings`](super::frame_warnings). Reads the whole source.
+pub fn frame_warnings_source(source: DicomSource<'_>) -> Result<Vec<FrameWarning>, ApiError> {
+    Ok(super::render::frame_warnings(&read_full(source)?))
 }
 
 /// Transcode `source` to `target_transfer_syntax_uid`, with the error classified and naming both

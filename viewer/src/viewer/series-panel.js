@@ -55,6 +55,9 @@ class SeriesPanel {
     // on screen is expanded once, so the reader may collapse it again while it stays there.
     this._shownStudyUids = new Set();
 
+    this._openLists = new Map(); // studyUid -> whether its list "Findings, documents" is open, also over a new render()
+    this.onListToggled = null; // (open, byReader) => void, of the open study's: set by findings-panel.js
+
     // Set by viewer-main.js.
     this.onThumbnailClick = null; // ({studyUid, seriesIndex}) => void
     // Set by StudyArrival (study-arrival.js): (studyUid) -> the StudySource's studyState, for a study that is still coming in.
@@ -74,6 +77,7 @@ class SeriesPanel {
     this.currentStudyUid = currentStudyUid;
     this.studies = relatedStudies;
     this.patientBox.close();
+    this._releaseLists();
     this.$container.empty();
     this.panels.clear();
 
@@ -123,10 +127,11 @@ class SeriesPanel {
       this._showPatient(record, loaded && loaded.metadata ? loaded : { studyInstanceUID: studyUid, summary: record.summary });
       const entry = record.built ? loaded : null;
       if (!state || !entry) return;
-      record.$body.find(".thumb-item").each((index, el) => {
-        const info = entry.seriesList[index];
+      record.$body.find(".thumb-item").each((_, el) => {
+        const info = entry.seriesList[Number(el.dataset.index)];
         this._showLoad(el, info ? this.seriesTextOf(studyUid, info) : null);
       });
+      record.list.refreshArrival();
     });
   }
 
@@ -170,9 +175,9 @@ class SeriesPanel {
     const record = this.panels.get(studyUid);
     const entry = record && record.built ? this.studyStore.getEntry(studyUid) : null;
     if (!entry) return;
-    record.$body.find(".thumb-item").each((index, el) => {
-      const picture = entry.seriesList[index] && entry.seriesList[index].representative;
-      // A KOS or PR shows an image of another series.
+    record.$body.find(".thumb-item").each((_, el) => {
+      const series = entry.seriesList[Number(el.dataset.index)];
+      const picture = series && series.representative;
       if (!picture || (picture.kind === "image" && !replaced.has(picture.sopInstanceUID))) return;
       el.dvPicture = (el.dvPicture || 0) + 1;
       $(el).find(".series-thumb-media img").remove();
@@ -184,8 +189,8 @@ class SeriesPanel {
     const record = this.panels.get(studyUid);
     const entry = record && record.built ? this.studyStore.getEntry(studyUid) : null;
     if (!entry) return;
-    record.$body.find(".thumb-item").each((index, el) => {
-      const series = entry.seriesList[index];
+    record.$body.find(".thumb-item").each((_, el) => {
+      const series = entry.seriesList[Number(el.dataset.index)];
       const picture = series && series.representative;
       if (picture && (picture.kind !== "image" || sops.has(picture.sopInstanceUID))) this._loadPicture(entry, series, el);
     });
@@ -243,7 +248,9 @@ class SeriesPanel {
   refreshObjects() {
     for (const [uid, record] of this.panels) {
       const entry = record.built ? this.studyStore.getEntry(uid) : null;
-      if (entry && entry.seriesList) DV.studyObjects.paintThumbs(entry, record.$body.find(".thumb-grid")[0]);
+      if (!entry || !entry.seriesList) continue;
+      DV.studyObjects.paintThumbs(entry, record.$body.find(".thumb-grid")[0]);
+      record.list.render(entry);
     }
   }
 
@@ -257,6 +264,7 @@ class SeriesPanel {
     record.built = false;
     record.$panel.find(".study-panel-refused").remove();
     record.$body.find(".thumb-grid").empty();
+    record.list.render(null);
     if (!refused) return;
     $("<div class='study-panel-refused'></div>").text(refused).insertBefore(record.$body);
     const entry = this.studyStore.getEntry(record.summary.studyInstanceUID);
@@ -277,7 +285,7 @@ class SeriesPanel {
 
     const collapsedClass = isCurrent ? "" : "collapsed";
     const $panel = $(`
-      <div class="panel panel-default study-panel">
+      <div class="panel panel-default study-panel${isCurrent ? " is-open-study" : ""}">
         <div class="panel-heading" role="tab">
           <a role="button" data-dv-toggle="collapse" href="#${bodyId}" class="study-panel-header-link ${collapsedClass}">
             <span class="study-panel-desc" dir="auto" title="${DV.escapeHtml(descLabel)}">${DV.escapeHtml(descLabel)}</span>
@@ -295,6 +303,7 @@ class SeriesPanel {
         </div>
         <div id="${bodyId}" class="panel-collapse collapse ${isCurrent ? "in" : ""}" role="tabpanel">
           <div class="panel-body">
+            <div class="object-list"></div>
             <div class="thumb-grid"></div>
           </div>
         </div>
@@ -311,6 +320,7 @@ class SeriesPanel {
     const $triggers = $panel.find(".study-panel-header-link, .study-panel-toggle-row");
     const record = { $panel, $body, built: false, refused: "", summary };
     this.panels.set(summary.studyInstanceUID, record);
+    this._buildList(record, summary.studyInstanceUID, isCurrent);
 
     // Two separate trigger elements now point at the same collapse target (the header block and
     // the slim toggle row below the body) - Bootstrap's collapse data-api only syncs .collapsed/
@@ -335,6 +345,78 @@ class SeriesPanel {
     }
   }
 
+  // "Findings, documents" (object-list.js), above the study's thumbnails. The open study's has the reader's measurements and key images in it.
+  _buildList(record, studyUid, isCurrent) {
+    record.list = new DV.ObjectList({
+      host: record.$body.find(".object-list")[0],
+      studyUid,
+      isOpenStudy: isCurrent,
+      show: (object) => this._showObject(studyUid, object),
+      textOf: (series) => (this.arrivalOf && this.arrivalOf(studyUid) ? this.seriesTextOf(studyUid, series) : null),
+      tryAgain: (series) => this.tryAgain(studyUid, series),
+      onToggled: (open, byReader) => {
+        this._openLists.set(studyUid, open);
+        if (isCurrent && this.onListToggled) this.onListToggled(open, byReader);
+      },
+    });
+    if (isCurrent) {
+      const [mine, pictures] = SeriesPanel._mine();
+      if (mine) record.list.host.querySelector(".ol-mine").append(mine);
+      if (pictures) record.list.host.querySelector(".ol-pictures").append(pictures);
+    }
+    if (this._openLists.get(studyUid)) record.list.setOpen(true);
+    $(record.list.host).on("dragstart", ".ol-row", (event) => this._dragged(event, studyUid, Number(event.currentTarget.dataset.index), event.currentTarget.querySelector(".ol-open").getAttribute("data-ol-sop")));
+    $(record.list.host).on("dragend", ".ol-row", () => { spThumbnailDrag = null; });
+  }
+
+  static _mine() {
+    return ["findings-measurements", "key-images-strip"].map((id) => DV.byId(id));
+  }
+
+  // The reader's own parts go back to where the markup has them: the lists are built anew.
+  _releaseLists() {
+    const home = DV.byId("findings-home");
+    if (home) home.append(...SeriesPanel._mine().filter(Boolean));
+    this.panels.forEach(({ list }) => list.close());
+  }
+
+  /** The list of a study, or null. */
+  listOf(studyUid) {
+    const record = this.panels.get(studyUid);
+    return record ? record.list : null;
+  }
+
+  /** Opens that list, also one that isn't built yet. */
+  openList(studyUid) {
+    const list = this.listOf(studyUid);
+    if (!list) this._openLists.set(studyUid, true);
+    else if (!list.isOpen) list.setOpen(true);
+  }
+
+  // A row's name: a presentation state, key images and a document are shown themselves, whichever of their series they are; else the series.
+  _showObject(studyUid, object) {
+    const grid = DV.viewportGrid;
+    const controller = DV.studyObjects.isShownItself(object) && grid ? grid.activeController : null;
+    if (!controller) {
+      if (this.onThumbnailClick) this.onThumbnailClick({ studyUid, seriesIndex: object.seriesIndex, viewRequestedAt: performance.now() });
+      return;
+    }
+    DV.studyObjects.setShown(object, true, controller).catch((error) => {
+      console.error(error);
+      if (typeof DV.setStatusText === "function") DV.setStatusText(error.message || t("Failed to load series"));
+    });
+  }
+
+  // `sop`: the object of a row in the list, which may be one of several in its series.
+  _dragged(event, studyUid, seriesIndex, sop) {
+    const dt = event.originalEvent.dataTransfer;
+    dt.setData("application/json", JSON.stringify({ studyUid, seriesIndex, sop }));
+    dt.effectAllowed = "copy";
+    // Readable during dragenter/dragover, which the data above is not: the fusion drop zone says at once
+    // whether this series can fuse on a pane (fusion.js PaneFusion.attachDropZone).
+    spThumbnailDrag = { studyUid, seriesIndex };
+  }
+
   async _onExpand(summary, record) {
     // Captured even for the auto-expand-on-render call (isCurrent - see _buildPanel) where it
     // ends up unused: that study's metadata was already requested by viewer-main.js's
@@ -350,7 +432,7 @@ class SeriesPanel {
     try {
       loadedEntry = await this.studyStore.getOrLoadStudy(summary.studyInstanceUID, loadTriggeredAt);
     } catch (error) {
-      record.$body.find(".panel-body").html(`<div class="text-muted">${DV.escapeHtml(t("Failed to load study: {message}", { message: error.message || String(error) }))}</div>`);
+      record.$body.find(".thumb-grid").html(`<div class="text-muted">${DV.escapeHtml(t("Failed to load study: {message}", { message: error.message || String(error) }))}</div>`);
       return;
     }
 
@@ -368,6 +450,7 @@ class SeriesPanel {
 
     if (record.built) return;
     record.built = true;
+    record.$body.find(".thumb-grid").empty(); // it may say that the study failed to load
     this._buildThumbGrid(loadedEntry, record.$body.find(".thumb-grid"));
     // A revealThumbnail() call that arrived before this study's own thumbnails existed yet (its
     // panel was still collapsed/unbuilt) queued the index here instead of scrolling immediately -
@@ -384,9 +467,10 @@ class SeriesPanel {
   // Into an empty grid, or over what is there: an item that looks the same stays (a study that is still arriving is built
   // again and again, and one may be under the pointer or being dragged).
   _buildThumbGrid(entry, $grid) {
-    $grid.children().slice(entry.seriesList.length).remove();
+    const listed = entry.seriesList.map((seriesInfo, index) => ({ seriesInfo, index })).filter(({ seriesInfo }) => !DV.ObjectList.isListed(seriesInfo));
+    $grid.children().slice(listed.length).remove();
 
-    entry.seriesList.forEach((seriesInfo, index) => {
+    listed.forEach(({ seriesInfo, index }, place) => {
       const descLabel = DV.getSeriesDisplayLabel(seriesInfo);
       // Agfa's "meta" PRs (bookkeeping, never shown - see isDisplayablePresentationState) don't count.
       const instanceCount = (seriesInfo.instances || []).filter((inst) => !(inst.prGroup && inst.prGroup.displayable === false)).length;
@@ -456,7 +540,7 @@ class SeriesPanel {
           <div class='thumb-failure' hidden><span dir='auto'></span>
             <button type='button' class='btn btn-xs btn-default try-again' aria-label='${DV.escapeHtml(t("Try again: {series}", { series: descLabel }))}'>${DV.escapeHtml(t("Try again"))}</button></div>
         </div>`;
-      const there = $grid.children()[index];
+      const there = $grid.children()[place];
       if (there && there.dvHtml === html && there.dvSeries === seriesInfo.id) {
         this._loadPicture(entry, seriesInfo, there);
         return;
@@ -478,22 +562,17 @@ class SeriesPanel {
         this.tryAgain(entry.studyInstanceUID, seriesInfo);
       });
 
-      $item.on("dragstart", (event) => {
-        const dt = event.originalEvent.dataTransfer;
-        dt.setData("application/json", JSON.stringify({ studyUid: entry.studyInstanceUID, seriesIndex: index }));
-        dt.effectAllowed = "copy";
-        // Readable during dragenter/dragover, which the data above is not: the fusion drop zone says at once
-        // whether this series can fuse on a pane (fusion.js PaneFusion.attachDropZone).
-        spThumbnailDrag = { studyUid: entry.studyInstanceUID, seriesIndex: index };
-      });
+      $item.on("dragstart", (event) => this._dragged(event, entry.studyInstanceUID, index));
       $item.on("dragend", () => { spThumbnailDrag = null; });
 
       if (there) $(there).replaceWith($item);
       else $grid.append($item);
       this._loadPicture(entry, seriesInfo, $item[0]);
     });
-    if (DV.viewerExtensions) DV.viewerExtensions.paint();
     if (DV.studyObjects) DV.studyObjects.paintThumbs(entry, $grid[0]);
+    const record = this.panels.get(entry.studyInstanceUID);
+    if (record) record.list.render(entry);
+    if (DV.viewerExtensions) DV.viewerExtensions.paint();
   }
 
   // The item's picture, or the icon of what it is. Of two that were asked for, the later one counts.
@@ -557,6 +636,11 @@ class SeriesPanel {
       $item.addClass("active");
       if (selected) $item.addClass("selected");
     });
+    this.panels.forEach(({ list: objects }, uid) => {
+      const own = new Map();
+      for (const { studyUid, seriesIndex, selected } of this._lastActiveThumbnailList) if (studyUid === uid) own.set(seriesIndex, own.get(seriesIndex) || !!selected);
+      objects.setActive(own);
+    });
   }
 
   // Expands studyUid's panel (no scroll) when it is collapsed: a study with a series on screen is
@@ -598,10 +682,12 @@ class SeriesPanel {
   _tryRevealPending(record) {
     const seriesIndex = record._pendingRevealSeriesIndex;
     if (seriesIndex == null || !record.built) return;
-    const $item = record.$body.find(`.thumb-item[data-index='${seriesIndex}']`);
-    if (!$item.length) return;
+    // A closed list stays closed: its head stands for what is in it.
+    const { list } = record;
+    const item = record.$body.find(`.thumb-item[data-index='${seriesIndex}']`)[0] || (list.isOpen ? list.elementOf(seriesIndex) : list.elementOf(seriesIndex) && list.head);
+    if (!item) return;
     record._pendingRevealSeriesIndex = null;
-    DV.reveal($item[0], { behavior: "smooth" });
+    DV.reveal(item, { behavior: "smooth" });
   }
 }
 
@@ -612,7 +698,7 @@ function cssEscapeAttr(value) {
 if (DV.studyViews) {
   DV.studyViews.register({
     name: "the series panel",
-    shows: ["#studies-accordion"],
+    shows: [".study-panel > .panel-heading", ".thumb-grid", ".ol-count", ".ol-groups"], // the rest of a list is the measurements' and the key images' own
     replaced: ({ seriesPanel, studyUid, sops }) => seriesPanel.contentReplaced(studyUid, sops),
     reread: ({ seriesPanel, studyUid, sops }) => seriesPanel.refreshArrived(studyUid, sops),
   });

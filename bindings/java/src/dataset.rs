@@ -26,11 +26,12 @@ use serde::Deserialize;
 
 use dcmnorm::dicom_io::{
     catch_api_panic, decode_document, dictionary_vr, document_to_dicom_json, encode_document,
-    keyword_for_tag, list_transfer_syntax_support, read_dataset_document, render_source_frame,
-    source_to_dicom_json, tag_for_keyword, transcode_source, transcode_source_to_path,
-    write_dicom_bytes, write_document, write_document_to_path, ApiError, ApiErrorKind,
-    BulkDataUriBuilder, BulkDataUriRequest, BulkSource, DatasetReadOptions, DicomJsonBulkDataMode,
-    DicomJsonExportOptions, DicomSource, RenderPipelineOptions, WriteDocumentOptions,
+    frame_warnings_source, keyword_for_tag, list_transfer_syntax_support, read_dataset_document,
+    render_source_frame, source_to_dicom_json, tag_for_keyword, transcode_source,
+    transcode_source_to_path, write_dicom_bytes, write_document, write_document_to_path, ApiError,
+    ApiErrorKind, BulkDataUriBuilder, BulkDataUriRequest, BulkSource, DatasetReadOptions,
+    DicomJsonBulkDataMode, DicomJsonExportOptions, DicomSource, RenderPipelineOptions,
+    WriteDocumentOptions,
 };
 
 const BASE_EXCEPTION: &str = "com/pohcee/dcmnorm/DcmnormException";
@@ -417,6 +418,32 @@ pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeTransferSyntaxSuppo
                     "canTranscodeTo": ts.can_transcode_to(),
                 })
             })
+            .collect();
+        Ok(serde_json::Value::Array(entries).to_string())
+    });
+    match result {
+        Ok(json) => string_result(&mut env, &json),
+        Err(error) => throw_api_error(&mut env, &error),
+    }
+}
+
+/// `Dcmnorm.frameWarnings(...)`: a JSON array of `{"frameIndex", "warning"}`.
+#[no_mangle]
+pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeFrameWarnings<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    path: JString<'local>,
+    bytes: JByteArray<'local>,
+    stream: JObject<'local>,
+) -> jstring {
+    let mut source = match source_arg(&mut env, &path, &bytes, &stream) {
+        Ok(source) => source,
+        Err(error) => return throw_api_error(&mut env, &error),
+    };
+    let result = catch_api_panic(|| {
+        let entries: Vec<serde_json::Value> = frame_warnings_source(source.source())?
+            .into_iter()
+            .map(|w| serde_json::json!({ "frameIndex": w.frame_index, "warning": w.warning }))
             .collect();
         Ok(serde_json::Value::Array(entries).to_string())
     });
@@ -965,6 +992,7 @@ pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeRenderPixels<'local
             "frameIndex": frame_index,
             "overlays": overlays,
             "selectedOverlayIndex": rendered.selected_overlay_index,
+            "warning": rendered.warning,
         })
         .to_string();
         Ok((metadata, rendered.bytes))

@@ -1829,6 +1829,9 @@ pub struct RenderedFrame {
     /// `RenderFrameOptions.passthrough`) - `false` for the ordinary decode/re-encode path,
     /// including whenever `passthrough` was requested but the frame didn't qualify.
     pub passthrough: bool,
+    /// What was wrong with the source frame, which was decoded nevertheless, as `FrameDecoder.warning`; of a plane or a
+    /// view of a volume, the volume's. Absent if nothing was.
+    pub warning: Option<String>,
 }
 
 fn parse_render_output_format(
@@ -1941,6 +1944,7 @@ impl Task for RenderFrameTask {
                             .selected_overlay_index
                             .map(|value| value as u32),
                         passthrough: true,
+                        warning: frame.warning.map(str::to_owned),
                     });
                 }
             }
@@ -1972,6 +1976,7 @@ impl Task for RenderFrameTask {
                     .collect(),
                 selected_overlay_index: rendered.selected_overlay_index.map(|value| value as u32),
                 passthrough: false,
+                warning: rendered.warning.map(str::to_owned),
             })
         })
     }
@@ -2776,6 +2781,7 @@ impl Task for ReformatPlaneTask {
                 overlays: Vec::new(),
                 selected_overlay_index: None,
                 passthrough: false,
+                warning: rendered.warning.map(str::to_owned),
             })
         })
     }
@@ -3156,6 +3162,7 @@ impl Task for RenderVolumeTask {
                 overlays: Vec::new(),
                 selected_overlay_index: None,
                 passthrough: false,
+                warning: rendered.warning.map(str::to_owned),
             })
         })
     }
@@ -4083,7 +4090,7 @@ pub struct TextureExportResult {
     pub layer_window_from_range: Vec<bool>,
     pub layer_invert: Vec<bool>,
     /// What was wrong with a source frame that was decoded nevertheless, as `FrameDecoder.warning` (the worst, if there
-    /// are several: `'image_data_missing'` before `'end_marker_missing'`). Absent if nothing.
+    /// are several: `'image_data_missing'`, `'completeness_unknown'`, `'end_marker_missing'`). Absent if nothing.
     pub warning: Option<String>,
     /// `framestack` only: `warning` of each layer. Empty if none has one.
     pub layer_warnings: Vec<Option<String>>,

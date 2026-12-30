@@ -131,11 +131,11 @@ pub use cad_report::{read_cad_report, MAMMOGRAPHY_CAD_SR_SOP_CLASS_UID};
 pub use cad_report_write::build_cad_report;
 pub use consistency::{check_dicom_logic, ConsistencyFinding, ConsistencyReport, Severity};
 pub use dataset_api::{
-    dictionary_vr, document_to_dicom_json, document_to_file_object, keyword_for_tag,
-    read_dataset_document, render_source_frame, source_to_dicom_json, tag_for_keyword,
-    transcode_source, transcode_source_to_path, write_document, write_document_to_path,
-    write_header, DatasetReadOptions, DicomJsonExportOptions, DicomSource, WriteDocumentOptions,
-    WriteHeaderOptions,
+    dictionary_vr, document_to_dicom_json, document_to_file_object, frame_warnings_source,
+    keyword_for_tag, read_dataset_document, render_source_frame, source_to_dicom_json,
+    tag_for_keyword, transcode_source, transcode_source_to_path, write_document,
+    write_document_to_path, write_header, DatasetReadOptions, DicomJsonExportOptions, DicomSource,
+    WriteDocumentOptions, WriteHeaderOptions,
 };
 pub use dataset_tree::{
     decode_document, encode_document, BulkDataRef, BulkSource, DatasetDocument, DatasetTree,
@@ -233,11 +233,12 @@ pub use registration::{
     RegistrationResult, StartResult, StopReason, TranslationEstimate, TranslationOptions,
 };
 pub use render::{
-    frame_warning, read_dicom_file_for_frame, read_dicom_reader_for_frame,
+    frame_warning, frame_warnings, read_dicom_file_for_frame, read_dicom_reader_for_frame,
     redact_dicom_pixels_to_transfer_syntax, render_all_dicom_frames, render_all_dicom_video_frames,
     render_dicom_frame, render_dicom_frame_pixels, render_dicom_frames,
     render_dicom_to_recompressed_object, try_extract_passthrough_jpeg_frame, BoundingBox,
-    BoxLength, OverlaySummary, RenderFrameOutput, RenderOutputFormat, RenderPipelineOptions,
+    BoxLength, FrameWarning, OverlaySummary, RenderFrameOutput, RenderOutputFormat,
+    RenderPipelineOptions,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use scp::{

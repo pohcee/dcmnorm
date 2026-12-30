@@ -3,6 +3,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { test, expect } = require("./fixtures");
+const { openRow } = require("./list-helpers");
 const { openFolder, writeSlideFiles } = require("./write-helpers");
 const { c, load, pane, showStored } = require("./segment-helpers");
 
@@ -134,7 +135,7 @@ test("only what is in view is read; the Segments tab has the areas, and a click 
   expect((await look(page)).points.filter(([, , v]) => v === 3).length).toBeGreaterThan(0);
   // Its own series in the list shows it on the slide too.
   await page.getByRole("tab", { name: "Series" }).click();
-  await page.locator(".thumb-item", { hasText: "SEG" }).first().click();
+  await openRow(page, { kind: "segmentation" });
   await expect(page.locator("#status-text")).toHaveText("Slide mask is shown on its images");
 });
 

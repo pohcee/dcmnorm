@@ -9,7 +9,7 @@
 //                                         -> {id, sop, series}
 //   opfsFiles(page, folderName)           the paths under <folderName>/dcmnorm-viewer, sorted
 //   readStored(page, path)                a stored file of OPFS read with dcmnorm-wasm's readJson (standard format, hex keys)
-//   openFindings(page)                    the sidebar's Findings tab
+//   openFindings(page)                    opens the list "Findings, documents" of the open study
 //   repoFile(name)                        the path of a file of the repo's test/files
 //   openFolder(page, dir)                 hands a folder on disk to the local viewer's folder picker
 //   openFiles(page, files)                hands files on disk to the local viewer's file picker
@@ -26,6 +26,7 @@
 //   writeSlideFolder(wasm, dir, name, opts)  writes test/fixtures.mjs syntheticSlide(wasm, opts) under <dir>/<name>;
 //                                         -> Promise<that folder>
 const fs = require("node:fs");
+const { openList, openRow } = require("./list-helpers");
 const os = require("node:os");
 const path = require("node:path");
 const { expect } = require("@playwright/test");
@@ -162,10 +163,12 @@ async function readStored(page, folderName, relPath) {
   );
 }
 
-async function openFindings(page) {
-  await page.locator("#sidebar-tab-findings").click();
-  await expect(page.locator("#sidebar-pane-findings")).toBeVisible();
-}
+// "Findings, documents (n)" of the open study, above its series.
+const openFindings = async (page) => {
+  const series = page.locator("#sidebar-tab-series");
+  if (await series.isVisible() && (await series.getAttribute("aria-selected")) === "false") await series.click();
+  await openList(page.locator("#viewer .object-list").first());
+};
 
 // Study A1 of patient A (test/fixtures.mjs makeViewerFixtures) without the MPEG-2 series (no decoder in the browser, so
 // its thumbnail logs an error): series 1 CT stack (3 images), 2 multi-frame MR, 3 RGB US, 5 PDF, 6 12-slice CT phantom.
@@ -283,7 +286,7 @@ async function openKind(page, kind, { panes = 1 } = {}) {
     expect(await page.evaluate(() => DV.viewportGrid.controllers[0].setTileGrid("2x2"))).toBe(true);
     await expect(page.locator(".viewport-pane").first().locator(".tile-labels .tile-label")).toHaveCount(4, { timeout: 30000 });
   } else if (kind === "document") {
-    await seriesThumb(page, 5).click();
+    await openRow(page, { kind: "document" });
     await expect(page.locator(".viewer-pdf .viewer-pdf-page canvas").first()).toBeVisible({ timeout: 30000 });
   } else {
     await seriesThumb(page, 6).click();

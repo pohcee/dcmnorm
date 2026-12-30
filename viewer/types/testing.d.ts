@@ -306,7 +306,10 @@ export function viewerPage(element: Element): {
   studyMissing(): string;
   /** Why the pane shows no image. */
   note(n?: number): string;
+  /** The series of the series panel that have images, in order. */
   series(): Element[];
+  /** The rows of "Findings, documents", in order, whether the list is open or not. */
+  objects(): { kind: string; name: string; open(): void }[];
   patient(): string;
   measurements(n?: number): (string | null)[];
   /** Draws a length, from one place of the pane to another ([x, y], each 0 to 1). */

@@ -147,6 +147,34 @@ public final class Dcmnorm {
             Objects.requireNonNull(output, "output"), transferSyntaxUid);
     }
 
+    /**
+     * The frames of a file whose stored bytes have something wrong with them, in the order of the frames. Ask this of the
+     * source of a transcode: the new file looks whole. Only JPEG 2000 frames are checked, without decoding them; one that
+     * isn't listed has everything.
+     */
+    public static List<FrameWarning> frameWarnings(Path input) throws DcmnormException {
+        return parseFrameWarnings(nativeFrameWarnings(input.toString(), null, null));
+    }
+
+    /** {@link #frameWarnings(Path)} of a DICOM object in memory. */
+    public static List<FrameWarning> frameWarnings(byte[] input) throws DcmnormException {
+        return parseFrameWarnings(nativeFrameWarnings(null, Objects.requireNonNull(input, "input"), null));
+    }
+
+    /** {@link #frameWarnings(Path)} of a DICOM stream (read to its end, not closed). */
+    public static List<FrameWarning> frameWarnings(InputStream input) throws DcmnormException {
+        return parseFrameWarnings(nativeFrameWarnings(null, null, Objects.requireNonNull(input, "input")));
+    }
+
+    private static List<FrameWarning> parseFrameWarnings(String json) {
+        List<FrameWarning> warnings = new ArrayList<>();
+        for (Object entry : Json.asList(Json.parse(json))) {
+            Map<String, Object> warning = Json.asMap(entry);
+            warnings.add(new FrameWarning(Json.asInt(warning.get("frameIndex")), Json.asString(warning.get("warning"))));
+        }
+        return Collections.unmodifiableList(warnings);
+    }
+
     /** What this build can read, write, decode and encode, per transfer syntax UID (ascending). */
     public static List<TransferSyntaxSupport> transferSyntaxSupport() {
         String json;
@@ -1206,6 +1234,8 @@ public final class Dcmnorm {
         throws DcmnormException;
 
     private static native String nativeTransferSyntaxSupport() throws DcmnormException;
+
+    private static native String nativeFrameWarnings(String path, byte[] bytes, InputStream stream) throws DcmnormException;
 
     private static native byte[] nativeTranscodeSource(String path, byte[] bytes, InputStream stream, String outputPath,
         OutputStream output, String transferSyntaxUid) throws DcmnormException;

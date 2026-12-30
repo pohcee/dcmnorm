@@ -481,6 +481,7 @@ fn render_pipeline_options_json(
         "height": rendered.height,
         "overlays": overlays,
         "selectedOverlayIndex": rendered.selected_overlay_index,
+        "warning": rendered.warning,
     })
     .to_string()
 }
@@ -1774,6 +1775,7 @@ pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeVolumeReformat<'loc
             "height": rendered.height,
             "overlays": [],
             "selectedOverlayIndex": null,
+            "warning": rendered.warning,
         })
         .to_string();
         Ok((metadata_json, rendered.bytes))
@@ -1887,6 +1889,7 @@ pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeVolumeRenderVolume<
             "height": rendered.height,
             "overlays": [],
             "selectedOverlayIndex": null,
+            "warning": rendered.warning,
         })
         .to_string();
         Ok((metadata_json, rendered.bytes))

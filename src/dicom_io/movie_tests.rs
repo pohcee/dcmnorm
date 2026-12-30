@@ -155,6 +155,7 @@ fn frames_that_do_not_fit_are_refused() {
         bytes: vec![9; length],
         overlays: Vec::new(),
         selected_overlay_index: None,
+        warning: None,
     };
     assert!(add_rendered_frame(&mut movie, &frame(3, 24)).is_ok());
     assert!(add_rendered_frame(&mut movie, &frame(1, 8)).is_ok());

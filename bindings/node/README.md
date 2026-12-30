@@ -102,6 +102,9 @@ const newHeader = await writeHeader(header.toBuilder().set(Tag.PatientID, VR.LO,
   `voiLut`, `modalityLut`, `iccProfile`, `outputWidth`, `outputHeight`, `showOverlays`,
   `overlayIndex`, `overlayColor`, `region` (`{ x, y, width, height }`, see `renderFrame`). The pipeline is the one described in
   [the Java guide](../java/GUIDE.md#3-frame-rendering).
+- `frameWarnings(source)`: the frames whose stored bytes have something wrong with them, `[{ frameIndex, warning }]`,
+  `warning` as `FrameDecoder.warning` (see "Frames"). Only JPEG 2000 frames are checked, without decoding them; one that isn't
+  listed has everything. `renderFrame` and `renderPixels` give the `warning` of their frame.
 - `transcodeTo(source, uid, path?)`, `transferSyntaxSupport()`, `keywordOf` / `vrOf` /
   `tagForKeyword`, `sopClassName(uid)`.
 - Generated constants: `Tag`, `VR`, `VR_KIND`, `TransferSyntax`, `TRANSFER_SYNTAX_INFO`
@@ -134,6 +137,8 @@ const newHeader = await writeHeader(header.toBuilder().set(Tag.PatientID, VR.LO,
   set for it and nothing reports that (the CLI warns).
   `remove` takes the same paths. An empty value empties the attribute, a sequence too.
 - `transcode(filePath, outputPath, transferSyntaxUid): Promise<void>`.
+  JPEG 2000 frames that lack image data are converted, and the new file looks whole; `frameWarnings(filePath)`
+  of the source tells which they are.
   Converting a video corrects NumberOfFrames to the frames that are there, without a warning;
   ask `videoFrameCountNote` about the file first if you need to know about missing frames.
 - `videoFrameCountNote(filePath): Promise<string | null>` — what to know before relying on the
@@ -761,8 +766,8 @@ Buffer.
   `frameBytes`, `warning`, `decodeInto(span, out)` (into a `Uint8Array` of `frameBytes`) and
   `decode(span): Buffer`, `span` being the bytes of one `spans` entry. Keeps its scratch buffer
   between frames. `warning` says what was wrong with the last frame, which was decoded nevertheless,
-  and is null if nothing was: `"end_marker_missing"` (a JPEG 2000 codestream that lacks only its end marker; the samples are right) or
-  `"image_data_missing"` (part of the JPEG 2000 image data isn't there: less detail than there should be, or blank
+  and is null if nothing was: `"end_marker_missing"` (a JPEG 2000 codestream that lacks only its end marker; the samples are right),
+  `"completeness_unknown"` (it can't be told whether image data is missing) or `"image_data_missing"` (part of the JPEG 2000 image data isn't there: less detail than there should be, or blank
   parts, so say so wherever it is shown). A frame that is cut off gives this too, if a tile-part of it is there in
   full; transcoding such a frame is an error.
   `decodeFrame`'s result has it too, and so have the texture exports (`layerWarnings` for each layer).

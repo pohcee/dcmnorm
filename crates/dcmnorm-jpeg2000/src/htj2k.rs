@@ -709,7 +709,8 @@ mod tests {
                 decode(&stream[..cut]).expect_err("cut off");
                 let Some(left) = whole_part_of_cut_off(&stream[..cut]) else {
                     assert!(cut < parts[1], "{name} at {cut}");
-                    assert_eq!(defect(&stream[..cut]), None, "{name} at {cut}");
+                    let unknown = Some(Defect::CompletenessUnknown);
+                    assert_eq!(defect(&stream[..cut]), unknown, "{name} at {cut}");
                     continue;
                 };
                 let image = decode(&left).unwrap_or_else(|e| panic!("{name} at {cut}: {e}"));
@@ -735,7 +736,8 @@ mod tests {
         // A single tile-part: nothing of it can be shown.
         for cut in (0..high_throughput.len() - 2).step_by(97) {
             assert_eq!(whole_part_of_cut_off(&high_throughput[..cut]), None);
-            assert_eq!(defect(&high_throughput[..cut]), None);
+            let unknown = Some(Defect::CompletenessUnknown);
+            assert_eq!(defect(&high_throughput[..cut]), unknown);
         }
 
         // No tile-part says how many there are, and the end marker is gone, but every packet is there.

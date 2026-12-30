@@ -1230,6 +1230,9 @@ pub fn can_encode_transfer_syntax(uid: &str) -> bool {
 /// public function returns such a video as one object. For pixels that only stay in memory, take
 /// them frame by frame: [`render_dicom_frame`](super::render_dicom_frame) with
 /// [`RenderOutputFormat::Raw`](super::RenderOutputFormat::Raw) gives the stored pixels of one frame.
+///
+/// Warnings about the frames that it decodes go to the log only: [`frame_warnings`](super::frame_warnings) of the
+/// source gives them.
 pub fn transcode_dcmnorm_object(
     object: &DefaultDicomObject,
     target_transfer_syntax_uid: &str,
@@ -1243,7 +1246,7 @@ pub fn transcode_dcmnorm_object(
 /// already has the target transfer syntax it's the only work there is to do.
 ///
 /// Refuses the same video of 4 GiB or more as [`transcode_dcmnorm_object`], which says what
-/// to use instead.
+/// to use instead. For warnings about its frames see there too.
 pub fn transcode_dcmnorm_object_owned(
     object: DefaultDicomObject,
     target_transfer_syntax_uid: &str,

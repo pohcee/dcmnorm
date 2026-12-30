@@ -15,6 +15,9 @@
  *   statusOf(object)        { isOn, canShow, reason } as it is now, in any pane. One can be on with a reason: not all of it is seen
  *   isShown(object)         whether it is on in any pane; isShownIn(controller, object): in that one
  *   setShown(object, on, controller, by)  -> Promise<boolean>     a presentation state, key images and a document in that pane; the rest everywhere
+ *   isTogether(object)      whether several of its kind can be on at once, everywhere: segmentations, maps, CAD marks
+ *   setAllShown(objects, on, controller)  -> Promise
+ *   isShownItself(object)   whether a click on its name shows it alone, whichever of its series it is; of the rest the series
  *   menuState(controller)   the menu "On this image" (viewport-context-menu.js), or null
  *   perform(id, controller) what was chosen in it
  *   PaneIcons               the icons over a pane's image: nothing longer goes there
@@ -107,7 +110,14 @@
     const all = allOf(entry);
     const [gone, failed] = [outdated, failing].map((of) => (entry && of.get(entry)) || null);
     if (!gone && !failed) return all;
-    return all.filter(({ sops }) => !sops.some((sop) => (gone && gone.has(sop)) || (failed && failed.has(sop) && hasFailed(entry, sop))));
+    const isIn = ({ sops }, of, is = () => true) => !!of && sops.some((sop) => of.has(sop) && is(sop));
+    return all.filter((object) => !isIn(object, gone)).map((object) => (isIn(object, failed, (sop) => hasFailed(entry, sop)) ? unread(entry, object) : object));
+  }
+
+  // One that failed is still of the study, and says no more than its series does.
+  function unread(entry, object) {
+    const { seriesDescription, seriesNumber } = entry.seriesList[object.seriesIndex];
+    return { ...object, name: textOf(seriesDescription) || t("Series {number}", { number: seriesNumber }), date: "", images: new Map(), canShow: false, reason: "" };
   }
 
   function allOf(entry) {
@@ -147,6 +157,10 @@
       if (left.length) {
         const reason = DV.whyNoPresentationState(series, entry) === "none" ? t("It names no image") : t("Its images aren't in this study");
         for (const { sopInstanceUID: sop } of left) out.push(one("presentation-state", sop, headerOf(entry, sop) || {}, { canShow: false, reason }));
+      } else if (!seen.size) {
+        // A series of nothing else is there all the same, and says what it is.
+        const [{ sopInstanceUID: sop }] = states;
+        out.push(one("presentation-state", sop, headerOf(entry, sop) || {}, { sops: states.map((inst) => inst.sopInstanceUID), canShow: false, reason: DV.whyNoPresentationState(series, entry) === "none" ? t("It names no image") : t("This presentation state refers only to other presentation states, not to images.") }));
       }
     }
     const reports = DV.cadMarks ? DV.cadMarks.reportSopsOf(entry) : new Set();
@@ -409,16 +423,29 @@
     return controller.showPresentationState(object.sop);
   }
 
+  const isTogether = (object) => ["segmentation", "parametric-map", "cad"].includes(object.kind) && object.canShow && statusOf(object).canShow;
+  const isShownItself = ({ kind, canShow }) => canShow && ["presentation-state", "key-images", "document"].includes(kind);
+  const setAllShown = (objects, on, controller) => Promise.all(objects.filter((object) => isShown(object) !== on).map((object) => setShown(object, on, controller)));
+
   // ---- the menu "On this image" ----
 
   const idOf = (object) => object.id || object.sop;
   const canOpen = (object) => object.kind === "cad" && !object.canShow;
+
+  // Of the whole series in the pane, also what isn't of this image: those that can be turned on and off together.
+  function togetherOn(controller, all) {
+    const { studyEntry: entry, selectedSeries: series } = controller;
+    const of = new Map([...all, ...onSeries(entry, series)].filter(({ object, canShow }) => canShow && isTogether(object)).map(({ object }) => [idOf(object), object]));
+    return [...of.values()];
+  }
 
   function menuState(controller) {
     const all = onPane(controller);
     if (!all.length) return null;
     const items = [{ id: "title", label: t("On this image"), disabled: true }];
     const say = (id, label) => items.push({ id, label, disabled: true, isNote: true });
+    const together = togetherOn(controller, all);
+    if (together.length > 1) items.push({ id: "all", label: together.every(isShown) ? t("Turn all off") : t("Turn all on") });
     for (const { object, isOn, canShow, reason } of all) {
       const id = `object:${idOf(object)}`;
       const icon = ICONS[object.kind];
@@ -432,6 +459,11 @@
   }
 
   async function perform(id, controller) {
+    if (id === "all") {
+      const together = togetherOn(controller, onPane(controller));
+      await setAllShown(together, !together.every(isShown), controller);
+      return true;
+    }
     const found = id.startsWith("object:") && onPane(controller).find(({ object }) => idOf(object) === id.slice(7));
     if (!found) return false;
     const { object, isOn } = found;
@@ -585,6 +617,6 @@
     });
   }
 
-  DV.studyObjects = { list, onPane, onSeries, statusOf, isShown, isShownIn: isOnIn, setShown, menuState, perform, PaneIcons, paintThumbs, follow, changed, on, close };
+  DV.studyObjects = { list, onPane, onSeries, statusOf, isShown, isShownIn: isOnIn, setShown, isTogether, isShownItself, setAllShown, menuState, perform, PaneIcons, paintThumbs, follow, changed, on, close };
   if (typeof module !== "undefined" && module.exports) module.exports = DV.studyObjects;
 })((globalThis.DV = globalThis.DV || {}));

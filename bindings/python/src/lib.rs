@@ -1515,6 +1515,9 @@ struct RenderedFrame {
     overlays: Vec<OverlaySummary>,
     /// Which overlay (by `OverlaySummary.index`) was actually composited into `data`, if any.
     selected_overlay_index: Option<u32>,
+    /// What was wrong with the source frame, which was decoded nevertheless, as `FrameDecoder.warning`; of a plane or a
+    /// view of a volume, the volume's. None if nothing was.
+    warning: Option<&'static str>,
 }
 
 /// Renders a single frame of a DICOM file to JPEG or PNG. Mirrors `dcmnorm --output-width ...
@@ -1587,6 +1590,7 @@ fn render_frame(
             .map(OverlaySummary::from)
             .collect(),
         selected_overlay_index: rendered.selected_overlay_index.map(|value| value as u32),
+        warning: rendered.warning,
     })
 }
 
@@ -2086,6 +2090,7 @@ impl DicomVolumeHandle {
             data: PyBytes::new(py, &rendered.bytes).unbind(),
             overlays: Vec::new(),
             selected_overlay_index: None,
+            warning: rendered.warning,
         })
     }
 
@@ -2208,6 +2213,7 @@ impl DicomVolumeHandle {
             data: PyBytes::new(py, &rendered.bytes).unbind(),
             overlays: Vec::new(),
             selected_overlay_index: None,
+            warning: rendered.warning,
         })
     }
 
@@ -2413,7 +2419,7 @@ struct TextureExportResult {
     layer_window_from_range: Vec<bool>,
     layer_invert: Vec<bool>,
     /// What was wrong with a source frame that was decoded nevertheless, as `FrameDecoder.warning` (the worst, if there
-    /// are several: 'image_data_missing' before 'end_marker_missing'). None if nothing.
+    /// are several: 'image_data_missing', 'completeness_unknown', 'end_marker_missing'). None if nothing.
     warning: Option<String>,
     /// `framestack` only: `warning` of each layer. Empty if none has one.
     layer_warnings: Vec<Option<String>>,

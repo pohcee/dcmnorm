@@ -107,6 +107,16 @@ public final class FramesTest {
             List.of(new FrameStackSource(file.toString(), List.of(0, 1, 2))));
         check("image_data_missing".equals(stack.getWarning()), "the stack's worst warning");
         check(java.util.Arrays.asList(wanted).equals(stack.getLayerWarnings()), "each layer's warning");
+        for (int frame = 0; frame < wanted.length; frame++) {
+            RenderedFrame rendered = Dcmnorm.renderFrame(file.toString(), new RenderFrameOptions().frameIndex(frame));
+            check(java.util.Objects.equals(wanted[frame], rendered.getWarning()), "renderFrame's warning of frame " + frame);
+        }
+        for (List<FrameWarning> listed : List.of(Dcmnorm.frameWarnings(file), Dcmnorm.frameWarnings(data),
+            Dcmnorm.frameWarnings(new java.io.ByteArrayInputStream(data)))) {
+            check("[FrameWarning(1, image_data_missing), FrameWarning(2, end_marker_missing)]".equals(listed.toString()),
+                "frameWarnings: " + listed);
+        }
+        check(Dcmnorm.frameWarnings(Dcmnorm.transcode(data, "1.2.840.10008.1.2.1")).isEmpty(), "a new file looks whole");
     }
 
     /**

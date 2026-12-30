@@ -239,11 +239,11 @@ function paintBadges() {
     const texts = study.map((item) => registry.text(item, { study: uid }));
     setBadges(row, texts, row.querySelector(".study-panel-modality"));
     const entry = DV.studyStore.getEntry(uid);
-    for (const thumb of $panel[0].querySelectorAll(".thumb-item")) {
+    for (const thumb of $panel[0].querySelectorAll(".thumb-item, .ol-row")) {
       const shown = entry && entry.seriesList[Number(thumb.dataset.index)];
       const ref = shown && { study: uid, series: shown.seriesInstanceUID, ...setOf(shown) };
       const said = ref ? series.map((item) => registry.text(item, ref)) : [];
-      setBadges(thumb.querySelector(".thumb-bottom-info"), said);
+      setBadges(thumb.querySelector(".thumb-bottom-info, .ol-badges"), said);
     }
   }
 }

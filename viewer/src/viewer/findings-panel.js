@@ -1,25 +1,26 @@
 /**
- * The viewer sidebar's Series | Findings tabs. Series is the Studies accordion as before; Findings is what the reader
- * has found in the opened study:
+ * The viewer sidebar's tabs, and what the reader has found in the opened study. That is in the list "Findings, documents" above the
+ * study's series (src/viewer/object-list.js), not in a tab of its own: "findings" as a tab means Series with that list open.
  *
  *   - Key images: the #key-images-strip section, drawn and owned by src/viewer/key-images.js (study.key_images only).
  *   - Measurements: every measurement and annotation of the study (StudyStore.getMeasurementStore, the reader's own and
- *     other users' read-only ones from stored GSPS), grouped by series. A row shows the tool's icon, describe.short and the
+ *     other users' read-only ones from stored GSPS), by the file they are in, those that aren't saved first, then by series. A row shows the tool's icon, describe.short and the
  *     image ("#42", "#3 f2", "Axial MPR"); click shows that image (the view it was drawn in) in the active pane and selects
  *     it, x deletes it (not another user's), "Insert" puts it in the report at the caret while the report editor is on screen
  *     and the user may write it (ViewerReporting.canInsertMeasurement / insertMeasurement).
  *
- * The tab's label counts both: "Findings (n)". The chosen tab is remembered per browser (localStorage, best effort). The
- * Measure panel's "Show all in study" (#measure-show-all) opens the tab at the measurements.
+ * The chosen tab is remembered per browser (localStorage, best effort), and whether the list is open with it ("findings"). The
+ * Measure panel's "Show all in study" (#measure-show-all) opens the list at the measurements.
  *
  * Global `DVFindingsPanel` (classic script, after measurements.js, view-state.js and key-images.js):
  *   DVFindingsPanel.init({config, studyUid, grid, studyStore}) -> boolean
  *   DVFindingsPanel.showTab("series" | "findings" | "segments" | "report") / currentTab / showMeasurements
+ *   DVFindingsPanel.files() -> { sops: the stored objects that the measurements are in, unsaved: how many are in none }
  *   DVFindingsPanel.open(id) -> Promise<boolean>: shows a measurement in the active pane
  *   DVFindingsPanel.enableTab("report" | "segments"): the Report tab (src/viewer/report-tab.js), or the Segments tab
  *     (src/viewer/segmentation-panel.js), is there; until then it is not a tab
  *     (a remembered one reads as Series, the arrow keys skip it)
- * Pure helpers (node tests): imageLabel(record), seriesHeading(info), groupMeasurements(records, seriesInfo), findingsCount,
+ * Pure helpers (node tests): imageLabel(record), seriesHeading(info), groupMeasurements(records, seriesInfo), byFile(records), byObject(files, objects),
  *   normalizeTab, tabs(), enableTab, TAB_KEY.
  */
 (function (root, factory) {
@@ -31,11 +32,11 @@
   const { t } = typeof DVI18n !== "undefined" ? DVI18n : require("./i18n.js");
 
   const TAB_KEY = "dv-viewer-sidebar-tab";
-  // The tabs there are, in order: Series and Findings always, the others only once enabled (enableTab: the Report tab,
+  // The tabs there are, in order: Series always, the others only once enabled (enableTab: the Report tab,
   // src/viewer/report-tab.js, when the session can save a report). A remembered tab that isn't there reads as Series.
   const OPTIONAL_TABS = ["segments", "report"];
   const enabled = new Set();
-  const tabs = () => ["series", "findings", ...OPTIONAL_TABS.filter((t) => enabled.has(t))];
+  const tabs = () => ["series", ...OPTIONAL_TABS.filter((t) => enabled.has(t))];
   const normalizeTab = (v) => (tabs().includes(v) ? v : "series");
 
   const cap = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
@@ -116,7 +117,28 @@
       .map(({ order, ...g }) => ({ ...g, records: g.records.slice().sort(cmp) }));
   }
 
-  const findingsCount = ({ keyImages = 0, measurements = 0 } = {}) => (Number(keyImages) || 0) + (Number(measurements) || 0);
+  // The records by the stored object that they are in: [{ sop, records }], those of none (sop "") first, then in the order of the first of each.
+  function byFile(records) {
+    const files = new Map([["", []]]);
+    for (const record of records) {
+      const sop = record.gsps || "";
+      if (!files.has(sop)) files.set(sop, []);
+      files.get(sop).push(record);
+    }
+    return [...files].map(([sop, own]) => ({ sop, records: own })).filter((file) => file.records.length);
+  }
+
+  // Files of one object of the list are one: a save makes several of one presentation state where its images have other values. [{ sop, object or null, records }]
+  function byObject(files, objects) {
+    const out = new Map();
+    for (const { sop, records } of files) {
+      const object = (sop && objects.find((one) => one.sops.includes(sop))) || null;
+      const key = object ? object.sop : sop;
+      if (out.has(key)) out.get(key).records.push(...records);
+      else out.set(key, { sop, object, records: [...records] });
+    }
+    return [...out.values()];
+  }
 
   // Makes an optional tab available (its button is the caller's to show). In the page, a tab remembered from an earlier
   // session that is this one is shown again.
@@ -127,7 +149,7 @@
     if (onEnable) onEnable(name);
   }
 
-  const api = { TAB_KEY, normalizeTab, tabs, enableTab, imageLabel, seriesHeading, groupMeasurements, findingsCount };
+  const api = { TAB_KEY, normalizeTab, tabs, enableTab, imageLabel, seriesHeading, groupMeasurements, byFile, byObject };
 
   if (typeof window === "undefined" || typeof document === "undefined") return api;
 
@@ -157,12 +179,16 @@
     }
   }
   // The tabs the host's config leaves; the one to show first: the host's (config.panels.open), else the reader's last.
-  const offeredTabs = () => tabs().filter((t) => !DV.viewerConfig || !DV.viewerConfig.panelOff(t));
+  const isOff = (id) => !!DV.viewerConfig && DV.viewerConfig.panelOff(id);
+  const offeredTabs = () => tabs().filter((t) => !isOff(t) || (t === "series" && !isOff("findings")));
+  const asks = () => (DV.viewerConfig ? DV.viewerConfig.openPanel([...offeredTabs(), "findings"]) : null);
   function firstTab() {
     const there = offeredTabs();
-    const asked = DV.viewerConfig ? DV.viewerConfig.openPanel(there) : null;
+    const asked = asks();
     if (asked) return asked;
-    const remembered = normalizeTab(rememberedTab());
+    const last = rememberedTab();
+    if (last === "findings" && !isOff("findings")) return last;
+    const remembered = normalizeTab(last);
     return there.includes(remembered) || !there.length ? remembered : there[0];
   }
   function writeTab(value) {
@@ -173,9 +199,18 @@
     }
   }
 
+  // The open study's list "Findings, documents".
+  const listOfFindings = () => (ctx && ctx.grid.seriesPanel ? ctx.grid.seriesPanel.listOf(ctx.studyUid) : null);
+  const isListOpen = () => !!listOfFindings() && listOfFindings().isOpen;
+  const rememberTab = () => {
+    chosen = true;
+    writeTab(tab === "series" && isListOpen() ? "findings" : tab);
+  };
+
   function showTab(name, { remember = true } = {}) {
     tab = normalizeTab(name);
-    for (const t of ["series", "findings", ...OPTIONAL_TABS]) {
+    if (name === "findings" && ctx && ctx.grid.seriesPanel) ctx.grid.seriesPanel.openList(ctx.studyUid);
+    for (const t of ["series", ...OPTIONAL_TABS]) {
       const btn = DV.byId(`sidebar-tab-${t}`);
       const pane = DV.byId(`sidebar-pane-${t}`);
       const on = t === tab;
@@ -186,11 +221,7 @@
       }
       if (pane) pane.hidden = !on;
     }
-    if (remember) {
-      chosen = true;
-      writeTab(tab);
-    }
-    if (tab === "findings") render();
+    if (remember) rememberTab();
     if (tab === "segments") for (const panel of [DV.segmentationPanel, DV.parametricMapPanel]) if (panel) panel.refresh();
   }
 
@@ -218,17 +249,29 @@
     }
   }
 
+  function files(list = ctx ? records() : []) {
+    const of = byFile(list);
+    return { sops: new Set(of.map(({ sop }) => sop).filter(Boolean)), unsaved: of.filter(({ sop }) => !sop).flatMap((file) => file.records).length };
+  }
+
+  // The list counts rows, and has those of the files that no measurement is in: it is drawn again when these are others.
   function updateCount(list) {
+    const objects = listOfFindings();
+    if (!objects) return;
+    const { sops, unsaved } = files(list || records());
     const ki = KI();
-    const n = findingsCount({ keyImages: ki ? ki.items().length : 0, measurements: (list || records()).length });
-    const el = DV.root.querySelector("#sidebar-tab-findings .sidebar-tab-count");
-    if (el && el.textContent !== `(${n})`) el.textContent = `(${n})`;
+    const listed = new Set(objects.objects().flatMap((object) => object.sops)); // one just saved comes into the study after its measurements name it
+    const now = `${[...sops].map((sop) => `${sop}${listed.has(sop) ? "" : "?"}`).join()}|${unsaved ? 1 : 0}|${ki && ki.unsavedCount() ? 1 : 0}`;
+    if (now === ctx.counted) return;
+    ctx.counted = now;
+    objects.render();
+    if (!isListOpen()) render(true); // the rows of the files are there, whether they are seen or not
   }
 
   function signature(list) {
     const c = ctx.grid.activeController;
     const sel = c && c.measureOverlay ? c.measureOverlay.selectedId : "";
-    return `${tab}|${canInsert()}|${sel}|${list.map((r) => `${r.id}:${r.geom || 0}:${r.statsState || ""}:${r.text || ""}:${r.readOnly ? 1 : 0}:${r.allFrames ? 1 : 0}`).join(",")}`;
+    return `${isListOpen()}|${canInsert()}|${fileRows(list).join()}|${sel}|${list.map((r) => `${r.id}:${r.geom || 0}:${r.statsState || ""}:${r.text || ""}:${r.readOnly ? 1 : 0}:${r.allFrames ? 1 : 0}`).join(",")}`;
   }
 
   const canMeasure = () => !DV.viewerConfig || !DV.viewerConfig.toolOff("measure");
@@ -241,7 +284,7 @@
   // The host's config changed, or its preferences came.
   function configChanged() {
     if (!ctx) return;
-    const asked = DV.viewerConfig.openPanel(offeredTabs());
+    const asked = asks();
     if (asked && asked !== opened) showTab(asked, { remember: false });
     else if (!offeredTabs().includes(tab) || !chosen) showTab(firstTab(), { remember: false });
     opened = asked;
@@ -251,8 +294,9 @@
 
   /** The reader's settings were taken from a file: its tab is shown, whatever was picked before. */
   function settingsTaken() {
-    const wanted = normalizeTab(rememberedTab());
-    if (!ctx || !offeredTabs().includes(wanted)) return;
+    const last = rememberedTab();
+    const wanted = last === "findings" && !isOff("findings") ? last : normalizeTab(last);
+    if (!ctx || !(wanted === "findings" || offeredTabs().includes(wanted))) return;
     showTab(wanted, { remember: false });
     chosen = true;
   }
@@ -263,7 +307,7 @@
     const list = records();
     updateCount(list);
     const host = DV.byId("findings-measurements");
-    if (!host || (tab !== "findings" && evenHidden !== true)) return;
+    if (!host || (!isListOpen() && evenHidden !== true)) return;
     ctx.sig = signature(list);
     const Ms = M();
     const icon = (type) => (Ms && typeof Ms.iconSvg === "function" ? Ms.iconSvg(type) : "");
@@ -272,12 +316,15 @@
     const c = ctx.grid.activeController;
     const selected = c && c.measureOverlay ? c.measureOverlay.selectedId : null;
     const head = `<div class="fm-head">${icon("length")}<span>${esc(t("Measurements ({n})", { n: list.length }))}</span></div>`;
+    host.classList.toggle("is-empty", !list.length);
+    const objects = listOfFindings();
+    const fill = (html) => (objects ? objects.fill(host, html) : (host.innerHTML = html));
     if (!list.length) {
       host.innerHTML = `${head}<div class="fm-hint">${measureHint()}</div>`;
       return;
     }
-    const groups = groupMeasurements(list, seriesInfo);
-    host.innerHTML = head + groups
+    const heads = fileRows(list);
+    fill(head + ownObjects(list).map((file, i) => heads[i] + groupMeasurements(file.records, seriesInfo)
       .map((g) => {
         const rows = g.records
           .map((r) => {
@@ -298,7 +345,18 @@
           .join("");
         return `<div class="fm-group"><div class="fm-series" dir="auto" title="${esc(g.heading)}">${esc(g.heading)}</div><ul class="fm-list">${rows}</ul></div>`;
       })
-      .join("");
+      .join("")).join(""));
+  }
+
+  const ownObjects = (list) => byObject(byFile(list), listOfFindings() ? listOfFindings().objects() : []);
+
+  // Above the measurements of each file: that they aren't saved, or the file's own row, which turns it on and off as a presentation state.
+  function fileRows(list) {
+    const objects = listOfFindings();
+    return ownObjects(list).map(({ sop, object, records: own }) => {
+      if (!sop) return own.every((r) => r.readOnly) ? "" : `<div class="ol-heading">${esc(t("Yours, not saved yet"))}</div>`;
+      return object ? `<ul class="ol-rows">${objects.rowOf(object)}</ul>` : "";
+    });
   }
 
   let renderQueued = false;
@@ -424,12 +482,18 @@
     ctx.timer = window.setInterval(() => {
       const list = records();
       updateCount(list);
-      if (tab === "findings" && signature(list) !== ctx.sig) render();
+      if (isListOpen() && signature(list) !== ctx.sig) render();
     }, 1000);
 
     chosen = false;
+    if (grid.seriesPanel) {
+      grid.seriesPanel.onListToggled = (open, byReader) => {
+        if (open) render();
+        if (byReader) rememberTab();
+      };
+    }
     showTab(firstTab(), { remember: false });
-    opened = DV.viewerConfig ? DV.viewerConfig.openPanel(offeredTabs()) : null;
+    opened = asks();
     onEnable = (name) => {
       if (ctx && !chosen && firstTab() === name) showTab(name, { remember: false });
     };
@@ -446,6 +510,7 @@
     if (!ctx) return;
     window.clearInterval(ctx.timer);
     ctx.off();
+    if (ctx.grid.seriesPanel) ctx.grid.seriesPanel.onListToggled = null;
     ctx = null;
     onEnable = null;
     enabled.clear(); // the next session's sink says which optional tabs it has
@@ -457,6 +522,7 @@
     showTab,
     currentTab: () => tab,
     showMeasurements,
+    files: () => files(),
     refresh: () => render(true), // at once: the values shown are no longer the records'
     open: openMeasurement,
     configChanged,

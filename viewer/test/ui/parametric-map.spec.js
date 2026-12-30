@@ -3,6 +3,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { test, expect } = require("./fixtures");
+const { openRow } = require("./list-helpers");
 const { openFiles } = require("./write-helpers");
 const { pane, load, region, regionLines, settle } = require("./segment-helpers");
 
@@ -233,8 +234,7 @@ test("the tab and the keys: range, colours, opacity, and back", async ({ page },
 test("a map in the series list opens on its images; without them it is shown as the images that it has", async ({ page }, testInfo) => {
   await open(page, testInfo, ["integer", "two"]);
   await drawn(page);
-  const thumbs = page.locator(".thumb-item");
-  await thumbs.filter({ hasText: "TWO" }).or(thumbs.nth(2)).first().click();
+  await openRow(page, { kind: "parametric-map" });
   await expect(page.locator("#status-text, .status-text").first()).toBeAttached();
   await expect.poll(() => page.evaluate(() => DV.parametricMaps.all().filter((r) => r.visible).length)).toBe(1);
   await open(page, testInfo, ["integer"], { isAlone: true });

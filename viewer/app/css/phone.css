@@ -437,6 +437,10 @@ body.dv-phone.local-opened .viewer-card-series {
   transition: transform 180ms ease, visibility 0s linear 180ms;
 }
 
+body.dv-phone .sidebar-edge {
+  display: none;
+}
+
 body.dv-phone.dv-phone-land.local-opened .viewer-card-series {
   width: min(360px, 56%);
 }

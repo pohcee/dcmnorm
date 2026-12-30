@@ -838,7 +838,7 @@ test.describe("a study that changes", () => {
     const text = `mean ${mean >= 100 ? mean.toFixed(0) : mean.toFixed(2)} SUVbw`;
     expect(value).toContain(text);
     await expect(page.locator("#viewer .viewport-pane").first()).toContainText(text.replace("mean", "Mean"));
-    await page.locator("#viewer #sidebar-tab-findings").click();
+    await page.locator("#viewer .ol-head").first().click();
     await expect(page.locator("#viewer #findings-measurements")).toContainText(text);
     // The reader is in another pane.
     await page.evaluate(() => {
