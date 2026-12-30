@@ -123,3 +123,17 @@ test("a page that isn't built for it neither offers it nor asks for a study", as
   await expect(page.locator("#local-start .page-samples")).toBeVisible();
   await expect(web(page)).toHaveCount(0);
 });
+
+test("a study whose files are listed in any order opens with the largest series first, each once, at its first image", async ({ page, consoleErrors }) => {
+  const { image } = await module("../idc-archive.mjs");
+  // Of each series the last image is the first one in the bucket's list.
+  const counts = { 1: 6, 2: 30, 3: 12, 4: 20 };
+  const objects = Object.entries(counts).flatMap(([series, n]) => Array.from({ length: n }, (_, i) => image(1, Number(series), ((i * 7 + n - 1) % n) + 1)));
+  await withArchive(page, consoleErrors, { studies: [{ studyUid: objects[0].study, objects }] });
+  await page.goto(`${PAGE()}?idc=${objects[0].study}`, { waitUntil: "load" });
+  await picture(page);
+  await expect(page.locator("#arrival-status")).toBeHidden({ timeout: 30000 });
+  const shown = await page.evaluate(() => DV.viewportGrid.controllers.map((c) => [c.selectedSeries && Number(c.selectedSeries.seriesNumber), c.selectedSeriesImageIndex]));
+  expect(shown).toEqual([[2, 0], [4, 0], [3, 0], [1, 0]].slice(0, shown.length));
+  await expect(page.locator("#btn-documents")).toBeHidden();
+});

@@ -1171,9 +1171,13 @@ class ViewportGrid {
     });
     viewportArea.on("click", ".data-missing-label", (event) => {
       event.stopPropagation();
-      controller._openDataMissing(event.currentTarget.getAttribute("aria-expanded") !== "true");
+      controller._openNote(event.currentTarget, event.currentTarget.getAttribute("aria-expanded") !== "true");
     });
-    viewportArea.on("mousedown pointerdown", `${HUD_MENUS}, .try-again, .hud-alert, .viewer-data-missing`, (event) => event.stopPropagation());
+    viewportArea.on("click", ".two-values-go", (event) => {
+      event.stopPropagation();
+      controller.goToMarked();
+    });
+    viewportArea.on("mousedown pointerdown", `${HUD_MENUS}, .try-again, .hud-alert, .viewer-data-missing, .viewer-two-values`, (event) => event.stopPropagation());
 
     // Right-click: the pane's tool menu (src/viewer/viewport-context-menu.js). Shift+right-click,
     // a form field (a text annotation being typed) and selected report text keep the browser's own menu.

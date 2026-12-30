@@ -3607,7 +3607,8 @@ body.dv-opening .thumb-progress {
 }
 
 /* Part of the image's data is missing from its file: said over every such picture. */
-.viewer-data-missing {
+.viewer-data-missing,
+.viewer-two-values {
   position: absolute;
   left: 50%;
   top: 24px;
@@ -3625,6 +3626,8 @@ body.dv-opening .thumb-progress {
 }
 
 .viewer-data-missing[hidden],
+.viewer-two-values[hidden],
+.two-values-go[hidden],
 .data-missing-more[hidden] {
   display: none;
 }
@@ -3641,6 +3644,27 @@ body.dv-opening .thumb-progress {
 .data-missing-more {
   display: block;
   margin-top: 2px;
+}
+
+/* A mask that its files' window doesn't show (docs/viewer.md "Two values"). */
+.viewer-two-values {
+  color: #c9d1d9;
+  border-color: rgba(201, 209, 217, 0.35);
+}
+
+.viewer-data-missing:not([hidden]) ~ .viewer-two-values {
+  top: 54px;
+}
+
+.two-values-go {
+  display: inline-block;
+  margin: 4px 0 2px;
+  padding: 1px 8px;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  background: none;
+  color: inherit;
+  font: inherit;
 }
 
 /* The selected image isn't here, or failed: said in the middle of an empty pane, with "Try again" where that can help. */

@@ -221,6 +221,7 @@ session.features             // FEATURES of the package: see Versions
   | `study-objects` | icons at the images that a presentation state, segmentation, parametric map, CAD report or key image note is of, with a menu that turns it on ([docs/viewer.md](viewer.md#on-this-image)); `ctx.session.objects` and `session.objects`, and the event `objects-changed` (§8, §9.3); `segmentations` in a kept view; segmentations are off until the reader or the host turns them on, or `config.segmentation.shown` is `true` (§9.1). A viewer without it has them on from the start |
   | `findings-documents` | what a study has that is no image is in a list above its series ([docs/viewer.md](viewer.md#findings-documents)), with the measurements and key images; there is no Findings tab, and `findings` in `panels` is that list; series badges are on its rows; `screen.sidebarWidth` in `stores.preferences` |
   | `mpr-volumes` | the preparer's `plan(..., { volumes })` and `planOpen`'s `volumes` (§5.1, §6): the volume of a series that will be opened in MPR or 3D is prepared also where it is its frames in order, and the viewer opens MPR on it. A viewer without it builds such a volume from the frames; a preparer without it ignores the option |
+  | `series-counts` | `expected.series` of a snapshot (§3.1): what a study that is still being listed is laid out by |
 - 1.0: never published. Everything not listed under a later minor was already in it.
 
 ## 3. Storage
@@ -255,7 +256,8 @@ that it has announced as present. `revoked` (§3.2) is the one exception.
 interface StudySnapshot {
   revision: number;                 // only ever goes up for a study while the handle is open
   listing: "partial" | "complete";  // complete: every instance the study has is in `instances`
-  expected?: { instances?: number; bytes?: number };          // for progress only
+  expected?: { instances?: number; bytes?: number;            // for progress only
+               series?: Record<string, number> };             // how many instances each series will have (feature series-counts)
   summary: StudySummary;            // patient + study level, enough for a header and a prior picker
   instances: InstanceState[];
 }
@@ -293,6 +295,10 @@ interface InstanceState {
   all `none`.
 - `listing: "partial"` is normal. The viewer MUST show the study as incomplete until it is `complete` **and** no instance is
   `none`, `partial` or `failed`. A reader must never take part of a study for all of it.
+- `expected.series` (optional: a series UID -> how many instances the series has in the end) counts only while the `listing` is
+  `partial`. A protocol that hangs the largest series first then hangs the same ones whatever order the instances are listed in,
+  and a pane goes to the first image of its series as soon as the series is listed. Without it, the series that has the most
+  instances so far counts as the largest. A series that isn't named there counts by what is listed of it.
 - `failed` MUST be visible on the series and the pane. It is never silently skipped.
 - `related` is asynchronous and covers studies with nothing stored yet. Opening a prior is `open` on another `studyUid`.
 

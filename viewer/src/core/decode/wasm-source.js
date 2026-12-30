@@ -77,6 +77,7 @@ import { checkSide } from "./registration-side.js";
 import { createTextureLru } from "./texture-lru.js";
 import { chooseRoute } from "./frame-route.js";
 import { assembleInTurns, frameValuesAt, image2dMeta, stackMeta, withAskedWindow } from "./frame-texture.js";
+import { TwoValues } from "./two-values.js";
 import { asRgba, bySopFile, coded, fitDimensionsToViewport, frameCountOf, frameMessage, headerFiles, layerValues, renderMessage, renderOptions, sharedStored, storedLayerOf, storedLayers, wireFile } from "./frame-jobs.js";
 import { DEFAULT_MAX_VOLUME_BYTES, checkVolumeBytes, checkVolumeImages, volumeTexture } from "./volume-texture.js";
 import { WORKERS_UNAVAILABLE } from "../../errors.js";
@@ -341,6 +342,7 @@ export class WasmStudySource {
     this._unshown = new Map();
     // file id -> Map(frameIndex -> warning): frames that were decoded although something is wrong with them (frameWarnings).
     this._warned = new Map();
+    this._twoValues = new TwoValues();
     this._listeners = new Map();
     this._observers = [];
     this._pending = new Map();
@@ -713,6 +715,7 @@ export class WasmStudySource {
           if (result && Object.hasOwn(this.stats.routes, result.route)) this.stats.routes[result.route] += 1;
           this._countWholeReads(result);
           this._noteWarning(record.id, k, result.warning);
+          this._noteValues(record, k, result, opts);
           return result;
         },
         (error) => {
@@ -1306,6 +1309,22 @@ export class WasmStudySource {
     const damagedFrames = listed(this._damaged.get(id)?.frames);
     const unshownFrames = listed(this._unshown.get(id));
     return damagedFrames.length || unshownFrames.length ? { damagedFrames, unshownFrames } : null;
+  }
+
+  // The values of a grey frame that was decoded in full size, for seriesValues.
+  _noteValues(record, frameIndex, result, { targetMaxDim } = {}) {
+    if (!result || targetMaxDim || typeof result.storedMin !== "number") return;
+    const { StudyInstanceUID: study, SeriesInstanceUID: series, SOPInstanceUID: sop } = record.metadata || {};
+    const given = result.route === "legacy" && result.texture
+      ? { slope: result.texture.rescaleSlope, intercept: result.texture.rescaleIntercept }
+      : frameValuesAt(record.frameIndex && record.frameIndex.values, frameIndex) || {};
+    const scale = { slope: Number.isFinite(given.slope) ? given.slope : 1, intercept: Number.isFinite(given.intercept) ? given.intercept : 0 };
+    if (this._twoValues.note({ study, series, sop, frameIndex }, result, scale)) this._emit("seriesvalues", { studyUid: study, seriesUid: series });
+  }
+
+  /** Of a series whose images, as far as they were decoded, hold two values in all (two-values.js of()), else null. */
+  seriesValues(studyUid, seriesUid) {
+    return this._twoValues.of(studyUid, seriesUid);
   }
 
   // What the decoder said of frame `frameIndex` of file `id`, which it decoded nevertheless; nothing: it is whole.

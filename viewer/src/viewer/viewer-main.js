@@ -554,6 +554,15 @@ function startViewer(source, studyUid, { station = null, events = null, askedAt 
     if (shown.screens) parts.push(tn("{n} of its screens isn't open.", "{n} of its screens aren't open.", shown.screens));
     mine.say(parts.join(" "));
   };
+  // A series turned out to hold two values in all, or more: its window, and what its panes say of it.
+  if (typeof source.on === "function") {
+    source.on("seriesvalues", ({ studyUid, seriesUid }) => {
+      if (!mine.live() || !viewportGrid) return;
+      DV.eachPane(viewportGrid.controllers, "the two values of a series", (pane) => {
+        if (pane.studyEntry && pane.studyEntry.studyInstanceUID === studyUid && pane.selectedSeries && pane.selectedSeries.seriesInstanceUID === seriesUid) pane.seriesValuesChanged();
+      });
+    });
+  }
   hangingController = new DV.HangingController({
     grid: viewportGrid,
     studyStore,

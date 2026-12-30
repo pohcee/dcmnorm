@@ -597,6 +597,10 @@ const GPU_UPGRADE_SETTLE_MS = 400;
 const GPU_FRAME_LOAD_ATTEMPTS = 3;
 // How long a slide's pane is only blank while it waits for the rest of the slide, before it says so (_waitForSlide).
 const SLIDE_WAIT_SAID_MS = 400;
+// Two values are shown apart (_twoValuesWindow) once this many frames had no third one, or all of them where there are fewer, when
+// the file's own window leaves less than this share of the greys between them.
+const TWO_VALUES_SEEN = 16;
+const TWO_VALUES_APART = 0.1;
 
 // Whether the renderer's frame slot (its frameMeta) holds the picture a load got `loaded` for: the same meta, or that of
 // another load of the same picture (frameId: image, frame, version and pixels, gpu-volume-renderer.js gpuFrameId).
@@ -617,7 +621,7 @@ const PDF_SCROLL_PX = 60;
 class ViewportController {
   // How long a frame that couldn't be shown stays black before it is asked for again (_retryUnshownFrames).
   static UNSHOWN_RETRY_MS = 10000;
-  static OPENING_MS = 15000; // for how long a series that is opened may still go to its first image (HangingController.WAIT_MS)
+  static OPENING_MS = 30000; // for how long a series that is opened may still go to its first image
 
   constructor({ index, studyStore, source, template, container, onSelectionChanged, onActivate, onInteraction, paneLink }) {
     this.index = index;
@@ -1406,12 +1410,13 @@ class ViewportController {
 
   // A series that is opened begins at its first image, but which one that is isn't known while its images are still being
   // listed, in any order: until then, for OPENING_MS at most, and until the reader does anything in the pane or presses a
-  // key, the pane goes to it once it is known (settleOnFirstImage).
+  // key, the pane goes to it once it is known (settleOnFirstImage). A mask goes to where it holds something, however long that
+  // takes to be known (_goToMarkedUnasked).
   _watchOpening() {
     this._endOpening();
     const [image] = DV.getSeriesImageInstances(this.selectedSeries);
     const root = this.$root && this.$root[0];
-    if (!image || !root || !root.addEventListener || !this.source || typeof this.source.studyState !== "function") return;
+    if (!image || !root || !root.addEventListener || !this.source) return;
     const { doc } = this;
     const touched = (event) => {
       if (event.type !== "keydown" || !["Alt", "Shift", "Control", "Meta"].includes(event.key)) this._endOpening();
@@ -1436,14 +1441,12 @@ class ViewportController {
     if (!opening) return;
     const isOther = this.destroyed || this.isHeld || !this.selectedSeries || !this.isImageSelectionActive() || this.shownSopInstanceUID !== opening.sop
       || (this.mprController && this.mprController.active) || (this.tileMode && this.tileMode.active) || !!this.activePresentationStatePlan;
-    if (isOther || Date.now() > opening.until) {
-      this._endOpening();
-      return;
-    }
+    if (isOther) this._endOpening();
+    if (isOther || opening.isSettled || Date.now() > opening.until) return;
     const [first] = DV.getSeriesImageInstances(this.selectedSeries);
     const isFirstKnown = isListed || (first.InstanceNumber != null && first.InstanceNumber !== "" && Number(first.InstanceNumber) <= 1);
     if (!isFirstKnown) return;
-    this._endOpening();
+    opening.isSettled = true;
     // One that is made of sets since: of its first set.
     const { seriesList } = this.studyEntry;
     const index = seriesList.findIndex((one) => one.seriesInstanceUID === this.selectedSeries.seriesInstanceUID);
@@ -1453,6 +1456,7 @@ class ViewportController {
       return;
     }
     if (first.sopInstanceUID === opening.sop) return;
+    opening.sop = first.sopInstanceUID;
     this.selectedSeriesImageIndex = 0;
     this.selectedFrameIndex = 0;
     this.applyDefaultFrameRateForSelection();
@@ -1710,6 +1714,7 @@ class ViewportController {
     if (status && status.mode === "client") this._maybeApplyAutoWindowLevel();
     this.updateVideoNote();
     this._syncDataMissing();
+    this._syncTwoValues();
     // A paint (or a GPU upgrade landing) is when another image's measurements show, and when ROI statistics
     // become computable from the now-resident texture.
     this._renderMeasurements();
@@ -1757,13 +1762,115 @@ class ViewportController {
     const el = this.$root.find(".viewer-data-missing");
     el.find(".data-missing-label").attr("title", text);
     el.find(".data-missing-more").text(text || "");
-    if (!text) this._openDataMissing(false);
+    if (!text) this._openNote(el.find(".data-missing-label")[0], false);
     el.prop("hidden", !text);
   }
 
-  _openDataMissing(isOpen) {
-    this.$root.find(".data-missing-label").attr("aria-expanded", String(isOpen));
-    this.$root.find(".data-missing-more").prop("hidden", !isOpen);
+  // The long words of a note over the picture. label: its button.
+  _openNote(label, isOpen) {
+    if (!label) return;
+    label.setAttribute("aria-expanded", String(isOpen));
+    for (const more of label.parentElement.querySelectorAll(".data-missing-more, .two-values-go")) more.hidden = !isOpen || !more.textContent;
+  }
+
+  // ---- series of two values (docs/viewer.md "Two values") ----
+
+  // A mask that was saved as an image often has the window of the scan it was drawn on, which shows its two values as the same
+  // grey. The window of `selected` that tells them apart, with {low, high}, or null: for any other series, one of which too little
+  // was decoded to say, and one whose own window shows them apart.
+  _twoValuesWindow(selected) {
+    const { source, selectedSeries } = this;
+    if (!selected || !selectedSeries || selected.seriesInstanceUID !== selectedSeries.seriesInstanceUID || !source || typeof source.seriesValues !== "function" || !this.studyEntry) return null;
+    const values = source.seriesValues(this.studyEntry.studyInstanceUID, selected.seriesInstanceUID);
+    if (!values || values.seen < Math.min(TWO_VALUES_SEEN, this._frameTotal())) return null;
+    const own = this._fileWindow(selected);
+    if (!own) return null;
+    const { low, high } = values;
+    const grey = (value) => Math.min(1, Math.max(0, (value - (own.center - 0.5)) / Math.max(own.width - 1, 1e-6) + 0.5));
+    if (grey(high) - grey(low) >= TWO_VALUES_APART) return null;
+    const range = high - low;
+    return { ...(range < 1 ? { center: (low + high) / 2, width: range } : { center: (low + high) / 2 + 0.5, width: range + 1 }), values };
+  }
+
+  _frameTotal() {
+    return DV.getSeriesImageInstances(this.selectedSeries).reduce((n, image) => n + DV.getFrameCountForInstance(image), 0);
+  }
+
+  // The source has something new to say of the values of the shown series.
+  seriesValuesChanged() {
+    if (this.destroyed || this._valuesTurn) return;
+    // Many frames are decoded at once.
+    this._valuesTurn = true;
+    setTimeout(() => {
+      this._valuesTurn = false;
+      const selected = this.destroyed ? null : this.getSelectedImageInstance();
+      if (!selected || this.waitsForImage) return;
+      const found = this._twoValuesWindow(selected);
+      const was = this._twoValues;
+      this._syncTwoValues();
+      if (found && found.values.seen >= this._frameTotal() && this._goToMarkedUnasked(found.values)) return;
+      if (!!found === !!was || !this.isImageSelectionActive()) return;
+      this.renderCurrentSeriesImage().catch((error) => {
+        if (!this._loadAbandoned(error)) console.error(error);
+      });
+    }, 0);
+  }
+
+  // Opened on an image of the mask that holds nothing, and left as it was: the image that holds most of it.
+  _goToMarkedUnasked({ marked }) {
+    const opening = this._opening;
+    const sop = this.shownSopInstanceUID;
+    if (!opening || opening.sop !== sop || this.isHeld || (this.mprController && this.mprController.active) || (this.tileMode && this.tileMode.active)) return false;
+    this._endOpening();
+    return !marked.some((one) => one.sop === sop && one.frameIndex === (this.selectedFrameIndex || 0)) && this.goToMarked();
+  }
+
+  // -> whether it went there.
+  goToMarked() {
+    const at = this._mostMarked();
+    if (!at) return false;
+    this.stopMultiframePlayback();
+    this.selectedSeriesImageIndex = at.imageIndex;
+    this.selectedFrameIndex = at.frameIndex;
+    this.applyDefaultFrameRateForSelection();
+    this.renderCurrentSeriesImage().catch((error) => {
+      if (this._loadAbandoned(error)) return;
+      console.error(error);
+      this.setStatusText(error.message || t("Image navigation failed"));
+    });
+    this.onSelectionChanged();
+    this.paintToolbar();
+    return true;
+  }
+
+  _mostMarked() {
+    const values = this.source.seriesValues(this.studyEntry.studyInstanceUID, this.selectedSeries.seriesInstanceUID);
+    if (!values || !values.marked.length) return null;
+    const { sop, frameIndex } = values.marked.reduce((a, b) => (b.pixels > a.pixels ? b : a));
+    const imageIndex = DV.getSeriesImageInstances(this.selectedSeries).findIndex((image) => image.sopInstanceUID === sop);
+    return imageIndex < 0 ? null : { imageIndex, frameIndex };
+  }
+
+  // Says that the picture isn't in its file's window, and why, with a way to the image that holds most of the mask.
+  _syncTwoValues() {
+    const selected = this.isImageSelectionActive() ? this.getSelectedImageInstance() : null;
+    const found = selected && this.askedWindow(selected);
+    const values = (found && found.values) || null;
+    const isPicture = !!values && !(this.mprController && this.mprController.active);
+    this._twoValues = values;
+    const at = isPicture ? this._mostMarked() : null;
+    const frames = selected ? DV.getFrameCountForInstance(selected) : 1;
+    const isThere = at && at.imageIndex === this.selectedSeriesImageIndex && at.frameIndex === (this.selectedFrameIndex || 0);
+    const text = isPicture ? t("This series holds only two values, {low} and {high}, as a mask does. They are shown as black and white, because the window in its files shows both as nearly the same gray.", { low: values.low, high: values.high }) : "";
+    const go = at && !isThere && !(this.tileMode && this.tileMode.active) ? t("Go to image {number}, which holds most of it", { number: (frames > 1 ? at.frameIndex : at.imageIndex) + 1 }) : "";
+    if (this._twoValuesSaid === text + go) return;
+    this._twoValuesSaid = text + go;
+    const el = this.$root.find(".viewer-two-values");
+    const label = el.find(".data-missing-label").attr("title", text)[0];
+    el.find(".data-missing-more").text(text);
+    el.find(".two-values-go").text(go);
+    this._openNote(label, !!text && !!label && label.getAttribute("aria-expanded") === "true");
+    el.prop("hidden", !text);
   }
 
   _renderMeasurements() {
@@ -4959,7 +5066,7 @@ class ViewportController {
     if (auto) return { center: auto.windowCenter, width: auto.windowWidth };
     const planned = this.activePresentationStatePlan && this.activePresentationStatePlan.perImage.get(selected.sopInstanceUID);
     if (planned && planned.windowCenter != null && planned.windowWidth != null) return { center: planned.windowCenter, width: planned.windowWidth };
-    return null;
+    return this._twoValuesWindow(selected);
   }
 
   // Whether the shown frame's window was given: by the reader or a presentation state (askedWindow), or by the file. If
@@ -4967,12 +5074,20 @@ class ViewportController {
   shownWindowIsGiven() {
     const selected = this.getSelectedImageInstance();
     if (!selected) return false;
-    if (this.askedWindow(selected)) return true;
+    return !!(this.askedWindow(selected) || this._fileWindow(selected));
+  }
+
+  // The first window that the file gives the shown frame of `selected`, or null.
+  _fileWindow(selected) {
     const md = this.findInstanceMetadataBySop(selected.seriesInstanceUID, selected.sopInstanceUID);
-    if (!md) return false;
+    if (!md) return null;
     const groups = [DV.plgFgItem(md.PerFrameFunctionalGroupsSequence, this.selectedFrameIndex || 0), DV.plgFgItem(md.SharedFunctionalGroupsSequence)];
-    return [md, ...groups.map((group) => group && DV.plgFgItem(group.FrameVOILUTSequence))]
-      .some((item) => item && DV.splitDicomMultiValue(item.WindowCenter).length > 0 && DV.splitDicomMultiValue(item.WindowWidth)[0] > 0);
+    for (const item of [md, ...groups.map((group) => group && DV.plgFgItem(group.FrameVOILUTSequence))]) {
+      const [center] = item ? DV.splitDicomMultiValue(item.WindowCenter) : [];
+      const [width] = item ? DV.splitDicomMultiValue(item.WindowWidth) : [];
+      if (center != null && width > 0) return { center: Number(center), width: Number(width) };
+    }
+    return null;
   }
 
   async _renderCurrentSeriesImage(overrideWindowCenter, overrideWindowWidth) {

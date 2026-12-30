@@ -3218,10 +3218,13 @@
 .dv-viewer:not(#_) .viewer-sr { position: absolute; top: 0; left: 0; right: 0; bottom: 0; display: none; overflow: auto; background: var(--card-bg); color: var(--text-light); padding: 16px 20px 24px; }
 .dv-viewer:not(#_) .viewer-video-note { position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%); max-width: calc(100% - 24px); background: rgba(13, 17, 23, 0.86); color: #f0c36a; font-size: 12px; line-height: 1.4; padding: 5px 10px; border: 1px solid rgba(240, 195, 106, 0.45); border-radius: 4px; pointer-events: none; z-index: 5; }
 .dv-viewer:not(#_) .viewer-video-note[hidden] { display: none; }
-.dv-viewer:not(#_) .viewer-data-missing { position: absolute; left: 50%; top: 24px; transform: translateX(-50%); max-width: min(420px, calc(100% - 24px)); background: rgba(13, 17, 23, 0.86); color: #f0c36a; font-size: 12px; line-height: 1.4; padding: 3px 8px; border: 1px solid rgba(240, 195, 106, 0.45); border-radius: 4px; text-align: center; z-index: 6; }
-.dv-viewer:not(#_) .viewer-data-missing[hidden], .dv-viewer:not(#_) .data-missing-more[hidden] { display: none; }
+.dv-viewer:not(#_) .viewer-data-missing, .dv-viewer:not(#_) .viewer-two-values { position: absolute; left: 50%; top: 24px; transform: translateX(-50%); max-width: min(420px, calc(100% - 24px)); background: rgba(13, 17, 23, 0.86); color: #f0c36a; font-size: 12px; line-height: 1.4; padding: 3px 8px; border: 1px solid rgba(240, 195, 106, 0.45); border-radius: 4px; text-align: center; z-index: 6; }
+.dv-viewer:not(#_) .viewer-data-missing[hidden], .dv-viewer:not(#_) .viewer-two-values[hidden], .dv-viewer:not(#_) .two-values-go[hidden], .dv-viewer:not(#_) .data-missing-more[hidden] { display: none; }
 .dv-viewer:not(#_) .data-missing-label { padding: 0; border: none; background: none; color: inherit; font: inherit; font-weight: 600; }
 .dv-viewer:not(#_) .data-missing-more { display: block; margin-top: 2px; }
+.dv-viewer:not(#_) .viewer-two-values { color: #c9d1d9; border-color: rgba(201, 209, 217, 0.35); }
+.dv-viewer:not(#_) .viewer-data-missing:not([hidden]) ~ .viewer-two-values { top: 54px; }
+.dv-viewer:not(#_) .two-values-go { display: inline-block; margin: 4px 0 2px; padding: 1px 8px; border: 1px solid currentColor; border-radius: 4px; background: none; color: inherit; font: inherit; }
 .dv-viewer:not(#_) .viewer-note { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 48px 24px; pointer-events: none; z-index: 4; }
 .dv-viewer:not(#_) .viewer-note > .viewer-again { pointer-events: auto; }
 .dv-viewer:not(#_) .pane-low .viewer-note, .dv-viewer:not(#_) .pane-low .viewport-hud .hud-failure { display: none; }
