@@ -933,7 +933,8 @@ test.describe("write path: DownloadSink", () => {
 
     await expect(page.locator("#status-text")).toContainText("Downloaded 3 objects");
     await expect(prThumbs(page)).toHaveCount(prBefore + 1); // without a reload
-    await expect(koThumbs(page)).toHaveCount(koBefore + 1);
+    await expect(page.locator("#key-images-strip .kis-tile.is-stored")).toHaveCount(1);
+    await expect(koThumbs(page)).toHaveCount(koBefore); // the reader's own is that tile: no line of its own beside it
     expect(await page.evaluate(() => DVStudySave.state().downloaded)).toBe(true);
     await expect(page.locator("#dv-save-note")).toContainText("Downloaded");
     await expect(page.locator("#dv-save-note")).toContainText("add the files to the study folder");
