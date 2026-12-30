@@ -537,18 +537,66 @@ function hpProtocolScore(protocol, study, related) {
   return rule ? hpFitsStudyRule(rule, study) : hpMatchSpecificity(protocol.match, study);
 }
 
-// study: { modalities, bodyParts, description }. protocols: the org and personal ones; BUILTIN_PROTOCOLS are added here,
-// so the catch-all guarantees a result and the caller never concatenates. Personal, then org, then built-in; within a
-// scope a paired one first, then the most specific match (description, then body part, then modality), then the order the
-// list is set in. related: the patient's other studies, as selectPrior takes them; a paired protocol is chosen only when its
-// other study is among them, and never without them.
-function selectProtocol(study, protocols, related = null) {
-  const candidates = [...(protocols || []), ...BUILTIN_PROTOCOLS]
+// What applies to the study by itself, the first choice first: personal, then org, then built-in; within a scope a paired
+// one first, then the most specific match (description, then body part, then modality), then the order the list is set in.
+function hpAutomatic(study, protocols, related) {
+  return [...(protocols || []), ...BUILTIN_PROTOCOLS]
     .filter((protocol) => hpHangable(protocol) && hpAppliesAutomatically(protocol))
     .map((protocol) => ({ protocol, score: hpProtocolScore(protocol, study || {}, related) }))
-    .filter((candidate) => candidate.score >= 0);
-  candidates.sort(hpCompareCandidates);
-  return candidates[0].protocol;
+    .filter((candidate) => candidate.score >= 0)
+    .sort(hpCompareCandidates)
+    .map((candidate) => candidate.protocol);
+}
+
+// study: { modalities, bodyParts, description }. protocols: the org and personal ones; BUILTIN_PROTOCOLS are added here,
+// so the catch-all guarantees a result and the caller never concatenates. The first choice by what the protocols say of a
+// study (hpAutomatic); which one fills its panes is chooseProtocol's. related: the patient's other studies, as selectPrior
+// takes them; a paired protocol is chosen only when its other study is among them, and never without them.
+function selectProtocol(study, protocols, related = null) {
+  return hpAutomatic(study, protocols, related)[0];
+}
+
+// How well a study fills a protocol's panes. planned: planSections' answer, made with `complete`. -> { isAsAsked, matched, shown }:
+//   isAsAsked  every pane has what it is for, with its view and its overlay: none is empty, and none has a series only
+//              because its own isn't there
+//   matched    the panes that got what they ask for: a series that they name something of, or for one that follows another
+//              pane the series that belongs to it. A pane for "the first series" isn't one: any study fills it.
+//   shown      the panes with a series
+// What is still looked for counts as there. So does what a study of which more may come has not filled yet.
+function hangingFill({ fit, plan }, isCurrentComplete = true) {
+  const out = { isAsAsked: true, matched: 0, shown: 0 };
+  fit.protocol.panes.forEach((pane, i) => {
+    if (pane.blank) return;
+    const cell = plan[i] || { empty: true };
+    const isComing = !!(cell.pending || cell.waiting || (cell.empty && !cell.missing && !isCurrentComplete));
+    const isShown = isComing || Number.isInteger(cell.seriesIndex);
+    if (isShown) out.shown += 1;
+    if (pane.extra) return; // beyond the protocol: it asks for nothing
+    const isRight = isComing || (!!cell.matched && !cell.fallback);
+    const isFor = hpNamesSeries(pane) || typeof pane.sameAsPane === "number" || hpSharesSeries(pane);
+    if (isFor && isRight) out.matched += 1;
+    if (!isShown || (isFor ? !isRight : !!cell.fallback) || (!isComing && ((pane.view && !cell.view) || (pane.fuse && !cell.fuse)))) out.isAsAsked = false;
+  });
+  return out;
+}
+
+// The protocol that a study opens with: selectProtocol's, when the study fills its panes as they ask. Otherwise the one of
+// the same scope with the most panes that got what they ask for, of two alike the one with the most panes that show
+// something, then the first choice. One that would show no image at all leaves the choice to the next scope.
+// hang(protocol) -> planSections' answer for it, made with `complete`; isCurrentComplete: whether all of the study's series are known.
+function chooseProtocol(study, protocols, related, hang, isCurrentComplete = true) {
+  const candidates = hpAutomatic(study, protocols, related);
+  for (const scope of [0, 1, 2]) {
+    const own = candidates.filter((protocol) => hpScopeOrder(protocol) === scope);
+    let best = null;
+    for (const protocol of own) {
+      const fill = hangingFill(hang(protocol), isCurrentComplete);
+      if (protocol === own[0] && fill.isAsAsked && fill.shown) return protocol;
+      if (fill.shown && (!best || fill.matched > best.fill.matched || (fill.matched === best.fill.matched && fill.shown > best.fill.shown))) best = { protocol, fill };
+    }
+    if (best) return best.protocol;
+  }
+  return candidates[0];
 }
 
 const hpHasMatchRule = (match) => Object.values(match || {}).some((rule) => (Array.isArray(rule) ? rule.length > 0 : !!rule));
@@ -1542,6 +1590,34 @@ function planSections({
   return { fit, plan, sections: sectionAssignments(fit, plan) };
 }
 
+// A cell with nothing in it, and nothing to come or to say: `blank` is empty on purpose, `missing` and `refused` have words.
+const hpIsLeftOver = (cell) => !cell || (!!cell.empty && !cell.blank && !cell.missing && !cell.refused);
+
+// The page's own screen (section 0) without the panes that the study leaves empty: an empty pane is room that the images could
+// have. Rows and columns with nothing in them go; where empty panes are still left between the others, these move together
+// into the layout with the fewest left over. Panes of several studies do that only in one row: in more, a prior would
+// stand above another view than its own. Never dropped: a pane that waits, one that says why it is empty, and one that the
+// protocol leaves empty on purpose. A protocol with emptyPanes "keep" stays as it is.
+// cells: section 0's assignments. -> { layout, kept }: for each pane of the layout the cell it is, null for one with nothing.
+function dropEmptyPanes(fit, cells) {
+  const { layout, panes } = fit.sections[0];
+  const all = cells.map((_, i) => i);
+  const full = all.filter((i) => !hpIsLeftOver(cells[i]));
+  if (!full.length || full.length === cells.length || fit.protocol.emptyPanes === "keep") return { layout, kept: all };
+  const columns = hpLayoutShape(layout)[1];
+  const lines = (of) => [...new Set(full.map(of))].sort((a, b) => a - b);
+  const [rowsLeft, columnsLeft] = [lines((i) => Math.floor(i / columns)), lines((i) => i % columns)];
+  const tight = hpLayoutOfShape(rowsLeft.length, columnsLeft.length);
+  const isOfSeveral = new Set(full.map((i) => hpRole(fit.protocol.panes[panes[i]]))).size > 1;
+  const packed = Object.keys(HP_LAYOUT_SHAPES)
+    .filter((name) => hpLayoutCells(name) >= full.length && (!isOfSeveral || hpLayoutShape(name)[0] === 1))
+    .sort((a, b) => hpLayoutCells(a) - hpLayoutCells(b))[0];
+  if (packed && hpLayoutCells(packed) < (tight ? hpLayoutCells(tight) : cells.length)) {
+    return { layout: packed, kept: Array.from({ length: hpLayoutCells(packed) }, (_, k) => full[k] ?? null) };
+  }
+  return tight ? { layout: tight, kept: rowsLeft.flatMap((row) => columnsLeft.map((column) => row * columns + column)) } : { layout, kept: all };
+}
+
 // A screen other than the first that the plan leaves with nothing at all (a protocol puts the prior there and there is
 // none, or the study has fewer series than panes) is never left blank: its panes get the current study's diagnostic
 // series that no screen shows, in list order. A screen with something on it, or with a pane that waits for the prior,
@@ -1714,7 +1790,7 @@ function hpSavedDisplay(display) {
 // The rules as one object: module.exports in node; DVHangingRules for the headless module (src/hanging/rules.js), which
 // loads this file as an ES module. A viewer on the same page keeps its own on DV then.
 const rules = {
-  classifySeries, isForProcessing: hpIsForProcessing, hpPlaneFromOrientation, rankDiagnosticSeries, selectProtocol,
+  classifySeries, isForProcessing: hpIsForProcessing, hpPlaneFromOrientation, rankDiagnosticSeries, selectProtocol, chooseProtocol, hangingFill, dropEmptyPanes,
   protocolCandidates, bindProtocol, companionsOf, isPaired, isPriorRule, studyRules, rolesHung, HP_ROLES, studySummary, spineLevels, selectPrior, selectPriors, planHanging,
   protocolScreens, paneScreen, paneDisplay, fitToStation, sectionAssignments, planSections, protocolHangsPrior,
   fillEmptySections, isSamePatient, patientProblem, refusedText, studyRefusal, otherDetails, detailLines,
@@ -1726,7 +1802,7 @@ const rules = {
 if (typeof module !== "undefined" && module.exports) module.exports = rules;
 if (isModule) globalThis.DVHangingRules = rules;
 // What other files use.
-else Object.assign(DV, { BUILTIN_PROTOCOLS, hpStationPaneLimit, classifySeries, hpIsForProcessing, selectProtocol,
+else Object.assign(DV, { BUILTIN_PROTOCOLS, hpStationPaneLimit, classifySeries, hpIsForProcessing, selectProtocol, chooseProtocol, dropEmptyPanes,
   protocolCandidates, bindProtocol, companionsOf, isPaired, studyRules, rolesHung, HP_ROLES, hangingRules: rules, studySummary, planSections, fillEmptySections, protocolHangsPrior, selectPrior, hpHangable,
   isSamePatient, patientProblem, refusedText, studyRefusal, otherDetails, detailLines, hpPlaneFromOrientation, protocolLabel });
 // At a file's top level `this` is undefined only in an ES module (a bundler keeps to that too). That one leaves no DV.

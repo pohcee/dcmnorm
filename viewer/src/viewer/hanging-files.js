@@ -65,7 +65,10 @@
     const taken = store.list().map((held) => held.name);
     let { name } = protocol;
     for (let n = 2; taken.includes(name); n++) name = `${protocol.name} (${n})`;
-    return { protocol: await store.save({ ...protocol, name, scope }), notes };
+    // A store that doesn't take it (its `accepts`) would refuse the whole protocol.
+    const { emptyPanes, ...rest } = protocol;
+    const isTaken = emptyPanes !== undefined && Array.isArray(store.accepts) && store.accepts.includes("emptyPanes");
+    return { protocol: await store.save({ ...rest, ...(isTaken ? { emptyPanes } : {}), name, scope }), notes };
   }
 
   function download({ name, bytes, type = "application/dicom" }) {

@@ -31,6 +31,11 @@
  *  - An overlay of another study than the pane's (`fuse.study`) comes once that study is there, and once the two series are
  *    registered where they are in two frames of reference (_fuse). What the pane shows doesn't wait for it.
  *  - How a pane shows its series (`look`, `linked`, the overlay's look) is applied once the series shows (hanging-look.js).
+ *  - No pane is left blank that the study has nothing for (DV.chooseProtocol, DV.dropEmptyPanes). Of the protocols that
+ *    apply by themselves the one that fills the most of its panes hangs, and the main grid goes without those that stay empty, but
+ *    for a protocol that keeps them (`emptyPanes`). What isn't known yet counts as filled: once every series of the study and
+ *    its priors are known, the choice and the layout are gone over again (_hangBetter, _reshape), as long as the reader has
+ *    done nothing and no longer than WAIT_MS after the study was opened. From then on the layout stays.
  *  - A protocol that the viewer picks by itself has the open study on the main window (planSections' currentOnMain); one
  *    that the reader or the host asks for hangs what it says.
  *  - Of a study that is still arriving the series come in batches, in any order. A pane whose protocol names its series
@@ -150,7 +155,10 @@ class HangingController {
     this._touched = false; // the reader has done something since the study was opened
     this._linkFromProtocol = false;
     this.fit = null; // fitToStation's answer for this.protocol
-    this.mainPlan = []; // per main cell
+    this.mainPlan = []; // per main pane
+    this._kept = null; // { layout, kept, of }: the main grid without the panes that nothing is for (DV.dropEmptyPanes); of: the protocol's cells
+    this._noImages = new Set(); // the priors that turned out to have none
+    this._left = new Set(); // the protocols that gave way since the study was opened: none of them comes back by itself
     this.secondaryPlans = []; // per secondary screen (n - 1): { layout, assignments: per cell }
     this._priorSections = new Map(); // role -> the sections with a pane that waits for that study, by the last plan
 
@@ -256,7 +264,64 @@ class HangingController {
     // the prior is chosen now, so that the plan reserves its pane and no series of this study goes there meanwhile.
     if (this.relatedState === "settled") this._settleMissing();
     this._watchTouch();
-    return { initial: this._hang(DV.selectProtocol(this.summary, list, this._related), generation) };
+    this._left = new Set();
+    return { initial: this._hang(this._choose(list), generation) };
+  }
+
+  // The protocol to open the study with, by how well the study fills it.
+  _choose(list) {
+    if (typeof DV.chooseProtocol !== "function") return DV.selectProtocol(this.summary, list, this._related);
+    const isKnown = this._isComplete(this.entry.studyInstanceUID);
+    return DV.chooseProtocol(this.summary, list, this._related, (protocol) => this._tryOut(protocol), isKnown);
+  }
+
+  // What `given` would hang -> planSections' answer. Nothing is asked for: a study whose series aren't here is still to come.
+  _tryOut(given) {
+    const { protocol } = DV.bindProtocol(given, this.summary, this._related);
+    const isRefused = (row) => this._hostRefused.has(row.studyInstanceUID);
+    const rows = DV.companionsOf(DV.isPaired(protocol) ? protocol : null, this.summary, (this._related || []).filter((row) => !isRefused(row)));
+    const roles = DV.HP_ROLES.slice(1);
+    const { studyInstanceUID, seriesList } = this.entry;
+    const complete = { current: this._isComplete(studyInstanceUID) };
+    const studies = Object.fromEntries(roles.map((role, i) => {
+      const row = rows[i + 1];
+      const slot = row ? this._slotOfStudy(row.studyInstanceUID) : null;
+      complete[role] = !row || this._isComplete(row.studyInstanceUID);
+      if (slot) return [role, this._studyForPlan(slot.study.studyUid, slot.entry ? slot.entry.seriesList : slot.study.seriesList)];
+      // Found to have no images: there is none.
+      const isNone = this.relatedState === "settled" && complete.current && (!row || this._noImages.has(row.studyInstanceUID));
+      return [role, isNone ? null : "pending"];
+    }));
+    return DV.planSections({
+      protocol,
+      ...this._screensForPlan(this.station),
+      current: this._studyForPlan(studyInstanceUID, seriesList),
+      prior: studies.prior,
+      others: { third: studies.third, fourth: studies.fourth },
+      currentOnMain: true,
+      complete,
+    });
+  }
+
+  _screensForPlan(station) {
+    // One WebGL context per window allows every screen full; one per pane keeps the old 14.
+    const sharedContexts = typeof DV.gpuPaneContextsShared === "function" ? DV.gpuPaneContextsShared() : true;
+    return { sectionCount: station ? station.sections : 1, maxPanes: DV.hpStationPaneLimit(sharedContexts) };
+  }
+
+  // Whether all is known that decides which panes stay empty: every series of the open study, and of each study beside it
+  // that it is there, or that there is none.
+  _isSettled() {
+    if (this.relatedState !== "settled" || !this._isAllKnown(this.entry.studyInstanceUID)) return false;
+    return DV.rolesHung(this.fit ? this.fit.protocol : this._filling).every((role) => {
+      const { row, study, refused } = this._slot(role);
+      return !row || !!refused || (!!study && this._isAllKnown(study.studyUid));
+    });
+  }
+
+  // Whether what is on the screens may still change by itself: the reader has done nothing since the study was opened.
+  _isUntouched() {
+    return this._touched === false && !(this.grid.controllers || []).some((c) => c && c.userAssigned);
   }
 
   // Whether the reader does anything, in any window, while a protocol may still take the place of the first choice: one that
@@ -289,25 +354,56 @@ class HangingController {
     this._touchIn(document);
   }
 
-  // What has come since the study was hung (the patient's other studies, series of its own) may make a protocol with
-  // `studies` fit: it is hung in place of the first choice, if nobody has done anything yet. Else the reader is told that
-  // it is there. -> whether it was hung.
+  // What has come since the study was hung (the patient's other studies, series of its own) may make another protocol the better
+  // choice: one with `studies` as soon as those are there, any other once all is known. It is hung in place of the first
+  // choice, if nobody has done anything yet; else the reader is told of one with `studies`. -> whether it was hung.
   _hangBetter() {
     if (!this.automatic || !this.protocol || this._touched === undefined || !this._related) return false;
     const list = this.store && typeof this.store.list === "function" ? this.store.list() : [];
-    if (!list.some((p) => p && Array.isArray(p.studies))) return false;
-    const found = DV.selectProtocol(this.summary, list, this._related);
-    if (!Array.isArray(found.studies) || found.id === this.protocol.id) return false;
-    if (this._touched || (this.grid.controllers || []).some((c) => c && c.userAssigned)) {
-      if (this._offered !== found.id) this.setStatus(t("The protocol {name} fits this patient's studies too: it is in the Protocol menu", { name: DV.protocolLabel(found) }));
-      this._offered = found.id;
+    const found = this._choose(list);
+    if (found.id === this.protocol.id || this._left.has(found.id)) return false;
+    const isForSeveral = Array.isArray(found.studies);
+    if (!this._isUntouched()) {
+      if (isForSeveral && this._offered !== found.id) {
+        this.setStatus(t("The protocol {name} fits this patient's studies too: it is in the Protocol menu", { name: DV.protocolLabel(found) }));
+        this._offered = found.id;
+      }
       return false;
     }
+    if (!isForSeveral && !this._isSettled()) return false;
+    this._left.add(this.protocol.id);
     const generation = ++this.generation;
     this._hang(found, generation).catch((error) => {
       console.warn("[hanging] series failed to load", error && error.message ? error.message : error);
     });
     return true;
+  }
+
+  // The main grid without the panes that turned out to stay empty, or with one again that has something now, after a plan
+  // and before its panes are filled. The panes that stay keep what they show. -> whether the layout changed.
+  _reshape() {
+    if (this.finishing || this.onePane || !this._full || !this._isUntouched() || this.grid.layout !== this._mainLayout() || !this._isSettled()) return false;
+    const before = this._kept;
+    const next = this._keptOf(this._full);
+    if (next.layout === before.layout && next.kept.join() === before.kept.join()) return false;
+    this._kept = next;
+    this.mainPlan = this._mainCells();
+    const isFewer = next.kept.every((cell) => cell != null && before.kept.includes(cell));
+    const drop = isFewer ? before.kept.map((cell, i) => (next.kept.includes(cell) ? -1 : i)).filter((i) => i >= 0) : [];
+    this.grid.setLayout(this._mainLayout(), { autoFill: false, drop });
+    return true;
+  }
+
+  // Which cells of the main grid have a pane (DV.dropEmptyPanes). While series are still to come every one has.
+  _keptOf(cells) {
+    const { layout } = this.fit.sections[0];
+    if (typeof DV.dropEmptyPanes !== "function" || this.onePane || !this._isAllKnown(this.entry.studyInstanceUID)) return { layout, kept: cells.map((_, i) => i), of: layout };
+    return { ...DV.dropEmptyPanes(this.fit, cells), of: layout };
+  }
+
+  // The plan's cells as the main grid's panes have them.
+  _mainCells() {
+    return this._kept.kept.map((cell) => (cell == null ? { empty: true } : this._full[cell]));
   }
 
   // The screens as they are now: those that closed since the last hanging are not part of the next.
@@ -404,16 +500,13 @@ class HangingController {
   // An empty cell is { empty: true }. The fit never depends on the prior, so a re-plan once it is known keeps every layout.
   _plan() {
     const { protocol, station } = this.finishing || this;
-    // One WebGL context per window allows every screen full; one per pane keeps the old 14.
-    const sharedContexts = typeof DV.gpuPaneContextsShared === "function" ? DV.gpuPaneContextsShared() : true;
     const studyUid = this.entry.studyInstanceUID;
     const others = DV.HP_ROLES.slice(1);
     const uids = Object.fromEntries(others.map((role) => [role, this._slot(role).study ? this._slot(role).study.studyUid : null]));
     const complete = { current: this._isComplete(studyUid), ...Object.fromEntries(others.map((role) => [role, this._isComplete(uids[role])])) };
     const { fit, plan, sections } = DV.planSections({
       protocol,
-      sectionCount: station ? station.sections : 1,
-      maxPanes: DV.hpStationPaneLimit(sharedContexts),
+      ...this._screensForPlan(station),
       current: this._studyForPlan(studyUid, this.entry.seriesList),
       prior: (fitted) => this._priorForPlan(fitted),
       others: (fitted) => Object.fromEntries(others.slice(1).map((role) => [role, this._priorForPlan(fitted, role)])),
@@ -444,7 +537,10 @@ class HangingController {
       const filled = DV.fillEmptySections(sections, { studyUid: this.entry.studyInstanceUID, seriesList: this.entry.seriesList });
       filled.forEach((cells, i) => (sections[i] = cells));
     }
-    this.mainPlan = this._isFollowing(DV.ViewportGrid.MAIN_SURFACE) ? this._currentFirst(sections[0] || []) : [];
+    this._full = this._isFollowing(DV.ViewportGrid.MAIN_SURFACE) ? this._currentFirst(sections[0] || []) : null;
+    // Which panes there are is settled as the study is hung; _reshape alone changes it later.
+    if (this._full && (!this._kept || this._kept.of !== fit.sections[0].layout)) this._kept = this._keptOf(this._full);
+    this.mainPlan = this._full ? this._mainCells() : [];
     this.secondaryPlans = station ? fit.sections.slice(1).map((section, i) => ({ layout: section.layout, assignments: sections[i + 1] })) : [];
     this._startPriors();
   }
@@ -463,7 +559,7 @@ class HangingController {
     // A phone shows one pane at first, whatever the protocol says (docs/viewer.md "On a phone"); the protocol's other
     // series are in the series list. Until the reader (or the host) lays the panes out as more than one.
     if (this.onePane && (!this.readerLaidOut || this.grid.layout === "1x1")) return "1x1";
-    const layout = this.fit && this.fit.sections[0] ? this.fit.sections[0].layout : "1x1";
+    const layout = this._kept ? this._kept.layout : this.fit && this.fit.sections[0] ? this.fit.sections[0].layout : "1x1";
     return DV.ViewportGrid.PANE_COUNT_BY_LAYOUT[layout] ? layout : "1x1";
   }
 
@@ -511,6 +607,7 @@ class HangingController {
     }
     this.mainPlan = this.mainPlan.map(remapCell);
     if (this._held) this._held = this._held.map(remapCell);
+    if (this._full) this._full = this._full.map(remapCell);
     this.secondaryPlans = this.secondaryPlans.map((planned) => ({ ...planned, assignments: (planned.assignments || []).map(remapCell) }));
     // The prior's list is the store entry's own array, replaced by a reload.
     for (const slot of (this._slots || new Map()).values()) {
@@ -570,6 +667,7 @@ class HangingController {
     // Kept until the next hanging: what comes later is for the panes as they are, also when a phone was turned or widened since.
     this.onePane = this._phoneOne();
     this._held = null; // hung anew
+    this._kept = null;
     this._plan();
     const layout = this._mainLayout();
     // A station's grid is laid out again only when it changes; any other grid every time, as before .
@@ -991,7 +1089,6 @@ class HangingController {
     for (const slot of this._slots.values()) slot.message = HangingController.RESERVED_MESSAGE;
     if (!this.entry || this._closed) return;
     this._settlePriors();
-    if (this._hangBetter()) return;
     this._fillReserved();
   }
 
@@ -1085,7 +1182,10 @@ class HangingController {
   _priorKnown(slot, prior) {
     slot.loading = false;
     slot.study = prior;
-    if (!prior && !slot.refused) slot.row = null;
+    if (!prior && !slot.refused) {
+      if (slot.row) this._noImages.add(slot.row.studyInstanceUID);
+      slot.row = null;
+    }
     this._fillReserved();
   }
 
@@ -1139,11 +1239,13 @@ class HangingController {
   // Plans again with what is known of the prior: only a pane still reserved, and not the reader's, takes the answer.
   _fillReserved() {
     if (!this._filling) return;
+    if (this._hangBetter()) return;
     const generation = this.generation;
     this._plan();
+    const isOther = this._reshape();
     const only = (assignment, controller) => (controller.isReserved && !controller.userAssigned) || this._takesNew(controller, assignment);
     this._mainPanes().forEach((controller, i) => {
-      if (!this.mainPlan[i] || !only(this.mainPlan[i], controller)) return;
+      if (!this.mainPlan[i] || !(isOther || only(this.mainPlan[i], controller))) return;
       this._apply(controller, this.mainPlan[i], generation).catch((error) => {
         console.warn("[hanging] series failed to load in pane", i, error && error.message ? error.message : error);
       });
@@ -1175,6 +1277,7 @@ class HangingController {
     if (entry === this.entry && this.relatedState === "settled") this._settleMissing();
     if (entry === this.entry && this._hangBetter()) return;
     this._plan();
+    const isOther = this._reshape();
     const shown = (assignment) => this.grid.controllers.some((c) => c.studyEntry && c.studyEntry.studyInstanceUID === assignment.studyUid && c.seriesIndex === assignment.seriesIndex);
     const only = (assignment, controller) => {
       if (controller.isReserved || controller.studyEntry) return this._takesNew(controller, assignment);
@@ -1182,7 +1285,7 @@ class HangingController {
     };
     if (this.grid.layout === this._mainLayout()) {
       this._mainPanes().forEach((controller, i) => {
-        if (!this.mainPlan[i] || !only(this.mainPlan[i], controller)) return;
+        if (!this.mainPlan[i] || !(isOther || only(this.mainPlan[i], controller))) return;
         this._apply(controller, this.mainPlan[i], this.generation).catch((error) => {
           console.warn("[hanging] series failed to load in pane", i, error && error.message ? error.message : error);
         });
@@ -1245,7 +1348,7 @@ class HangingController {
   }
 
   resetToDefault() {
-    if (this.summary) this.pick(DV.selectProtocol(this.summary, this.store.list(), this._related), { automatic: true });
+    if (this.summary) this.pick(this._choose(this.store.list()), { automatic: true });
   }
 
   // Whoever lays the panes out themselves (session.layout.set): no protocol is in force, and nothing that is still on its
@@ -1307,6 +1410,7 @@ class HangingController {
       if (mpr && mpr.active && !(before && before.view)) controller.claimForReader();
     });
     this._held = null; // the panes are others
+    this._kept = null;
     this._plan();
     const layout = this._layoutWithReaders();
     if (this.grid.layout !== layout) this.grid.setLayout(layout, { autoFill: false });
@@ -1488,14 +1592,41 @@ class HangingController {
       if (controller.displayRule) pane.display = controller.displayRule;
       return pane;
     }));
+    const own = this._withDropped(panes.splice(0, windows[0].controllers.length), multi ? { screen: 0 } : {});
+    panes.unshift(...own.panes);
     return {
       open: this.entry.studyInstanceUID,
       studies: [...studies].map(([uid, entry]) => ({ uid, seriesList: entry.seriesList, summary: this._summaryForSave(entry) })),
       related: this._relatedForSave(studies),
       panes: panes.some((pane) => !pane.blank) ? panes : [],
-      layout: this.grid.layout,
+      layout: own.layout,
       link: paneLink.enabled,
-      ...(multi ? { screens: windows.map((window) => ({ layout: window.layout })) } : {}),
+      ...(multi ? { screens: windows.map((window, i) => ({ layout: i ? window.layout : own.layout })) } : {}),
+    };
+  }
+
+  // The main window's panes for a protocol, with a pane that is there for a prior and was dropped because this patient has none:
+  // the next patient may. absent: the pane as the protocol in force has it, what it follows being the index in `panes`.
+  _withDropped(panes, at) {
+    const asShown = { layout: this.grid.layout, panes };
+    if (!this.protocol || this.finishing || !this._full || !this._kept || DV.isPaired(this.protocol)) return asShown;
+    const { layout, kept } = this._kept;
+    if (layout !== this.grid.layout || kept.length !== panes.length || kept.some((cell, i) => cell == null && !panes[i].blank)) return asShown;
+    const { protocol } = this.fit;
+    const cells = this.fit.sections[0].panes;
+    const isDropped = (cell) => !kept.includes(cell) && cells[cell] != null && protocol.panes[cells[cell]].study === "prior" && !protocol.panes[cells[cell]].blank;
+    if (!this._full.some((_, cell) => isDropped(cell))) return asShown;
+    const whole = DV.dropEmptyPanes(this.fit, this._full.map((cell, i) => (isDropped(i) ? { pending: true } : cell)));
+    const placeOf = (index) => whole.kept.findIndex((cell) => cell != null && cells[cell] === index);
+    return {
+      layout: whole.layout,
+      panes: whole.kept.map((cell) => {
+        if (cell == null || !(kept.includes(cell) || isDropped(cell))) return { ...at, blank: true };
+        if (kept.includes(cell)) return panes[kept.indexOf(cell)];
+        const { screen, sameAsPane, sameSeriesAs, ...pane } = protocol.panes[cells[cell]];
+        const follows = Object.entries({ sameAsPane, sameSeriesAs }).filter(([, index]) => index != null && placeOf(index) >= 0).map(([key, index]) => [key, placeOf(index)]);
+        return { ...at, absent: { ...pane, ...Object.fromEntries(follows) } };
+      }),
     };
   }
 

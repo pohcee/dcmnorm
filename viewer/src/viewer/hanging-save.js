@@ -9,7 +9,8 @@
  *     related              the patient's studies, as DV.selectPrior takes them
  *     layout, screens?     as in a protocol
  *     link                 whether Link is on
- *     panes                in order, every cell: { blank: true, screen? } or { studyUid, seriesIndex, view?, preset?, camera?,
+ *     panes                in order, every cell: { blank: true, screen? }, { absent: a protocol's pane, screen? } for a prior that
+ *                          this patient hasn't, or { studyUid, seriesIndex, view?, preset?, camera?,
  *                          display?, look?, linked?, fuse?: { studyUid, seriesIndex, look? }, leftOut?: [codes], screen? }
  *   }
  *   draftOf(screen) -> { roles, rules, panes, notes }: a draft to look at and change.
@@ -17,7 +18,7 @@
  *              paired: the protocol says which studies it needs (not where the other one is only the latest prior)
  *     rules    one { modalities, bodyParts, descriptions } or { prior } per study
  *     panes    per cell { on, isBlank, study, choices, choice, withLook, look, ... }
- *   protocolOf(draft, { name, scope, auto }) -> the protocol, for a store
+ *   protocolOf(draft, { name, scope, auto, emptyPanes }) -> the protocol, for a store; emptyPanes: "keep" alone is written
  *   replay(draft, protocol) -> per cell "" or what would be there instead, for a person
  *   describe(draft, i) -> one line of plain words; noteOf(draft, i) -> "" or what the reader should know of the rule
  */
@@ -125,7 +126,7 @@ const daysOf = (summary) => {
 function rolesOf(screen) {
   const counts = new Map();
   for (const pane of screen.panes) {
-    if (pane.blank) continue;
+    if (pane.blank || pane.absent) continue;
     counts.set(pane.studyUid, (counts.get(pane.studyUid) || 0) + 1);
     if (pane.fuse && !counts.has(pane.fuse.studyUid)) counts.set(pane.fuse.studyUid, 0);
   }
@@ -161,6 +162,7 @@ function draftOf(screen) {
   const studyOf = (uid) => screen.studies.find((s) => s.uid === uid);
   const notes = [];
   const panes = screen.panes.map((pane, i) => {
+    if (pane.absent) return { source: pane, screen: pane.screen, study: pane.absent.study, isAbsent: true, isBlank: false, on: true, choices: [], choice: 0, withLook: true, leftOut: [] };
     const study = pane.blank ? null : roleOf(pane.studyUid);
     const out = { source: pane, screen: pane.screen, study: study || "current", isBlank: !study, isOver: !pane.blank && !study, on: true, choices: [], choice: 0, withLook: true, leftOut: [...(pane.leftOut || [])] };
     if (!study) return out;
@@ -197,7 +199,7 @@ function draftOf(screen) {
 }
 
 function followOf(screen, panes, pane, i) {
-  if (pane.isBlank || pane.twin != null) return;
+  if (pane.isBlank || pane.isAbsent || pane.twin != null) return;
   const candidates = panes.map((p, k) => ({ p, k })).filter(({ p }) => p.study === "current" && !p.isBlank && p.twin == null && lower(p.series.modality) === lower(pane.series.modality)
     && lower(p.series.laterality) === lower(pane.series.laterality) && lower(p.series.viewPosition) === lower(pane.series.viewPosition));
   if (!candidates.length) return;
@@ -215,13 +217,18 @@ function followOf(screen, panes, pane, i) {
 
 const isLeft = (pane) => pane.isBlank || !pane.on;
 
-function protocolOf(draft, { name, scope, auto } = {}) {
+function protocolOf(draft, { name, scope, auto, emptyPanes } = {}) {
   const { screen, roles } = draft;
   const list = draft.rules.map((rule) => (rules.isPriorRule(rule) ? { prior: rule.prior } : Object.fromEntries(MATCH_KEYS.filter((key) => (rule[key] || []).length).map((key) => [key, [...rule[key]]]))));
   const panes = draft.panes.map((pane, i) => {
     const out = { study: pane.study };
     if (pane.screen != null) out.screen = pane.screen;
     if (isLeft(pane)) return { ...out, blank: true };
+    if (pane.isAbsent) {
+      const { absent } = pane.source;
+      const isThere = ([key, value]) => !["sameAsPane", "sameSeriesAs"].includes(key) || !isLeft(draft.panes[value]);
+      return { ...Object.fromEntries(Object.entries(absent).filter(isThere)), ...out };
+    }
     const { source } = pane;
     const follows = pane.follows != null && !isLeft(draft.panes[pane.follows]);
     const twin = pane.twin != null && !isLeft(draft.panes[pane.twin]) ? pane.twin : null;
@@ -248,6 +255,7 @@ function protocolOf(draft, { name, scope, auto } = {}) {
     studies: list,
     layout: screen.screens ? screen.screens[0].layout : screen.layout,
     link: !!screen.link,
+    ...(emptyPanes === "keep" ? { emptyPanes } : {}),
     panes,
   };
   if (screen.screens && screen.screens.length > 1) protocol.screens = screen.screens.map(({ layout }) => ({ layout }));
@@ -271,7 +279,7 @@ function replay(draft, protocol) {
   const of = (uid) => (uid ? { studyUid: uid, seriesList: studyOf(uid).seriesList } : null);
   const plan = rules.planHanging({ protocol, current: of(roles.current), prior: of(roles.prior), others: { third: of(roles.third), fourth: of(roles.fourth) } });
   return draft.panes.map((pane, i) => {
-    if (isLeft(pane)) return "";
+    if (isLeft(pane) || pane.isAbsent) return "";
     if (isOther(pane.study) || (pane.withLook && pane.fuse && isOther(pane.fuse.study))) return t("Another study would be taken here");
     const a = plan[i];
     if (!a || !Number.isInteger(a.seriesIndex)) return t("This pane would stay empty");
@@ -329,6 +337,12 @@ function shownWords(pane) {
 function describe(draft, i) {
   const pane = draft.panes[i];
   if (pane.isBlank) return t("Empty");
+  if (pane.isAbsent) {
+    const { absent } = pane.source;
+    const like = Number.isInteger(absent.sameAsPane) && !isLeft(draft.panes[absent.sameAsPane]);
+    const prior = like ? t("the prior's series like pane {n}", { n: absent.sameAsPane + 1 }) : t("the prior: {series}", { series: selectorWords(absent) });
+    return t("{series} (this patient has no prior)", { series: prior });
+  }
   const words = shownWords({ isMany: draft.rules.length > 2, view: pane.source.view, ...(pane.withLook ? { look: pane.source.look, fuse: pane.fuse } : {}) });
   const follows = pane.follows != null && !isLeft(draft.panes[pane.follows]);
   const series = follows ? t("the prior's series like pane {n}", { n: pane.follows + 1 }) : selectorWords(pane.choices[pane.choice].selector);
@@ -339,7 +353,7 @@ function describe(draft, i) {
 
 function noteOf(draft, i) {
   const pane = draft.panes[i];
-  if (isLeft(pane) || pane.follows != null) return "";
+  if (isLeft(pane) || pane.isAbsent || pane.follows != null) return "";
   const { count, selector } = pane.choices[pane.choice];
   if (!pane.isFound) return t("This series isn't one to read by itself: a protocol does not find it.");
   if (count > 1) return t("{count} series fit; number {n} of them is used.", { count, n: (selector.rank || 0) + 1 });

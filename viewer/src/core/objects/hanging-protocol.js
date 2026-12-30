@@ -30,7 +30,7 @@ const PROJECTION_PRESETS = { mip: "MIP" };
 // What an image set is for when the protocol names no modality: a selector is required, and this one leaves none out.
 const ANY_MODALITY = ["CR", "CT", "DX", "ES", "GM", "IO", "IVUS", "MG", "MR", "NM", "OCT", "OP", "OT", "PT", "PX", "RF", "SC", "SM", "US", "XA", "XC"];
 const OVERLAID = ["PT", "NM"]; // of a blended display, what goes over the other
-const CONTENT = ["name", "auto", "match", "studies", "layout", "link", "panes", "screens", "fold"];
+const CONTENT = ["name", "auto", "match", "studies", "layout", "link", "panes", "screens", "fold", "emptyPanes"];
 const GROUPS = ["A", "B", "C"];
 const SCREEN_PX = { rows: 1920, columns: 1200 };
 
@@ -224,7 +224,8 @@ export function buildHangingProtocol(protocol, { rules, now = new Date(), equipm
       "0072010A": el("US", 8), "0072010C": el("US", 8),
     }))),
     "00720200": seq(...sets),
-    "00720208": el("CS", "MAINTAIN_LAYOUT"),
+    // Partial Data Display Handling: what becomes of the places that the study has nothing for.
+    "00720208": el("CS", protocol.emptyPanes === "keep" ? "MAINTAIN_LAYOUT" : "ADAPT_LAYOUT"),
     ...(groups.length ? { "00720210": seq(...groups.map((numbers) => ({ "00720212": el("US", ...numbers) }))) } : {}),
     [PRIVATE.creatorTag]: el("LO", PRIVATE.creator),
     [PROTOCOL_TAG]: el("UT", JSON.stringify({ v: 1, protocol: kept })),
@@ -585,6 +586,7 @@ export function parseHangingProtocol(dataset, { rules }) {
     layout: layouts[0],
     link: false,
     ...(layouts.length > 1 ? { screens: layouts.map((layout) => ({ layout })) } : {}),
+    ...(text(dataset, "00720208") === "MAINTAIN_LAYOUT" ? { emptyPanes: "keep" } : {}),
     ...(isMany ? { match: compact(opened), studies: [opened, ...others].map(compact) } : { match }),
     // One that names no study would be hung on every one: the reader picks it, or says so.
     ...(!isPair && !Object.keys(compact(match)).length ? { auto: false } : {}),

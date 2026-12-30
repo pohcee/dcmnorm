@@ -26,7 +26,7 @@
   const MOST_PROTOCOLS = 200; // each is checked, compared and stored by itself
   const MOST_SAID = 20;
   // Of a protocol: what the reader made of it. Its id, version and place are the store's.
-  const MEMBERS = ["name", "enabled", "auto", "match", "studies", "layout", "link", "panes", "screens", "fold"];
+  const MEMBERS = ["name", "enabled", "auto", "match", "studies", "layout", "link", "panes", "screens", "fold", "emptyPanes"];
 
   const isObject = (value) => !!value && typeof value === "object" && !Array.isArray(value);
   const contentOf = (protocol) => Object.fromEntries(MEMBERS.filter((key) => protocol[key] !== undefined).map((key) => [key, protocol[key]]));
