@@ -128,6 +128,7 @@ function baseMeta(contentKind, { sampleFormat, width, height, depth, bytes }) {
     layerWindowWidths: [],
     layerWindowFromRange: [],
     layerInvert: [],
+    layerWarnings: [],
     nativeWidth: width,
     nativeHeight: height,
     nativeDepth: depth,
@@ -135,6 +136,19 @@ function baseMeta(contentKind, { sampleFormat, width, height, depth, bytes }) {
     payloadBytesRaw: bytes,
     payloadBytesStored: bytes,
   };
+}
+
+// FrameDecoder.warning's values, the worst last.
+const WARNINGS = ["end_marker_missing", "image_data_missing"];
+
+/**
+ * What is wrong with the frames that `results` are of, which were decoded nevertheless: {warning: the worst, warnings: each
+ * one's or null}, or null when nothing is wrong with any.
+ */
+export function warningsOf(results) {
+  const warnings = results.map((r) => r.warning || null);
+  const worst = warnings.reduce((a, b) => (WARNINGS.indexOf(b) > WARNINGS.indexOf(a) ? b : a), null);
+  return worst && { warning: worst, warnings };
 }
 
 // Key order as the export's (defaultWindow* after normalDir), so a meta prints like the export's.
@@ -159,6 +173,7 @@ function withWindow(meta, window) {
  */
 export function image2dMeta(result, { values, frameIndex = 0, window } = {}) {
   const meta = baseMeta("image2d", { sampleFormat: result.sampleFormat, width: result.width, height: result.height, depth: 1, bytes: result.dataBytes.byteLength });
+  if (result.warning) meta.warning = result.warning;
   if (isColour(result.sampleFormat)) return meta;
   const v = frameValues(values, frameIndex);
   meta.rescaleSlope = v.slope;
@@ -257,6 +272,8 @@ export function stackMeta(results, { values, frameIndices, window, rescales, pac
   const indices = frameIndices || results.map((r) => r.frameIndex);
   const bytes = packed ? results.length * first.width * first.height * 2 : results.reduce((n, r) => n + r.dataBytes.byteLength, 0);
   const meta = baseMeta("framestack", { sampleFormat: packed ? packed.sampleFormat : first.sampleFormat, width: first.width, height: first.height, depth: results.length, bytes });
+  const wrong = warningsOf(results);
+  if (wrong) Object.assign(meta, { warning: wrong.warning, layerWarnings: wrong.warnings });
   if (isColour(first.sampleFormat)) return meta;
   const perLayer = indices.map((frameIndex, i) => {
     const v = frameValues(layerValues(values, i), frameIndex);

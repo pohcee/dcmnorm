@@ -440,6 +440,22 @@ pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeFrameDecoderSampleF
         .unwrap_or_else(|error| throw(&mut env, error.to_string()))
 }
 
+/// `FrameDecoder.getWarning()`: null if nothing was wrong with the last frame.
+#[no_mangle]
+pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeFrameDecoderWarning<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+) -> jstring {
+    match unsafe { decoder(handle) }.warning() {
+        None => std::ptr::null_mut(),
+        Some(warning) => env
+            .new_string(warning)
+            .map(|s| s.into_raw())
+            .unwrap_or_else(|error| throw(&mut env, error.to_string())),
+    }
+}
+
 #[no_mangle]
 pub extern "system" fn Java_com_pohcee_dcmnorm_Dcmnorm_nativeFrameDecoderFrameBytes<'local>(
     _env: JNIEnv<'local>,

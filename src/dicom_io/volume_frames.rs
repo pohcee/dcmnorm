@@ -149,6 +149,7 @@ impl VolumeFramePlan {
             study_instance_uid: None,
             gantry_tilt_deg: 0.0,
             desheared: false,
+            warning: None,
         }
     }
 
@@ -434,6 +435,8 @@ pub fn pack_stored_layers(
         layer_default_windows: Vec::new(),
         layer_window_from_range: Vec::new(),
         layer_invert: Vec::new(),
+        warning: None,
+        layer_warnings: Vec::new(),
         native_dims,
         downsampled: false,
         payload_bytes_raw: bytes,

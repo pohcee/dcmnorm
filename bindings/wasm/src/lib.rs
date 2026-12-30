@@ -275,6 +275,8 @@ export interface RenderedFrame {
   samplesPerPixel: number;
   bitsAllocated: number;
   data: Uint8Array;
+  /** What is wrong with the frame, which was decoded nevertheless, as `FrameDecoder.warning`. Absent if nothing is. */
+  warning?: string;
 }
 
 export interface RenderedRgba {
@@ -1117,6 +1119,19 @@ struct MprPlaneInfoJs {
     origin: [f64; 3],
 }
 
+/// `rendered` with what is wrong with the frame that it is of, if anything.
+fn with_warning(
+    rendered: JsRenderedFrame,
+    object: &DefaultDicomObject,
+    frame_index: usize,
+) -> Result<JsRenderedFrame, JsError> {
+    if let Some(warning) = dcmnorm::dicom_io::frame_warning(object, frame_index) {
+        Reflect::set(rendered.as_ref(), &"warning".into(), &warning.into())
+            .map_err(|_| JsError::new("failed to set warning"))?;
+    }
+    Ok(rendered)
+}
+
 fn build_rendered_frame_js(
     rendered: dcmnorm::dicom_io::RenderFrameOutput,
     mime_type: &str,
@@ -1625,7 +1640,11 @@ impl DicomInstance {
         let (format, mime_type) = parse_render_output_format(format_str.as_deref())?;
         let rendered =
             dcm_render_dicom_frame(&self.object, format, &pipeline_options).map_err(to_js_err)?;
-        build_rendered_frame_js(rendered, mime_type)
+        with_warning(
+            build_rendered_frame_js(rendered, mime_type)?,
+            &self.object,
+            pipeline_options.frame_index,
+        )
     }
 
     /// What to know before relying on the frames of a video: that NumberOfFrames is not the number
@@ -2141,7 +2160,11 @@ pub fn render_frame(
 
     let object = read_dicom_bytes(bytes).map_err(to_js_err)?;
     let rendered = dcm_render_dicom_frame(&object, format, &pipeline_options).map_err(to_js_err)?;
-    build_rendered_frame_js(rendered, mime_type)
+    with_warning(
+        build_rendered_frame_js(rendered, mime_type)?,
+        &object,
+        pipeline_options.frame_index,
+    )
 }
 
 /// What to know before relying on the frames of a video in DICOM `bytes`: that NumberOfFrames is

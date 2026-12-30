@@ -4376,6 +4376,30 @@ fn clone_without_pixel_data(object: &DefaultDicomObject) -> DefaultDicomObject {
     working
 }
 
+/// What is wrong with frame `frame_index` of a JPEG 2000 object that is decoded nevertheless. `None` for any other
+/// transfer syntax, and when the frame's fragments can't be located.
+pub(crate) fn jpeg2000_frame_defect(
+    object: &DefaultDicomObject,
+    frame_index: usize,
+) -> Option<dcmnorm_jpeg2000::codestream::Defect> {
+    if !is_jpeg2000_transfer_syntax(object.meta().transfer_syntax()) {
+        return None;
+    }
+    let range = encapsulated_frame_fragment_range(object, frame_index)?;
+    let fragments = object.get(tags::PIXEL_DATA)?.fragments()?.get(range)?;
+    match fragments {
+        [one] => dcmnorm_jpeg2000::codestream::defect(one),
+        many => dcmnorm_jpeg2000::codestream::defect(&many.concat()),
+    }
+}
+
+/// What is wrong with the stored bytes of frame `frame_index` (from 0), although it is decoded: the same as
+/// [`FrameDecoder::warning`](crate::dicom_io::FrameDecoder::warning) after that frame. `None` for a frame without a fault
+/// that is known. Only the frame's marker segments are read.
+pub fn frame_warning(object: &DefaultDicomObject, frame_index: usize) -> Option<&'static str> {
+    jpeg2000_frame_defect(object, frame_index).map(dcmnorm_jpeg2000::codestream::Defect::as_str)
+}
+
 /// A one-frame encapsulated copy of `object` holding only frame `frame_index`'s fragments (and
 /// NumberOfFrames 1), for decoders that need an object to decode from. `None` when the frame's
 /// fragments can't be located (`encapsulated_frame_fragment_range`).

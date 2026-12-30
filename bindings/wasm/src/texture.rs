@@ -64,6 +64,11 @@ export interface TextureExportResult {
   layerWindowWidths: number[];
   layerWindowFromRange: boolean[];
   layerInvert: boolean[];
+  /** What was wrong with a source frame that was decoded nevertheless, as `FrameDecoder.warning` (the worst, if there
+   *  are several: 'image_data_missing' before 'end_marker_missing'). Absent if nothing. */
+  warning?: string;
+  /** 'framestack' only: `warning` of each layer. Empty if none has one. */
+  layerWarnings: (string | null)[];
   nativeWidth: number;
   nativeHeight: number;
   nativeDepth: number;
@@ -293,6 +298,15 @@ pub(crate) fn texture_result(packed: PackedTexture) -> JsTextureExportResult {
         &booleans(&meta.layer_window_from_range).into(),
     );
     set(&object, "layerInvert", &booleans(&meta.layer_invert).into());
+    if let Some(warning) = meta.warning {
+        set(&object, "warning", &warning.into());
+    }
+    let layer_warnings: Array = meta
+        .layer_warnings
+        .iter()
+        .map(|warning| warning.map_or(JsValue::NULL, JsValue::from_str))
+        .collect();
+    set(&object, "layerWarnings", &layer_warnings.into());
     set(&object, "nativeWidth", &meta.native_dims.0.into());
     set(&object, "nativeHeight", &meta.native_dims.1.into());
     set(&object, "nativeDepth", &meta.native_dims.2.into());

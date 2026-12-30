@@ -840,8 +840,9 @@ public final class Dcmnorm {
         long length = index.getSpanLength(frame);
         try (FrameDecoder decoder = new FrameDecoder(index.getPixel())) {
             byte[] span = readSpan(file, data, offset, length);
-            return new DecodedFrame(decoder.getWidth(), decoder.getHeight(), decoder.getSampleFormat(),
-                decoder.decode(span));
+            byte[] samples = decoder.decode(span);
+            return new DecodedFrame(decoder.getWidth(), decoder.getHeight(), decoder.getSampleFormat(), samples,
+                decoder.getWarning());
         }
     }
 
@@ -1300,6 +1301,8 @@ public final class Dcmnorm {
     static native String nativeFrameDecoderSampleFormat(long handle);
 
     static native int nativeFrameDecoderFrameBytes(long handle);
+
+    static native String nativeFrameDecoderWarning(long handle);
 
     static native byte[] nativeFrameDecoderDecode(long handle, byte[] span) throws FrameException;
 

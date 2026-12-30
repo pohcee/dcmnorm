@@ -2103,6 +2103,7 @@ export class StorageStudySource extends WasmStudySource {
       if (found) {
         this._count(entry, record, k, "prepared");
         this._decoded(file.id, k, null);
+        this._noteWarning(file.id, k, found.warning);
         return found;
       }
     }
@@ -2189,7 +2190,11 @@ export class StorageStudySource extends WasmStudySource {
     const isFit = (texture) => isVolumeOfPlan(texture, plan, stored, own);
     const isAsked = window.windowCenter != null && window.windowWidth != null;
     const asFound = (found) => {
-      for (const { file, frame } of plan.slices) this._count(entry, records[file], frame, "prepared");
+      const { sliceWarnings } = found.texture;
+      plan.slices.forEach(({ file, frame }, i) => {
+        this._count(entry, records[file], frame, "prepared");
+        this._noteWarning(records[file].id, frame, sliceWarnings && sliceWarnings[i]);
+      });
       return { ...found, texture: isAsked ? { ...withAskedWindow(found.texture, window), defaultWindowFromRange: false } : found.texture };
     };
     // The slices in order: a host prepares that one only for a series it knows is opened in MPR (plan's `volumes`), and

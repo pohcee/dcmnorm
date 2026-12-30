@@ -388,7 +388,12 @@ ShortBuffer samples = ByteBuffer.wrap(frame.getData()).order(ByteOrder.LITTLE_EN
   `getFrameBytes()`, `decode(span)` and
   `decodeInto(span, out)`, `span` being the bytes of one index span. Keeps its scratch buffer
   between frames; holds native memory, so close it (try-with-resources), like
-  `DicomVolumeHandle`.
+  `DicomVolumeHandle`. `getWarning()` says what was wrong with the last frame, which was decoded
+  nevertheless, and is null if nothing was: `"end_marker_missing"` (a JPEG 2000 codestream that lacks only its end marker; the samples are right) or
+  `"image_data_missing"` (part of the JPEG 2000 image data isn't there: less detail than there should be, or blank
+  parts, so say so wherever it is shown).
+  A `DecodedFrame` has it too, and so has the texture exports' JSON (`warning`, and `layerWarnings`
+  for each layer).
 - `frameDecoderSupport(PixelFacts) -> String` - null when `FrameDecoder` handles the layout, else
   why not (`"bits_allocated"`, `"samples_per_pixel"`, `"photometric"`, `"transfer_syntax"`).
 - `singleFrameObject(header, frameIndex, span, PixelFacts) -> byte[]` - one frame as its own

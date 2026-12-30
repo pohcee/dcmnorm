@@ -6,7 +6,7 @@ use j2k::{
     J2kProgressionOrder, J2kView, ReversibleTransform,
 };
 
-use crate::codestream::with_end_marker;
+use crate::codestream::{lacks_image_data, locate, with_end_marker};
 use crate::threads::per_call_threads;
 use crate::{DecodedComponent, DecodedImage};
 
@@ -75,7 +75,17 @@ fn native_plane_to_i32(plane: &j2k::J2kNativeComponentPlane) -> Result<Vec<i32>,
     }
 }
 
+/// Says so in the log if part of an image that was decoded isn't there. A caller that shows the image finds that out
+/// with [`crate::codestream::defect`].
+fn warn_of_missing_data(codestream: &[u8]) {
+    if locate(codestream).is_some_and(|located| lacks_image_data(located.codestream)) {
+        tracing::warn!("part of the JPEG 2000 image data is missing: what is left was decoded, at a lower quality or with blank parts");
+    }
+}
+
 /// Decodes a raw HTJ2K, classic Part 1, or JP2-wrapped codestream at full resolution.
+///
+/// An image that lacks part of its data is decoded too, with a warning in the log.
 pub fn decode(codestream: &[u8]) -> Result<DecodedImage, String> {
     let codestream = with_end_marker(codestream);
     let view = parse_view(&codestream)?;
@@ -84,6 +94,7 @@ pub fn decode(codestream: &[u8]) -> Result<DecodedImage, String> {
     let decoded = decoder
         .decode_native_components()
         .map_err(|e| format!("j2k decode failed: {e}"))?;
+    warn_of_missing_data(&codestream);
 
     let mut components = Vec::with_capacity(decoded.planes().len());
     for plane in decoded.planes() {
@@ -117,7 +128,7 @@ pub enum DecodeIntoError {
 
 /// Decodes straight into `out` as DICOM native pixel data: `components` samples interleaved per
 /// pixel, `bytes_per_sample` (1 or 2) little-endian bytes each (low bits of the two's-complement
-/// value for signed data).
+/// value for signed data). Images that lack part of their data: as [`decode`].
 pub fn decode_into(
     codestream: &[u8],
     out: &mut [u8],
@@ -182,6 +193,7 @@ pub fn decode_into(
     let decoded = decoder
         .decode_native_components()
         .map_err(|e| DecodeIntoError::Failed(format!("j2k decode failed: {e}")))?;
+    warn_of_missing_data(&codestream);
 
     let planes = decoded.planes();
     if planes.len() != usize::from(components)
@@ -590,12 +602,7 @@ mod tests {
         let mut stream = include_bytes!("testdata/lrcp-12-tile-parts.j2k").to_vec();
         let whole = decode(&stream).unwrap();
         let end = stream.len() - 2;
-        let mut parts = vec![stream.windows(2).position(|m| m == [0xFF, 0x90]).unwrap()];
-        while parts.len() < 12 {
-            let part = parts[parts.len() - 1];
-            let length = u32::from_be_bytes(stream[part + 6..part + 10].try_into().unwrap());
-            parts.push(part + length as usize);
-        }
+        let parts = tile_parts(&stream);
 
         // Only the last says so. The end marker isn't needed then, but the last tile-part is.
         parts[..11].iter().for_each(|part| stream[part + 11] = 0);
@@ -625,6 +632,81 @@ mod tests {
         let mut bytes = vec![0u8; 64 * 64 * 2];
         decode_into(&with_marker, &mut bytes, 2, 1, 64, 64).unwrap();
         decode(&ten).expect_err("neither a count nor an end marker");
+    }
+
+    /// What is left of an image is decoded, and `defect` tells that it isn't all of it, also where no header says how
+    /// many tile-parts there should be.
+    #[test]
+    fn missing_image_data_is_decoded_and_told() {
+        use crate::codestream::{defect, Defect};
+        let whole = include_bytes!("testdata/lrcp-12-tile-parts.j2k").to_vec();
+        let parts = tile_parts(&whole);
+        assert_eq!(parts.len(), 12);
+        let samples = decode(&whole).unwrap();
+        for says_count in [true, false] {
+            let mut stream = whole.clone();
+            if !says_count {
+                parts.iter().for_each(|part| stream[part + 11] = 0);
+            }
+            assert_eq!(defect(&stream), None, "whole, says_count {says_count}");
+            for kept in 1..12 {
+                let left = [&stream[..parts[kept]], &[0xFF, 0xD9]].concat();
+                assert_ne!(decode(&left).unwrap(), samples, "{kept} tile-parts");
+                assert_eq!(defect(&left), Some(Defect::ImageDataMissing), "{kept}");
+                assert_eq!(
+                    defect(&[&left[..], &[0]].concat()),
+                    Some(Defect::ImageDataMissing),
+                    "padded"
+                );
+            }
+        }
+        let end = whole.len() - 2;
+        assert_eq!(defect(&whole[..end]), Some(Defect::EndMarkerMissing));
+        assert_eq!(defect(&whole[..end / 2]), None, "refused by the decoder");
+
+        // A tile without any tile-part: the header says that the image is two tiles wide.
+        let plane = pattern(64, 64, 12, false);
+        let high_throughput =
+            encode_lossless(&[&plane], 64, 64, 12, false, Progression::Rpcl).unwrap();
+        for mut stream in [whole, high_throughput] {
+            assert_eq!(stream[8..12], 64u32.to_be_bytes());
+            assert_eq!(stream[24..28], 64u32.to_be_bytes(), "the tiles' width");
+            stream[8..12].copy_from_slice(&128u32.to_be_bytes());
+            assert_eq!(defect(&stream), Some(Defect::ImageDataMissing));
+        }
+    }
+
+    /// A whole image must never be called incomplete, however it is encoded.
+    #[test]
+    fn whole_images_have_no_defect() {
+        use crate::codestream::defect;
+        for whole in [
+            &include_bytes!("testdata/lrcp-12-tile-parts.j2k")[..],
+            include_bytes!("testdata/lrcp-50-layers.j2k"),
+            include_bytes!("../../../test/files/htj2k_conformance/ds0_ht_02_b11.j2k"),
+            include_bytes!("../../../test/files/htj2k_conformance/ds0_ht_10_b11.j2k"),
+        ] {
+            assert_eq!(defect(whole), None);
+        }
+        for progression in [Progression::Lrcp, Progression::Rpcl] {
+            for (width, height) in [(1, 1), (64, 64), (257, 130)] {
+                let plane = pattern(width, height, 12, false);
+                let encoded =
+                    encode_lossless(&[&plane], width, height, 12, false, progression).unwrap();
+                assert_eq!(defect(&encoded), None, "{width}x{height} {progression:?}");
+            }
+        }
+    }
+
+    /// The offset of every tile-part.
+    fn tile_parts(stream: &[u8]) -> Vec<usize> {
+        let mut at = stream.windows(2).position(|m| m == [0xFF, 0x90]).unwrap();
+        let mut parts = Vec::new();
+        while stream[at..].starts_with(&[0xFF, 0x90]) {
+            parts.push(at);
+            at += u32::from_be_bytes(stream[at + 6..at + 10].try_into().unwrap()) as usize;
+        }
+        parts
     }
 
     #[test]

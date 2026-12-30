@@ -177,7 +177,7 @@ export function decodeThumb(meta, buffer) {
 /**
  * -> {meta, bytes} of consecutive frames from their `frame` results. A colour frame is stored as RGBA8. What the
  * texture export says of a frame of its own (a Modality LUT, an ICC profile: route "legacy") can't be had from the
- * index: it is kept in `meta.textures`.
+ * index: it is kept in `meta.textures`. What is wrong with frames that were decoded nevertheless is in `meta.warnings`.
  */
 export function encodeFrames(first, results) {
   const frames = results.map(asRgba);
@@ -190,6 +190,7 @@ export function encodeFrames(first, results) {
     meta.storedMin = frames.map((f) => f.storedMin);
     meta.storedMax = frames.map((f) => f.storedMax);
   }
+  if (frames.some((f) => f.warning)) meta.warnings = frames.map((f) => f.warning || null);
   if (frames.some((f) => f.route === "legacy")) {
     const texture = (f) => ({ ...f.texture, sampleFormat, payloadBytesRaw: stride, payloadBytesStored: stride });
     meta.textures = frames.map((f) => (f.route === "legacy" ? texture(f) : null));
@@ -210,6 +211,7 @@ function placeOf(meta, frameIndex) {
     need(each(meta.storedMin, isStored) && each(meta.storedMax, isStored), "it has no stored range");
     need(meta.storedMin[at] <= meta.storedMax[at], "its stored range is none");
   }
+  need(meta.warnings === undefined || each(meta.warnings, (w) => w === null || typeof w === "string"), "its warnings are none");
   need(meta.textures === undefined || each(meta.textures, (t) => t === null || isObject(t)), "its textures are none");
   if (meta.textures && meta.textures[at]) needTexture(meta, meta.textures[at]);
   return at;
@@ -254,6 +256,7 @@ export function decodeFrame(meta, frameIndex, buffer, { values = null } = {}) {
   need(dataBytes.byteLength === stride, `a frame of this slab has ${stride} bytes, not ${dataBytes.byteLength}`);
   const own = meta.textures && meta.textures[at];
   const result = { frameIndex, route: own ? "legacy" : "prepared", width, height, sampleFormat, dataBytes };
+  if (meta.warnings && meta.warnings[at]) result.warning = meta.warnings[at];
   if (!isColour(sampleFormat)) {
     Object.assign(result, { storedMin: meta.storedMin[at], storedMax: meta.storedMax[at] });
     const { slope, intercept } = frameValuesAt(values, frameIndex) || {};

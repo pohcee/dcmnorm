@@ -550,8 +550,10 @@ impl JsFrameDecoder {
             .map_err(|error| decode_error(&error))
     }
 
-    /// What was wrong with the last frame given to `decodeInto` that didn't keep it from being decoded in full:
-    /// `"end_marker_missing"` for a JPEG 2000 codestream that lacks only its end marker (EOC), else `undefined`.
+    /// What was wrong with the last frame given to `decodeInto`, which decoded it nevertheless; `undefined` if nothing.
+    /// `"end_marker_missing"`: its JPEG 2000 codestream lacks only the end marker (EOC), and its samples are right.
+    /// `"image_data_missing"`: part of its JPEG 2000 image data isn't there, so it has less detail than it should or
+    /// blank parts. Say so wherever it is shown.
     #[wasm_bindgen(getter)]
     pub fn warning(&self) -> Option<String> {
         self.inner.warning().map(str::to_owned)

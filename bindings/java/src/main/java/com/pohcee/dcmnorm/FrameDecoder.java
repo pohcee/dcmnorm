@@ -85,6 +85,16 @@ public final class FrameDecoder implements AutoCloseable {
             Objects.requireNonNull(out, "out"));
     }
 
+    /**
+     * What was wrong with the last frame decoded, which was decoded nevertheless; null if nothing.
+     * {@code "end_marker_missing"}: its JPEG 2000 codestream lacks only the end marker (EOC), and
+     * its samples are right. {@code "image_data_missing"}: part of its JPEG 2000 image data isn't
+     * there, so it has less detail than it should or blank parts. Say so wherever it is shown.
+     */
+    public synchronized String getWarning() {
+        return Dcmnorm.nativeFrameDecoderWarning(checkOpen());
+    }
+
     /** Frees the native decoder. Idempotent. */
     @Override
     public synchronized void close() {
