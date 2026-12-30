@@ -156,8 +156,9 @@ be inside each other; more are a `DcmnormException` too.
   set for it and nothing reports that (the CLI warns).
   `remove` takes the same paths. An empty value empties the attribute, a sequence too.
 - `Dcmnorm.transcode(filePath, outputPath, transferSyntaxUid)`.
-  JPEG 2000 frames that lack image data are converted, and the new file looks whole; `Dcmnorm.frameWarnings(path)`
-  of the source tells which they are.
+  JPEG 2000 frames that lack image data are converted, and the new file says so in `LossyImageCompression` and
+  `DerivationDescription` (see `--check-dicom-logic` in `docs/cli.md`); `Dcmnorm.frameWarnings(path)` of the source
+  tells beforehand which they are.
   Converting a video corrects NumberOfFrames to the frames that are there, without a warning;
   ask `videoFrameCountNote` about the file first if you need to know about missing frames.
 - `Dcmnorm.frameWarnings(Path | byte[] | InputStream) -> List<FrameWarning>` - the frames whose stored bytes have something

@@ -149,7 +149,7 @@ public final class Dcmnorm {
 
     /**
      * The frames of a file whose stored bytes have something wrong with them, in the order of the frames. Ask this of the
-     * source of a transcode: the new file looks whole. Only JPEG 2000 frames are checked, without decoding them; one that
+     * source of a transcode: its frames look whole. Only JPEG 2000 frames are checked, without decoding them; one that
      * isn't listed has everything.
      */
     public static List<FrameWarning> frameWarnings(Path input) throws DcmnormException {

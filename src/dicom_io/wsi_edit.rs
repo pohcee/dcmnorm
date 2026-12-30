@@ -40,9 +40,10 @@ use super::io::{
     transcode_dcmnorm_object,
 };
 use super::jpeg_tile::{repaint_jpeg, JpegSpace};
+use super::missing_data::{mark_missing_image_data, MissingImageData};
 use super::redact::{clear_overlays, remove_copies_of_the_pixels, FrameBoxes};
 use super::render::{
-    clamped_box, paint_boxes_on_stored_frame, read_render_metadata,
+    clamped_box, frame_warnings, paint_boxes_on_stored_frame, read_render_metadata,
     redact_dicom_pixels_to_transfer_syntax, rgb_to_luma, rgb_to_ybr, BoundingBox, BoxLength,
     RenderMetadata,
 };
@@ -730,6 +731,10 @@ pub fn edit_wsi_instance<R: Read + Seek, W: Write>(
         painted.update_header(&mut object);
     }
     report.notes.extend(edit_attributes(&mut object, options)?);
+    if let Pixels::Repainted(painted) = &pixels {
+        // Again, if an edit replaced it.
+        painted.missing.mark(&mut object);
+    }
     match pixels {
         Pixels::Stored(stored) => write_stored(source, out, &object, &stored)?,
         Pixels::Repainted(painted) => painted.write(source, out, &object, options)?,
@@ -816,7 +821,9 @@ fn edit_in_memory<R: Read + Seek, W: Write>(
     let mut object = read_dicom_bytes(&bytes)?;
     drop(bytes);
     let mut report = plan.report(&object, options);
+    let mut warnings = Vec::new();
     if !plan.boxes.is_empty() {
+        warnings = frame_warnings(&object);
         let boxes = FrameBoxes::placed(&object, &plan.boxes)?;
         for tile in 0..report.tiles {
             report.tiles_redacted += usize::from(!boxes.on(tile)?.is_empty());
@@ -831,6 +838,8 @@ fn edit_in_memory<R: Read + Seek, W: Write>(
         report.all_tiles_encoded = true;
     }
     report.notes.extend(edit_attributes(&mut object, options)?);
+    // Again, if an edit replaced it.
+    mark_missing_image_data(&mut object, &warnings);
     object.write_all(&mut out)?;
     Ok(report)
 }
@@ -847,6 +856,8 @@ struct Repainted {
     /// The file had a Basic Offset Table with entries.
     has_offsets: bool,
     lossy: bool,
+    /// The painted tiles that lacked image data. The others are stored as they were.
+    missing: MissingImageData,
 }
 
 /// Paints the touched tiles, or returns `None` if the instance has to be encoded as a whole.
@@ -876,6 +887,7 @@ fn repaint<R: Read + Seek>(
         streams: HashMap::new(),
         has_offsets: false,
         lossy: false,
+        missing: MissingImageData::known(&uid, spans.iter().map(|(_, length)| length).sum()),
         index: index.clone(),
     };
     match stored {
@@ -936,10 +948,19 @@ fn repaint<R: Read + Seek>(
         let painted: Vec<_> = tiles.into_iter().map(work).collect();
         for painted in painted {
             let (tile, painted) = painted?;
-            let Some(PaintedTile { stream, lossy }) = painted else {
+            let Some(PaintedTile {
+                stream,
+                lossy,
+                missing,
+            }) = painted
+            else {
                 return Ok(None);
             };
             repainted.lossy |= lossy;
+            // Nothing of the tile is left where a region covers it whole.
+            if missing && covered.first() != Some(&tile) {
+                repainted.missing.add(tile);
+            }
             repainted.streams.insert(tile, Arc::new(stream));
         }
     }
@@ -977,6 +998,8 @@ struct PaintedTile {
     stream: Vec<u8>,
     /// The codec says that the tile lost something.
     lossy: bool,
+    /// Image data was missing in the stored tile.
+    missing: bool,
 }
 
 struct TilePainter<'a> {
@@ -1001,6 +1024,7 @@ impl TilePainter<'_> {
                 return Ok(Some(PaintedTile {
                     stream,
                     lossy: true,
+                    missing: false,
                 }));
             }
         }
@@ -1027,6 +1051,7 @@ impl TilePainter<'_> {
             VR::OB,
             Value::PixelSequence(PixelFragmentSequence::new(Vec::new(), fragments)),
         ));
+        let missing = MissingImageData::of(&tile).any();
         let native = uids::EXPLICIT_VR_LITTLE_ENDIAN;
         let painted = redact_dicom_pixels_to_transfer_syntax(&tile, native, boxes, self.color)?;
         let painted = transcode_dcmnorm_object(&painted, self.uid)?;
@@ -1042,6 +1067,7 @@ impl TilePainter<'_> {
         Ok(Some(PaintedTile {
             stream: stream.clone(),
             lossy: text(&painted, tags::LOSSY_IMAGE_COMPRESSION).as_deref() == Some("01"),
+            missing,
         }))
     }
 
@@ -1226,6 +1252,7 @@ impl Repainted {
     }
 
     fn update_header(&self, object: &mut DefaultDicomObject) {
+        self.missing.mark(object);
         if self.lossy {
             object.put(DataElement::new(
                 tags::LOSSY_IMAGE_COMPRESSION,

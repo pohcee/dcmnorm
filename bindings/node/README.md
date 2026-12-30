@@ -137,8 +137,9 @@ const newHeader = await writeHeader(header.toBuilder().set(Tag.PatientID, VR.LO,
   set for it and nothing reports that (the CLI warns).
   `remove` takes the same paths. An empty value empties the attribute, a sequence too.
 - `transcode(filePath, outputPath, transferSyntaxUid): Promise<void>`.
-  JPEG 2000 frames that lack image data are converted, and the new file looks whole; `frameWarnings(filePath)`
-  of the source tells which they are.
+  JPEG 2000 frames that lack image data are converted, and the new file says so in `LossyImageCompression` and
+  `DerivationDescription` (see `--check-dicom-logic` in `docs/cli.md`); `frameWarnings(filePath)` of the source
+  tells beforehand which they are.
   Converting a video corrects NumberOfFrames to the frames that are there, without a warning;
   ask `videoFrameCountNote` about the file first if you need to know about missing frames.
 - `videoFrameCountNote(filePath): Promise<string | null>` — what to know before relying on the

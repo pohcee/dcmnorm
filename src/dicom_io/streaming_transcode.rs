@@ -51,6 +51,7 @@ use super::io::{
 };
 use super::jpeg_ls;
 use super::jpeg_xl;
+use super::missing_data::MissingImageData;
 use super::types::TranscodeError;
 
 const EXPLICIT_VR_BIG_ENDIAN_UID: &str = "1.2.840.10008.1.2.2";
@@ -422,6 +423,14 @@ pub(super) fn try_transcode_dicom_file_streaming(
         return Ok(false);
     }
 
+    let missing = find_missing_image_data(
+        &mut input_file,
+        &source_uid,
+        &source_mode,
+        nr_frames,
+        frame_len,
+    )?;
+
     // Capture pre-normalization source attributes for frame decoders (e.g. JPEG's RGB vs YCbCr
     // default color transform depends on the source's PhotometricInterpretation before
     // normalize_decoded_pixel_data_attributes rewrites it to RGB).
@@ -464,6 +473,7 @@ pub(super) fn try_transcode_dicom_file_streaming(
     ) {
         set_planar_configuration_interleaved(&mut object);
     }
+    missing.mark(&mut object);
     object.meta_mut().set_transfer_syntax(target_ts);
 
     let encode_meta = FrameEncodeMeta {
@@ -1084,6 +1094,25 @@ fn read_frame_batch(
     Ok(batch)
 }
 
+/// Which frames of a JPEG 2000 file lack image data. This has to be known before the attributes are written, so the
+/// frames are read once more for it, but not decoded.
+fn find_missing_image_data(
+    input_file: &mut File,
+    source_uid: &str,
+    source_mode: &SourceMode<'_>,
+    nr_frames: usize,
+    frame_len: usize,
+) -> Result<MissingImageData, TranscodeError> {
+    let mut missing = MissingImageData::new(source_uid);
+    if is_jpeg2000_transfer_syntax(source_uid) {
+        for frame in 0..nr_frames {
+            let batch = read_frame_batch(input_file, source_mode, frame..frame + 1, frame_len)?;
+            missing.check(frame, &batch[0]);
+        }
+    }
+    Ok(missing)
+}
+
 fn decode_one_frame(
     input: Vec<u8>,
     source_mode: &SourceMode<'_>,
@@ -1097,9 +1126,13 @@ fn decode_one_frame(
         SourceMode::Encapsulated { decoder, .. } => {
             let decoded = match decoder {
                 EncapsulatedDecoder::Registry(reader) => {
+                    // What is left of a frame that is cut off: the new file says so (`MissingImageData`).
+                    let left = is_jpeg2000_transfer_syntax(&decode_meta.transfer_syntax_uid)
+                        .then(|| dcmnorm_jpeg2000::codestream::whole_part_of_cut_off(&input))
+                        .flatten();
                     let view = SingleFramePixelDataObject {
                         meta: decode_meta,
-                        codestream: &input,
+                        codestream: left.as_deref().unwrap_or(&input),
                     };
                     let mut out = Vec::new();
                     reader.decode_frame(&view, 0, &mut out).map_err(|error| {
@@ -2021,6 +2054,14 @@ pub(super) fn prepare_streaming_dataset_for_dimse(
             let target_mode = TargetMode::Native {
                 big_endian: target_be,
             };
+            let missing = find_missing_image_data(
+                &mut input_file,
+                &source_uid,
+                &source_mode,
+                nr_frames,
+                frame_len,
+            )?;
+            missing.mark(&mut object);
             let batch_size = choose_batch_size(
                 &source_uid,
                 &source_mode,
@@ -3282,6 +3323,7 @@ fn stream_wire_encapsulated_to_file<R: Read>(
         choose_batch_size(source_uid, &source_mode, &target_mode, nr_frames, frame_len);
 
     let mut frame0_slot = Some(frame0);
+    let mut missing = MissingImageData::new(source_uid);
     let mut bot_patch: Option<(u64, Vec<u32>)> = None;
     {
         let mut writer = BufWriter::new(&*output_file);
@@ -3320,6 +3362,7 @@ fn stream_wire_encapsulated_to_file<R: Read>(
                                     batch_mem = batch_mem
                                         .saturating_add(frame.len() as u64)
                                         .saturating_add(frame_len as u64);
+                                    missing.check(batch_start + inputs.len(), &frame);
                                     inputs.push(frame);
                                     if batch_mem >= STREAM_BATCH_MEM_BUDGET as u64 {
                                         break;
@@ -3443,6 +3486,7 @@ fn stream_wire_encapsulated_to_file<R: Read>(
                                     batch_mem = batch_mem
                                         .saturating_add(frame.len() as u64)
                                         .saturating_add(frame_len as u64);
+                                    missing.check(batch_start + inputs.len(), &frame);
                                     inputs.push(frame);
                                     if batch_mem >= STREAM_BATCH_MEM_BUDGET as u64 {
                                         break;
@@ -3537,7 +3581,52 @@ fn stream_wire_encapsulated_to_file<R: Read>(
     }
 
     patch_bot(output_file, bot_patch)?;
+    if missing.any() {
+        mark_received_file(output_file, output_path, &missing)?;
+    }
     Ok(())
+}
+
+/// Says in a file just written that image data was missing. The attributes were written before the frames had arrived, so
+/// the file is written once more.
+fn mark_received_file(
+    file: &mut File,
+    path: &Path,
+    missing: &MissingImageData,
+) -> Result<(), String> {
+    /// Removes the second file again, whatever happens.
+    struct Removed(PathBuf);
+    impl Drop for Removed {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let mut name = path.as_os_str().to_owned();
+    name.push(".marked");
+    let marked = Removed(PathBuf::from(name));
+    let streamed = match OpenFileOptions::new()
+        .read_preamble(ReadPreamble::Always)
+        .open_file_deferring_pixel_data(path)
+    {
+        Ok(Some((mut object, pixel_data, mut input))) => {
+            missing.mark(&mut object);
+            stream_passthrough(&object, &pixel_data, &mut input, path, &marked.0)
+                .map_err(|e| e.to_string())?
+        }
+        Ok(None) | Err(_) => false,
+    };
+    if !streamed {
+        let mut object = super::io::read_dicom_file(path).map_err(|e| e.to_string())?;
+        missing.mark(&mut object);
+        super::io::write_dicom_file(&mut object, &marked.0).map_err(|e| e.to_string())?;
+    }
+    let mut copy = || -> std::io::Result<()> {
+        file.set_len(0)?;
+        file.seek(SeekFrom::Start(0))?;
+        std::io::copy(&mut File::open(&marked.0)?, file)?;
+        file.flush()
+    };
+    copy().map_err(|e| format!("writing the output file again: {e}"))
 }
 
 fn write_wire_passthrough_to_file<R: Read>(

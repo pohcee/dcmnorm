@@ -2147,7 +2147,7 @@ pub fn transcode(bytes: &[u8], transfer_syntax_uid: &str) -> Result<Uint8Array, 
 }
 
 /// The frames whose stored bytes have something wrong with them, in the order of the frames. Ask this of the source of
-/// a transcode: the new file looks whole. Only JPEG 2000 frames are checked, without decoding them; one that isn't
+/// a transcode: its frames look whole. Only JPEG 2000 frames are checked, without decoding them; one that isn't
 /// listed has everything.
 #[wasm_bindgen(js_name = frameWarnings)]
 pub fn frame_warnings(bytes: &[u8]) -> Result<JsFrameWarningList, JsError> {

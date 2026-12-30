@@ -537,8 +537,8 @@ async function renderPixels(source, frameIndex = 0, params = {}) {
 
 /**
  * The frames of a source whose stored bytes have something wrong with them: resolves to `[{ frameIndex, warning }]` in
- * the order of the frames, `warning` as `FrameDecoder.warning`. Ask this of the source of a transcode: the new file
- * looks whole. Only JPEG 2000 frames are checked, without decoding them.
+ * the order of the frames, `warning` as `FrameDecoder.warning`. Ask this of the source of a transcode: its frames
+ * look whole in the new file. Only JPEG 2000 frames are checked, without decoding them.
  */
 async function frameWarnings(source) {
   const [path, bytes] = await sourceArgs(source);

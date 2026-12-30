@@ -355,8 +355,22 @@ JPEG 2000 frames that are whole but for their end marker (EOC) are a warning
 (`pixel/jpeg2000-end-marker-missing`): dcmnorm decodes them, other software may not. So are those
 that lack part of their image data (`pixel/jpeg2000-image-data-missing`): dcmnorm shows what is there,
 with less detail than the image had or with blank parts. Of a frame that is cut off, these are the
-tile-parts that are there in full; one that has none can't be shown. A frame that is cut off is not
-converted to another transfer syntax: that is an error, since the new file would look whole.
+tile-parts that are there in full; one that has none can't be shown.
+
+A conversion to another transfer syntax takes such frames as they are shown, and the new file says so for good, since its
+frames look whole:
+
+- `LossyImageCompression` is `01`. Unless the source was marked as lossy already, `LossyImageCompressionRatio` gets the
+  measured ratio and `LossyImageCompressionMethod` gets `ISO_15444_1` or, for HTJ2K, `ISO_15444_15`.
+- `DerivationDescription` names the frames, counted from 1, after any text that is there: "Image data missing: frames 2, 5 to 7
+  of 120 lacked part of their JPEG 2000 data when this file was converted. They have less detail than the original or
+  blank parts." If the 1024 characters of the attribute have no room for the list, it gives the number of frames; if there
+  is no room for that either, the text goes into `ImageComments`.
+- `ImageType` and `SOPInstanceUID` stay as they are, since the new file shows what the source shows. If you want it to be a
+  derived image of its own, set the first value of `ImageType` to `DERIVED` and give it a new `SOPInstanceUID`.
+
+Redaction, slide redaction (for the tiles that are encoded again), sending and receiving do the same. A frame that lacks only
+its end marker gets no note, and nor does one of which it can't be told whether all of it is there.
 
 For video it also compares `NumberOfFrames` with the pictures in the stream (an error), and the
 length of `FrameTimeVector` and `PerFrameFunctionalGroupsSequence` (a warning). It doesn't decode

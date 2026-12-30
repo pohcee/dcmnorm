@@ -4187,15 +4187,14 @@ pub(crate) fn ensure_native_render_object<'a>(
     }
 
     let _scope = perf::scope("render.transcode_to_explicit_vr_le");
-    // A transcode refuses frames that are cut off; what is left of them is to be shown.
-    let encoded = without_cut_off_frames(object).unwrap_or_else(|| object.clone());
-    let transcoded = transcode_in_memory(encoded, uids::EXPLICIT_VR_LITTLE_ENDIAN)?;
+    let transcoded = transcode_in_memory(object.clone(), uids::EXPLICIT_VR_LITTLE_ENDIAN)?;
     Ok(Cow::Owned(transcoded))
 }
 
 /// A copy of a JPEG 2000 object in which only the whole tile-parts are left of the frames that are cut off, so that all
-/// frames can be decoded. `None` if no frame is, or the frames' fragments can't be located. For showing alone.
-fn without_cut_off_frames(object: &DefaultDicomObject) -> Option<DefaultDicomObject> {
+/// frames can be decoded. `None` if no frame is, or the frames' fragments can't be located. What is written from it must
+/// say so: see `MissingImageData`.
+pub(super) fn without_cut_off_frames(object: &DefaultDicomObject) -> Option<DefaultDicomObject> {
     if !is_jpeg2000_transfer_syntax(object.meta().transfer_syntax()) {
         return None;
     }
@@ -4258,7 +4257,6 @@ fn try_decode_single_frame_object(
         ))
     })?;
 
-    // Only here, where a frame is decoded to be shown: a transcode refuses a frame that is cut off.
     let cut_off = jpeg2000_whole_part_of_cut_off_frame(object, frame_index);
 
     if is_jpeg2000_transfer_syntax(source_uid)
@@ -4483,7 +4481,10 @@ fn jpeg2000_whole_part_of_cut_off_frame(
 
 /// The stored bytes of frame `frame_index` of a JPEG 2000 object. `None` for any other transfer syntax, and when the
 /// frame's fragments can't be located.
-fn jpeg2000_frame_bytes(object: &DefaultDicomObject, frame_index: usize) -> Option<Cow<'_, [u8]>> {
+pub(super) fn jpeg2000_frame_bytes(
+    object: &DefaultDicomObject,
+    frame_index: usize,
+) -> Option<Cow<'_, [u8]>> {
     if !is_jpeg2000_transfer_syntax(object.meta().transfer_syntax()) {
         return None;
     }
@@ -4516,8 +4517,8 @@ pub struct FrameWarning {
 /// The [`frame_warning`] of every frame that has one, in the order of the frames. Decodes no samples.
 ///
 /// This tells what a transcode, a redaction or a movie took from `object`: call it on the source. In the new object the
-/// frames look whole, so what is wrong with them can't be found there any more. A frame that is cut off is listed too, but
-/// a transcode refuses it.
+/// frames look whole, so what is wrong with them can't be found there any more. Where image data was missing, a transcode
+/// says so in the new object: see [`transcode_dcmnorm_object`](crate::dicom_io::transcode_dcmnorm_object).
 ///
 /// A JPEG 2000 frame that isn't listed was checked and has everything. Frames of other transfer syntaxes are not checked.
 /// Nor are frames listed that NumberOfFrames claims beyond the number of fragments: they have no data and can't be decoded.

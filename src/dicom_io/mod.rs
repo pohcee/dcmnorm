@@ -39,6 +39,7 @@ mod json;
 mod kakadu;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod large_file_tests;
+mod missing_data;
 #[cfg(feature = "video-codec")]
 mod movie;
 #[cfg(all(test, feature = "video-codec", not(target_arch = "wasm32")))]
@@ -199,6 +200,7 @@ pub use json::{
     write_dicom_json_full_with_source, write_dicom_json_owned, write_dicom_json_with_options,
     write_dicom_json_with_source,
 };
+pub use missing_data::mark_missing_image_data;
 #[cfg(feature = "video-codec")]
 pub use movie::{
     add_rendered_frame, finish_movie, movie_format_for_path, movie_writer, render_dicom_movie,
