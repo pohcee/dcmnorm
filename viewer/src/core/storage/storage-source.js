@@ -2439,6 +2439,11 @@ export class StorageStudySource extends WasmStudySource {
     return { listing: catalog.known ? catalog.listing : "partial", headed, waiting: new Set([...open].filter((series) => !headed.has(series))) };
   }
 
+  seriesExpected(studyUid) {
+    const link = this._openLink(studyUid);
+    return link && link.catalog.known && link.catalog.listing !== "complete" ? link.catalog.expected.series || null : null;
+  }
+
   instanceState(studyUid, sop) {
     const link = this._openLink(studyUid);
     const entry = link && link.catalog.entries.get(String(sop || ""));

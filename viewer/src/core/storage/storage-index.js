@@ -107,7 +107,9 @@ export class StudyCatalog {
     const there = new Set(instances.map((i) => text(i && i.sop)));
     // What the viewer saved and the host never listed was not removed by it.
     const gone = [...this.entries.values()].filter((e) => !there.has(e.sop) && e.listed && e.state.bytes !== "removed").map((e) => ({ ...e.state, bytes: "removed" }));
-    this.expected = { instances: count(snapshot.expected && snapshot.expected.instances), bytes: count(snapshot.expected && snapshot.expected.bytes) };
+    const { instances: all, bytes, series } = snapshot.expected || {};
+    const ofSeries = Object.entries(series || {}).map(([uid, n]) => [uid, count(n)]).filter(([, n]) => n);
+    this.expected = { instances: count(all), bytes: count(bytes), ...(ofSeries.length ? { series: Object.fromEntries(ofSeries) } : {}) };
     return this._apply(revision, { instances: [...instances, ...gone], listing: snapshot.listing, summary: snapshot.summary }, { asked, delta: false });
   }
 

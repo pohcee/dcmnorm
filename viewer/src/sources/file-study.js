@@ -97,6 +97,7 @@ class FileStudy {
     this.lost = []; // what of the two failed, to be tried again: functions
     this.problem = null;
     this.wanted = []; // SOPs, by the viewer's need
+    this.lookedAt = new Set(); // the series of what it has asked for, the latest first
     this.ranges = new Map(); // SOP -> the byte ranges that the viewer waits for: a list for each of its priorities, the first before the others
     this.own = new Set(); // SOPs fetched without a demand: derived objects, and what the reader tried again
     this.running = new Map(); // SOP, or another name -> AbortController
@@ -235,8 +236,9 @@ class FileStudy {
     this.told = this.revision;
     const all = this.found.series.filter(({ uid }) => !this.held.has(uid));
     const sum = (name) => all.reduce((n, series) => n + (series[name] || 0), 0);
+    const series = Object.fromEntries(all.filter((one) => one.objects).map(({ uid, objects }) => [uid, objects]));
     return {
-      revision: this.revision, listing: this.listing, expected: { instances: sum("objects"), bytes: Math.round(sum("bytes")) }, summary: { ...this.summary },
+      revision: this.revision, listing: this.listing, expected: { instances: sum("objects"), bytes: Math.round(sum("bytes")), series }, summary: { ...this.summary },
       instances: [...this.objects.values()].map(({ state }) => ({ ...state })),
     };
   }
@@ -283,6 +285,8 @@ class FileStudy {
       }
     }
     this.wanted = [...wanted];
+    // Those asked for now, then those of before: the viewer doesn't ask for what is here.
+    this.lookedAt = new Set([...items.map(({ sop, series }) => series || (this.objects.get(sop) || {}).series).filter(Boolean), ...this.lookedAt]);
     for (const [key, request] of this.running) {
       const [sop] = key.split("#");
       if (this.objects.has(sop) && !wanted.has(sop) && !this.own.has(sop)) request.abort();
@@ -333,11 +337,15 @@ class FileStudy {
     }
   }
 
-  // Of a series that is waited for, if there is one.
+  // Of the first series that is looked at and isn't all listed, if there is one: only then the viewer knows where it begins.
   nextHead() {
-    const [sop] = this.wanted;
-    const series = sop && this.objects.get(sop).series;
-    return Math.max(0, this.heads.findIndex((head) => head.series === series));
+    const at = new Map();
+    this.heads.forEach(({ series }, i) => { if (!at.has(series)) at.set(series, i); });
+    for (const series of this.lookedAt) {
+      const next = at.get(series);
+      if (next !== undefined) return next;
+    }
+    return 0;
   }
 
   // What nobody has waited for yet: a study is all of its images. Not of slides, whose levels are gigabytes.

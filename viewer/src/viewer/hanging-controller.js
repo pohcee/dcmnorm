@@ -105,10 +105,13 @@ class HangingController {
   // than this; setStatus(text): the status bar.
   // arriving(studyUid): whether more of the study is to come. seriesKnown(studyUid): whether every series of the study is
   // known, with what its header says (a study that is still arriving may have more); without it all of them always are.
+  // seriesCounts(studyUid): {series UID: how many images it will have}, of a study that is still arriving, or null.
   // states: { list() -> the open study's saved states, open(id), onSave() }, for the menu; null has none.
-  constructor({ grid, studyStore, store, setStatus, getSurfaceManager, $menu, onSave, onManage, states = null, arriving = () => false, seriesKnown = () => true }) {
+  constructor({ grid, studyStore, store, setStatus, getSurfaceManager, $menu, onSave, onManage, states = null, arriving = () => false, seriesKnown = () => true, seriesCounts = () => null }) {
     this.arriving = arriving;
     this.seriesKnown = seriesKnown;
+    this.seriesCounts = seriesCounts;
+    this._held = null; // what the last plan gave each pane, which a plan of the same panes keeps (planHanging's `held`)
     this._waiting = new WeakSet(); // panes kept dark for a series their protocol names, which isn't known yet
     this._waitedOut = new Set(); // the studies whose series count as all known: they took longer than WAIT_MS
     this._waitTimers = new Map(); // study uid -> the timer that ends its wait
@@ -333,9 +336,14 @@ class HangingController {
     if (!DV.rolesHung(protocol).includes(role)) return null;
     const { study, entry, row } = this._slot(role);
     // The entry's own list: a reload replaces it.
-    if (study) return entry ? { studyUid: study.studyUid, seriesList: entry.seriesList } : study;
+    if (study) return entry ? this._studyForPlan(study.studyUid, entry.seriesList) : study;
     // That there is no prior is known only once the open study's series are: until then, another may be chosen by them.
     return this.relatedState !== "settled" || row || !this._isComplete(this.entry.studyInstanceUID) ? "pending" : null;
+  }
+
+  _studyForPlan(studyUid, seriesList) {
+    const expected = typeof this.seriesCounts === "function" ? this.seriesCounts(studyUid) : null;
+    return { studyUid, seriesList, ...(expected ? { expected } : {}) };
   }
 
   // Whether all of the study's series are known, or it is no use waiting for them any longer.
@@ -402,18 +410,20 @@ class HangingController {
     const others = DV.HP_ROLES.slice(1);
     const uids = Object.fromEntries(others.map((role) => [role, this._slot(role).study ? this._slot(role).study.studyUid : null]));
     const complete = { current: this._isComplete(studyUid), ...Object.fromEntries(others.map((role) => [role, this._isComplete(uids[role])])) };
-    const { fit, sections } = DV.planSections({
+    const { fit, plan, sections } = DV.planSections({
       protocol,
       sectionCount: station ? station.sections : 1,
       maxPanes: DV.hpStationPaneLimit(sharedContexts),
-      current: { studyUid, seriesList: this.entry.seriesList },
+      current: this._studyForPlan(studyUid, this.entry.seriesList),
       prior: (fitted) => this._priorForPlan(fitted),
       others: (fitted) => Object.fromEntries(others.slice(1).map((role) => [role, this._priorForPlan(fitted, role)])),
       activeSeriesIndex: this.activeSeriesIndex,
       currentOnMain: this.automatic,
       complete,
+      held: this._held,
     });
     this.fit = fit;
+    this._held = plan;
     // A pane waits for a series: for how long at most.
     if (sections.some((cells) => cells.some((cell) => cell.waiting || cell.pending))) {
       if (!complete.current) this._waitAtMost(studyUid);
@@ -500,6 +510,7 @@ class HangingController {
       this.activeSeriesIndex = moved >= 0 ? moved : null;
     }
     this.mainPlan = this.mainPlan.map(remapCell);
+    if (this._held) this._held = this._held.map(remapCell);
     this.secondaryPlans = this.secondaryPlans.map((planned) => ({ ...planned, assignments: (planned.assignments || []).map(remapCell) }));
     // The prior's list is the store entry's own array, replaced by a reload.
     for (const slot of (this._slots || new Map()).values()) {
@@ -558,6 +569,7 @@ class HangingController {
     this._readStation();
     // Kept until the next hanging: what comes later is for the panes as they are, also when a phone was turned or widened since.
     this.onePane = this._phoneOne();
+    this._held = null; // hung anew
     this._plan();
     const layout = this._mainLayout();
     // A station's grid is laid out again only when it changes; any other grid every time, as before .
@@ -1294,6 +1306,7 @@ class HangingController {
       const mpr = controller && controller.mprController;
       if (mpr && mpr.active && !(before && before.view)) controller.claimForReader();
     });
+    this._held = null; // the panes are others
     this._plan();
     const layout = this._layoutWithReaders();
     if (this.grid.layout !== layout) this.grid.setLayout(layout, { autoFill: false });

@@ -195,10 +195,27 @@ class StudyArrival {
     } catch (error) {
       console.error("[viewer] what came could not be hung", error); // what shows the study is told all the same
     }
+    if (reload) this._settlePanes(entry);
     if (reload && this.onReloaded) this.onReloaded(entry);
     this.studyStore.enqueueArrived(studyUid, sops);
     this._tell("reread", { studyUid, sops, entry, metadata: reload });
     this.refresh();
+  }
+
+  // The panes that opened a series before all of its images were listed go to its first one, once that is known.
+  _settlePanes(entry) {
+    const { source } = this;
+    const state = this.stateOf(entry.studyInstanceUID);
+    const expected = typeof source.seriesExpected === "function" ? source.seriesExpected(entry.studyInstanceUID) : null;
+    const isListed = (uid) => {
+      if (!state || state.listing === "complete") return true;
+      if (!expected || !expected[uid]) return false;
+      const series = ((entry.metadata && entry.metadata.series) || []).find((one) => one.SeriesInstanceUID === uid);
+      return !!series && (series.instances || []).length >= expected[uid];
+    };
+    DV.eachPane(this.grid.controllers, "the first image of a series", (pane) => {
+      if (pane.studyEntry === entry && pane.selectedSeries && typeof pane.settleOnFirstImage === "function") pane.settleOnFirstImage(isListed(pane.selectedSeries.seriesInstanceUID));
+    });
   }
 
   _tell(what, change) {

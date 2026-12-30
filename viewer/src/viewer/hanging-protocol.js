@@ -322,22 +322,38 @@ function hpIsStack(series) {
   return !!(series && series.parallelStack) && HP_STACK_MODALITIES.has(hpText(series.modality).toUpperCase());
 }
 
+// Pictures saved as Secondary Capture although their modality is that of a scan: a workstation's color maps and reformats.
+const HP_SECONDARY_CAPTURE = /^1\.2\.840\.10008\.5\.1\.4\.1\.1\.7(\.|$)/;
+const hpIsSecondaryCapture = (series) => HP_SECONDARY_CAPTURE.test(hpText(series.sopClassUID));
+
+// How many images a series has, or will have once all of it is listed (`expected`: {series UID: how many}, of a study that
+// is still arriving). Of a part of a series that isn't known: what it has.
+function hpImageCount(series, expected) {
+  const here = Number(series.imageCount || 0);
+  return expected && !series.virtual ? Math.max(here, Number(expected[series.seriesInstanceUID]) || 0) : here;
+}
+
+// Whether a series is a stack, or will be one: of its images only the first is listed, and that one has a place in the patient.
+function hpWillBeStack(series, expected) {
+  if (hpIsStack(series)) return true;
+  return Number(series.imageCount) === 1 && !series.slide && hpImageCount(series, expected) > 1
+    && HP_STACK_MODALITIES.has(hpText(series.modality).toUpperCase()) && !!hpText(series.imageOrientation);
+}
+
 // Ranks a study's series: -> a NEW array of indexes into seriesList: diagnostic first (CT/MR/PT parallel stacks by image count,
-// largest first; then the other diagnostic series in list order), then the rest in list order. Every index appears, so
-// index 0 of the result is openable whenever the list is not empty, even when nothing in the study is diagnostic.
-function rankDiagnosticSeries(seriesList) {
+// largest first; then the other diagnostic series in list order; then those saved as Secondary Capture, in the same way),
+// then the rest in list order. Every index appears, so index 0 of the result is openable whenever the list is not empty,
+// even when nothing in the study is diagnostic. expected: hpImageCount's: the answer is then the same whatever has come.
+function rankDiagnosticSeries(seriesList, expected = null) {
   const list = seriesList || [];
-  const stacks = [];
-  const otherDiagnostic = [];
-  const rest = [];
+  const kinds = [[], [], [], [], []]; // stacks, other diagnostic, both of Secondary Capture, the rest
   list.forEach((series, index) => {
-    if (!classifySeries(series).diagnostic) rest.push(index);
-    else if (hpIsStack(series)) stacks.push(index);
-    else otherDiagnostic.push(index);
+    if (!classifySeries(series).diagnostic) kinds[4].push(index);
+    else kinds[(hpIsSecondaryCapture(series) ? 2 : 0) + (hpWillBeStack(series, expected) ? 0 : 1)].push(index);
   });
   // Array.prototype.sort is stable: equal stacks stay in list order.
-  stacks.sort((a, b) => Number(list[b].imageCount || 0) - Number(list[a].imageCount || 0));
-  return [...stacks, ...otherDiagnostic, ...rest];
+  for (const stacks of [kinds[0], kinds[2]]) stacks.sort((a, b) => hpImageCount(list[b], expected) - hpImageCount(list[a], expected));
+  return kinds.flat();
 }
 
 // ---- selectProtocol ----
@@ -1096,7 +1112,7 @@ function hpSelectorMatches(pane, series, plane) {
 // One study's series in rank order, and which of them have been used in this plan.
 function hpPlanContext(study, label) {
   const list = (study && study.seriesList) || [];
-  const ranked = rankDiagnosticSeries(list);
+  const ranked = rankDiagnosticSeries(list, study && study.expected);
   const info = list.map((series) => classifySeries(series));
   return {
     label,
@@ -1253,7 +1269,7 @@ function hpEffectivePanes(protocol, paneCount, priorsLast) {
   return panes.filter((slot) => keep.has(slot));
 }
 
-// Which series goes in which pane. current: { studyUid, seriesList }. prior: the same, or "pending" while the related
+// Which series goes in which pane. current: { studyUid, seriesList, expected? (rankDiagnosticSeries) }. prior: the same, or "pending" while the related
 // search runs, or null when no relevant prior exists. others: { third?, fourth? }, the same for a protocol's further studies. paneCount defaults to the protocol's own panes. A station's protocol
 // comes from fitToStation, and its paneCount is that protocol's panes.
 // -> an array of length paneCount of { study: "current"|"prior", studyUid, seriesIndex, view?, matched?, display? } |
@@ -1288,7 +1304,10 @@ function hpEffectivePanes(protocol, paneCount, priorsLast) {
 //     does a pane that follows it (sameAsPane), nor a prior pane following a current one while the prior has no series
 //     of that modality and view. Once the study is complete such a pane falls back as above, and its assignment has
 //     `fallback: true`. Without it every study counts as complete and nothing is marked.
-function planHanging({ protocol, current, prior, others = null, paneCount, priorsLast = false, activeSeriesIndex = null, complete = null }) {
+//   held: the answer of the last plan of the same panes, with its indexes of this seriesList. A pane that names no series
+//     keeps the one of the open study that it had, whatever ranks before it now: what came since goes to the other panes, and
+//     no series is hung in two of them.
+function planHanging({ protocol, current, prior, others = null, paneCount, priorsLast = false, activeSeriesIndex = null, complete = null, held = null }) {
   const marking = !!complete;
   const isAllOf = (role) => !complete || complete[role] !== false;
   const currentComplete = isAllOf("current");
@@ -1306,11 +1325,21 @@ function planHanging({ protocol, current, prior, others = null, paneCount, prior
   const currentSlots = hung.filter((slot) => !hpIsPriorPane(slot.pane) && !slot.pane.extra);
   const extraSlots = hung.filter((slot) => !hpIsPriorPane(slot.pane) && slot.pane.extra);
   const sharing = (role) => slots.filter((slot) => !slot.pane.blank && hpSharesSeries(slot.pane) && hpRole(slot.pane) === role);
+  const heldAt = (i) => {
+    const kept = held && held[i];
+    if (!kept || kept.study !== "current" || kept.view || kept.standsIn || !Number.isInteger(kept.seriesIndex) || !cur.list[kept.seriesIndex] || cur.used.has(kept.seriesIndex)) return null;
+    const { fallback, matched } = kept;
+    return { ...hpTake(cur, kept.seriesIndex), ...(matched ? { matched } : {}), ...(fallback ? { fallback } : {}) };
+  };
+  // A prior's pane has a series of the open study only while there is no such prior.
+  const mayHold = ({ pane }) => (hpIsPriorPane(pane) ? !paired && hpRole(pane) === "prior" && !given.prior : !(pane.active && Number.isInteger(activeSeriesIndex)) && !hpNamesSeries(pane) && typeof pane.sameAsPane !== "number");
+  for (const slot of hung) if (!slot.pane.view && mayHold(slot)) slot.held = heldAt(slot.protoIndex);
 
   // Current selectors.
   for (const slot of currentSlots) {
     const pane = slot.pane;
-    if (pane.active && Number.isInteger(activeSeriesIndex) && cur.list[activeSeriesIndex] && !cur.used.has(activeSeriesIndex)) {
+    if (slot.held) slot.assignment = slot.held;
+    else if (pane.active && Number.isInteger(activeSeriesIndex) && cur.list[activeSeriesIndex] && !cur.used.has(activeSeriesIndex)) {
       slot.assignment = hpMatched(hpTake(cur, activeSeriesIndex));
     } else if (typeof pane.sameAsPane !== "number") {
       slot.assignment = hpMatched(hpPickBySelector(cur, pane));
@@ -1337,6 +1366,10 @@ function planHanging({ protocol, current, prior, others = null, paneCount, prior
   }
   for (const slot of sharing("current")) hpPickSameSeries(cur, slot, slots);
   for (const slot of extraSlots) {
+    if (slot.held) {
+      slot.assignment = slot.held;
+      continue;
+    }
     const index = hpNextUnused(cur, cur.ranked);
     slot.assignment = index == null ? null : hpTake(cur, index);
   }
@@ -1409,6 +1442,8 @@ function planHanging({ protocol, current, prior, others = null, paneCount, prior
       }
       if (isOnlyFor) {
         if (!hasStudy(role)) slot.assignment = { empty: true, missing: true, ...which };
+      } else if (!slot.assignment && slot.held) {
+        slot.assignment = slot.held;
       } else if (!slot.assignment) {
         const index = hpNextUnused(cur, cur.diagnostic);
         slot.assignment = index == null ? null : hpTake(cur, index);
@@ -1463,14 +1498,14 @@ function planHanging({ protocol, current, prior, others = null, paneCount, prior
   return [...ofOpen.filter((a) => !a.empty), ...ofOpen.filter((a) => a.empty), ...out.filter(isPriorAssignment)];
 }
 
-// What every screen shows: the protocol fitted to sectionCount screens and planned over them. -> { fit, sections }: fit
+// What every screen shows: the protocol fitted to sectionCount screens and planned over them. -> { fit, plan, sections }: fit
 // is fitToStation's answer, sections[i] the assignments of screen i's cells. The viewer (HangingController) and
 // planOpen (src/hanging/plan-open.js) both hang by this.
 // prior: planHanging's, or a function of the fitted protocol that gives it: whether a prior is needed depends on the fit. others:
 // the same for the third and the fourth study, as { third, fourth }.
-// currentOnMain: fitToStation's. complete: planHanging's.
+// currentOnMain: fitToStation's. complete, held: planHanging's; `plan` is what the next plan's `held` takes.
 function planSections({
-  protocol, sectionCount = 1, maxPanes, current, prior, others = null, activeSeriesIndex = null, currentOnMain = false, complete = null,
+  protocol, sectionCount = 1, maxPanes, current, prior, others = null, activeSeriesIndex = null, currentOnMain = false, complete = null, held = null,
 }) {
   const fit = fitToStation({ protocol, sectionCount, maxPanes, currentOnMain });
   const plan = planHanging({
@@ -1481,8 +1516,9 @@ function planSections({
     paneCount: fit.protocol.panes.length,
     activeSeriesIndex,
     complete,
+    held,
   });
-  return { fit, sections: sectionAssignments(fit, plan) };
+  return { fit, plan, sections: sectionAssignments(fit, plan) };
 }
 
 // A screen other than the first that the plan leaves with nothing at all (a protocol puts the prior there and there is

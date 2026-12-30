@@ -575,6 +575,7 @@ function startViewer(source, studyUid, { station = null, events = null, askedAt 
       const here = new Set(((entry && entry.metadata && entry.metadata.series) || []).map((series) => series.SeriesInstanceUID));
       return [...known.headed].every((series) => here.has(series));
     },
+    seriesCounts: (uid) => (typeof source.seriesExpected === "function" ? source.seriesExpected(uid) : null),
     onSave: () => DVHangingDialogs.openSave({
       store: hangingStore,
       controller: hangingController,

@@ -930,6 +930,7 @@ function buildSeriesEntry(metadata, series, sIndex, partInstances, allImageCount
     stackEligible,
     seriesNumber: series.SeriesNumber || (sIndex + 1),
     modality: series.Modality || metadata.Modality || "",
+    sopClassUID: opensOn ? opensOn.sopClassUID || "" : "",
     instances,
     imageCount: imageInstances.length,
     pdfCount: pdfInstances.length,

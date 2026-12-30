@@ -617,6 +617,7 @@ const PDF_SCROLL_PX = 60;
 class ViewportController {
   // How long a frame that couldn't be shown stays black before it is asked for again (_retryUnshownFrames).
   static UNSHOWN_RETRY_MS = 10000;
+  static OPENING_MS = 15000; // for how long a series that is opened may still go to its first image (HangingController.WAIT_MS)
 
   constructor({ index, studyStore, source, template, container, onSelectionChanged, onActivate, onInteraction, paneLink }) {
     this.index = index;
@@ -1403,6 +1404,67 @@ class ViewportController {
     return true;
   }
 
+  // A series that is opened begins at its first image, but which one that is isn't known while its images are still being
+  // listed, in any order: until then, for OPENING_MS at most, and until the reader does anything in the pane or presses a
+  // key, the pane goes to it once it is known (settleOnFirstImage).
+  _watchOpening() {
+    this._endOpening();
+    const [image] = DV.getSeriesImageInstances(this.selectedSeries);
+    const root = this.$root && this.$root[0];
+    if (!image || !root || !root.addEventListener || !this.source || typeof this.source.studyState !== "function") return;
+    const { doc } = this;
+    const touched = (event) => {
+      if (event.type !== "keydown" || !["Alt", "Shift", "Control", "Meta"].includes(event.key)) this._endOpening();
+    };
+    const inputs = [[root, "pointerdown"], [root, "wheel"], [doc, "keydown"]];
+    for (const [target, type] of inputs) target.addEventListener(type, touched, true);
+    this._opening = {
+      sop: image.sopInstanceUID,
+      until: Date.now() + ViewportController.OPENING_MS,
+      off: () => { for (const [target, type] of inputs) target.removeEventListener(type, touched, true); },
+    };
+  }
+
+  _endOpening() {
+    if (this._opening) this._opening.off();
+    this._opening = null;
+  }
+
+  // isListed: all images of the series are known. The first one also is once an image numbered 1 is there.
+  settleOnFirstImage(isListed) {
+    const opening = this._opening;
+    if (!opening) return;
+    const isOther = this.destroyed || this.isHeld || !this.selectedSeries || !this.isImageSelectionActive() || this.shownSopInstanceUID !== opening.sop
+      || (this.mprController && this.mprController.active) || (this.tileMode && this.tileMode.active) || !!this.activePresentationStatePlan;
+    if (isOther || Date.now() > opening.until) {
+      this._endOpening();
+      return;
+    }
+    const [first] = DV.getSeriesImageInstances(this.selectedSeries);
+    const isFirstKnown = isListed || (first.InstanceNumber != null && first.InstanceNumber !== "" && Number(first.InstanceNumber) <= 1);
+    if (!isFirstKnown) return;
+    this._endOpening();
+    // One that is made of sets since: of its first set.
+    const { seriesList } = this.studyEntry;
+    const index = seriesList.findIndex((one) => one.seriesInstanceUID === this.selectedSeries.seriesInstanceUID);
+    if (isListed && this.selectedSeries.virtual && this.selectedSeries.virtual.set && seriesList[index] !== this.selectedSeries) {
+      this._pendingDisplayRule = this.displayRule;
+      this._selectSeriesIndex(index).catch((error) => console.error(error));
+      return;
+    }
+    if (first.sopInstanceUID === opening.sop) return;
+    this.selectedSeriesImageIndex = 0;
+    this.selectedFrameIndex = 0;
+    this.applyDefaultFrameRateForSelection();
+    this.renderCurrentSeriesImage().catch((error) => {
+      if (this._loadAbandoned(error)) return;
+      console.error(error);
+      this.setStatusText(error.message || t("Render failed"));
+    });
+    this.onSelectionChanged();
+    this.paintToolbar();
+  }
+
   // Points this pane at a (possibly different) study and shows one of its series. The
   // StudyEntry itself is owned by StudyStore and shared with the series accordion / other
   // panes - nothing here re-fetches or rebuilds series data.
@@ -1448,6 +1510,7 @@ class ViewportController {
     this._documentShown = "";
     this.clearViewport({ resetImageCache: false });
     this.userAssigned = false;
+    this._endOpening();
     this._reservedMessage = String(message == null ? "" : message);
     this.reservedWaits = waits === undefined ? this._reservedMessage === "" : !!waits;
     this.$root.find(".viewer-placeholder").text(this._reservedMessage).show();
@@ -1569,6 +1632,7 @@ class ViewportController {
   destroy() {
     // Async render work still in flight for this pane (a GPU upload) checks this and stops quietly.
     this.destroyed = true;
+    this._endOpening();
     if (this._unshownRetryTimer) this.win.clearTimeout(this._unshownRetryTimer);
     this._unshownRetryTimer = null;
     if (this._resizeObserver) this._resizeObserver.disconnect();
@@ -7392,6 +7456,9 @@ class ViewportController {
     if (this.isImageSelectionActive()) {
       this.setViewerToolMode(this.getDefaultToolMode());
     }
+
+    if (home || atEnd || document || this.selectedSeries.slide) this._endOpening();
+    else this._watchOpening();
 
     const imageCount = DV.getSeriesImageInstances(this.selectedSeries).length;
     const pdfCount = DV.getSeriesPdfInstances(this.selectedSeries).length;
