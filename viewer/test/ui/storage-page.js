@@ -41,7 +41,7 @@ async function setUp({ root, list }) {
     for (const sop of [].concat(sops)) await study.arrive(sop);
   };
   s.variant = (object, elements) => {
-    const header = { ...object.header, ...elements };
+    const header = Object.fromEntries(Object.entries({ ...object.header, ...elements }).filter(([, element]) => element)); // null: without it
     const pixels = object.bytes.slice(-2 * object.frames * header["00280010"].Value[0] * header["00280011"].Value[0]);
     const bytes = synthetic.part10({ ...header, "7FE00010": { vr: "OW", bytes: pixels } });
     const of = (tag) => header[tag].Value[0];

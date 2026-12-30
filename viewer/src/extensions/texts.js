@@ -24,6 +24,7 @@ const MARKS = [
   ".slide-inset",
   ".viewer-video-note",
   ".viewer-data-missing",
+  ".viewer-two-values",
 ].join(", ");
 
 const panes = new WeakMap(); // .viewport-area -> { said, observer, marks, close }

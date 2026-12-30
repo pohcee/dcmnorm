@@ -52,7 +52,13 @@
     return cls === SC_CLASS_PREFIX || cls.startsWith(`${SC_CLASS_PREFIX}.`);
   }
 
-  // The study's documents in series order: what the window lists and the button counts.
+  // A slice of a stack that a workstation saved as Secondary Capture (a color map, a reformat): it has a place in the patient.
+  // Of an object of many frames one position says nothing of the others, so it stays a document.
+  const has = (value) => value != null && text(value) !== "";
+  const isSlice = (inst) => !!inst && !(Number(inst.NumberOfFrames) > 1) && has(inst.ImagePositionPatient) && has(inst.ImageOrientationPatient);
+
+  // The study's documents in series order: what the window lists and the button counts. `isSlice`: one that counts as a
+  // document only where the host says that it is one (its title or order).
   function listDocuments(entry) {
     const out = [];
     if (!entry || !entry.metadata) return out;
@@ -78,6 +84,7 @@
           studyInstanceUID: inst.studyInstanceUID || entry.studyInstanceUID,
           seriesInstanceUID: inst.seriesInstanceUID,
           sopInstanceUID: inst.sopInstanceUID,
+          ...(kind === "sc" && isSlice(found.inst) ? { isSlice: true } : {}),
           frames: kind === "sc" ? Math.max(1, Math.floor(Number(inst.numberOfFrames) || 1)) : 1,
         });
       }
@@ -177,6 +184,7 @@
       const list = [];
       for (const item of listDocuments(entry)) {
         const { state, title, order = Infinity } = stateOf(item) || {};
+        if (item.isSlice && !title && order === Infinity) continue;
         if (state !== "removed") list.push({ item: title ? { ...item, title } : item, order });
       }
       list.sort((a, b) => (a.order < b.order ? -1 : a.order > b.order ? 1 : 0));

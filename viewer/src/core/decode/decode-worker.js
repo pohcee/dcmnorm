@@ -231,7 +231,7 @@ export function createDecodeHandler(env) {
   }
 
   // FrameResult: {frameIndex, route, width, height, sampleFormat, dataBytes (transferred), storedMin?, storedMax? (grey:
-  // the min/max of the stored samples, so the page's stack/volume metas never rescan them), readMs, decodeMs,
+  // the min/max of the stored samples, so the page's stack/volume metas never rescan them), storedAtMax? (two-values.js), readMs, decodeMs,
   // texture? (output "texture", and always on the legacy route), warning? (FrameDecoder's: what is wrong with a frame that
   // was decoded nevertheless), wholeRead?: true}. readMs is the time in the file's reads
   // (on the no-span path, the reads the export makes, timed one by one); decodeMs is the rest (with the min/max scan).

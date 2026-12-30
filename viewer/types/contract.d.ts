@@ -114,7 +114,8 @@ export interface StudySnapshot {
   revision: number;
   /** "complete": every instance the study has is in `instances`. */
   listing: "partial" | "complete";
-  expected?: { instances?: number; bytes?: number };
+  /** For progress; `series`: series UID -> how many instances it has in the end, by which a study is laid out while it is listed (feature "series-counts"). */
+  expected?: { instances?: number; bytes?: number; series?: Record<string, number> };
   summary: StudySummary;
   instances: InstanceState[];
 }
@@ -1587,4 +1588,4 @@ export type Feature =
   | "save" | "document-titles" | "layout-4x4" | "persistence" | "playback" | "mpr-volumes"
   | "compact-chrome" | "status-slot" | "linked-windows" | "quiet-open" | "touch-input" | "phone-layout" | "tablet-layout"
   | "languages" | "ranged-reads" | "paired-protocols" | "saved-states" | "protocol-files" | "protocol-changes"
-  | "own-annotations" | "image-renders" | "labeling" | "model-runs" | "label-reviews" | "segmentations" | "slide-regions" | "parametric-maps" | "page-view" | "slide-levels" | "all-frame-marks" | "colour-marks" | "start-sources" | "time-points" | "series-sets" | "measurement-reports" | "colour-states" | "cad-marks" | "settings-file" | "study-objects" | "findings-documents" | "overlay-rules";
+  | "own-annotations" | "image-renders" | "labeling" | "model-runs" | "label-reviews" | "segmentations" | "slide-regions" | "parametric-maps" | "page-view" | "slide-levels" | "all-frame-marks" | "colour-marks" | "start-sources" | "time-points" | "series-sets" | "measurement-reports" | "colour-states" | "cad-marks" | "settings-file" | "study-objects" | "findings-documents" | "overlay-rules" | "series-counts";

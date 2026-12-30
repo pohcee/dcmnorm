@@ -170,7 +170,7 @@ test("a measurement's values go with the image they were sampled from", async ({
 // Series 5: two scanned pages.
 const SCANS = `(s) => [1, 2].map((i) => s.variant(
   s.synthetic.syntheticImage({ study: s.made.studyUid, series: s.synthetic.uid(1, 5), sop: s.synthetic.uid(1, 5, i), number: i, seriesNumber: 5, levels: [100 * i], seriesDescription: "SCAN " + i }),
-  { "00080060": { vr: "CS", Value: ["OT"] }, "00080016": { vr: "UI", Value: ["1.2.840.10008.5.1.4.1.1.7"] } }))`;
+  { "00080060": { vr: "CS", Value: ["OT"] }, "00080016": { vr: "UI", Value: ["1.2.840.10008.5.1.4.1.1.7"] }, "00200032": null, "00200037": null }))`;
 
 test("the documents window says what isn't there, and a removed document leaves it", async ({ page }) => {
   await openWhole(page, SCANS);
@@ -337,7 +337,7 @@ const withPrior = (page, patient, { relate = true, more = {}, empty = false } = 
   page.evaluate(async ({ patient, relate, more, empty }) => {
     const s = window.__s;
     const made = s.synthetic.syntheticStudy(2, { date: "20240305", patient });
-    const scan = s.variant(s.synthetic.syntheticImage({ study: made.studyUid, series: s.synthetic.uid(2, 5), sop: s.synthetic.uid(2, 5, 1), seriesNumber: 5, levels: [100], date: "20240305", patient }), { "00080060": { vr: "CS", Value: ["OT"] }, "00080016": { vr: "UI", Value: ["1.2.840.10008.5.1.4.1.1.7"] } });
+    const scan = s.variant(s.synthetic.syntheticImage({ study: made.studyUid, series: s.synthetic.uid(2, 5), sop: s.synthetic.uid(2, 5, 1), seriesNumber: 5, levels: [100], date: "20240305", patient }), { "00080060": { vr: "CS", Value: ["OT"] }, "00080016": { vr: "UI", Value: ["1.2.840.10008.5.1.4.1.1.7"] }, "00200032": null, "00200037": null });
     const objects = empty ? [] : [...made.objects, scan].map((o) => s.variant(o, more));
     const study = s.storage.study(made.studyUid);
     const summary = s.synthetic.summaryOf(made.studyUid, [...made.objects]);

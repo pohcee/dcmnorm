@@ -90,6 +90,23 @@ test("PDF and Secondary Capture both list, in series order, with their titles", 
   assert.deepEqual(list.map((d) => [d.kind, d.title, d.sopInstanceUID]), [["pdf", "Report", "1.1.5.1"], ["sc", "Scan", "1.1.7.1"]]);
 });
 
+test("a slice saved as Secondary Capture is no document, unless the host calls it one", () => {
+  const study = twoDocsStudy();
+  const uid = "1.1.9";
+  study.seriesList.push({ seriesInstanceUID: uid, seriesDescription: "TRAM", instances: [1, 2, 3].map((n) => inst("1.1", uid, `${uid}.${n}`, "image", { modality: "MR", sopClassUID: SC_CLASS })) });
+  study.metadata.series.push({ SeriesInstanceUID: uid, instances: [1, 2, 3].map((n) => ({ SOPInstanceUID: `${uid}.${n}`, ImagePositionPatient: `0\\0\\${n}`, ImageOrientationPatient: "1\\0\\0\\0\\1\\0" })) });
+  const h = harness({ studies: [study], active: "1.1", current: "1.1" });
+  h.api.update();
+  assert.deepEqual(h.api.list().map((d) => d.title), ["Report", "Scan"]);
+  h.source.instanceState = (_, sop) => ({ state: "complete", ...(sop === `${uid}.2` ? { title: "Map" } : {}) });
+  h.api.update();
+  assert.deepEqual(h.api.list().map((d) => d.title), ["Report", "Scan", "Map"]);
+  // One position says nothing of many frames: a document.
+  study.metadata.series.at(-1).instances[2].NumberOfFrames = 3;
+  h.api.update();
+  assert.deepEqual(h.api.list().map((d) => d.title), ["Report", "Scan", "Map", "TRAM"]);
+});
+
 test("the host's own titles and order: given ones first, in their order, the rest as they were", () => {
   const study = twoDocsStudy();
   study.seriesList.push({ seriesInstanceUID: "1.1.8", seriesDescription: "Letter", instances: [inst("1.1", "1.1.8", "1.1.8.1", "pdf", { sopClassUID: PDF_CLASS })] });

@@ -733,6 +733,9 @@ export const MARKUP = `
         <!-- A picture of images whose files lack part of their data (ViewportController._syncDataMissing): the long words on hover, or on a click. -->
         <div class="viewer-data-missing" role="status" hidden><button type="button" class="data-missing-label" aria-expanded="false">Image data missing</button><span
             class="data-missing-more" hidden></span></div>
+        <!-- A series that holds two values in all, which its files' window shows alike (ViewportController._syncTwoValues). -->
+        <div class="viewer-two-values" role="status" hidden><button type="button" class="data-missing-label" aria-expanded="false">Two values</button><span
+            class="data-missing-more" hidden></span><button type="button" class="two-values-go" hidden></button></div>
         <div class="viewport-hud viewport-hud-orientation viewport-hud-orientation-top hud-orientation-top"></div>
         <div class="viewport-hud viewport-hud-orientation viewport-hud-orientation-bottom hud-orientation-bottom"></div>
         <div class="viewport-hud viewport-hud-orientation viewport-hud-orientation-left hud-orientation-left"></div>

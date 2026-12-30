@@ -67,12 +67,33 @@ export function frameValuesAt(values, k) {
   return { slope: at(values.slope), intercept: at(values.intercept), windowCenter: at(values.windowCenter), windowWidth: at(values.windowWidth), invert: !!values.invert };
 }
 
-/** `result` (a grey frame result) with storedMin/storedMax added from its samples; colour results unchanged. */
+// How many samples of a frame are `max` when all of them are `min` or `max`, else undefined: at the first other one, which
+// any picture of a scan has at once.
+function countAtMax(bytes, signed, { min, max }) {
+  const n = bytes.byteLength >> 1;
+  if (min === max) return n;
+  if (!LITTLE_ENDIAN || bytes.byteOffset % 2 !== 0) return undefined;
+  const samples = signed ? new Int16Array(bytes.buffer, bytes.byteOffset, n) : new Uint16Array(bytes.buffer, bytes.byteOffset, n);
+  let atMax = 0;
+  for (let i = 0; i < n; i += 1) {
+    if (samples[i] === max) atMax += 1;
+    else if (samples[i] !== min) return undefined;
+  }
+  return atMax;
+}
+
+/**
+ * `result` (a grey frame result) with storedMin/storedMax added from its samples, and storedAtMax (how many are storedMax)
+ * where it has no other values than those two; colour results unchanged.
+ */
 export function withStoredRange(result) {
   if (!isStoredGrey(result.sampleFormat) || !result.dataBytes) return result;
-  const { min, max } = scanStoredRange(result.dataBytes, result.sampleFormat === "int16");
+  const isSigned = result.sampleFormat === "int16";
+  const { min, max } = scanStoredRange(result.dataBytes, isSigned);
   result.storedMin = min;
   result.storedMax = max;
+  const atMax = min <= max ? countAtMax(result.dataBytes, isSigned, { min, max }) : undefined;
+  if (atMax !== undefined) result.storedAtMax = atMax;
   return result;
 }
 

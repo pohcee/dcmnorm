@@ -369,6 +369,7 @@
     const place = !on && at ? controller.findSeriesAndImageIndexForSop(at.sopInstanceUID) : null;
     if (!on && !place) return false;
     const opening = on ? openDocument(object, controller) : controller._selectSeriesIndex(place.seriesIndex, { byReader: true });
+    if (isSame && at && typeof controller.holdImage === "function") controller.holdImage();
     // What is selected by now is what is being opened; anything else after it is the reader's, also when they come back to it.
     const selected = () => [controller.selectedSeries, controller.selectedSeriesImageIndex, controller.selectedFrameIndex];
     const opened = selected();

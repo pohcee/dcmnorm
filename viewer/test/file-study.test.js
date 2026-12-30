@@ -128,7 +128,23 @@ test("opens with one object of each series, and is complete with the last", asyn
   assert.equal(new Set(s.now.instances.map((i) => i.series)).size, 2);
   await s.isListed();
   assert.equal(new Set(s.now.instances.map((i) => i.sop)).size, 40);
-  assert.ok(s.most() <= 16, `${s.most()} requests at once`);
+  assert.ok(s.most() <= 32, `${s.most()} requests at once`);
+});
+
+test("says how many objects each series has, and lists the ones that are shown before the others", async () => {
+  const objects = [1, 2, 3, 4].flatMap((series) => Array.from({ length: 30 }, (_, i) => big(series, i + 1)));
+  const counts = Object.fromEntries([1, 2, 3, 4].map((series) => [Kit.uid(1, series), 30]));
+  const s = await opened({ studyUid: Kit.uid(1), objects });
+  assert.deepEqual(s.now.expected.series, counts);
+  const shown = [3, 4].map((series) => s.now.instances.find((i) => i.series === Kit.uid(1, series)).sop);
+  s.service.asked.length = 0;
+  s.handle.demand(shown.map((sop) => ({ sop })));
+  await s.isListed();
+  const seriesOf = new Map(objects.map((o) => [o.sop, o.series]));
+  const heads = s.service.asked.filter((asked) => / 0-\d+$/.test(asked)).map((asked) => seriesOf.get(asked.split(" ")[1]));
+  const last = (series) => heads.lastIndexOf(Kit.uid(1, series));
+  const others = heads.slice(0, Math.min(last(3), last(4))).filter((series) => [1, 2].some((n) => series === Kit.uid(1, n)));
+  assert.ok(others.length <= 32, `${others.length} of the others before them: more than were on their way`);
 });
 
 test("what is demanded comes before the rest; what no longer is, is dropped", async () => {

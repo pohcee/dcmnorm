@@ -19,8 +19,9 @@ const CONTRACT = "1.4";
 const HEAD = 65536; // bytes read of each file to list it
 const SLIDE_HEAD = 4 * HEAD; // of a slide's: its colour profile is in the header
 const LONG_HEAD = 256 * HEAD; // at most, of an image whose header goes on: four times as much each time
-const REQUESTS = 16; // at a time
+const REQUESTS = 32; // at a time
 const HEADS_BESIDE = 8; // of them for first bytes, while an object is waited for
+const HEADS_LOOKED_AT = 20; // the same, of a series that is on the screen
 const REST = 4; // and for the rest of the study
 const RANGE_GAP = 65536; // ranges with less between them are read as one
 const RANGE_MOST = 4 * 1048576; // and no more than this at once
@@ -97,6 +98,8 @@ class FileStudy {
     this.lost = []; // what of the two failed, to be tried again: functions
     this.problem = null;
     this.wanted = []; // SOPs, by the viewer's need
+    this.askedNow = new Set(); // the series of those
+    this.lookedAt = new Set(); // and of all that it has asked for
     this.ranges = new Map(); // SOP -> the byte ranges that the viewer waits for: a list for each of its priorities, the first before the others
     this.own = new Set(); // SOPs fetched without a demand: derived objects, and what the reader tried again
     this.running = new Map(); // SOP, or another name -> AbortController
@@ -235,8 +238,9 @@ class FileStudy {
     this.told = this.revision;
     const all = this.found.series.filter(({ uid }) => !this.held.has(uid));
     const sum = (name) => all.reduce((n, series) => n + (series[name] || 0), 0);
+    const series = Object.fromEntries(all.filter((one) => one.objects).map(({ uid, objects }) => [uid, objects]));
     return {
-      revision: this.revision, listing: this.listing, expected: { instances: sum("objects"), bytes: Math.round(sum("bytes")) }, summary: { ...this.summary },
+      revision: this.revision, listing: this.listing, expected: { instances: sum("objects"), bytes: Math.round(sum("bytes")), series }, summary: { ...this.summary },
       instances: [...this.objects.values()].map(({ state }) => ({ ...state })),
     };
   }
@@ -283,6 +287,9 @@ class FileStudy {
       }
     }
     this.wanted = [...wanted];
+    // The viewer doesn't ask for what is here: what it asked for before may still be on the screen.
+    this.askedNow = new Set(items.map(({ sop, series }) => series || (this.objects.get(sop) || {}).series).filter(Boolean));
+    for (const series of this.askedNow) this.lookedAt.add(series);
     for (const [key, request] of this.running) {
       const [sop] = key.split("#");
       if (this.objects.has(sop) && !wanted.has(sop) && !this.own.has(sop)) request.abort();
@@ -319,7 +326,8 @@ class FileStudy {
         const isFree = (sop) => !running.has(sop);
         const wanted = this.wanted.find((sop) => this.isMissing(sop));
         const beside = [...running.keys()].filter((key) => key.includes(" ")).length;
-        const next = this.heads.length && (!wanted || beside < HEADS_BESIDE) ? this.nextHead() : -1;
+        const most = !wanted ? REQUESTS : this.heads.some(({ series }) => this.lookedAt.has(series)) ? HEADS_LOOKED_AT : HEADS_BESIDE;
+        const next = this.heads.length && beside < most ? this.nextHead() : -1;
         const own = wanted || (next < 0 && [...this.own].find(isFree));
         if (next >= 0) this.readHeadOf(this.heads.splice(next, 1)[0]);
         else if (own) this.fetchObject(own);
@@ -333,11 +341,20 @@ class FileStudy {
     }
   }
 
-  // Of a series that is waited for, if there is one.
+  // Of a series that is looked at and isn't all listed, if there is one: only then the viewer knows where it begins. Of several
+  // that with the fewest to come, so that most of them are soon there; but what is asked for now goes before what was.
   nextHead() {
-    const [sop] = this.wanted;
-    const series = sop && this.objects.get(sop).series;
-    return Math.max(0, this.heads.findIndex((head) => head.series === series));
+    const left = new Map(); // series -> {at, count}
+    this.heads.forEach(({ series }, i) => {
+      if (!this.lookedAt.has(series)) return;
+      if (!left.has(series)) left.set(series, { at: i, count: 0 });
+      left.get(series).count += 1;
+    });
+    for (const isNow of [true, false]) {
+      const own = [...left].filter(([series]) => this.askedNow.has(series) === isNow).map(([, one]) => one);
+      if (own.length) return own.reduce((a, b) => (b.count < a.count ? b : a)).at;
+    }
+    return 0;
   }
 
   // What nobody has waited for yet: a study is all of its images. Not of slides, whose levels are gigabytes.

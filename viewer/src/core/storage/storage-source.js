@@ -2439,6 +2439,17 @@ export class StorageStudySource extends WasmStudySource {
     return { listing: catalog.known ? catalog.listing : "partial", headed, waiting: new Set([...open].filter((series) => !headed.has(series))) };
   }
 
+  seriesExpected(studyUid) {
+    const link = this._openLink(studyUid);
+    if (!link || !link.catalog.known) return null;
+    const { catalog } = link;
+    if (catalog.listing !== "complete") return catalog.expected.series || null;
+    // As many as are listed: the viewer may not have read all of them yet.
+    const counts = {};
+    for (const { state } of catalog.entries.values()) if (state.bytes !== "removed") counts[state.series] = (counts[state.series] || 0) + 1;
+    return counts;
+  }
+
   instanceState(studyUid, sop) {
     const link = this._openLink(studyUid);
     const entry = link && link.catalog.entries.get(String(sop || ""));

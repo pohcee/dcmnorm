@@ -248,7 +248,7 @@ button's text, `api` another address of IDC's API. The page's policy needs its s
 
 - What is searched for is sent to [IDC's API](https://api.imaging.datacommons.cancer.gov/v3/docs), which is a beta. The files come from IDC's public buckets in
   Google Cloud Storage, which have no limit on how much is read, unlike its DICOMweb service.
-- A study opens with the first bytes of its files. What the reader looks at comes first, then the rest. Slides are read by the
+- A study opens with the first bytes of its files, those of the series on the screen before the others. What the reader looks at comes first, then the rest. Slides are read by the
   [byte ranges](viewer-host-contract.md#35-byte-ranges-on-demand-12) of what is on the screen; the browser keeps those in its private storage until the study is
   closed.
 - A segmentation or another derived object over 50 MB (or past 100 MB of them together), and an image over 300 MB, wait for a "Load" button in the status
@@ -829,6 +829,14 @@ What a reader sees while a study is arriving:
   study are known (a report whose header came before the slide's): what opens doesn't depend on which came first. A document
   that is shown after the 15 seconds, because no image had come, gives way to the first image however late it comes, until
   the reader has done anything in the viewer.
+- A protocol that names no series hangs the stacks with the most images first, by how many they will have where the source says that
+  ([`expected.series`](viewer-host-contract.md#31-snapshot)), so that the same ones are hung whatever is listed first. A pane keeps the series it has when
+  another turns out to be larger, and no series is hung twice. Series of single images saved as Secondary Capture (a workstation's color maps and reformats) come
+  after those that were acquired. Of a PET/CT it hangs both scans: while the panes so far show only one of them, the largest stack of the other comes before a second PET (one without
+  attenuation correction) or a second CT. A radiotherapy dose is hung only when the study has nothing else.
+- A series that is opened while its images are still being listed starts at one of them. It goes to its first image once that is known (an image numbered 1, or the
+  whole series is listed), within two minutes, and only while the reader has done nothing in the pane and gone to no other image. An image that was asked for
+  (a link in a report, a saved view, a layout that names it) stays, also while the pane still waits for it.
 - A slide opens once the study's list is complete and all of its files are here. Until then its pane waits, and what it says
   after 10 seconds is "Images of this slide are still arriving"; "No slide image in this series" is only said once nothing
   more of it is to come.
@@ -845,6 +853,15 @@ JPEG XL `.112`, High-Throughput JPEG 2000 `.203`) gives the word only with that 
 the lossless-only JPEG 2000, JPEG XL and HTJ2K syntaxes, RLE, deflate, uncompressed) never does by itself. A plane and a 3D view have it when any image of
 their series has, tiles when any that is shown has. Another image has no such word. A fused series isn't looked at: the word is about
 the pane's own.
+
+<a id="two-values"></a>**Two values.** A mask that a program saved as CT or MR images (a lesion, a vessel tree) often keeps the window of the scan it was drawn
+on. Its two values, 0 and 7, say, are then the same gray, and the series looks empty. A series of which every image that was decoded holds no more than two values
+in all (at least 16 images, or all of a shorter series) is shown with a window of those two instead, black and white, when its files' own window leaves less than a
+tenth of the grays between them. The pane says **Two values** near its top; the tooltip, and a click, say which and why, with a button to the image that holds most
+of the mask. When the pane opened on an image that holds nothing of it and the reader has done nothing there since, it goes to that image by itself once all images
+are decoded. A window that the reader, a protocol, a saved view or a presentation state gives counts before it, and nothing is said then. One picture with a third value ends it,
+so a scan never has it. The files, their values and what is measured on them stay as they are. MPR, 3D and thumbnails keep the files' window.
+`source.seriesValues(studyUid, seriesUid)` gives `{ low, high, seen, marked }` for such a series, or null.
 
 <a id="image-data-missing"></a>**Image data missing.** A JPEG 2000 or HTJ2K image whose file lacks part of its data (tile-parts that were lost before it was
 stored) is shown, as what is left may be needed, with **Image data missing** near the top of the pane. The words' tooltip, and a
@@ -3771,7 +3788,7 @@ the documents window, the study picker) goes through `DVDateFormat` (`src/viewer
 **Documents.** The patient bar shows **Documents (N)** when the study of the active pane holds Encapsulated PDFs or Secondary Capture
 images (`src/viewer/documents-window.js`). The button opens a window of its own: an empty same-origin popup that the viewer fills and
 drives, so it also exists in a viewer of local files. N is the number of rows the window lists: one per PDF or SC image, in the series
-list's order, titled by the document's own title, else its series description. A host's storage may give titles and an order of its own
+list's order (one image with a position and an orientation, a slice of a color map saved as Secondary Capture, say, is no document unless the host gives it a title or an order), titled by the document's own title, else its series description. A host's storage may give titles and an order of its own
 ([viewer-host-contract.md](viewer-host-contract.md) section 3.1).
 
 - Its title and name carry the patient and the study: `Documents - SYNTHETIC ALPHA - CT CHEST, 2026-11-01`. At its top
