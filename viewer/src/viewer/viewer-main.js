@@ -522,6 +522,8 @@ function startViewer(source, studyUid, { station = null, events = null, askedAt 
       ask, values: new DV.SegmentValues({ ask }),
     });
     DV.segmentTools.follow(DV.segmentationEditor, viewportGrid);
+    for (const store of [DV.segmentations, DV.parametricMaps]) DV.studyObjects.follow(store);
+    DV.studyObjects.on(() => seriesPanel.refreshObjects());
   }
   if (events) loadEvents = new DV.LoadEvents({ events, source: studySource, grid: viewportGrid, studyUid: getStudyUid(), askedAt, isFilling: () => !!surfaceManager && surfaceManager.isFilling });
   revealGate = new DV.RevealGate({ grid: viewportGrid, isFilling: () => !!surfaceManager && (surfaceManager.isFilling || surfaceManager.isHanging) });
@@ -707,6 +709,7 @@ function startViewer(source, studyUid, { station = null, events = null, askedAt 
       () => DV.parametricMapPanel && DV.parametricMapPanel.close(),
       () => DV.parametricMaps && DV.parametricMaps.close(),
       () => DV.plainSegmentations && DV.plainSegmentations.clear(),
+      () => DV.studyObjects && DV.studyObjects.close(),
       () => DV.KeyImages && DV.KeyImages.close(),
       () => window.DVMeasurementSave && DVMeasurementSave.close(),
       () => DV.ViewportContextMenu && DV.ViewportContextMenu.close(),

@@ -1394,7 +1394,8 @@ test.describe("write path: a saved text that isn't true any more", () => {
     const s = window.__s;
     s.study.header(s.pet.sop, { ...s.pet.header, ...weight });
   }, weigh(kg));
-  const asSaved = (page) => page.locator("#viewer .viewport-pane").first().getByText("Values as saved. The measurement list has the values of now.");
+  // Said in the menu of the pane's icons, not over the image.
+  const asSaved = (page) => page.evaluate(() => globalThis.DV.viewportGrid.controllers[0].presentationStateNotes().lines.includes("Values as saved. The measurement list has the values of now."));
 
   test("beside a measurement that can't be read back the region still reads as the list, only the other one is as it was written", async ({ page }) => {
     const { pane, mean } = await savedRegion(page, { later: true });
@@ -1404,7 +1405,7 @@ test.describe("write path: a saved text that isn't true any more", () => {
     await expect(pane).toContainText(`Mean ${(2 * mean).toFixed(2)} SUVbw`);
     await expect(pane).not.toContainText(`mean ${mean.toFixed(2)}`, { ignoreCase: true });
     await expect(stated(page)).toHaveText(["of a later one"]);
-    await expect(asSaved(page)).toHaveCount(0);
+    await expect.poll(() => asSaved(page)).toBe(false);
     await expect(badge(page)).toHaveText("1");
   });
 
@@ -1443,11 +1444,11 @@ test.describe("write path: a saved text that isn't true any more", () => {
     const { pane, mean } = await savedRegion(page, { later: true, moved: true });
     await openSaved(page);
     await correct(page, 100);
-    await expect(asSaved(page)).toBeVisible();
+    await expect.poll(() => asSaved(page)).toBe(true);
     await expect(pane).toContainText(`mean ${mean.toFixed(2)} SUVbw`);
     await expect(pane).not.toContainText(`mean ${(2 * mean).toFixed(2)}`, { ignoreCase: true });
     await page.evaluate(() => window.__s.show((of) => of.modality === "PET" || of.modality === "PT"));
-    await expect(asSaved(page)).toHaveCount(0);
+    await expect.poll(() => asSaved(page)).toBe(false);
     await expect(pane).toContainText(`Mean ${(2 * mean).toFixed(2)} SUVbw`);
   });
 

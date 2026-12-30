@@ -139,6 +139,7 @@ async function loadPane(source, { seriesNumber, mpr = false, gpu = true, statuse
     _autoWindowCache: new Map(),
     _gpuFrameTextureKey: null,
     _stackTextureKey: null,
+    selectionWatches: new Set(),
     overlayIndexOverride: undefined,
     win: { setTimeout: () => 0, clearTimeout: () => {} },
     findInstanceMetadataBySop: (seriesUid, sop) => {

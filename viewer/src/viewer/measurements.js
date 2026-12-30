@@ -1502,7 +1502,8 @@
         const list = store.forImage(ctx.studyUid, ctx.sopUid, ctx.frameIndex).filter((r) => r.space !== "slide");
         // A presentation state shown in the pane draws what is in it. Of one that the viewer saved and has read back
         // the records are drawn here instead, as they read now (viewport-controller.js leaves the saved ones out).
-        const pr = !!(this.c.selectedSeries && this.c.selectedSeries.isPresentationStateReference);
+        const { activePresentationStatePlan: plan } = this.c;
+        const pr = !!plan && plan.referencedSopSet.has(ctx.sopUid);
         return pr ? list.filter((r) => !r.gsps || this.c.isRecordOfPresentationState(r)) : list;
       }
       return store.forMpr(ctx.studyUid, ctx.seriesUid).filter((r) => isSamePlane(r.plane, ctx.basis));

@@ -376,7 +376,7 @@ function timeScanOf(entry, series) {
   return known.across.get(series) || null;
 }
 
-const mayBe = (series) => MODALITIES.has(String(series.modality || "").trim().toUpperCase()) && !series.slide && !series.isKosReference && !series.isPresentationStateReference;
+const mayBe = (series) => MODALITIES.has(String(series.modality || "").trim().toUpperCase()) && !series.slide && !series.isKosReference;
 
 Object.assign(DV, { timeScanOf });
 if (typeof module !== "undefined" && module.exports) module.exports = { timeScanOf };

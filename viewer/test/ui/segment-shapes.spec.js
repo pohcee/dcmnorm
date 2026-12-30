@@ -4,7 +4,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { test, expect } = require("./fixtures");
 const { openFiles, openFolder, writeSlideFiles } = require("./write-helpers");
-const { c, load, open, pane, saveAs, settle } = require("./segment-helpers");
+const { c, load, open, pane, saveAs, settle, showStored } = require("./segment-helpers");
 
 let F, S, T, wasm, tmp, slide;
 test.beforeAll(async () => {
@@ -26,6 +26,7 @@ async function openSlide(page, name, more = []) {
   await openFolder(page, dir);
   await isDrawn(page);
   if (more.length) await expect.poll(() => page.evaluate(() => DV.segmentations.all().length > 0 && DV.segmentations.all().every((r) => r.state === "ready"))).toBe(true);
+  await showStored(page);
   await settle(page);
   return dir;
 }

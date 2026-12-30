@@ -9,7 +9,7 @@
 //
 //   createRegistry({ view, viewerKey, warn, onFail, onLate, onChange, onRemove, onHear, beforeMs,
 //                  now }) -> registry
-//     view       { state, open, capture, annotations, annotationContent, keyImages, segmentations, showSegment, goToSegment, segments, parametricMaps, maps, annotate, change, remove,
+//     view       { state, open, capture, annotations, annotationContent, keyImages, segmentations, objects, showObject, showSegment, goToSegment, segments, parametricMaps, maps, annotate, change, remove,
 //                use, tool, images, render }: what ctx.session asks the viewer; the ids of an extension go with what it changes;
 //                open(reference, signal, onMissing): the signal says that the one who asked is gone; onMissing(parts):
 //                what of a saved view couldn't be restored
@@ -50,7 +50,7 @@ export const MOMENTS = Object.freeze(["close", "change-study"]);
  * study is open. Only who listens to the last one still does in the next study.
  */
 export const OPENED = "study-opened";
-export const EVENTS = Object.freeze(["annotations-changed", "key-images-changed", "segmentations-changed", "active-segment-changed", "parametric-maps-changed", "view-changed", "tool-changed", OPENED]);
+export const EVENTS = Object.freeze(["annotations-changed", "key-images-changed", "segmentations-changed", "active-segment-changed", "parametric-maps-changed", "objects-changed", "view-changed", "tool-changed", OPENED]);
 /** What tools.use takes: the measuring tools but the text, which is typed, and the count, which has classes of its own. */
 export const DRAWING_TOOLS = Object.freeze(MEASURE_TOOLS.filter((name) => name !== "text" && name !== "count"));
 /** And those that draw segments, by the IDs that config.tools has for them. */
@@ -389,6 +389,10 @@ export function createRegistry({
         render: (reference, options) => asked(null, (signal) => view.render(readPicture(copy(reference)), readRender(options), withSignal(signal, options))),
       },
       keyImages: { list: () => listed("keyImages") },
+      objects: {
+        list: () => listed("objects"),
+        setShown: (sop, shown) => asked(false, () => view.showObject(copy(sop), copy(shown))),
+      },
       segmentations: {
         list: () => listed("segmentations"),
         setVisible: (ref, visible) => void told(null, () => view.showSegment(copy(ref), !!visible)),

@@ -538,7 +538,7 @@ const api = {
   /** Whether marks of CAD reports are on before the reader says anything. */
   cadMarks: () => !!config.cadMarks,
 
-  /** What the host says of segments: { labels, overlap, encoding }. */
+  /** What the host says of segments: { labels, overlap, encoding, shown }. */
   segmentation: () => config.segmentation || {},
 
   /** The key to show where the viewer's own is `key` ("W"): "" when its command has none. */

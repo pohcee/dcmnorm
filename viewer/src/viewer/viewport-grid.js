@@ -1434,11 +1434,8 @@ class ViewportGrid {
         if (index >= 0) controller.seriesIndex = index;
         else if (Array.isArray(seriesRemap) && seriesRemap[controller.seriesIndex] >= 0) controller.seriesIndex = seriesRemap[controller.seriesIndex]; // what a key object or presentation state refers to
       }
-      const ps = controller.activePresentationStateSeriesIndex;
-      if (Number.isInteger(ps) && ps >= 0 && Array.isArray(seriesRemap)) {
-        const moved = seriesRemap[ps];
-        controller.activePresentationStateSeriesIndex = Number.isInteger(moved) && moved >= 0 ? moved : null;
-      }
+      // A presentation state that is on goes with its object.
+      if (!isArriving && typeof controller._followPresentationState === "function" && controller._followPresentationState()) controller.renderCurrentSeriesImage();
     });
     this._recomputeStudyVisibility();
     this._updateThumbnailHighlights();

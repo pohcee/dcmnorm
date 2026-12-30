@@ -227,3 +227,18 @@ test("what the pane doesn't show of it is named, by what the pane says", async (
   assert.deepEqual(named(FLAT, null), ["window", "zoom", "pan", "rotation", "invert"]);
   assert.deepEqual(inOrder(new Set([...PARTS].reverse())), [...PARTS]);
 });
+
+test("the segmentations that were shown", async () => {
+  const { saveView, readView } = await load();
+  const saved = (more) => through(saveView({ ...at, view: FLAT, ...more }));
+  assert.equal("segmentations" in saved({}), false, "a study without any says nothing");
+  for (const segmentations of [[], ["1.2.3", "1.2.4"]]) {
+    const read = readView(saved({ segmentations, hasSegmentations: true }));
+    assert.deepEqual([read.segmentations, parts(read.lacks)], [segmentations, []]);
+  }
+  assert.deepEqual([readView(saved({})).segmentations, parts(readView(saved({})).lacks)], [null, []]);
+  for (const segmentations of ["1.2.3", [5], ["x"], null]) {
+    const read = readView({ ...saved({}), segmentations });
+    assert.deepEqual([read.segmentations, parts(read.lacks), read.view], [null, ["segmentations"], FLAT], JSON.stringify(segmentations));
+  }
+});

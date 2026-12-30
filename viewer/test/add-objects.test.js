@@ -276,7 +276,6 @@ test("a new PR series sorting first: panes' active presentation state and fused 
     const overlay = { seriesInfo: entry.seriesList[1] };
     const controller = {
       studyEntry: entry, selectedSeries: seriesA, seriesIndex: 0,
-      activePresentationStateSeriesIndex: 2, // the PR series now at index 2
       _fusion: { overlay },
     };
     const grid = { controllers: [controller], _recomputeStudyVisibility() {}, _updateThumbnailHighlights() {} };
@@ -284,14 +283,9 @@ test("a new PR series sorting first: panes' active presentation state and fused 
     assert.deepEqual(entry.seriesList.map((s) => s.seriesInstanceUID), ["1.2.3.1", "1.2.3.2", "1.2.3.7", "1.2.3.8"]);
     const { seriesRemap } = events[0].detail;
     ViewportGrid.prototype.reindexStudySeries.call(grid, "1.2.3", seriesRemap);
-    assert.equal(controller.activePresentationStateSeriesIndex, 3, "still the old PR series");
-    assert.equal(entry.seriesList[controller.activePresentationStateSeriesIndex], oldPr);
+    assert.equal(entry.seriesList[seriesRemap[2]], oldPr);
     assert.equal(controller.seriesIndex, 0);
     assert.equal(entry.seriesList[1], overlay.seriesInfo, "the fused overlay's series is still in the list, same object");
-    // a state whose series is gone is cleared
-    controller.activePresentationStateSeriesIndex = 9;
-    ViewportGrid.prototype.reindexStudySeries.call(grid, "1.2.3", seriesRemap);
-    assert.equal(controller.activePresentationStateSeriesIndex, null);
     // without the remap it would have named the new, different PR series
     assert.equal(entry.seriesList[2].seriesInstanceUID, "1.2.3.7");
   } finally {

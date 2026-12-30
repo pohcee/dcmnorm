@@ -24,10 +24,9 @@
  * getViewportSize(), showSelectedInstanceMetadata(), destroy(), plus the toolbar
  * action methods (setViewerToolMode, rotateViewerImage, etc.) that ViewportGrid's
  * shared toolbar wiring dispatches to on whichever controller is currently
- * viewportGrid.activeController. A Presentation State is just another series
- * thumbnail (like KOS) rather than a separate selector - selecting one into a
- * pane's normal series-selection path (_selectSeriesIndex) is what activates it;
- * see resolvePresentationStateForSeries (study-store.js) and renderFirstSeriesPr.
+ * viewportGrid.activeController. A Presentation State is on or off over the series
+ * that its images are of; choosing its own entry of the series list
+ * (_selectSeriesIndex) turns it on too; see getDisplayablePresentationStateInstances (study-store.js) and showPresentationState.
  */
 (function (DV, $) {
 // The viewer's words in its language (i18n.js); in a context without it (a test's own), in English.
@@ -625,6 +624,7 @@ class ViewportController {
     // The StudySource (study-source.js) every request of this pane goes through.
     this.source = source;
     this.onSelectionChanged = onSelectionChanged || (() => {});
+    this.selectionWatches = new Set(); // () => void: before an image is drawn, whoever chose it (study-objects.js showKeyImages)
     this.onActivate = onActivate || (() => {});
     // Cross-pane linking (see pane-link-controller.js) - fired via
     // _notifyLinkInteraction() at this pane's own natural "the user just changed something"
@@ -714,15 +714,12 @@ class ViewportController {
     this._autoWindowCache = new Map();
     this.selectedPresentationStateSopUid = null;
     this.activePresentationStatePlan = null;
-    // Which seriesList index the active plan was built for - _selectSeriesIndex clears the plan
-    // when navigating to any other index (see its own top-of-function guard), so a stale plan
-    // never gets applied to the wrong series' images.
-    this.activePresentationStateSeriesIndex = null;
-    this.activePresentationStateLabel = null;
+    this.activePresentationStateSops = []; // its objects: several that were saved together are one to the reader
+    this._stateHeld = null; // { sops }: one that is to come on again once its object is here (_holdPresentationState)
     this.activePresentationStateWarmedSeriesIds = []; // seriesList ids (one per split part)
     this.pendingPresentationStateCropApply = false;
     // The displayed-area crop last applied as the zoom/pan baseline (as "l,t,r,b"), so scrolling
-    // within a presentation group re-applies only when the next image's own crop differs.
+    // re-applies only when the next image's own crop differs.
     this.appliedPresentationStateCropKey = null;
     // Which "container" instance (a PDF/SR/KOS/PR document - see _containerInstanceKindAndList)
     // within the current series is active, for series whose Instance level isn't just "the Nth
@@ -794,6 +791,9 @@ class ViewportController {
     this.segmentationLayer = DV.SegmentationLayer ? new DV.SegmentationLayer(this) : null;
     // What CAD reports of the study marked (src/viewer/cad-marks.js).
     this.cadLayer = DV.cadMarks ? new DV.cadMarks.CadLayer(this) : null;
+    // What the study has for the image that isn't an image itself, and whether it is on (src/viewer/study-objects.js).
+    this.keyImageNotes = [];
+    this.objectIcons = DV.studyObjects ? new DV.studyObjects.PaneIcons(this) : null;
     this.segmentPanelOpen = false;
     this.segmentTool = DV.SegmentTool ? new DV.SegmentTool(this) : null;
     // The whole slide viewport (src/viewer/slide-viewport.js), made when this pane first opens a slide.
@@ -881,14 +881,13 @@ class ViewportController {
   updateNavToolbar() {
     if (!this.isActivePane) return;
 
-    const seriesCount = this.studyEntry ? this.studyEntry.seriesList.length : 0;
-    $("#btn-nav-series-prev").prop("disabled", this.seriesIndex <= 0);
-    $("#btn-nav-series-next").prop("disabled", this.seriesIndex < 0 || this.seriesIndex >= seriesCount - 1);
+    $("#btn-nav-series-prev").prop("disabled", this._nextSeriesIndex(-1) < 0);
+    $("#btn-nav-series-next").prop("disabled", this._nextSeriesIndex(1) < 0);
 
     // Mirrors navigateInstance's own routing: a plain image series pages through real images,
     // everything else (including a KOS/PR pseudo-series, even while its resolved images are what
     // this pane is currently showing) pages through _containerInstanceKindAndList's instances.
-    const isReferencePseudoSeries = !!(this.selectedSeries && (this.selectedSeries.isKosReference || this.selectedSeries.isPresentationStateReference));
+    const isReferencePseudoSeries = !!(this.selectedSeries && this.selectedSeries.isKosReference);
     let instanceIndex = -1;
     let instanceCount = 0;
     if (this.isImageSelectionActive() && !isReferencePseudoSeries) {
@@ -1138,6 +1137,12 @@ class ViewportController {
       this._sayDocument();
       return;
     }
+    // The image is still what it was, and nothing of the state may stay on it: it is drawn plain with the next step.
+    const isState = this.activePresentationStateSops.some((sop) => replaced.has(sop));
+    if (isState) {
+      this._holdPresentationState();
+      this._blankPicture();
+    }
     const slide = this.selectedSeries.slide;
     const parts = slide ? [...slide.levels, ...(slide.members || []), slide.label, slide.overview].filter(Boolean) : [];
     const shows = [...(this.selectedSeries.instances || []), ...parts].some((inst) => replaced.has(inst.sopInstanceUID));
@@ -1215,6 +1220,7 @@ class ViewportController {
   // The study changed: `changed` (SOP Instance UIDs) came, failed or have other content; null: anything may have.
   arrivalChanged(changed) {
     if (this.destroyed || !this.selectedSeries || !this.studyEntry) return;
+    const isStateChanged = this._followPresentationState();
     // A slide's tray: a slide (or its thumbnail) that arrived since.
     if (this.slideTray && this.slideTray.shown) this._updateSlideTray();
     const series = this.selectedSeries;
@@ -1264,7 +1270,7 @@ class ViewportController {
     const selected = this.getSelectedImageInstance();
     if (this._shownWasRemoved) this.renderCurrentSeriesImage();
     if (!selected || this._slideOwnsPane()) return;
-    const draw = !changed || changed.has(selected.sopInstanceUID) || this.waitsForImage || this.shownSopInstanceUID !== selected.sopInstanceUID;
+    const draw = !changed || isStateChanged || changed.has(selected.sopInstanceUID) || this.waitsForImage || this.shownSopInstanceUID !== selected.sopInstanceUID;
     const drawn = draw ? this.renderCurrentSeriesImage() : Promise.resolve();
     drawn.catch((error) => {
       if (this._loadAbandoned(error)) return;
@@ -1325,7 +1331,8 @@ class ViewportController {
     this.selectedSeries = this._document.series;
     this._blankPicture();
     this._hidePdfDocument();
-    this.$root.find(".viewer-sr, .viewer-kos-caption").hide().empty();
+    this.$root.find(".viewer-sr").hide().empty();
+    this.keyImageNotes = [];
   }
 
   // What the pane showed of its study is off the screen, the pane stays with it.
@@ -1341,9 +1348,9 @@ class ViewportController {
     const doc = this._document;
     if (!doc || !this.studyEntry) return "";
     const { studyInstanceUID, seriesList } = this.studyEntry;
-    const { isKosReference, isPresentationStateReference, kosSlideOf } = this.selectedSeries || {};
+    const { isKosReference, kosSlideOf } = this.selectedSeries || {};
     // A key object or presentation state that names images that aren't listed yet.
-    const images = isKosReference || isPresentationStateReference || kosSlideOf || !["kos", "pr"].includes(doc.kind) ? 0 : seriesList.reduce((n, of) => n + DV.getSeriesImageInstances(of).length, 0);
+    const images = isKosReference || kosSlideOf || !["kos", "pr"].includes(doc.kind) ? 0 : seriesList.reduce((n, of) => n + DV.getSeriesImageInstances(of).length, 0);
     const objects = doc.sops.map((sop) => {
       const state = this.source.instanceState(studyInstanceUID, sop);
       return [sop, this._documentHere(sop), state && state.state === "failed" ? state.error : null, this.findInstanceMetadataBySop(doc.series.seriesInstanceUID, sop) || null];
@@ -1377,7 +1384,7 @@ class ViewportController {
       return true;
     }
     const sop = this.shownSopInstanceUID;
-    const reference = this.selectedSeries && (this.selectedSeries.isKosReference || this.selectedSeries.isPresentationStateReference);
+    const reference = this.selectedSeries && this.selectedSeries.isKosReference;
     if (!this.selectedSeries || reference) return false;
     let index = list.indexOf(this.selectedSeries);
     if (index < 0 || (sop && !(this.selectedSeries.instances || []).some((inst) => inst.sopInstanceUID === sop))) {
@@ -1403,10 +1410,8 @@ class ViewportController {
     this.clearReserved();
     this._clearLoadFailure();
     this.studyEntry = studyEntry;
-    this.selectedPresentationStateSopUid = null;
-    this.activePresentationStatePlan = null;
-    this.activePresentationStateSeriesIndex = null;
-    this.activePresentationStateLabel = null;
+    this._dropPresentationState();
+    this._stateHeld = null;
     await this._selectSeriesIndex(seriesIndex);
   }
 
@@ -1434,10 +1439,8 @@ class ViewportController {
     this.selectedSeriesImageIndex = 0;
     this.selectedFrameIndex = 0;
     this.activeContainerInstanceIndex = 0;
-    this.selectedPresentationStateSopUid = null;
-    this.activePresentationStatePlan = null;
-    this.activePresentationStateSeriesIndex = null;
-    this.activePresentationStateLabel = null;
+    this._dropPresentationState();
+    this._stateHeld = null;
     this._pendingDisplayRule = undefined;
     this._setDisplayRuleNow(null);
     this._document = null;
@@ -1590,6 +1593,7 @@ class ViewportController {
     if (this.segmentTool) this.segmentTool.destroy();
     if (this.segmentationLayer) this.segmentationLayer.destroy();
     if (this.cadLayer) this.cadLayer.destroy();
+    if (this.objectIcons) this.objectIcons.destroy();
     if (this._touchInput) this._touchInput.destroy();
     $(this.win).off(this._eventNamespace);
     if (this.orientationCube) this.orientationCube.destroy();
@@ -1700,6 +1704,7 @@ class ViewportController {
   _renderMeasurements() {
     if (this.segmentationLayer) this.segmentationLayer.render({ fromView: true });
     if (this.cadLayer) this.cadLayer.render();
+    if (this.objectIcons) this.objectIcons.render();
     if (this.measureOverlay) this.measureOverlay.render();
     if (this.segmentTool) this.segmentTool.render();
   }
@@ -1969,7 +1974,7 @@ class ViewportController {
     this.$root.find(".viewer-gpu-canvas").hide();
     this._hidePdfDocument();
     this.$root.find(".viewer-sr").hide().empty();
-    this.$root.find(".viewer-kos-caption").hide().empty();
+    this.keyImageNotes = [];
     this.$root.find(".viewer-placeholder").show();
     this.$root.find(".viewer-image").css({ transform: "none", filter: "none" });
     this._setHud("", "");
@@ -4138,7 +4143,7 @@ class ViewportController {
     const window = given && this.currentWindowCenter != null && this.currentWindowWidth != null
       ? { center: Number(this.currentWindowCenter), width: Number(this.currentWindowWidth) }
       : null;
-    const prActive = !mprActive && !!(this.activePresentationStatePlan && this.selectedSeries.isPresentationStateReference);
+    const prActive = !mprActive && !!this.activePresentationStatePlan;
     let mpr = null;
     // A 3D pane is plane "3d": its camera as the plane, its preset / shading / crop / clip as `vr`.
     if (mprActive) {
@@ -4320,8 +4325,6 @@ class ViewportController {
       if (target.presentationState && !target.mpr) prLocation = this._locatePresentationState(target.presentationState);
       if (prLocation) {
         seriesIndex = prLocation.index;
-        // Before the selection, so _selectSeriesIndex keeps this group instead of the series' first.
-        this._activatePresentationStateForSeriesIndex(seriesIndex, { displayableIndex: prLocation.displayableIndex });
       } else if (ref.sop) {
         const located = this.findSeriesAndImageIndexForSop(ref.sop);
         seriesIndex = located ? located.seriesIndex : DV.findSeriesIndexForInstance(seriesList, ref.series, ref.sop);
@@ -4348,18 +4351,14 @@ class ViewportController {
       const sameSlide = !!(targetSlide && targetSlide.levels.length && this.selectedSeries && this.selectedSeries.slide
         && openSv && openSv.active && openSv.slide && openSv.slide.base && DV.slideOwnsSop(seriesList[seriesIndex], openSv.slide.base.sop));
       if (!sameSlide) {
-        const selecting = this._selectSeriesIndex(seriesIndex);
+        // A presentation state is chosen by its own series, and shown over that of the image where it is of that one.
+        const images = prLocation && ref.sop ? this.findSeriesAndImageIndexForSop(ref.sop) : null;
+        const selecting = this._selectSeriesIndex(seriesIndex, prLocation ? { state: target.presentationState, home: images } : {});
         const attempt = this._seriesSelectionCount;
         await selecting;
         // Another selection replaced this one while it loaded: its view is not put on what the pane shows now.
         if (attempt !== this._seriesSelectionCount || isStale()) return false;
       }
-      // _selectSeriesIndex starts every series at its first document; the PR group shown is prLocation's.
-      if (prLocation) {
-        this.activeContainerInstanceIndex = prLocation.displayableIndex;
-        this.updateNavToolbar();
-      }
-
       // Instance and frame within what the series (or PR group) now shows.
       if (ref.sop) {
         const images = DV.getSeriesImageInstances(this.selectedSeries);
@@ -4770,16 +4769,13 @@ class ViewportController {
     return !!active && (seriesInfo.instances || []).some((inst) => inst.sopInstanceUID === active.sopInstanceUID);
   }
 
-  // Shared subtitle labeling for a "resolved references" pseudo-series (KOS or Presentation
-  // State) vs. a normal series - with a "N/M" suffix when the series has more than one KOS
-  // document or PR presentation group, so it's clear at a glance which one (of how many) is
-  // currently active, matching the "Instance N/M" convention renderFirstSeriesSr/Pdf/
-  // MetadataOnly already use.
+  // What the subtitle calls the images of a key object selection, with a "N/M" suffix when its series has more than one
+  // document. null for any other series.
   getSeriesSubtitleKindLabel() {
-    if (!this.selectedSeries || (!this.selectedSeries.isKosReference && !this.selectedSeries.isPresentationStateReference)) return null;
+    if (!this.selectedSeries || !this.selectedSeries.isKosReference) return null;
     const info = this._containerInstanceKindAndList();
     const suffix = info && info.instances.length > 1 ? ` ${this.activeContainerInstanceIndex + 1}/${info.instances.length}` : "";
-    return `${this.selectedSeries.isKosReference ? t("Key Object Selection") : t("Presentation State")}${suffix}`;
+    return `${t("Key Object Selection")}${suffix}`;
   }
 
   // "Image 3/40", "Key Image 2/5" (index and count from 1).
@@ -4817,6 +4813,7 @@ class ViewportController {
   // is not an error for any of the callers that log a failed render.
   async renderCurrentSeriesImage(overrideWindowCenter, overrideWindowWidth) {
     if (this.destroyed) return;
+    for (const watch of this.selectionWatches) watch();
     // A slide draws itself (a resize, or any other repaint of this pane): what the new view needs is requested too. A
     // window given here (a W/L preset, a number key, linked W/L, updateWindowLevel) is the slide's window from now on.
     const slide = this._openSlideViewport();
@@ -5521,11 +5518,11 @@ class ViewportController {
 
   // Resolves the REAL home series `selected` belongs to - identical to `this.selectedSeries` for
   // a normal series selection (literally the same reference, since _selectSeriesIndex sets
-  // this.selectedSeries = studyEntry.seriesList[index]), but for a Presentation State or Key
-  // Object Selection reference-list pseudo-series (renderFirstSeriesPr/renderFirstSeriesKos - a
+  // this.selectedSeries = studyEntry.seriesList[index]), but for a Key
+  // Object Selection reference-list pseudo-series (renderFirstSeriesKos - a
   // synthetic wrapper substituting its own `instances` with resolved cross-reference images,
-  // `isPresentationStateReference`/`isKosReference`) `this.selectedSeries.seriesInstanceUID` is
-  // the PR/KOS SOP's OWN series - never any referenced image's actual home series, and the
+  // `isKosReference`) `this.selectedSeries.seriesInstanceUID` is
+  // the KOS SOP's OWN series - never any referenced image's actual home series, and the
   // wrapper's `instances` can even span multiple different real series. GPU-tier eligibility and
   // cache-key decisions need the REAL series identity: using the wrapper's own (fake, for this
   // purpose) identity computes a cache key nothing was ever cached under, guaranteeing a miss -
@@ -6574,9 +6571,9 @@ class ViewportController {
   // --- Presentation State (GSPS/PR) resolution + rendering ---
   // A PR object has no pixel data of its own; it's a set of instructions (window/level,
   // displayed-area crop, graphic annotations) to apply on top of image(s) it references
-  // elsewhere in the study. Selected the same way as any other series (its own thumbnail in the
-  // series panel - see series-panel.js), it resolves to whichever image(s) it references and
-  // applies its per-image instructions during normal rendering, exactly like a KOS's references.
+  // elsewhere in the study. It is on or off in a pane (showPresentationState, hidePresentationState) over the whole series
+  // that its images are of: those that it doesn't name are shown plain between them. Choosing its own entry of the series
+  // list turns it on.
 
   clearPresentationStateAnnotations() {
     const svg = this.$root.find(".viewer-pr-annotations")[0];
@@ -6645,16 +6642,28 @@ class ViewportController {
     return this._statedAnnotations(record.sopUid).here.some(({ root }) => root === window.DVMeasurementSave.rootOf(record.id));
   }
 
-  // Draws them. Where a measurement of the viewer's own is among them, its value is the one that was saved: said in a line.
   _drawStatedAnnotations(sop, columns, rows) {
-    const { drawn } = this._statedAnnotations(sop);
-    const { colours } = this.activePresentationStatePlan || {};
-    this.renderPresentationStateAnnotations(drawn, columns, rows);
-    this.renderKosCaption("", [
-      ...(this.activePresentationStatePlan ? this._presentationStateLines().map((value) => ({ value })) : []),
-      ...(drawn.some((a) => a.of) ? [{ value: t("Values as saved. The measurement list has the values of now.") }] : []),
-      ...(colours && colours.missing ? [{ value: colours.missing }] : []),
-    ]);
+    this.renderPresentationStateAnnotations(this._statedAnnotations(sop).drawn, columns, rows);
+  }
+
+  /**
+   * What there is to say of the presentation state that is on, for the list of the pane's objects (study-objects.js): { lines, isPartial }. Where a
+   * measurement of the viewer's own is among its marks, its value is the one that was saved. isPartial: not all of the state can be seen.
+   */
+  presentationStateNotes() {
+    const plan = this.activePresentationStatePlan;
+    if (!plan) return { lines: [], isPartial: false };
+    const selected = this.getSelectedImageInstance();
+    const isAsSaved = !!selected && this._statedAnnotations(selected.sopInstanceUID).drawn.some((a) => a.of);
+    const missing = (plan.colours && plan.colours.missing) || "";
+    return {
+      lines: [
+        ...this._presentationStateLines(),
+        ...(isAsSaved ? [t("Values as saved. The measurement list has the values of now.")] : []),
+        ...(missing ? [missing] : []),
+      ],
+      isPartial: plan.unshown.length > 0 || !!missing,
+    };
   }
 
   // What was saved has been read back since the pane was drawn.
@@ -6693,6 +6702,7 @@ class ViewportController {
 
     const crop = planEntry && planEntry.crop;
     const cropKey = crop ? `${crop.left},${crop.top},${crop.right},${crop.bottom}` : null;
+    if (!crop && this.appliedPresentationStateCropKey) this._leaveCrop();
     if (this.pendingPresentationStateCropApply || (cropKey && cropKey !== this.appliedPresentationStateCropKey)) {
       this.pendingPresentationStateCropApply = false;
       if (crop) {
@@ -6710,26 +6720,19 @@ class ViewportController {
     }
   }
 
+  // The displayed area is another image's, or of a state that is off: the whole image again.
+  _leaveCrop() {
+    this.appliedPresentationStateCropKey = null;
+    Object.assign(this.viewerImageState, { zoom: 1, panX: 0, panY: 0 });
+    this._displayImageKey = null; // a protocol's rule places it anew
+    this.applyViewerImageState();
+  }
+
   // --- Key Object Selection (KOS) rendering ---
   // A KOS document doesn't have pixel data of its own — it's a pointer to one or more images
   // elsewhere in the study (plus optional descriptive text). So instead of a dedicated content
   // view like SR gets, we resolve its references to real image instances and swap them in as
   // the "series" being browsed, reusing the normal image viewport/toolbar/navigation.
-
-  renderKosCaption(title, textItems) {
-    const host = this.$root.find(".viewer-kos-caption");
-    if (!title && (!textItems || textItems.length === 0)) {
-      host.hide().empty();
-      return;
-    }
-    const parts = [];
-    if (title) parts.push(`<div class="kos-caption-title">${DV.escapeHtml(title)}</div>`);
-    (textItems || []).forEach((item) => {
-      const label = item.label ? `<span class="kos-caption-label">${DV.escapeHtml(item.label)}:</span> ` : "";
-      parts.push(`<div class="kos-caption-item">${label}${DV.escapeHtml(item.value)}</div>`);
-    });
-    host.html(parts.join("")).show();
-  }
 
   async renderFirstSeriesKos() {
     const kosSeriesInfo = this._originalSeriesInfo();
@@ -6773,7 +6776,8 @@ class ViewportController {
       vcCollectSrTextItems(kosMetadata.ContentSequence, captionItems);
     }
     const title = kosMetadata ? vcGetSrConceptLabel(kosMetadata) : null;
-    this.renderKosCaption(title, captionItems);
+    // Its words are in the list of the pane's objects, not over the image.
+    this.keyImageNotes = [...(title ? [title] : []), ...captionItems.map(({ label, value }) => (label ? `${label}: ${value}` : value))];
 
     this.stopMultiframePlayback();
     this._hidePdfDocument();
@@ -6827,76 +6831,164 @@ class ViewportController {
     await this.renderCurrentSeriesImage();
   }
 
-  // Mirrors renderFirstSeriesKos: a PR has no pixel data of its own and its
-  // ReferencedSeriesSequence can span more than one real series, so instead of picking one
-  // "owning" series to jump to, we resolve every referenced image and substitute them as the
-  // browsable instance list, exactly like a KOS's references. _selectSeriesIndex's own prCount
-  // branch already called _activatePresentationStateForSeriesIndex (which set
-  // activePresentationStatePlan/activePresentationStateLabel) before dispatching here, so that
-  // (not selectedSeries.instances, which is still just the raw PR objects at this point) is the
-  // authoritative source of which images the active presentation group (one PR, or several saved
-  // together - their merged plan) actually references.
-  // `sops`: the group's objects, where it was shown before (it can't be told from a header that isn't here).
+  // The pane of a series of presentation states of which none can be shown over its images (_openStateOf): why. `sops`: the objects of the one that
+  // was shown before (it can't be told from a header that isn't here).
   async renderFirstSeriesPr(sops = null) {
     const prSeriesInfo = this._originalSeriesInfo();
     if (!prSeriesInfo) return;
-    const prInstances = DV.getSeriesPrInstances(prSeriesInfo);
-    const group = this.activePresentationStatePlan ? this.activePresentationStateSops : sops || prInstances.map((inst) => inst.sopInstanceUID);
-    const groups = this.activePresentationStatePlan ? DV.getDisplayablePresentationStateInstances(prSeriesInfo, this.studyEntry) : [null];
-    if (this._documentNotHere("pr", prSeriesInfo, groups, Math.max(0, this.activeContainerInstanceIndex), group)) return;
-    if (!this.activePresentationStatePlan) {
-      this._sayPresentationStateNotShown(DV.getSeriesDisplayLabel(prSeriesInfo), DV.whyNoPresentationState(prSeriesInfo, this.studyEntry));
-      return;
+    const group = sops || DV.getSeriesPrInstances(prSeriesInfo).map((inst) => inst.sopInstanceUID);
+    if (this._documentNotHere("pr", prSeriesInfo, [null], 0, group)) return;
+    this._sayPresentationStateNotShown(DV.getSeriesDisplayLabel(prSeriesInfo), DV.whyNoPresentationState(prSeriesInfo, this.studyEntry));
+  }
+
+  // Whether the object is one that may speak now (_documentHere, of a presentation state). A source whose studies don't change says nothing.
+  _isStateHere(sop) {
+    if (!this.source || typeof this.source.instanceState !== "function") return true;
+    const state = this.source.instanceState(this.studyEntry.studyInstanceUID, sop);
+    return !!state && state.state !== "failed" && state.state !== "removed" && state.headed !== false;
+  }
+
+  // Where the images of a presentation state are: { seriesIndex, imageIndex }, in the pane's own series and at its own image if they are among them.
+  // null: in none that can be shown with it.
+  _homeOfState(plan) {
+    const { seriesList } = this.studyEntry;
+    const firstIn = (series) => (series.slide ? -1 : DV.getSeriesImageInstances(series).findIndex((inst) => plan.referencedSopSet.has(inst.sopInstanceUID)));
+    const own = seriesList.indexOf(this.selectedSeries);
+    if (own >= 0 && firstIn(this.selectedSeries) >= 0) {
+      const now = this.getSelectedImageInstance();
+      const isOfState = !!now && plan.referencedSopSet.has(now.sopInstanceUID);
+      return { seriesIndex: own, imageIndex: isOfState ? this.selectedSeriesImageIndex : firstIn(this.selectedSeries), frameIndex: isOfState ? this.selectedFrameIndex : 0 };
     }
+    const seriesIndex = seriesList.findIndex((series) => firstIn(series) >= 0);
+    return seriesIndex < 0 ? null : { seriesIndex, imageIndex: firstIn(seriesList[seriesIndex]), frameIndex: 0 };
+  }
 
-    const displayLabel = this.activePresentationStateLabel || DV.getSeriesDisplayLabel(prSeriesInfo);
+  // The series at `index` is one of presentation states: its first, or that of `sops`, is on from here. -> its home (_homeOfState), or null: none can be shown.
+  _openStateOf(index, sops = null, given = null) {
+    const series = this.studyEntry.seriesList[index];
+    if (!series || !series.representative || series.representative.kind !== "pr") return null;
+    const states = DV.getDisplayablePresentationStateInstances(series, this.studyEntry);
+    const objectsOf = (state) => state.prMetadataList.map((pr) => String(pr.SOPInstanceUID || "").trim());
+    const state = sops ? states.find((one) => objectsOf(one).some((sop) => sops.includes(sop))) : states[0];
+    if (!state || !objectsOf(state).some((sop) => this._isStateHere(sop))) return null;
+    const { seriesList } = this.studyEntry;
+    const isOfGiven = !!given && DV.getSeriesImageInstances(seriesList[given.seriesIndex]).some((inst) => state.plan.referencedSopSet.has(inst.sopInstanceUID));
+    const home = isOfGiven ? { frameIndex: 0, ...given } : this._homeOfState(state.plan);
+    if (home) this._setPresentationState(state);
+    return home;
+  }
 
-    const seenSops = new Set();
-    const resolvedImages = [];
-    this.activePresentationStatePlan.referencedSopSet.forEach((sop) => {
-      if (seenSops.has(sop)) return;
-      const image = this.resolveImageInstanceForSop(sop);
-      if (!image) return;
-      seenSops.add(sop);
-      resolvedImages.push(image);
-    });
-    // Series by series, as they are listed: a state can be of many.
-    const placeOf = new Map(this.studyEntry.seriesList.flatMap((series, i) => DV.getSeriesImageInstances(series).map((image) => [image.sopInstanceUID, i])));
-    resolvedImages.sort((a, b) => placeOf.get(a.sopInstanceUID) - placeOf.get(b.sopInstanceUID) || DV.instanceOrderValue(a, 0) - DV.instanceOrderValue(b, 0));
-
-    if (this._fusion) this._fusion.onBaseSeriesChanged(); // another state's colours, or this one's before it was drawn again
-    if (resolvedImages.length === 0) {
-      this._sayPresentationStateNotShown(displayLabel, "away");
-      return;
+  /**
+   * Turns a presentation state on, over the series that its images are of: the pane's own where that is one, at its own image if the state is of it.
+   * Instead of another one that is on. `stays`: at its own image in any case. -> whether it is on
+   */
+  async showPresentationState(sop, { stays = false } = {}) {
+    if (!this.studyEntry || this.destroyed) return false;
+    const at = this._locatePresentationState(sop);
+    if (!at) return false;
+    const { seriesList } = this.studyEntry;
+    const [state] = DV.getDisplayablePresentationStateInstances(seriesList[at.index], this.studyEntry).slice(at.displayableIndex);
+    const home = this._homeOfState(state.plan);
+    if (!home) return false;
+    const isPlain = !this._document && !(this.mprController && this.mprController.active) && !(this.tileMode && this.tileMode.active) && this.isImageSelectionActive();
+    if (!isPlain || seriesList[home.seriesIndex] !== this.selectedSeries) {
+      if (this.tileMode && this.tileMode.active) this.setTileGrid("1x1");
+      if (this.mprController && this.mprController.active) this.exitMpr();
+      await this._selectSeriesIndex(at.index, { state: sop });
+      return this.selectedPresentationStateSopUid === state.sopInstanceUID;
     }
     this.stopMultiframePlayback();
-    this._hidePdfDocument();
-    this.$root.find(".viewer-sr").hide().empty();
-    this.$root.find(".viewer-kos-caption").hide().empty();
+    if (this._fusion) this._fusion.onBaseSeriesChanged(); // another state's colours, or the reader's
+    this._clearActivePresentationStateInternal();
+    this._setPresentationState(state);
+    // The state's own window, not the one that the reader had.
+    this.autoWindowLevelActive = false;
+    this.seriesWindowLevelOverride = null;
+    this.seriesWindowLevelOverrideSeriesUid = null;
+    if (this.time) this.time.releaseWindow();
+    this.windowLevelPresetActiveIndex = VC_WINDOW_LEVEL_DEFAULT_INDEX;
+    this.updateWindowLevelPresetToolbar();
+    if (!stays && home.imageIndex !== this.selectedSeriesImageIndex) {
+      this.selectedSeriesImageIndex = home.imageIndex;
+      this.selectedFrameIndex = home.frameIndex;
+      this.applyDefaultFrameRateForSelection();
+    }
+    this.onSelectionChanged();
+    this.paintToolbar();
+    await this._drawWithState();
+    return true;
+  }
 
-    // Colours are drawn over the volume of the series that the images are of: the pane then has that one's own entry.
-    const { colours } = this.activePresentationStatePlan;
-    const [home, ...others] = new Set(colours ? resolvedImages.map((image) => this._resolveGpuTierSeriesInfo(image)) : []);
-    this.selectedSeries = {
-      ...(home && !others.length ? { ...home, id: prSeriesInfo.id } : prSeriesInfo),
-      seriesDescription: displayLabel,
-      // displayLabel is already the full name - no part suffix on top of it (getSeriesDisplayLabel).
-      virtual: null,
-      instances: resolvedImages,
-      isPresentationStateReference: true,
-    };
-    this.selectedSeriesImageIndex = 0;
-    this.selectedFrameIndex = 0;
-    this.applyDefaultFrameRateForSelection();
+  /** Turns it off: the pane stays at its image. -> whether one was on */
+  async hidePresentationState() {
+    this._stateHeld = null;
+    if (!this.activePresentationStatePlan) return false;
+    this._dropPresentationState();
+    this.onSelectionChanged();
+    if (this.isImageSelectionActive() && !(this.mprController && this.mprController.active)) await this.renderCurrentSeriesImage();
+    return true;
+  }
+
+  _dropPresentationState() {
+    const { colours } = this.activePresentationStatePlan || {};
+    this._clearActivePresentationStateInternal();
+    if (colours && this._fusion) this._fusion.onBaseSeriesChanged();
+  }
+
+  async _drawWithState() {
+    const plan = this.activePresentationStatePlan;
     await this.renderCurrentSeriesImage();
-    if (colours) await this._showStateColours(colours);
+    if (plan && plan.colours && this.activePresentationStatePlan === plan) await this._showStateColours(plan.colours);
+  }
+
+  // The object of the state that is on was replaced, failed or has gone: nothing of it is on the screen from now on. It comes on again with its object
+  // (_followPresentationState), unless the reader went on to another series.
+  _holdPresentationState() {
+    const sops = this.activePresentationStateSops;
+    this._dropPresentationState();
+    this._stateHeld = { sops };
+  }
+
+  // The study changed. -> whether what is drawn is another by it
+  _followPresentationState() {
+    if (!this.studyEntry) return false;
+    const isShown = (sop) => this._isStateHere(sop) && !!this._locatePresentationState(sop);
+    if (this.activePresentationStatePlan) {
+      const still = this.activePresentationStateSops.find(isShown);
+      if (still) return this._followStateHeader(still);
+      this._holdPresentationState();
+      const states = typeof this.source.instanceState === "function" ? this._stateHeld.sops.map((sop) => this.source.instanceState(this.studyEntry.studyInstanceUID, sop)) : [];
+      const state = states.find((one) => one && one.state === "failed") || states.find(Boolean);
+      if (state) this.setStatusText(DV.missingText(vcDocumentWhich("pr", 0, 1), state));
+      return true;
+    }
+    const sop = this._stateHeld && this._stateHeld.sops.find(isShown);
+    if (!sop) return false;
+    this._stateHeld = null;
+    this.showPresentationState(sop, { stays: true }).catch((error) => console.warn("[viewer] a presentation state could not be shown again", error));
+    return true;
+  }
+
+  // The state that is on has another header by now: it is shown by that one, at the image that the pane is at. -> whether it has
+  _followStateHeader(sop) {
+    const { metadata, seriesList } = this.studyEntry;
+    if (metadata === this._stateMetadata) return false;
+    this._stateMetadata = metadata;
+    const at = this._locatePresentationState(sop);
+    const state = DV.getDisplayablePresentationStateInstances(seriesList[at.index], this.studyEntry)[at.displayableIndex];
+    if (JSON.stringify(state.prMetadataList) === this._stateHeaders) return false;
+    this._dropPresentationState();
+    this._setPresentationState(state);
+    this.onSelectionChanged();
+    if (state.plan.colours) this._showStateColours(state.plan.colours);
+    return true;
   }
 
   // In the pane's place for the picture: why this presentation state has none (DV.whyNoPresentationState).
   _sayPresentationStateNotShown(label, why) {
     this.stopMultiframePlayback();
     this._hidePdfDocument();
-    this.$root.find(".viewer-image, .viewer-sr, .viewer-kos-caption").hide();
+    this.$root.find(".viewer-image, .viewer-sr").hide();
     const text = {
       away: () => t("Presentation State references image(s) not available in this study."),
       states: () => t("This presentation state refers only to other presentation states, not to images."),
@@ -6925,21 +7017,21 @@ class ViewportController {
     return lines;
   }
 
-  // The colours of the presentation state that is shown, once its images are. What keeps them from being shown is in the caption.
+  // The colours of the presentation state that is on, once its images are shown. What keeps them from being shown is in its notes.
   async _showStateColours(colours) {
     const plan = this.activePresentationStatePlan;
-    const isStill = () => !this.destroyed && !!plan && this.activePresentationStatePlan === plan && plan.colours === colours && !!this.selectedSeries && !!this.selectedSeries.isPresentationStateReference;
+    const isStill = () => !this.destroyed && !!plan && this.activePresentationStatePlan === plan && plan.colours === colours && !!this.selectedSeries;
     if (!isStill()) return;
     let why;
     try {
-      why = await DV.colourStates.show(this, colours, isStill);
+      why = await DV.colourStates.show(this, colours, isStill, plan.referencedSopSet);
     } catch (error) {
       console.warn("[viewer] the colours of a presentation state could not be shown", error);
       why = (error && error.message) || t("failed to load");
     }
     if (!isStill()) return;
     colours.missing = why ? t("Shown without its colours: {reason}", { reason: why }) : "";
-    this.redrawPresentationStateAnnotations();
+    if (DV.studyObjects) DV.studyObjects.changed();
   }
 
   renderFirstSeriesMetadataOnly() {
@@ -7091,15 +7183,7 @@ class ViewportController {
     if (info.kind === "pr") {
       const newIndex = at + delta;
       if (newIndex < 0 || newIndex >= info.instances.length) return false;
-      if (!this._activatePresentationStateForSeriesIndex(this.seriesIndex, { displayableIndex: newIndex })) {
-        return false;
-      }
-      this.stopMultiframePlayback();
-      this._renderContainer("pr").catch((error) => {
-        console.error(error);
-        this.setStatusText(error.message || t("Presentation State load failed"));
-      });
-      this.paintToolbar();
+      this._selectSeriesIndex(this.seriesIndex, { state: info.instances[newIndex].sopInstanceUID });
       return true;
     }
 
@@ -7129,13 +7213,13 @@ class ViewportController {
   // (stepImageSelection), which treats frame+referenced-image+instance as one continuous
   // sequence. For a plain image series this is the next real image; for a KOS/PR series - even
   // while its resolved images are what's actually on screen, hence the explicit
-  // isKosReference/isPresentationStateReference check rather than just isImageSelectionActive()
+  // isKosReference check rather than just isImageSelectionActive()
   // - it's the next KOS/PR document, not the next referenced image within the current one; for
   // everything else (PDF/SR/other) it's the same navigateContainerInstances used by scroll.
   navigateInstance(delta) {
     if (!this.selectedSeries || this._slideOwnsPane()) return;
     if (this.mprController.active && this.time && this.time.scan) return void this.time.step(Math.sign(delta));
-    const isReferencePseudoSeries = this.selectedSeries.isKosReference || this.selectedSeries.isPresentationStateReference;
+    const isReferencePseudoSeries = this.selectedSeries.isKosReference;
     if (this.isImageSelectionActive() && !isReferencePseudoSeries) {
       const isTime = !!this.time && this.time.steps;
       if (this.navigateSeriesImages(delta) && !isTime) this._notifyLinkInteraction("scroll");
@@ -7144,15 +7228,26 @@ class ViewportController {
     this.navigateContainerInstances(delta);
   }
 
-  // Toolbar/shortcut "next/previous Series": switches this pane to the next/previous series in
+  // The next series with images in `direction` (+1, -1), or -1: what has none of its own is opened from its list. Of a study without any image, the
+  // next series.
+  _nextSeriesIndex(direction, from = this.seriesIndex) {
+    if (!this.studyEntry || from < 0) return -1;
+    const { seriesList } = this.studyEntry;
+    const hasImages = (series) => !!series.slide || DV.getSeriesImageInstances(series).length > 0;
+    const any = !seriesList.some(hasImages);
+    for (let i = from + direction; i >= 0 && i < seriesList.length; i += direction) if (any || hasImages(seriesList[i])) return i;
+    return -1;
+  }
+
+  // Toolbar/shortcut "next/previous Series": switches this pane to the next/previous series with images in
   // the current study's seriesList order (the same order the series panel accordion shows) - a
   // deliberate, explicit action. Scroll/Instance stepping never does it; only the wheel at the end of a projection
   // series or a one-image series goes on to another series (wheel-series.js, through _selectSeriesIndex).
   navigateSeries(delta) {
-    if (!this.studyEntry || this.seriesIndex < 0) return;
-    const newIndex = this.seriesIndex + delta;
-    if (newIndex < 0 || newIndex >= this.studyEntry.seriesList.length) return;
-    this._selectSeriesIndex(newIndex, { byReader: true }).catch((error) => {
+    let newIndex = this.seriesIndex;
+    for (let step = 0; step < Math.abs(delta); step++) newIndex = this._nextSeriesIndex(Math.sign(delta), newIndex);
+    if (newIndex < 0 || newIndex === this.seriesIndex) return;
+    this._selectSeriesIndex(newIndex, { byReader: true, keepsState: true }).catch((error) => {
       console.error(error);
       this.setStatusText(error.message || t("Series navigation failed"));
     });
@@ -7240,15 +7335,23 @@ class ViewportController {
   // `atEnd`: the series opens on its last image and that image's last frame (the wheel going back across a series).
   // `byReader`: the reader chose it (claimForReader).
   // `document`: the `_document` that is opened again, else the series' first.
-  async _selectSeriesIndex(index, { atEnd = false, byReader = false, document = null } = {}) {
+  // `state`: of a series of presentation states, the one to turn on; `home`: { seriesIndex, imageIndex } to show it at, if it is of that series. `keepsState`: the one that is on stays on where it is of this series too.
+  async _selectSeriesIndex(index, { atEnd = false, byReader = false, document = null, state = null, home: given = null, keepsState = false } = {}) {
     const seriesList = this.studyEntry ? this.studyEntry.seriesList : [];
     if (index < 0 || index >= seriesList.length) return Promise.resolve();
     // A pane of a window that just closed (its surface is removed on the next poll): nothing can show there.
     if (this._paneWindowGone()) return Promise.resolve();
     if (byReader) this.claimForReader();
 
-    if (document || (this.selectedPresentationStateSopUid && this.activePresentationStateSeriesIndex !== index)) {
-      this._clearActivePresentationStateInternal();
+    const isStillOn = keepsState && !!this.activePresentationStatePlan
+      && DV.getSeriesImageInstances(seriesList[index]).some((inst) => this.activePresentationStatePlan.referencedSopSet.has(inst.sopInstanceUID));
+    this._stateHeld = null;
+    if (!isStillOn) this._dropPresentationState();
+    // A presentation state is shown over the series of its images.
+    const home = this._openStateOf(index, state ? [state] : document && document.sops, given);
+    if (home) {
+      index = home.seriesIndex;
+      document = null;
     }
 
     this._clearLoadFailure();
@@ -7259,7 +7362,10 @@ class ViewportController {
     this.selectedSeries = seriesList[index];
     this.selectedSeriesImageIndex = 0;
     this.selectedFrameIndex = 0;
-    if (atEnd) {
+    if (home) {
+      this.selectedSeriesImageIndex = home.imageIndex;
+      this.selectedFrameIndex = home.frameIndex;
+    } else if (atEnd) {
       const images = DV.getSeriesImageInstances(this.selectedSeries);
       if (images.length) {
         this.selectedSeriesImageIndex = images.length - 1;
@@ -7280,6 +7386,8 @@ class ViewportController {
     this._setDisplayRuleNow(pendingRule === undefined ? null : pendingRule);
 
     this.clearViewport({ resetImageCache: false });
+    // The view was reset: the displayed area of a state that stayed on is applied anew.
+    if (isStillOn) Object.assign(this, { pendingPresentationStateCropApply: true, appliedPresentationStateCropKey: null });
     if (this.isImageSelectionActive()) {
       this.setViewerToolMode(this.getDefaultToolMode());
     }
@@ -7298,7 +7406,7 @@ class ViewportController {
         this.showLoadFailure(t("This slide could not be shown: {reason}", { reason: (error && error.message) || error }), (error && error.message) || t("Slide load failed"));
       });
     } else if (imageCount > 0) {
-      renderPromise = this.renderCurrentSeriesImage().catch((error) => {
+      renderPromise = (this.activePresentationStatePlan ? this._drawWithState() : this.renderCurrentSeriesImage()).catch((error) => {
         if (this._loadAbandoned(error)) return; // its window closed, or the page is being left: nothing to report there
         // A local file the viewer can't show is said in the pane and the status bar: not a fault of the page.
         if (error && error.localLoadFailure) console.warn("[viewer]", error.message, error.cause && error.cause.message);
@@ -7324,17 +7432,7 @@ class ViewportController {
         this.setStatusText(error.message || t("Key Object Selection load failed"));
       });
     } else if (prCount > 0) {
-      // A PR thumbnail is just another series thumbnail (see series-panel.js) - clicking/
-      // dragging it in only gives us an index, not a specific PR sopInstanceUID the way the old
-      // dropdown did, so resolve+activate the series' own first displayable PR here rather than
-      // requiring some earlier call to have already set activePresentationStatePlan. The
-      // top-of-function guard above already cleared any plan left over from a DIFFERENT series,
-      // so a plan still present here is already known to belong to this one.
-      // One that is opened again and can't be told now: no other takes its place.
-      if (!this.activePresentationStatePlan && (!sops || again >= 0)) {
-        this._activatePresentationStateForSeriesIndex(index, { displayableIndex: Math.max(0, again) });
-      }
-      renderPromise = this._renderContainer("pr", sops).catch((error) => {
+      renderPromise = this._renderContainer("pr", state ? [state] : sops).catch((error) => {
         if (this._loadAbandoned(error)) return; // its window closed, or the page is being left: nothing to report there
         console.error(error);
         this.setStatusText(error.message || t("Presentation State load failed"));
@@ -7829,10 +7927,7 @@ class ViewportController {
     return view;
   }
 
-  // Same reconciliation the old public clearActivePresentationState() did, minus the final
-  // render call - callers decide when/whether to re-render (_selectSeriesIndex's own top-of-
-  // function guard, the only remaining caller, is about to render whatever series is being
-  // navigated to anyway).
+  // The state that is on goes, without a redraw: callers decide about that.
   _clearActivePresentationStateInternal() {
     if (!this.selectedPresentationStateSopUid && !this.activePresentationStatePlan) return;
     this.activePresentationStateWarmedSeriesIds.forEach((seriesId) => {
@@ -7841,50 +7936,28 @@ class ViewportController {
     this.activePresentationStateWarmedSeriesIds = [];
     this.selectedPresentationStateSopUid = null;
     this.activePresentationStatePlan = null;
-    this.activePresentationStateSeriesIndex = null;
-    this.activePresentationStateLabel = null;
+    this.activePresentationStateSops = [];
     this.pendingPresentationStateCropApply = false;
-    this.appliedPresentationStateCropKey = null;
     this.clearPresentationStateAnnotations();
-    this.viewerImageState.zoom = 1;
-    this.viewerImageState.panX = 0;
-    this.viewerImageState.panY = 0;
-    this.applyViewerImageState();
+    if (this.appliedPresentationStateCropKey) this._leaveCrop();
   }
 
-  // Resolves seriesList[index]'s displayableIndex-th reachable presentation group (0 - the
-  // default - is "the first one", the initial-activation case: a PR series' thumbnail in
-  // series-panel.js only ever gives us an index, like any other series, not a specific PR
-  // sopInstanceUID) and sets it active: builds the full plan (window/crop/annotations, merged
-  // over every PR of the group - see mergePresentationStatePlans), a
-  // display label derived from whichever real series it actually modifies, and warms that
-  // series' cache at the PR's own window - all the same bookkeeping the old dropdown-driven
-  // applyPresentationState did, plus tracking activeContainerInstanceIndex/N-of-M so
-  // navigateContainerInstances knows where to resume stepping from. Called both by
-  // _selectSeriesIndex's own prCount branch (before it dispatches to renderFirstSeriesPr) and by
-  // navigateContainerInstances itself (to move to a different group). Returns whether a
-  // displayable PR was actually found and activated - false leaves the plan untouched (still
-  // whatever it was before this call).
-  _activatePresentationStateForSeriesIndex(index, { displayableIndex = 0 } = {}) {
-    const seriesInfo = this.studyEntry.seriesList[index];
-    const resolved = DV.resolvePresentationStateForSeries(seriesInfo, this.studyEntry, displayableIndex);
-    if (!resolved) return false;
-
-    this.selectedPresentationStateSopUid = resolved.sopInstanceUID;
-    this.activePresentationStatePlan = resolved.plan;
-    this.activePresentationStateSeriesIndex = index;
-    this.activePresentationStateLabel = resolved.label;
-    this.activePresentationStateSops = resolved.prMetadataList.map((pr) => String(pr.SOPInstanceUID || "").trim());
-    this.activeContainerInstanceIndex = resolved.containerIndex;
+  // `state`, one of getDisplayablePresentationStateInstances, is on from here: its plan (window, crop and annotations of each image), and the caches of
+  // its series at its window. Drawn by who calls.
+  _setPresentationState(state) {
+    const { plan } = state;
+    this.selectedPresentationStateSopUid = state.sopInstanceUID;
+    this.activePresentationStatePlan = plan;
+    this.activePresentationStateSops = state.prMetadataList.map((pr) => String(pr.SOPInstanceUID || "").trim());
+    this._stateMetadata = this.studyEntry.metadata;
+    this._stateHeaders = JSON.stringify(state.prMetadataList);
     this.pendingPresentationStateCropApply = true;
     this.appliedPresentationStateCropKey = null;
-
-    this.activePresentationStateWarmedSeriesIds = resolved.contributingSeriesIds;
-    this.activePresentationStateWarmedSeriesIds.forEach((seriesId) => {
-      this.studyStore.refreshCacheStateForWindowLevelChange(seriesId, resolved.plan.seriesWindowCenter, resolved.plan.seriesWindowWidth);
-      this.studyStore.prefetchSeriesForWindowLevelChange(this.studyEntry, seriesId, resolved.plan.seriesWindowCenter, resolved.plan.seriesWindowWidth);
+    this.activePresentationStateWarmedSeriesIds = state.contributingSeriesIds;
+    state.contributingSeriesIds.forEach((seriesId) => {
+      this.studyStore.refreshCacheStateForWindowLevelChange(seriesId, plan.seriesWindowCenter, plan.seriesWindowWidth);
+      this.studyStore.prefetchSeriesForWindowLevelChange(this.studyEntry, seriesId, plan.seriesWindowCenter, plan.seriesWindowWidth);
     });
-    return true;
   }
 
   scheduleViewportRender() {
@@ -8348,7 +8421,7 @@ if (DV.studyViews) {
   DV.studyViews.register({
     name: "the panes",
     shows: [
-      ".viewer-image", ".viewer-gpu-canvas", ".viewer-tile-canvas", ".tile-labels", ".viewer-pdf", ".viewer-sr", ".viewer-kos-caption", ".slide-hud", ".slide-tray",
+      ".viewer-image", ".viewer-gpu-canvas", ".viewer-tile-canvas", ".tile-labels", ".viewer-pdf", ".viewer-sr", ".slide-hud", ".slide-tray",
       ".viewer-pr-annotations", ".viewport-crosshair-overlay", ".viewer-measurements", ".viewport-probe-value", ".viewport-orientation-cube", ".viewport-hud",
     ],
     replaced: ({ grid, studyUid, sops }) => DV.eachPane(panesOf(grid, studyUid), "objects were replaced", (pane) => pane.followReplaced(sops)),

@@ -157,7 +157,8 @@ async function overlayOf(controller, { study, images }) {
   return series ? { entry, series } : null;
 }
 
-async function show(controller, colours, isStill) {
+// On `images` alone, a Set of SOP Instance UIDs: the others of the series stay plain.
+async function show(controller, colours, isStill, images) {
   const { PaneFusion } = DV;
   const { over } = colours;
   const why = PaneFusion.unavailableReason(controller, { overlay: !!over, stack: true });
@@ -167,7 +168,7 @@ async function show(controller, colours, isStill) {
   if (!colormap) return t("its colours can't be read here");
   const layers = PaneFusion.for(controller);
   if (!over) {
-    layers.setBaseColormap(colormap);
+    layers.setBaseColormap(colormap, { images });
     return "";
   }
   const found = await overlayOf(controller, over);
@@ -182,7 +183,7 @@ async function show(controller, colours, isStill) {
   if (!layers.transformOf(entry, series)) return t("the two series aren't registered");
   const find = (of, sop) => DV.findInstanceMetadataInStudy(entry.metadata, of, sop);
   const [window] = windowsOf(over.side, find).values();
-  await layers.startOverlay(entry, series, { colormap, opacity: over.opacity, window, transparentBelow: colours.transparentBelow, stack: true });
+  await layers.startOverlay(entry, series, { colormap, opacity: over.opacity, window, transparentBelow: colours.transparentBelow, stack: true, images });
   return "";
 }
 

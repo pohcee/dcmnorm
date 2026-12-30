@@ -112,8 +112,8 @@ const line = (images, choice) => (layer.lineOf(images, { marks: true, optional: 
 
 test("the pane's line tells nothing marked, failed and not analysed apart, and nothing of the results while marks are off", () => {
   const report = Cad.readReport(sr());
-  assert.equal(line(shown(1, report), { marks: false }), "CAD results: off");
-  assert.equal(line(shown(3, report), { marks: false }), "CAD results: off");
+  assert.equal(line(shown(1, report), { marks: false }), undefined);
+  assert.equal(line(shown(3, report), { marks: false }), undefined);
   assert.equal(line(shown(4, report), { marks: false }), undefined);
   assert.equal(line(shown(1, report)), "CAD: 2 marks · 1 optional mark hidden");
   assert.equal(line(shown(1, report), { optional: true }), "CAD: 3 marks");

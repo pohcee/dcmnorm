@@ -64,14 +64,14 @@ function wsIsPaperwork(series) {
 
 // Whether the wheel may land on this series.
 function wsIsLanding(series) {
-  if (!series || series.isKosReference || series.isPresentationStateReference || series.slide) return false;
+  if (!series || series.isKosReference || series.slide) return false;
   if (WS_SKIPPED_MODALITIES.has(wsModality(series)) || wsIsPaperwork(series)) return false;
   return wsImages(series).length > 0;
 }
 
 // Whether the wheel may leave this series at its end: a projection series, or one image, of single-frame images.
 function wsMayLeave(series) {
-  if (!series || series.isKosReference || series.isPresentationStateReference || series.slide) return false;
+  if (!series || series.isKosReference || series.slide) return false;
   const images = wsImages(series);
   if (images.some((inst) => wsFrames(inst) > 1)) return false;
   return WS_PROJECTION_MODALITIES.has(wsModality(series)) || images.length === 1;
@@ -132,7 +132,7 @@ function wsHandleWheel(controller, direction) {
   let pending;
   try {
     // Backwards the selection itself starts at the last image and frame: one render, nothing to follow up.
-    pending = controller._selectSeriesIndex(target, { atEnd: direction < 0, byReader: true });
+    pending = controller._selectSeriesIndex(target, { atEnd: direction < 0, byReader: true, keepsState: true });
   } catch (error) {
     pending = Promise.reject(error);
   }
