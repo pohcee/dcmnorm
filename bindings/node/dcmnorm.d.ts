@@ -212,7 +212,7 @@ export declare function renderPixels(source: DicomSource, frameIndex?: number, p
 export declare function transcodeTo(source: DicomSource, transferSyntaxUid: string, outputPath: string): Promise<void>;
 export declare function transcodeTo(source: DicomSource, transferSyntaxUid: string, outputPath?: null): Promise<Buffer>;
 /**
- * The frames that have a warning, in order. Ask this of the source of a transcode: the new file looks whole. Only JPEG 2000
+ * The frames that have a warning, in order. Ask this of the source of a transcode: its frames look whole. Only JPEG 2000
  * frames are checked, without decoding them; one that isn't listed has everything.
  */
 export declare function frameWarnings(source: DicomSource): Promise<FrameWarning[]>;

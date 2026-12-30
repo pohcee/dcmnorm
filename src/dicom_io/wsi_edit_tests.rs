@@ -3,14 +3,14 @@
 use std::io::Cursor;
 use std::path::PathBuf;
 
-use dcmnorm_core::value::DataSetSequence;
+use dcmnorm_core::value::{DataSetSequence, PixelFragmentSequence, Value};
 use dcmnorm_core::{DataElement, Length, PrimitiveValue, Tag, VR};
 use dcmnorm_dictionary::{tags, uids};
 use dcmnorm_object::{DefaultDicomObject, InMemDicomObject};
 
 use super::io::{read_dicom_bytes, read_dicom_file, transcode_dcmnorm_object, write_dicom_bytes};
 use super::wsi_edit::*;
-use super::{ApiErrorKind, BoundingBox, BoxLength};
+use super::{frame_warnings, ApiErrorKind, BoundingBox, BoxLength};
 
 const LEVELS: [&str; 3] = [
     "pyramid_l0_jpeg.dcm",
@@ -330,6 +330,98 @@ fn every_transfer_syntax_keeps_the_untouched_tiles() {
             assert_eq!(same, 11, "{uid}");
         }
     }
+}
+
+/// A tile that is encoded again looks whole afterwards. The others are stored as they were and still tell.
+#[test]
+fn painted_tiles_that_lacked_image_data_are_named() {
+    let base = open(LEVELS[0]);
+    let mut source = transcode_dcmnorm_object(&base, uids::JPEG2000_LOSSLESS).unwrap();
+    for tag in [
+        tags::LOSSY_IMAGE_COMPRESSION,
+        tags::LOSSY_IMAGE_COMPRESSION_RATIO,
+        tags::LOSSY_IMAGE_COMPRESSION_METHOD,
+        tags::DERIVATION_DESCRIPTION,
+    ] {
+        source.remove_element(tag);
+    }
+    let frames = fragments(&source);
+    let area = region(300, 300, 50, 60);
+    let touched = {
+        let (_, bytes) = one(&source, &redact(std::slice::from_ref(&area)));
+        let after = fragments(&read_dicom_bytes(&bytes).unwrap());
+        frames.iter().zip(&after).position(|(a, b)| a != b).unwrap()
+    };
+    // No packets, only the headers and the end marker.
+    let without_packets = |tile: &Vec<u8>| {
+        let sod = tile.windows(2).position(|m| m == [0xFF, 0x93]).unwrap();
+        let sot = tile
+            .windows(4)
+            .position(|m| m == [0xFF, 0x90, 0, 10])
+            .unwrap();
+        let mut cut = tile[..sod + 2].to_vec();
+        let length = (cut.len() - sot) as u32;
+        cut[sot + 6..sot + 10].copy_from_slice(&length.to_be_bytes());
+        cut.extend([0xFF, 0xD9]);
+        cut.resize(cut.len().next_multiple_of(2), 0);
+        cut
+    };
+    let damaged = |tiles: &[usize]| {
+        let mut object = source.clone();
+        let mut frames = frames.clone();
+        for &tile in tiles {
+            frames[tile] = without_packets(&frames[tile]);
+        }
+        object.put(DataElement::new(
+            tags::PIXEL_DATA,
+            VR::OB,
+            Value::PixelSequence(PixelFragmentSequence::new(Vec::new(), frames)),
+        ));
+        object
+    };
+    let other = (touched + 1) % frames.len();
+    let text = |object: &DefaultDicomObject, tag| {
+        let text = object.get(tag)?.to_str().ok()?.trim().to_owned();
+        Some(text)
+    };
+
+    let object = damaged(&[touched, other]);
+    let missing = frame_warnings(&object)
+        .iter()
+        .map(|w| (w.frame_index, w.warning))
+        .collect::<Vec<_>>();
+    let mut wanted = [touched, other].map(|tile| (tile, "image_data_missing"));
+    wanted.sort_unstable();
+    assert_eq!(missing, wanted);
+    let mut options = redact(std::slice::from_ref(&area));
+    options
+        .set
+        .push(("DerivationDescription".into(), "Edited".into()));
+    let (report, bytes) = one(&object, &options);
+    assert!(!report.all_tiles_encoded);
+    let after = read_dicom_bytes(&bytes).unwrap();
+    let note = format!(
+        "Edited\r\nImage data missing: frame {} of {} lacked part of its JPEG 2000 data when this file was converted. \
+         It has less detail than the original or blank parts.",
+        touched + 1,
+        frames.len()
+    );
+    assert_eq!(text(&after, tags::DERIVATION_DESCRIPTION), Some(note));
+    assert_eq!(
+        text(&after, tags::LOSSY_IMAGE_COMPRESSION).as_deref(),
+        Some("01")
+    );
+    let method = text(&after, tags::LOSSY_IMAGE_COMPRESSION_METHOD);
+    assert_eq!(method.as_deref(), Some("ISO_15444_1"));
+    let left = frame_warnings(&after);
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].frame_index, other);
+
+    // Only a tile that stays as it is.
+    let (_, bytes) = one(&damaged(&[other]), &redact(&[area]));
+    let after = read_dicom_bytes(&bytes).unwrap();
+    assert_eq!(text(&after, tags::DERIVATION_DESCRIPTION), None);
+    assert_eq!(text(&after, tags::LOSSY_IMAGE_COMPRESSION), None);
 }
 
 /// Slides often say how JPEG 2000 transforms their colors, or say RGB where the codestream has a

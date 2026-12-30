@@ -132,8 +132,9 @@ unless it's caught at the FFI boundary.
   set for it and nothing reports that (the CLI warns).
   `remove` takes the same paths. An empty value empties the attribute, a sequence too.
 - `transcode(file_path, output_path, transfer_syntax_uid) -> None`.
-  JPEG 2000 frames that lack image data are converted, and the new file looks whole; `frame_warnings(file_path)`
-  of the source tells which they are.
+  JPEG 2000 frames that lack image data are converted, and the new file says so in `LossyImageCompression` and
+  `DerivationDescription` (see `--check-dicom-logic` in `docs/cli.md`); `frame_warnings(file_path)` of the source
+  tells beforehand which they are.
   Converting a video corrects NumberOfFrames to the frames that are there, without a warning;
   ask `video_frame_count_note` about the file first if you need to know about missing frames.
 - `video_frame_count_note(file_path) -> str | None` - what to know before relying on the frames of

@@ -114,8 +114,9 @@ All functions operate synchronously on in-memory `Uint8Array` buffers after `awa
   set for it and nothing reports that (the CLI warns).
   `remove` takes the same paths. An empty value empties the attribute, a sequence too.
 - `transcode(bytes: Uint8Array, transferSyntaxUid: string): Uint8Array` —
-  JPEG 2000 frames that lack image data are converted, and the new file looks whole; `frameWarnings` of the source tells
-  which they are;
+  JPEG 2000 frames that lack image data are converted, and the new file says so in `LossyImageCompression` and
+  `DerivationDescription`; `frameWarnings` of the source tells
+  beforehand which they are;
   converting a video corrects NumberOfFrames to the frames that are there, without a warning;
   ask `videoFrameCountNote` about the file first if you need to know about missing frames.
 - `frameWarnings(bytes: Uint8Array): FrameWarning[]` — the frames whose stored bytes have something wrong with them, as
@@ -247,8 +248,8 @@ All functions operate synchronously on in-memory `Uint8Array` buffers after `awa
   decoded nevertheless: `"end_marker_missing"` for a JPEG 2000 frame that is whole but for its end marker,
   `"completeness_unknown"` for one of which that can't be told,
   `"image_data_missing"` for one that lacks part of its image data, which has less detail than it should or blank
-  parts, so say so wherever it is shown, also for a frame that is cut off after a whole tile-part, which transcoding
-  refuses; else `undefined`), `frameDecoderSupport(pixelFacts)` and
+  parts, so say so wherever it is shown, also for a frame that is cut off after a whole tile-part;
+  else `undefined`), `frameDecoderSupport(pixelFacts)` and
   `singleFrameObject(header, frameIndex, span, pixelFacts)`; for volumes of such frames
   `planVolume`, `packStoredLayers` and `finishVolume`, and `finishedVolumeSize(plan, targetMaxDim?)`:
   the `{width, height, depth}` of `finishVolume`'s texture before any frame is decoded. The Node,

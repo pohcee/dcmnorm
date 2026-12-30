@@ -27,7 +27,9 @@ use super::jpeg2000_openjpeg;
 use super::jpeg_ls;
 use super::jpeg_xl;
 use super::kakadu;
+use super::missing_data::MissingImageData;
 use super::mpeg;
+use super::render::without_cut_off_frames;
 use super::types::{DicomIoError, ReadError, TranscodeError, TransferSyntaxSupport, WriteError};
 use dcmnorm_jpeg2000::codestream as j2k_codestream;
 
@@ -1231,8 +1233,11 @@ pub fn can_encode_transfer_syntax(uid: &str) -> bool {
 /// them frame by frame: [`render_dicom_frame`](super::render_dicom_frame) with
 /// [`RenderOutputFormat::Raw`](super::RenderOutputFormat::Raw) gives the stored pixels of one frame.
 ///
-/// Warnings about the frames that it decodes go to the log only: [`frame_warnings`](super::frame_warnings) of the
-/// source gives them.
+/// JPEG 2000 frames that lack image data (`"image_data_missing"`), those that are cut off included, are converted as far as
+/// they go, and the new object says so: LossyImageCompression is `01`, with a ratio and method unless the object was marked
+/// as lossy before, and DerivationDescription names the frames, after any text that is there. ImageType and SOPInstanceUID
+/// stay as they are: set them where such an object is to be a DERIVED image of its own. Other warnings about frames go to
+/// the log only: [`frame_warnings`](super::frame_warnings) of the source gives them all.
 pub fn transcode_dcmnorm_object(
     object: &DefaultDicomObject,
     target_transfer_syntax_uid: &str,
@@ -1334,7 +1339,13 @@ pub(super) fn transcode_in_memory(
             }
         }
         PixelDataRepresentation::Encapsulated => {
+            let missing = MissingImageData::of(&transcoded);
+            if let Some(left) = without_cut_off_frames(&transcoded) {
+                transcoded = left;
+            }
             decode_pixel_data(&mut transcoded, source_ts)?;
+            // Before the encoders add their own steps.
+            missing.mark(&mut transcoded);
 
             if is_encapsulated_transfer_syntax(target_ts) {
                 encode_pixel_data(&mut transcoded, target_ts)?;

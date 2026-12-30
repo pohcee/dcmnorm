@@ -400,7 +400,7 @@ impl FrameDecoder {
     /// - `"completeness_unknown"`: whether its JPEG 2000 image data is all there couldn't be told.
     /// - `"image_data_missing"`: part of its JPEG 2000 image data isn't there. It has less detail than it should, or
     ///   blank parts, and nothing in the samples tells: say so wherever it is shown. A codestream that is cut off gives
-    ///   this too, if a tile-part of it is there in full. A transcode refuses that one.
+    ///   this too, if a tile-part of it is there in full.
     pub fn warning(&self) -> Option<&'static str> {
         self.warning
     }

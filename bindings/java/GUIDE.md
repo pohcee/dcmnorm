@@ -254,8 +254,9 @@ differs by build, so check it rather than assume. Transcoding failures are typed
 frame by frame; JPEG, JPEG-LS, JPEG 2000 (and HTJ2K), RLE, JPEG XL, deflate and the video syntaxes
 (MPEG-2 and H.264 both ways; HEVC is decoded only) go through the same call.
 
-JPEG 2000 frames that lack image data are converted, and the new file looks whole. Ask the source first:
-`Dcmnorm.frameWarnings(path)` lists such frames, with what is wrong with each.
+JPEG 2000 frames that lack image data are converted, and the new file says so in `LossyImageCompression` and
+`DerivationDescription`. `ImageType` and `SOPInstanceUID` stay as they are. `Dcmnorm.frameWarnings(path)` lists such frames of
+the source, with what is wrong with each.
 
 A write can transcode too: `Dcmnorm.write(ds, out, WriteOptions.transferSyntax(uid))`.
 

@@ -292,6 +292,11 @@ fn mark_as_lossy(object: &mut DefaultDicomObject, uid: &str, ratio: f64) {
         "1.2.840.10008.1.2.4.107" | "1.2.840.10008.1.2.4.108" => "ISO_23008_2",
         _ => "ISO_14496_10",
     };
+    add_lossy_step(object, method, format!("{ratio:.6}"));
+}
+
+/// LossyImageCompression `01`, and one more step in the ratios and methods.
+pub(super) fn add_lossy_step(object: &mut DefaultDicomObject, method: &str, ratio: String) {
     let mut ratios = timing::values(object, tags::LOSSY_IMAGE_COMPRESSION_RATIO);
     let mut methods = timing::values(object, tags::LOSSY_IMAGE_COMPRESSION_METHOD);
     // Value n of one belongs to value n of the other, and files often have only one of the two (our
@@ -299,7 +304,7 @@ fn mark_as_lossy(object: &mut DefaultDicomObject, uid: &str, ratio: f64) {
     let steps = ratios.len().max(methods.len());
     ratios.resize(steps, String::new());
     methods.resize(steps, String::new());
-    ratios.push(format!("{ratio:.6}"));
+    ratios.push(ratio);
     methods.push(method.to_owned());
 
     object.put(DataElement::new(

@@ -10,10 +10,10 @@ use dcmnorm_object::DefaultDicomObject;
 
 use super::{
     build_volume, build_volume_from_objects, check_dicom_logic, frame_warning, frame_warnings,
-    frame_warnings_source, index_frames, pack_dicom_frame_stack_texture, pack_dicom_frame_texture,
-    pack_volume_texture, read_dicom_bytes, read_dicom_file, redact_dicom_pixels_to_transfer_syntax,
-    render_all_dicom_frames, render_all_dicom_video_frames, render_dicom_frame,
-    render_dicom_frame_pixels, transcode_dcmnorm_object, transcode_dicom_bytes,
+    frame_warnings_source, index_frames, mark_missing_image_data, pack_dicom_frame_stack_texture,
+    pack_dicom_frame_texture, pack_volume_texture, read_dicom_bytes, read_dicom_file,
+    redact_dicom_pixels_to_transfer_syntax, render_all_dicom_frames, render_all_dicom_video_frames,
+    render_dicom_frame, render_dicom_frame_pixels, transcode_dcmnorm_object, transcode_dicom_bytes,
     transcode_dicom_file, write_dicom_bytes, DicomSource, FrameDecoder, FrameWarning,
     IndexFramesOptions, RenderOutputFormat, RenderPipelineOptions, TextureCompression,
 };
@@ -171,30 +171,236 @@ fn a_false_number_of_frames_is_an_error() {
     render_all_dicom_frames(&object, RenderOutputFormat::Png, &options).unwrap_err();
 }
 
-/// The new file would look whole.
+const EXPLICIT: &str = "1.2.840.10008.1.2.1";
+const HTJ2K_LOSSLESS: &str = "1.2.840.10008.1.2.4.201";
+const BASELINE: &str = "1.2.840.10008.1.2.4.50";
+
+/// The file that each way to convert `source` gives.
+fn conversions(
+    source: &mut DefaultDicomObject,
+    uid: &str,
+) -> Vec<(&'static str, DefaultDicomObject)> {
+    static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let count = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let name = format!("dcmnorm-missing-data-{}-{count}", std::process::id());
+    let folder = std::env::temp_dir().join(name);
+    std::fs::create_dir_all(&folder).unwrap();
+    let (input, output) = (folder.join("in.dcm"), folder.join("out.dcm"));
+    let bytes = write_dicom_bytes(source).unwrap();
+    std::fs::write(&input, &bytes).unwrap();
+    transcode_dicom_file(&input, &output, uid).unwrap();
+    let again = |bytes: Vec<u8>| read_dicom_bytes(bytes).unwrap();
+    let mut all = vec![
+        ("file", read_dicom_file(&output).unwrap()),
+        ("bytes", again(transcode_dicom_bytes(&bytes, uid).unwrap())),
+        ("object", transcode_dcmnorm_object(source, uid).unwrap()),
+        (
+            "redaction",
+            redact_dicom_pixels_to_transfer_syntax(source, uid, &[], [0; 3]).unwrap(),
+        ),
+    ];
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use super::streaming_transcode::{
+            prepare_streaming_dataset_for_dimse, receive_and_transcode_stream_to_file,
+        };
+        use dcmnorm_encoding::transfer_syntax::TransferSyntaxIndex as _;
+        use dcmnorm_transcode::TransferSyntaxRegistry;
+        let syntax = |uid: &str| TransferSyntaxRegistry.get(uid).unwrap();
+        if let Some(sending) = prepare_streaming_dataset_for_dimse(&input, uid).unwrap() {
+            let mut sent = Vec::new();
+            sending.write_to(&mut sent).unwrap();
+            let sent =
+                dcmnorm_object::InMemDicomObject::read_dataset_with_ts(&sent[..], syntax(uid))
+                    .unwrap();
+            let meta = dcmnorm_object::FileMetaTableBuilder::new().transfer_syntax(uid);
+            all.push(("sent", sent.with_meta(meta).unwrap()));
+        }
+        let source_syntax = syntax(source.meta().transfer_syntax());
+        if uid != BASELINE {
+            let mut wire = Vec::new();
+            source
+                .write_dataset_with_ts(&mut wire, source_syntax)
+                .unwrap();
+            let received = folder.join("received.dcm");
+            let mut file = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .open(&received)
+                .unwrap();
+            let meta = source.meta();
+            receive_and_transcode_stream_to_file(
+                &mut &wire[..],
+                source_syntax,
+                uid,
+                &meta.media_storage_sop_class_uid,
+                &meta.media_storage_sop_instance_uid,
+                &mut file,
+                &received,
+            )
+            .unwrap();
+            all.push(("received", read_dicom_file(&received).unwrap()));
+            assert_eq!(
+                std::fs::read_dir(&folder).unwrap().count(),
+                3,
+                "no file is left over"
+            );
+        }
+    }
+    std::fs::remove_dir_all(&folder).ok();
+    all
+}
+
+fn text(object: &DefaultDicomObject, tag: dcmnorm_core::Tag) -> Option<String> {
+    let element = object.get(tag)?;
+    Some(element.to_str().unwrap().trim().to_owned())
+}
+
+/// The new file looks whole, so it says for good that it isn't.
 #[test]
-fn cut_off_frames_are_not_converted() {
-    let explicit = "1.2.840.10008.1.2.1";
-    let convert = |frames: &[Vec<u8>]| {
-        let mut object = object(0.0, frames);
-        let folder = std::env::temp_dir().join(format!("dcmnorm-cut-off-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
-        let (input, output) = (folder.join("in.dcm"), folder.join("out.dcm"));
-        let bytes = write_dicom_bytes(&mut object).unwrap();
-        std::fs::write(&input, &bytes).unwrap();
-        let results = [
-            transcode_dicom_file(&input, &output, explicit).is_ok(),
-            transcode_dicom_bytes(bytes, explicit).is_ok(),
-            transcode_dcmnorm_object(&object, explicit).is_ok(),
-            redact_dicom_pixels_to_transfer_syntax(&object, explicit, &[], [0; 3]).is_ok(),
-        ];
-        std::fs::remove_dir_all(&folder).ok();
-        assert_eq!(results, [results[0]; 4]);
-        results[0]
+fn converted_files_say_that_image_data_was_missing() {
+    let note = "Image data missing: frames 2 to 3, 5 of 5 lacked part of their JPEG 2000 data when this file was \
+                converted. They have less detail than the original or blank parts.";
+    let frames = [
+        WHOLE.to_vec(),
+        incomplete(),
+        cut_off(),
+        without_end_marker(),
+        incomplete(),
+    ];
+    let mut source = object(0.0, &frames);
+    source.remove_element(tags::LOSSY_IMAGE_COMPRESSION);
+    source.put_str(tags::DERIVATION_DESCRIPTION, VR::ST, "Sharpened");
+    // A receiver converts several frames only if a table says where each begins.
+    let fragments = source.get(tags::PIXEL_DATA).unwrap().fragments().unwrap();
+    let fragments = fragments.to_vec();
+    let offsets = fragments.iter().scan(0, |at, fragment| {
+        let start = *at;
+        *at += 8 + fragment.len() as u32;
+        Some(start)
+    });
+    source.put(DataElement::new(
+        tags::PIXEL_DATA,
+        VR::OB,
+        PixelFragmentSequence::new(offsets.collect::<Vec<_>>(), fragments),
+    ));
+    let shown = |object: &DefaultDicomObject| {
+        let options = RenderPipelineOptions::default();
+        let all = render_all_dicom_frames(object, RenderOutputFormat::Raw, &options).unwrap();
+        all.into_iter().map(|frame| frame.bytes).collect::<Vec<_>>()
     };
-    assert!(convert(&[WHOLE.to_vec(), incomplete()]));
-    assert!(!convert(&[cut_off()]));
-    assert!(!convert(&[WHOLE.to_vec(), cut_off()]));
+    let wanted = shown(&source);
+    for uid in [EXPLICIT, HTJ2K_LOSSLESS] {
+        let all = conversions(&mut source, uid);
+        assert_eq!(all.len(), if uid == EXPLICIT { 6 } else { 5 });
+        for (way, new) in all {
+            assert_eq!(
+                text(&new, tags::LOSSY_IMAGE_COMPRESSION).as_deref(),
+                Some("01"),
+                "{way}"
+            );
+            let method = text(&new, tags::LOSSY_IMAGE_COMPRESSION_METHOD);
+            assert_eq!(method.as_deref(), Some("ISO_15444_1"), "{way}");
+            let ratio = text(&new, tags::LOSSY_IMAGE_COMPRESSION_RATIO).unwrap();
+            let stored: usize = frames
+                .iter()
+                .map(|frame| frame.len().next_multiple_of(2))
+                .sum();
+            let measured = (5 * 64 * 64 * 2) as f64 / stored as f64;
+            assert_eq!(ratio, format!("{measured:.2}"), "{way}");
+            let description = text(&new, tags::DERIVATION_DESCRIPTION).unwrap();
+            assert_eq!(description, format!("Sharpened\r\n{note}"), "{way}");
+            for tag in [
+                tags::IMAGE_TYPE,
+                tags::SOP_INSTANCE_UID,
+                tags::IMAGE_COMMENTS,
+            ] {
+                assert_eq!(text(&new, tag), text(&source, tag), "{way}");
+            }
+            assert_eq!(shown(&new), wanted, "{way}");
+            // The next conversion adds nothing.
+            let next = transcode_dcmnorm_object(&new, "1.2.840.10008.1.2.5").unwrap();
+            assert_eq!(
+                text(&next, tags::DERIVATION_DESCRIPTION).unwrap(),
+                description
+            );
+        }
+    }
+}
+
+#[test]
+fn whole_images_get_no_note() {
+    let mut source = object(0.0, &[WHOLE.to_vec(), without_end_marker()]);
+    source.remove_element(tags::LOSSY_IMAGE_COMPRESSION);
+    for (way, new) in conversions(&mut source, EXPLICIT) {
+        assert!(new.get(tags::LOSSY_IMAGE_COMPRESSION).is_none(), "{way}");
+        assert!(new.get(tags::DERIVATION_DESCRIPTION).is_none(), "{way}");
+    }
+    // Nor one that is copied as it is: its frames still tell.
+    let source = object(0.0, &[incomplete()]);
+    let same = transcode_dcmnorm_object(&source, source.meta().transfer_syntax()).unwrap();
+    assert!(same.get(tags::DERIVATION_DESCRIPTION).is_none());
+    assert_eq!(frame_warnings(&same).len(), 1);
+}
+
+#[test]
+fn a_ratio_that_is_there_stays_and_a_full_description_too() {
+    let mut source = object(0.0, &[incomplete()]);
+    source.put_str(tags::LOSSY_IMAGE_COMPRESSION, VR::CS, "01");
+    source.put_str(tags::LOSSY_IMAGE_COMPRESSION_RATIO, VR::DS, "12.5");
+    source.put_str(tags::LOSSY_IMAGE_COMPRESSION_METHOD, VR::CS, "ISO_15444_1");
+    let long = "x".repeat(1000);
+    source.put_str(tags::DERIVATION_DESCRIPTION, VR::ST, long.as_str());
+    source.put_str(tags::IMAGE_COMMENTS, VR::LT, "Good");
+    for (way, new) in conversions(&mut source, EXPLICIT) {
+        assert_eq!(
+            text(&new, tags::LOSSY_IMAGE_COMPRESSION_RATIO).as_deref(),
+            Some("12.5"),
+            "{way}"
+        );
+        assert_eq!(
+            text(&new, tags::DERIVATION_DESCRIPTION),
+            Some(long.clone()),
+            "{way}"
+        );
+        let comments = text(&new, tags::IMAGE_COMMENTS).unwrap();
+        assert!(
+            comments.starts_with("Good\r\nImage data missing: the image lacked part of its"),
+            "{way}"
+        );
+    }
+    // Encoding with loss after that is a step of its own.
+    source.remove_element(tags::LOSSY_IMAGE_COMPRESSION);
+    source.remove_element(tags::LOSSY_IMAGE_COMPRESSION_RATIO);
+    source.remove_element(tags::LOSSY_IMAGE_COMPRESSION_METHOD);
+    let new = transcode_dcmnorm_object(&source, "1.2.840.10008.1.2.4.91").unwrap();
+    assert_eq!(
+        text(&new, tags::LOSSY_IMAGE_COMPRESSION).as_deref(),
+        Some("01")
+    );
+}
+
+#[test]
+fn a_caller_can_write_the_note_again() {
+    let source = object(0.0, &[incomplete(), without_end_marker(), cut_off()]);
+    let warnings = frame_warnings(&source);
+    let converted = transcode_dcmnorm_object(&source, EXPLICIT).unwrap();
+    let mut edited = converted.clone();
+    mark_missing_image_data(&mut edited, &warnings);
+    assert!(edited == converted, "it is there already");
+    edited.put_str(tags::DERIVATION_DESCRIPTION, VR::ST, "Edited");
+    mark_missing_image_data(&mut edited, &warnings);
+    mark_missing_image_data(&mut edited, &warnings);
+    let note = text(&converted, tags::DERIVATION_DESCRIPTION).unwrap();
+    let wanted = format!("Edited\r\n{note}");
+    assert_eq!(text(&edited, tags::DERIVATION_DESCRIPTION), Some(wanted));
+    // Nothing to say.
+    let mut whole = object(0.0, &[WHOLE.to_vec(), WHOLE.to_vec()]);
+    let before = write_dicom_bytes(&mut whole).unwrap();
+    mark_missing_image_data(&mut whole, &warnings[1..2]);
+    mark_missing_image_data(&mut whole, &[]);
+    assert_eq!(write_dicom_bytes(&mut whole).unwrap(), before);
 }
 
 #[test]

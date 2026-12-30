@@ -649,7 +649,7 @@ def render_pixels(source, frame_index=0, **params):
 
 def frame_warnings(source):
     """The frames of a source whose stored bytes have something wrong with them: a list of :class:`FrameWarning`,
-    in the order of the frames. Ask this of the source of a transcode: the new file looks whole. Only JPEG 2000
+    in the order of the frames. Ask this of the source of a transcode: its frames look whole. Only JPEG 2000
     frames are checked, without decoding them; one that isn't listed has everything."""
     return [FrameWarning(*entry) for entry in _native._dataset_frame_warnings(source)]
 
