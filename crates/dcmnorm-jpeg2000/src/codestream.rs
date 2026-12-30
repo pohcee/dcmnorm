@@ -247,6 +247,10 @@ fn whole_tile_parts(codestream: &[u8]) -> Option<TileParts> {
             *expected = Some(total);
         }
         if length > codestream.len() - pos {
+            // Another tile-part after its start: the length is wrong, not the end missing.
+            if has_tile_part_inside(&codestream[pos + 12..]) {
+                return None;
+            }
             cut = true;
             break;
         }
@@ -262,6 +266,22 @@ fn whole_tile_parts(codestream: &[u8]) -> Option<TileParts> {
         count,
         complete,
         cut,
+    })
+}
+
+/// Whether another tile-part starts in `rest`, which begins after the SOT marker segment of one. Its packet data can't
+/// hold that marker (an FF there is followed by at most 8F), but the marker segments before the data can.
+fn has_tile_part_inside(rest: &[u8]) -> bool {
+    let mut pos = 0usize;
+    while let Some(&[0xFF, marker, high, low]) = rest.get(pos..pos + 4) {
+        if marker == SOD {
+            break;
+        }
+        pos += 2 + usize::from(u16::from_be_bytes([high, low]));
+    }
+    rest.get(pos..).is_some_and(|data| {
+        data.windows(4)
+            .any(|bytes| bytes == [0xFF, SOT, 0x00, 0x0A])
     })
 }
 
@@ -601,6 +621,14 @@ mod tests {
         };
         assert_eq!(damaged(&|s| s[parts[5] + 6] = 0x7F), None);
         assert_eq!(damaged(&|s| s[parts[5] + 9] ^= 0x01), None);
+        // The same in one that is cut off as well.
+        assert_eq!(
+            damaged(&|s| {
+                s.truncate(parts[8] + 20);
+                s[parts[5] + 6] = 0x7F;
+            }),
+            None
+        );
         assert_eq!(
             damaged(&|s| {
                 s.truncate(parts[8] + 20);

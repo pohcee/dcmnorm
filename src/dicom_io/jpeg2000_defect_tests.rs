@@ -161,6 +161,15 @@ fn cut_off_frames_are_shown_with_a_warning() {
     assert_eq!(decode(2), decode(1));
 }
 
+/// Nothing may be set aside for frames that a file only claims to have: this would take 24 GB.
+#[test]
+fn a_false_number_of_frames_is_an_error() {
+    let mut object = object(0.0, &[cut_off()]);
+    object.put_str(tags::NUMBER_OF_FRAMES, VR::IS, "1000000000");
+    let options = RenderPipelineOptions::default();
+    render_all_dicom_frames(&object, RenderOutputFormat::Png, &options).unwrap_err();
+}
+
 /// The new file would look whole.
 #[test]
 fn cut_off_frames_are_not_converted() {

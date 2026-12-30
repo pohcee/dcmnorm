@@ -4167,6 +4167,10 @@ fn without_cut_off_frames(object: &DefaultDicomObject) -> Option<DefaultDicomObj
         return None;
     }
     let number_of_frames = read_render_metadata(object).ok()?.number_of_frames;
+    // Every frame has a fragment. A file that claims more frames than that is for the transcode to refuse.
+    if number_of_frames > object.get(tags::PIXEL_DATA)?.fragments()?.len() {
+        return None;
+    }
     let left: Vec<Option<Vec<u8>>> = (0..number_of_frames)
         .map(|frame_index| jpeg2000_whole_part_of_cut_off_frame(object, frame_index))
         .collect();
