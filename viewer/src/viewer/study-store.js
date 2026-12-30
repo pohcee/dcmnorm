@@ -679,7 +679,7 @@ function supersededSopUids(metadata) {
   for (const series of (metadata && metadata.series) || []) {
     for (const inst of (series && series.instances) || []) {
       const sop = inst && inst.SOPInstanceUID;
-      if (!sop || Number(inst.Rows) > 0) continue; // an image is none of them, and a study has thousands
+      if (!sop) continue;
       const marker = workspaceMarkerOf(inst);
       if (marker) {
         owners.set(sop, String(marker.user || "").toLowerCase());

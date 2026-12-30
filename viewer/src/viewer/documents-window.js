@@ -53,8 +53,9 @@
   }
 
   // A slice of a stack that a workstation saved as Secondary Capture (a color map, a reformat): it has a place in the patient.
+  // Of an object of many frames one position says nothing of the others, so it stays a document.
   const has = (value) => value != null && text(value) !== "";
-  const isSlice = (inst) => !!inst && has(inst.ImagePositionPatient) && has(inst.ImageOrientationPatient);
+  const isSlice = (inst) => !!inst && !(Number(inst.NumberOfFrames) > 1) && has(inst.ImagePositionPatient) && has(inst.ImageOrientationPatient);
 
   // The study's documents in series order: what the window lists and the button counts. `isSlice`: one that counts as a
   // document only where the host says that it is one (its title or order).

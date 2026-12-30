@@ -101,6 +101,10 @@ test("a slice saved as Secondary Capture is no document, unless the host calls i
   h.source.instanceState = (_, sop) => ({ state: "complete", ...(sop === `${uid}.2` ? { title: "Map" } : {}) });
   h.api.update();
   assert.deepEqual(h.api.list().map((d) => d.title), ["Report", "Scan", "Map"]);
+  // One position says nothing of many frames: a document.
+  study.metadata.series.at(-1).instances[2].NumberOfFrames = 3;
+  h.api.update();
+  assert.deepEqual(h.api.list().map((d) => d.title), ["Report", "Scan", "Map", "TRAM"]);
 });
 
 test("the host's own titles and order: given ones first, in their order, the rest as they were", () => {
