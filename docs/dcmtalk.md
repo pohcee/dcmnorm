@@ -46,6 +46,13 @@ dcmtalk storescu somepacs.example.com:11112 test/files/dx.dcm
 dcmtalk storescu somepacs.example.com:11112 test/files/ --max-pdu 65536
 ```
 
+With `--never-transcode` a file is only sent in its own transfer syntax. One that the receiver doesn't
+accept in it is reported as failed, and the others are still sent; if the receiver accepts none of
+them, nothing is sent and the operation ends with an error. The option is no promise of the same
+bytes: a deflated file, and one that is no proper Part 10 file (no header, or one that names the
+wrong encoding), is read and written again in the same transfer syntax. The data set of every other file goes out
+byte for byte when its transfer syntax is accepted, with or without the option.
+
 A video is never compressed again with loss. One that is too long to send uncompressed (over 4 GiB)
 goes out in a lossless compressed transfer syntax only when the batch makes `dcmtalk` propose one
 (another file in it that has such a syntax) and the receiver accepts it: the fallback proposal

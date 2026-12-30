@@ -512,7 +512,11 @@ association open/close, each request/response, release/abort). `destination` is 
   no result, so fewer results than files means there were some. A file that turns out to be
   unreadable only later (cut off, say) raises `DcmnormException`, and the files after it are not
   sent; only a video then gets a result with an `error`, and the others still go out.
-  `neverTranscode(true)` means only each file's own transfer syntax is proposed.
+  `neverTranscode(true)` means that a file is only sent in
+  its own transfer syntax: one that the receiver doesn't accept in it gets a result with an `error`,
+  and the others still go out. If the receiver accepts none of them, the call fails. The option is
+  no promise of the same bytes: a deflated file, and one that is no proper Part 10 file (no header,
+  or one that names the wrong encoding), is read and written again in the same transfer syntax.
 - `Dcmnorm.findScu(destination, Map<String,String> query[, FindScuOptions]) -> List<String>` -
   performs a C-FIND (Study Root Query/Retrieve), blocking until it completes. `query` values: an
   empty string is a universal-match "return key" (mirrors findscu's bare `-k TAG`), non-empty

@@ -3059,7 +3059,6 @@ fn store_scu_transcodes_into_fallback_context_when_peer_rejects_native_transfer_
 }
 
 /// What came of sending files to a peer.
-#[cfg(feature = "video-codec")]
 struct Stored {
     /// The transfer syntax and the data set of each file that arrived.
     received: Vec<(String, Vec<u8>)>,
@@ -3075,7 +3074,6 @@ fn store_to_peer(files: &[PathBuf], transfer_syntaxes: &[&str], arriving: usize)
 }
 
 /// `store_to_peer`, with `never_transcode` as asked.
-#[cfg(feature = "video-codec")]
 fn store_to_peer_with(
     files: &[PathBuf],
     transfer_syntaxes: &[&str],
@@ -3338,6 +3336,72 @@ fn neighbour(dir: &Path, name: &str, uid: &str) -> PathBuf {
     path
 }
 
+/// `never_transcode` in a call with files of one SOP class in different transfer syntaxes: a file
+/// is not converted to what the receiver accepted for another one, and the others still go out.
+#[test]
+fn store_scu_with_never_transcode_converts_no_file_of_a_mixed_call() {
+    const EXPLICIT: &str = "1.2.840.10008.1.2.1";
+    const IMPLICIT: &str = "1.2.840.10008.1.2";
+    const DEFLATED: &str = "1.2.840.10008.1.2.1.99";
+    let dir = std::env::temp_dir().join(format!("dcmnorm-store-never-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let file = |name: &str, uid: &str| {
+        let object = read_dicom_file(fixture_path("mr_small.dcm")).unwrap();
+        let mut object = super::transcode_dcmnorm_object(&object, uid).unwrap();
+        object.put_str(tags::PATIENT_ID, VR::LO, name);
+        let path = dir.join(name);
+        write_dicom_file(&mut object, &path).unwrap();
+        path
+    };
+    let files = [
+        file("explicit", EXPLICIT),
+        file("implicit", IMPLICIT),
+        file("deflated", DEFLATED),
+    ];
+    let ids = |stored: &Stored| -> Vec<(String, String)> {
+        stored
+            .received
+            .iter()
+            .map(|(uid, bytes)| {
+                let ts = dcmnorm_encoding::TransferSyntaxIndex::get(
+                    &dcmnorm_transcode::TransferSyntaxRegistry,
+                    uid,
+                )
+                .unwrap();
+                let object = InMemDicomObject::read_dataset_with_ts(&bytes[..], ts).unwrap();
+                let id = object.element(tags::PATIENT_ID).unwrap().to_str().unwrap();
+                (id.trim_end().to_owned(), uid.clone())
+            })
+            .collect()
+    };
+    let pair = |id: &str, uid: &str| (id.to_owned(), uid.to_owned());
+
+    for (accepted, name, index) in [(IMPLICIT, "implicit", 1), (DEFLATED, "deflated", 2)] {
+        let stored = store_to_peer_with(&files, &[accepted], 1, true);
+        assert_eq!(ids(&stored), [pair(name, accepted)]);
+        assert_eq!(stored.results.len(), 3);
+        for (n, result) in stored.results.iter().enumerate() {
+            if n == index {
+                assert_eq!((result.status, &result.error), (0, &None));
+            } else {
+                assert_eq!(result.status, 0x0110);
+                let error = result.error.as_ref().unwrap();
+                assert!(
+                    error.contains("did not accept its transfer syntax"),
+                    "{error}"
+                );
+            }
+        }
+    }
+    // Without the option they are converted, as before.
+    let stored = store_to_peer_with(&files, &[IMPLICIT], 3, false);
+    assert_eq!(
+        ids(&stored),
+        ["explicit", "implicit", "deflated"].map(|name| pair(name, IMPLICIT))
+    );
+    fs::remove_dir_all(&dir).unwrap();
+}
+
 /// What the error of a video that stays behind says is true, whatever the neighbours of its SOP
 /// class made the receiver accept; and a lossless syntax that this build writes is a context.
 #[cfg(feature = "video-codec")]
@@ -3365,7 +3429,12 @@ fn store_scu_tells_the_truth_about_a_video_that_stays_behind() {
             assert_eq!((sent.status, &sent.error), (0, &None), "{uid}");
             assert_eq!(failed.status, 0x0110, "{uid}");
             let error = failed.error.as_ref().unwrap();
-            assert!(error.contains("the receiver accepted none"), "{error}");
+            let cause = if never_transcode {
+                "the receiver did not accept its transfer syntax"
+            } else {
+                "the receiver accepted none"
+            };
+            assert!(error.contains(cause), "{error}");
             for false_claim in ["lossy step", "no lossless", "4 GiB"] {
                 assert!(!error.contains(false_claim), "{uid}: {error}");
             }

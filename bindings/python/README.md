@@ -509,8 +509,11 @@ event - association open/close, each request/response, release/abort). `destinat
   out and gets no result, so fewer results than files means there were some. A file that turns out
   to be unreadable only later (cut off, say) raises `DcmnormError`, and the files after it are not
   sent; only a video then gets a result with an `error`, and the others still go out.
-  `never_transcode=True` means only each file's own
-  transfer syntax is proposed.
+  `never_transcode=True` means that a file is only sent in
+  its own transfer syntax: one that the receiver doesn't accept in it gets a result with an `error`,
+  and the others still go out. If the receiver accepts none of them, the call fails. The option is
+  no promise of the same bytes: a deflated file, and one that is no proper Part 10 file (no header,
+  or one that names the wrong encoding), is read and written again in the same transfer syntax.
 - `start_store_scu(...) -> StoreScuHandle` - same shape as `start_echo_scu`, for `store_scu`.
 - `find_scu(destination, query: dict[str,str], calling_ae_title=None, called_ae_title=None, max_pdu_length=None, timeout_ms=None, on_log=None, information_model=None, identifier_json=None, negotiation=None) -> list[str]`
   - performs a C-FIND (Study Root Query/Retrieve), blocking until it completes. `query` values: an
