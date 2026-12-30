@@ -9,10 +9,10 @@ description: Read, inspect, edit, anonymize, convert, transcode, and render DICO
 
 ## Setup
 
-This skill is written for **dcmnorm 0.54.0**. Before the first `dcmnorm` or `dcmtalk` command in a session, run `dcmnorm --version` (it prints e.g. `dcmnorm 0.7.2-<build id>`).
+This skill is written for **dcmnorm 0.56.0**. Before the first `dcmnorm` or `dcmtalk` command in a session, run `dcmnorm --version` (it prints e.g. `dcmnorm 0.7.2-<build id>`).
 
-- **Found, version 0.54.0 or newer:** go ahead.
-- **Not found, or older:** stop and tell the user this skill needs the dcmnorm command-line tools (`dcmnorm` and `dcmtalk`, version 0.54.0 or newer), and that the dcmnorm project's README lists the ways to get them (a Python package of prebuilt binaries, release archives, a Debian package and a container image). Don't install anything yourself, and don't substitute another DICOM tool without asking. If the user says the tools are installed but the command isn't found, ask for the full path to the `dcmnorm` binary and use that.
+- **Found, version 0.56.0 or newer:** go ahead.
+- **Not found, or older:** stop and tell the user this skill needs the dcmnorm command-line tools (`dcmnorm` and `dcmtalk`, version 0.56.0 or newer), and that the dcmnorm project's README lists the ways to get them (a Python package of prebuilt binaries, release archives, a Debian package and a container image). Don't install anything yourself, and don't substitute another DICOM tool without asking. If the user says the tools are installed but the command isn't found, ask for the full path to the `dcmnorm` binary and use that.
 
 MPEG-2, H.264 and HEVC video and `.mp4`/`.mov` output are built in, so no video needs another program. HEVC is only read: to store a video, use H.264 or MPEG-2. `dcmnorm --list-transfer-syntaxes` shows what the installed build can decode and encode.
 
@@ -385,6 +385,8 @@ Query a peer's studies (C-FIND) — keys are DICOM keywords, `KEY=VALUE` to matc
 ```bash
 dcmtalk findscu pacs:11112 -k PatientID=12345 -k StudyDate
 ```
+
+A value can have wildcards (`-k "PatientName=SMI*"`), be a date or time range (`-k StudyDate=20261201-20261203`, `20261201-`, `-20261203`) or a list (`-k 'ModalitiesInStudy=CT\PT'`). `--model patient` queries Patient Root; `-k QueryRetrieveLevel=PATIENT` (or `SERIES`, `IMAGE`) another level. A warning on stderr that the peer did not support every key means the matches may be more than was asked for: check them.
 
 Ask a peer to push a study to another AE title it already knows (C-MOVE):
 
