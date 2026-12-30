@@ -21,5 +21,6 @@ path = "src/lib.rs"
 dcmnorm-core = { path = "../dcmnorm-core", version = "=0.57.0" }
 dcmnorm-dictionary = { path = "../dcmnorm-dictionary", version = "=0.57.0" }
 encoding = "0.2.33"
+encoding-index-japanese = "1.20141219.5"
 byteordered = "0.6"
 snafu = "0.8"

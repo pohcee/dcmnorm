@@ -6,7 +6,9 @@
 //! 0xA1-0xFE in pairs), `ESC - A` ISO 8859-1 to G1, `ESC ( B` ASCII back to G0, and so on. At
 //! each delimiter (value `\`, Person Name component `^` and group `=`, and CR, LF, TAB, FF) the
 //! designations revert to those of the first value of Specific Character Set
-//! (PS3.5 6.1.2.5.3). Decoding follows those rules to Unicode; encoding produces the escape
+//! (PS3.5 6.1.2.5.3). A byte 0x5C is such a delimiter only while G0 takes single bytes: in
+//! JIS X 0208 and JIS X 0212 it is also half of a character (`目` is 0x4C 0x5C), so values are
+//! split here and not by looking for the byte (pohcee/dcmnorm#290). Decoding follows those rules to Unicode; encoding produces the escape
 //! sequences for the declared character sets, so values read this way are written back in the
 //! same repertoires.
 
@@ -15,6 +17,7 @@ use encoding::all::{
     ISO_8859_7, ISO_8859_8, WINDOWS_1254, WINDOWS_31J, WINDOWS_874, WINDOWS_949,
 };
 use encoding::{DecoderTrap, EncoderTrap, Encoding};
+use encoding_index_japanese::jis0212;
 
 /// A Defined Term of Specific Character Set taking part in ISO 2022 code extension.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, PartialOrd, Ord, Hash)]
@@ -148,6 +151,9 @@ enum G0 {
     Jis0208,
     /// JIS X 0212 (ISO-IR 159), two bytes per character
     Jis0212,
+    /// JIS X 0201 Katakana in G0 (`ESC ( I`). DICOM only has it in G1, but text taken over from
+    /// ISO-2022-JP can hold it. Read, never written.
+    Katakana,
 }
 
 /// The character set designated to G1 (bytes 0xA1-0xFE).
@@ -162,6 +168,37 @@ enum G1 {
     Gb2312,
     /// an ISO 8859 right-hand part
     Single(Term),
+}
+
+/// The designations in effect at a position of a text.
+#[derive(Debug, Copy, Clone)]
+struct State {
+    g0: G0,
+    g1: G1,
+    /// The last G1 set an escape sequence designated, for bytes that come after a delimiter
+    /// although nothing is designated any more: `^` and `=` end a designation in a Person Name
+    /// but not in other text, and some writers designate once for several lines.
+    last_g1: G1,
+    /// Where the current run of bytes 0x21-0x7E ends, once it had to be looked up.
+    run_end: usize,
+}
+
+/// The next piece of a text.
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+enum Unit {
+    /// an escape sequence that designates a character set
+    Designation,
+    /// one byte below 0x80 that stands for itself
+    Ascii(u8),
+    /// one byte of JIS X 0201 Katakana in G0
+    Katakana(u8),
+    /// a character of a two-byte set in G0
+    Pair0208(u8, u8),
+    Pair0212(u8, u8),
+    /// half of a two-byte character
+    Broken,
+    /// one byte, or the two bytes of a character, in the G1 set
+    High(G1),
 }
 
 /// The character sets declared by a multi-valued Specific Character Set.
@@ -222,74 +259,146 @@ impl Iso2022 {
         (G0::Ascii, g1)
     }
 
+    /// The character set of a data set that declares only `code`.
+    pub(crate) fn single(code: &str) -> Option<Self> {
+        Self::from_codes(&[code])
+    }
+
+    fn start(&self) -> State {
+        let (g0, g1) = self.initial_state();
+        State {
+            g0,
+            g1,
+            last_g1: G1::None,
+            run_end: 0,
+        }
+    }
+
+    /// The piece of `text` at `i` and its length in bytes, with `state` brought up to date.
+    fn next_unit(&self, text: &[u8], i: usize, state: &mut State) -> (Unit, usize) {
+        let byte = text[i];
+        if byte == 0x1B {
+            return match parse_escape(&text[i + 1..]) {
+                Some((consumed, designation)) => {
+                    match designation {
+                        Designation::G0(set) => state.g0 = set,
+                        Designation::G1(set) => {
+                            state.g1 = set;
+                            state.last_g1 = set;
+                        }
+                    }
+                    (Unit::Designation, 1 + consumed)
+                }
+                None => (Unit::Ascii(byte), 1),
+            };
+        }
+        if byte < 0x80 {
+            if is_graphic(byte) {
+                let g0 = state.g0;
+                match g0 {
+                    G0::Ascii => {}
+                    G0::Katakana if byte < 0x60 => return (Unit::Katakana(byte), 1),
+                    G0::Katakana => return (Unit::Broken, 1),
+                    G0::Jis0208 | G0::Jis0212 if self.is_bare_delimiter(text, i, state) => {}
+                    set => {
+                        return match text.get(i + 1) {
+                            Some(&second) if is_graphic(second) && set == G0::Jis0208 => {
+                                (Unit::Pair0208(byte, second), 2)
+                            }
+                            Some(&second) if is_graphic(second) => {
+                                (Unit::Pair0212(byte, second), 2)
+                            }
+                            _ => (Unit::Broken, 1),
+                        };
+                    }
+                }
+            }
+            if is_delimiter(byte) {
+                let (g0, g1) = self.initial_state();
+                state.g0 = g0;
+                state.g1 = g1;
+            }
+            return (Unit::Ascii(byte), 1);
+        }
+        let set = match state.g1 {
+            G1::None => state.last_g1,
+            set => set,
+        };
+        match set {
+            G1::Ksc | G1::Gb2312 if text.get(i + 1).is_some_and(|b| *b >= 0xA1) => {
+                (Unit::High(set), 2)
+            }
+            // half a character: read Latin-1, as without a G1 set
+            G1::Ksc | G1::Gb2312 => (Unit::High(G1::None), 1),
+            set => (Unit::High(set), 1),
+        }
+    }
+
+    /// Whether the byte 0x5C at `i`, where a two-byte character should begin, is a delimiter
+    /// whose writer didn't return to ASCII before it, as the standard asks for and dcmnorm up to
+    /// 0.57.0 failed to do. It is when the bytes up to the next escape sequence, space or control
+    /// character don't make whole characters.
+    fn is_bare_delimiter(&self, text: &[u8], i: usize, state: &mut State) -> bool {
+        if text[i] != b'\\' {
+            return false;
+        }
+        if state.run_end <= i {
+            let run = text[i..].iter().take_while(|b| is_graphic(**b)).count();
+            state.run_end = i + run;
+        }
+        (state.run_end - i) % 2 == 1
+    }
+
+    /// The values of `text`, separated by the backslashes that are delimiters.
+    pub(crate) fn split_values<'a>(&self, text: &'a [u8]) -> Vec<&'a [u8]> {
+        let mut state = self.start();
+        let mut values = Vec::new();
+        let (mut start, mut i) = (0, 0);
+        while i < text.len() {
+            let (unit, length) = self.next_unit(text, i, &mut state);
+            if unit == Unit::Ascii(b'\\') {
+                values.push(&text[start..i]);
+                start = i + length;
+                // each value is decoded by itself
+                state = self.start();
+            }
+            i += length;
+        }
+        values.push(&text[start..]);
+        values
+    }
+
     pub(crate) fn decode(&self, text: &[u8]) -> String {
-        let (initial_g0, initial_g1) = self.initial_state();
-        let (mut g0, mut g1) = (initial_g0, initial_g1);
+        let mut state = self.start();
         let mut out = String::with_capacity(text.len());
         let mut i = 0;
         while i < text.len() {
-            let byte = text[i];
-            if byte == 0x1B {
-                if let Some((consumed, designation)) = parse_escape(&text[i + 1..]) {
-                    match designation {
-                        Designation::G0(set) => g0 = set,
-                        Designation::G1(set) => g1 = set,
-                    }
-                    i += 1 + consumed;
-                } else {
-                    out.push('\u{1B}');
-                    i += 1;
+            let (unit, length) = self.next_unit(text, i, &mut state);
+            let bytes = &text[i..i + length];
+            match unit {
+                Unit::Designation => {}
+                Unit::Ascii(byte) => out.push(byte as char),
+                Unit::Katakana(byte) => {
+                    out.push_str(&decode_lossy(WINDOWS_31J, &[byte | 0x80]));
                 }
-                continue;
-            }
-            if byte < 0x80 {
-                if g0 != G0::Ascii && (0x21..0x7F).contains(&byte) {
-                    match text.get(i + 1) {
-                        Some(&second) if (0x21..0x7F).contains(&second) => {
-                            let bytes: &[u8] = if g0 == G0::Jis0208 {
-                                &[byte | 0x80, second | 0x80]
-                            } else {
-                                &[0x8F, byte | 0x80, second | 0x80]
-                            };
-                            out.push_str(&decode_lossy(EUC_JP, bytes));
-                            i += 2;
-                        }
-                        _ => {
-                            out.push('\u{FFFD}');
-                            i += 1;
-                        }
-                    }
-                    continue;
+                Unit::Pair0208(first, second) => {
+                    out.push_str(&decode_lossy(EUC_JP, &[first | 0x80, second | 0x80]));
                 }
-                out.push(byte as char);
-                if is_delimiter(byte) {
-                    g0 = initial_g0;
-                    g1 = initial_g1;
+                Unit::Pair0212(first, second) => {
+                    out.push_str(&decode_lossy(EUC_JP, &[0x8F, first | 0x80, second | 0x80]));
                 }
-                i += 1;
-                continue;
-            }
-            match g1 {
-                G1::Ksc | G1::Gb2312 if text.get(i + 1).is_some_and(|b| *b >= 0xA1) => {
-                    let encoding: &dyn Encoding = if g1 == G1::Ksc { WINDOWS_949 } else { GBK };
-                    out.push_str(&decode_lossy(encoding, &text[i..i + 2]));
-                    i += 2;
-                }
-                G1::Katakana => {
-                    out.push_str(&decode_lossy(WINDOWS_31J, &text[i..i + 1]));
-                    i += 1;
-                }
-                G1::Single(term) => {
+                Unit::Broken => out.push('\u{FFFD}'),
+                Unit::High(G1::Ksc) => out.push_str(&decode_lossy(WINDOWS_949, bytes)),
+                Unit::High(G1::Gb2312) => out.push_str(&decode_lossy(GBK, bytes)),
+                Unit::High(G1::Katakana) => out.push_str(&decode_lossy(WINDOWS_31J, bytes)),
+                Unit::High(G1::Single(term)) => {
                     let (encoding, _) = term.single_byte_g1().expect("single-byte G1 set");
-                    out.push_str(&decode_lossy(encoding, &text[i..i + 1]));
-                    i += 1;
+                    out.push_str(&decode_lossy(encoding, bytes));
                 }
                 // no G1 designation: as the default repertoire decoder does, read Latin-1
-                _ => {
-                    out.push(byte as char);
-                    i += 1;
-                }
+                Unit::High(G1::None) => out.extend(bytes.iter().map(|b| *b as char)),
             }
+            i += length;
         }
         out
     }
@@ -363,7 +472,7 @@ fn designation_term(designation: Designation) -> Option<Term> {
     match designation {
         Designation::G0(G0::Jis0208) => Some(Term::Ir87),
         Designation::G0(G0::Jis0212) => Some(Term::Ir159),
-        Designation::G0(G0::Ascii) => None,
+        Designation::G0(G0::Ascii | G0::Katakana) => None,
         Designation::G1(G1::Katakana) => Some(Term::Ir13),
         Designation::G1(G1::Ksc) => Some(Term::Ir149),
         Designation::G1(G1::Gb2312) => Some(Term::Ir58),
@@ -384,6 +493,15 @@ fn encode_in(term: Term, ch: char) -> Option<(Vec<u8>, Designation)> {
                 (
                     bytes.iter().map(|b| b & 0x7F).collect(),
                     Designation::G0(G0::Jis0208),
+                )
+            })
+        }
+        Term::Ir159 => {
+            let index = jis0212::backward(ch as u32);
+            (index != 0xFFFF).then(|| {
+                (
+                    vec![(index / 94) as u8 + 0x21, (index % 94) as u8 + 0x21],
+                    Designation::G0(G0::Jis0212),
                 )
             })
         }
@@ -419,6 +537,7 @@ fn escape_for_g0(set: G0) -> &'static [u8] {
         G0::Ascii => b"\x1b(B",
         G0::Jis0208 => b"\x1b$B",
         G0::Jis0212 => b"\x1b$(D",
+        G0::Katakana => b"\x1b(I",
     }
 }
 
@@ -440,6 +559,7 @@ fn escape_for_g1(set: G1) -> Vec<u8> {
 fn parse_escape(rest: &[u8]) -> Option<(usize, Designation)> {
     Some(match rest {
         [b'(', b'B' | b'J', ..] => (2, Designation::G0(G0::Ascii)),
+        [b'(', b'I', ..] => (2, Designation::G0(G0::Katakana)),
         [b')', b'I', ..] => (2, Designation::G1(G1::Katakana)),
         [b'$', b'B' | b'@', ..] => (2, Designation::G0(G0::Jis0208)),
         [b'$', b'(', b'D', ..] => (3, Designation::G0(G0::Jis0212)),
@@ -451,6 +571,11 @@ fn parse_escape(rest: &[u8]) -> Option<(usize, Designation)> {
         ),
         _ => return None,
     })
+}
+
+/// The bytes that G0 character sets use.
+fn is_graphic(byte: u8) -> bool {
+    (0x21..0x7F).contains(&byte)
 }
 
 /// The delimiters after which designations revert to value 1's (PS3.5 6.1.2.5.3).
@@ -546,5 +671,103 @@ mod tests {
             charset(&["", "ISO 2022 IR 87"]).decode(b"a\x1b%Gb"),
             "a\u{1b}%Gb"
         );
+    }
+
+    /// Splitting and decoding `bytes` gives `values`, and so does what is written for them.
+    fn check(codes: &[&str], bytes: &[u8], values: &[&str]) {
+        let codec = charset(codes);
+        let read = |bytes: &[u8]| -> Vec<String> {
+            codec
+                .split_values(bytes)
+                .into_iter()
+                .map(|value| codec.decode(value))
+                .collect()
+        };
+        assert_eq!(read(bytes), values);
+        let written: Vec<Vec<u8>> = values.iter().map(|v| codec.encode(v).unwrap()).collect();
+        assert_eq!(read(&written.join(&b'\\')), values);
+    }
+
+    /// pohcee/dcmnorm#290: 0x5C is the second byte of `目` and the first of `廣`'s row 60.
+    #[test]
+    fn a_backslash_byte_within_a_character_does_not_split() {
+        let bytes = b"\x1b$BFsCzL\\\x1b(B\\\x1b$BL\\Gr\x1b(B\\X";
+        check(&["", "ISO 2022 IR 87"], bytes, &["二丁目", "目白", "X"]);
+        check(&["ISO 2022 IR 87"], bytes, &["二丁目", "目白", "X"]);
+        // the first byte, and both
+        check(
+            &["", "ISO 2022 IR 87"],
+            b"\x1b$B\\!\\\\\x1b(B\\A",
+            &["棔樛", "A"],
+        );
+        check(
+            &["", "ISO 2022 IR 87", "ISO 2022 IR 159"],
+            b"\x1b$(D0\\\x1b$BL\\\x1b(B\\X",
+            &["伙目", "X"],
+        );
+        check(
+            &["ISO 2022 IR 13", "ISO 2022 IR 87"],
+            b"\xd2\xbc\xde\xdb\\\x1b$BL\\Gr\x1b(B",
+            &["ﾒｼﾞﾛ", "目白"],
+        );
+        check(
+            &["", "ISO 2022 IR 58"],
+            b"\x1b$)A\xd6\xd0\\\x1b$)A\xc2\xb7",
+            &["中", "路"],
+        );
+        check(
+            &["", "ISO 2022 IR 149"],
+            b"\x1b$)C\xb0\xa1\\\x1b$)C\xb3\xaa",
+            &["가", "나"],
+        );
+    }
+
+    /// dcmnorm up to 0.57.0 left a value in JIS X 0208 at its end.
+    #[test]
+    fn splits_after_a_value_that_does_not_return_to_ascii() {
+        let codec = charset(&["ISO 2022 IR 87"]);
+        let read = |bytes: &'static [u8]| -> Vec<String> {
+            let values = codec.split_values(bytes);
+            values.into_iter().map(|v| codec.decode(v)).collect()
+        };
+        assert_eq!(read(b"\x1b$BL\\\\\x1b$BGr"), ["目", "白"]);
+        assert_eq!(read(b"\x1b$BGr\\AB"), ["白", "AB"]);
+        assert_eq!(read(b"\x1b$BGr\\"), ["白", ""]);
+        assert_eq!(read(b""), [""]);
+    }
+
+    /// `=` ends a designation in a Person Name only.
+    #[test]
+    fn text_after_an_equals_sign_keeps_its_character_set() {
+        let codec = charset(&["", "ISO 2022 IR 149"]);
+        assert_eq!(codec.decode(b"\x1b$)C\xb0\xa1=\xb3\xaa"), "가=나");
+        assert_eq!(codec.decode(b"\xb0"), "\u{b0}", "nothing designated");
+    }
+
+    #[test]
+    fn katakana_in_g0_is_read() {
+        let codec = charset(&["", "ISO 2022 IR 87"]);
+        assert_eq!(codec.decode(b"\x1b(I1\\\x1b(BA"), "ｱﾜA");
+        assert_eq!(codec.split_values(b"\x1b(I1\\\x1b(B\\A").len(), 2);
+    }
+
+    #[test]
+    fn writes_jis_x_0212() {
+        let codec = charset(&["", "ISO 2022 IR 87", "ISO 2022 IR 159"]);
+        let bytes = b"\x1b$BL\\\x1b$(D0\\\x1b(B";
+        assert_eq!(codec.encode("目伙").unwrap(), bytes);
+        assert_eq!(codec.decode(bytes), "目伙");
+        for index in 0..94 * 94 {
+            let bytes = [
+                b"\x1b$(D".as_slice(),
+                &[(index / 94) as u8 + 0x21, (index % 94) as u8 + 0x21],
+                b"\x1b(B",
+            ]
+            .concat();
+            let text = codec.decode(&bytes);
+            if text != "\u{FFFD}" {
+                assert_eq!(codec.decode(&codec.encode(&text).unwrap()), text);
+            }
+        }
     }
 }
