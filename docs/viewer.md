@@ -846,6 +846,17 @@ the lossless-only JPEG 2000, JPEG XL and HTJ2K syntaxes, RLE, deflate, uncompres
 their series has, tiles when any that is shown has. Another image has no such word. A fused series isn't looked at: the word is about
 the pane's own.
 
+<a id="image-data-missing"></a>**Image data missing.** A JPEG 2000 or HTJ2K image whose file lacks part of its data (tile-parts that were lost before it was
+stored) is shown, as what is left may be needed, with **Image data missing** near the top of the pane. The words' tooltip, and a
+click on them, say more: areas may be blurred or blank, and detail may be lost. A frame has them when that frame lacks data, a
+plane and a 3D view when any image of their series does, tiles and a slide when any that is shown does. Nothing turns them off. An
+image that lacks only its end marker is whole and has no such words. A fused series isn't looked at.
+`source.frameWarnings(studyUid, sopUid)` gives `[{frameIndex, warning}]` for the frames decoded so far, or null: `warning` is
+`"image_data_missing"` or `"end_marker_missing"`, as dcmnorm's `FrameDecoder.warning`. A source of a host's own that has this
+method (it is optional) gets the words too. The textures of the source say the same: `texture.warning`, a stack's
+`texture.layerWarnings`, and a volume's `texture.sliceWarnings` in the order of its slices. Assets that were
+[prepared](viewer-host-contract.md) with an earlier version say nothing of it: prepare those of JPEG 2000 images again.
+
 **Diagnostics.** For whoever looks into a slow study, **Info > Diagnostics** opens a row above the status bar: how long
 the start, the headers and the last image took, how many frames came out of prepared assets and how many out of files,
 and how much of each series can be shown at once. In a viewer narrower than 900 px or lower than 560 px (the element's
@@ -1558,7 +1569,7 @@ await mount(element, { storage, studyUid, config: { overlay }, studyRoles: { [fi
 ```
 
 **A corner** (`tl`, `tr`, `bl`, `br`) is a list of lines, a line is a list of values, shown with " · " between them. A value that the image
-doesn't have isn't shown, nor a line without any. Where a pane is too low for all its lines, the last ones of plain text are left out, never what the viewer has to say (`study`, `notes`, `lossy`). A value is one of:
+doesn't have isn't shown, nor a line without any. Where a pane is too low for all its lines, the last ones of plain text are left out, never what the viewer has to say (`study`, `notes`, `lossy`). "Image data missing" is no part of a corner: no rule moves or hides it. A value is one of:
 
 - `{ value }`, what the viewer calculates: `series`, `image`, `window`, `zoom`, `link`, `study` (the study's date, or which prior it is),
   `notes` (registration, fusion, what is missing or failed), `lossy`; on slides `magnification`, `slide`, `level`, `focalPlane`, `opticalPath`

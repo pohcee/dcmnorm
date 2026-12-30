@@ -129,6 +129,7 @@ impl Grid {
             study_instance_uid: None,
             gantry_tilt_deg: 0.0,
             desheared: false,
+            warning: None,
         }
     }
 }

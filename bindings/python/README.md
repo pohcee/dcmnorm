@@ -384,9 +384,13 @@ samples = memoryview(frame.data).cast("H")                  # sample_format 'uin
   `data` (bytes). Reads only that frame's span of a file, with the GIL released. Pass `index` to
   decode many frames without re-indexing; without it, a `bad_span` from offset-table spans
   re-indexes by scanning once.
-- `FrameDecoder(pixel)` - `width`, `height`, `sample_format`, `frame_bytes` and
+- `FrameDecoder(pixel)` - `width`, `height`, `sample_format`, `frame_bytes`, `warning` and
   `decode(span) -> bytes`, `span` being the bytes of one `spans` entry; keeps its scratch buffer
-  between frames.
+  between frames. `warning` says what was wrong with the last frame, which was decoded nevertheless,
+  and is None if nothing was: `'end_marker_missing'` (a JPEG 2000 codestream that lacks only its end marker; the samples are right) or
+  `'image_data_missing'` (part of the JPEG 2000 image data isn't there: less detail than there should be, or blank
+  parts, so say so wherever it is shown).
+  A `DecodedFrame` has it too, and so have the texture exports (`layer_warnings` for each layer).
 - `frame_decoder_support(pixel) -> str | None` - None when `FrameDecoder` handles the layout, else
   why not (`'bits_allocated'`, `'samples_per_pixel'`, `'photometric'`, `'transfer_syntax'`).
 - `single_frame_object(header, frame_index, span, pixel) -> bytes` - one frame as its own 1-frame

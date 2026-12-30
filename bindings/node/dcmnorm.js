@@ -600,7 +600,7 @@ async function decodeFrame(source, frame = 0, options = {}) {
     result = await decode(index);
   }
   framesResult(result);
-  return { width: result.width, height: result.height, sampleFormat: result.sampleFormat, data: result.data };
+  return { width: result.width, height: result.height, sampleFormat: result.sampleFormat, data: result.data, warning: result.warning ?? null };
 }
 
 // ---------------------------------------------------------------------------------------------

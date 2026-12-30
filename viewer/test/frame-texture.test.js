@@ -52,7 +52,7 @@ for (const [name, edit, voi] of VARIANTS) {
     assert.deepEqual(Object.keys(meta).sort(), Object.keys(legacy.texture).sort());
     for (const key of ["contentKind", "width", "height", "depth", "invert", "compression", "lossless", "defaultWindowCenter", "defaultWindowWidth",
       "defaultWindowFromRange", "rowSpacingMm", "colSpacingMm", "sliceSpacingMm", "origin", "rowDir", "colDir", "normalDir", "layerWindowCenters", "layerWindowWidths",
-      "layerWindowFromRange", "layerInvert", "nativeWidth", "nativeHeight", "nativeDepth", "downsampled"]) {
+      "layerWindowFromRange", "layerInvert", "warning", "layerWarnings", "nativeWidth", "nativeHeight", "nativeDepth", "downsampled"]) {
       assert.deepEqual(meta[key], legacy.texture[key], key);
     }
     assert.equal(meta.compression, "none");

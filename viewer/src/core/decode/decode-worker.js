@@ -232,7 +232,8 @@ export function createDecodeHandler(env) {
 
   // FrameResult: {frameIndex, route, width, height, sampleFormat, dataBytes (transferred), storedMin?, storedMax? (grey:
   // the min/max of the stored samples, so the page's stack/volume metas never rescan them), readMs, decodeMs,
-  // texture? (output "texture", and always on the legacy route), wholeRead?: true}. readMs is the time in the file's reads
+  // texture? (output "texture", and always on the legacy route), warning? (FrameDecoder's: what is wrong with a frame that
+  // was decoded nevertheless), wholeRead?: true}. readMs is the time in the file's reads
   // (on the no-span path, the reads the export makes, timed one by one); decodeMs is the rest (with the min/max scan).
   async function frameOp(msg) {
     const frameIndex = msg.frameIndex || 0;
@@ -241,7 +242,7 @@ export function createDecodeHandler(env) {
     const legacyResult = (exported, readMs, decodeStartedAt, extra = {}) => {
       const { texture, dataBytes } = toTextureResponse(exported);
       const result = withStoredRange({ frameIndex, route: "legacy", width: texture.width, height: texture.height, sampleFormat: texture.sampleFormat, dataBytes, readMs });
-      Object.assign(result, { decodeMs: now() - decodeStartedAt, texture, ...extra });
+      Object.assign(result, { decodeMs: now() - decodeStartedAt, texture, ...(texture.warning ? { warning: texture.warning } : {}), ...extra });
       return { result, transfer: transferOf(dataBytes) };
     };
 
@@ -297,7 +298,7 @@ export function createDecodeHandler(env) {
         const out = new Uint8Array(decoder.frameBytes);
         try {
           decoder.decodeInto(span, out);
-          raw = { route: "wasm", sampleFormat: decoder.sampleFormat, dataBytes: out };
+          raw = { route: "wasm", sampleFormat: decoder.sampleFormat, dataBytes: out, warning: decoder.warning };
         } catch (error) {
           // `out` is undefined after a throw: never read. A J2K codestream the facts don't describe: legacy.
           if (error && error.code === "unsupported:codestream_mismatch") route = "legacy";
@@ -314,6 +315,7 @@ export function createDecodeHandler(env) {
 
     const result = withStoredRange({ frameIndex, route: raw.route, width, height, sampleFormat: raw.sampleFormat, dataBytes: raw.dataBytes, readMs });
     result.decodeMs = now() - decodeStartedAt;
+    if (raw.warning) result.warning = raw.warning;
     if (wantTexture) result.texture = image2dMeta(result, { values: msg.values, frameIndex, window: msg.window });
     return { result, transfer: [raw.dataBytes.buffer] };
   }
@@ -518,6 +520,7 @@ export function createDecodeHandler(env) {
       }
       const rendered = wasm.renderFrame(bytes, { ...msg.options, frameIndex: msg.span && msg.pixel ? 0 : frameIndex });
       const result = { mimeType: rendered.mimeType, width: rendered.width, height: rendered.height, dataBytes: rendered.data };
+      if (rendered.warning) result.warning = rendered.warning;
       if (wholeRead) result.wholeRead = true;
       return { result, transfer: transferOf(rendered.data) };
     },

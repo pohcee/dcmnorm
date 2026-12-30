@@ -3329,6 +3329,43 @@ body.dv-opening .thumb-progress {
   display: none;
 }
 
+/* Part of the image's data is missing from its file: said over every such picture. */
+.viewer-data-missing {
+  position: absolute;
+  left: 50%;
+  top: 24px;
+  transform: translateX(-50%);
+  max-width: min(420px, calc(100% - 24px));
+  background: rgba(13, 17, 23, 0.86);
+  color: #f0c36a;
+  font-size: 12px;
+  line-height: 1.4;
+  padding: 3px 8px;
+  border: 1px solid rgba(240, 195, 106, 0.45);
+  border-radius: 4px;
+  text-align: center;
+  z-index: 6;
+}
+
+.viewer-data-missing[hidden],
+.data-missing-more[hidden] {
+  display: none;
+}
+
+.data-missing-label {
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+}
+
+.data-missing-more {
+  display: block;
+  margin-top: 2px;
+}
+
 /* The selected image isn't here, or failed: said in the middle of an empty pane, with "Try again" where that can help. */
 .viewer-note {
   position: absolute;

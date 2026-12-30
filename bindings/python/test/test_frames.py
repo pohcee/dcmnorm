@@ -222,6 +222,29 @@ def test_frame_too_large():
     assert "frame too large" in str(error), str(error)
 
 
+def test_warnings():
+    """A whole frame, one without most of its image data, and one that lacks only its end marker: all are decoded."""
+    path = fixture("jpeg2000_missing_data.dcm")
+    wanted = [None, "image_data_missing", "end_marker_missing"]
+    index = dcmnorm.index_frames(path)
+    decoder = dcmnorm.FrameDecoder(index.pixel)
+    assert decoder.warning is None
+    with open(path, "rb") as file:
+        data = file.read()
+    decoded = []
+    for frame, warning in enumerate(wanted):
+        offset, length = index.spans[frame]
+        decoded.append(decoder.decode(data[offset : offset + length]))
+        assert decoder.warning == warning, frame
+        assert dcmnorm.decode_frame(path, frame, index=index).warning == warning, frame
+        assert dcmnorm.export_frame_texture(path, frame_index=frame).warning == warning, frame
+    assert decoded[2] == decoded[0]
+    assert decoded[1] != decoded[0]
+    stack = dcmnorm.export_frame_stack_texture([dcmnorm.FrameStackSource(path, [0, 1, 2])])
+    assert stack.warning == "image_data_missing"
+    assert stack.layer_warnings == wanted
+
+
 def test_single_frame_object():
     index = dcmnorm.index_frames(fixture("us2.dcm"))
     with open(fixture("us2.dcm"), "rb") as f:

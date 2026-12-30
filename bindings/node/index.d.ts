@@ -162,6 +162,13 @@ export declare class FrameDecoder {
    * 2 GiB - 1 bytes: the constructor refuses a larger frame (`codec`, "frame too large").
    */
   get frameBytes(): number
+  /**
+   * What was wrong with the last frame decoded, which was decoded nevertheless; null if nothing.
+   * `'end_marker_missing'`: its JPEG 2000 codestream lacks only the end marker (EOC), and its samples are right.
+   * `'image_data_missing'`: part of its JPEG 2000 image data isn't there, so it has less detail than it should or
+   * blank parts. Say so wherever it is shown.
+   */
+  get warning(): string | null
   /** Decodes one frame's `span` (as `indexFrames` gives it, read from the source) into `out`. */
   decodeInto(span: Uint8Array, out: Uint8Array): void
   /** Decodes one frame's `span` into a new Buffer of `frameBytes`. */
@@ -855,6 +862,8 @@ export interface NativeFramesResult {
   sampleFormat?: string
   width?: number
   height?: number
+  /** `framesDecode`: `FrameDecoder.warning` for the frame. */
+  warning?: string
 }
 
 /** Options of `toDicomJson`, as `dcmnorm.js` passes them. */
@@ -1704,6 +1713,13 @@ export interface TextureExportResult {
   layerWindowWidths: Array<number>
   layerWindowFromRange: Array<boolean>
   layerInvert: Array<boolean>
+  /**
+   * What was wrong with a source frame that was decoded nevertheless, as `FrameDecoder.warning` (the worst, if there
+   * are several: `'image_data_missing'` before `'end_marker_missing'`). Absent if nothing.
+   */
+  warning?: string
+  /** `framestack` only: `warning` of each layer. Empty if none has one. */
+  layerWarnings: Array<string | undefined | null>
   nativeWidth: number
   nativeHeight: number
   nativeDepth: number

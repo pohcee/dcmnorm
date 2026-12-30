@@ -29,6 +29,8 @@ mod frame_index_tests;
 mod grey_look;
 mod histogram;
 mod io;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod jpeg2000_defect_tests;
 mod jpeg2000_openjpeg;
 mod jpeg_ls;
 mod jpeg_tile;
@@ -231,11 +233,11 @@ pub use registration::{
     RegistrationResult, StartResult, StopReason, TranslationEstimate, TranslationOptions,
 };
 pub use render::{
-    read_dicom_file_for_frame, read_dicom_reader_for_frame, redact_dicom_pixels_to_transfer_syntax,
-    render_all_dicom_frames, render_all_dicom_video_frames, render_dicom_frame,
-    render_dicom_frame_pixels, render_dicom_frames, render_dicom_to_recompressed_object,
-    try_extract_passthrough_jpeg_frame, BoundingBox, BoxLength, OverlaySummary, RenderFrameOutput,
-    RenderOutputFormat, RenderPipelineOptions,
+    frame_warning, read_dicom_file_for_frame, read_dicom_reader_for_frame,
+    redact_dicom_pixels_to_transfer_syntax, render_all_dicom_frames, render_all_dicom_video_frames,
+    render_dicom_frame, render_dicom_frame_pixels, render_dicom_frames,
+    render_dicom_to_recompressed_object, try_extract_passthrough_jpeg_frame, BoundingBox,
+    BoxLength, OverlaySummary, RenderFrameOutput, RenderOutputFormat, RenderPipelineOptions,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use scp::{

@@ -1641,23 +1641,61 @@ class ViewportController {
     // where Auto W/L first has raw pixels to compute from for the image now on screen.
     if (status && status.mode === "client") this._maybeApplyAutoWindowLevel();
     this.updateVideoNote();
+    this._syncDataMissing();
     // A paint (or a GPU upgrade landing) is when another image's measurements show, and when ROI statistics
     // become computable from the now-resident texture.
     this._renderMeasurements();
   }
 
-  // Whether what the pane shows is, or is made from, an image that was compressed with loss: the image; in MPR and 3D any of the
-  // series, as each is in the volume; with tiles any of those that are shown.
+  // Whether what the pane shows is, or is made from, an image that was compressed with loss.
   _showsLossyImage() {
+    return this._showsImageThat((image) => DV.isLossyImage(this.findInstanceMetadataBySop(image.seriesInstanceUID, image.sopInstanceUID)));
+  }
+
+  // Whether `test(image, frameIndex)` holds for the image that the pane shows; in MPR and 3D for any of the series, as each is in
+  // the volume (frameIndex null: any of its frames); with tiles for any of those that are shown.
+  _showsImageThat(test) {
     const selected = this.getSelectedImageInstance();
     if (!selected) return false;
-    const isLossy = (image) => !!image && DV.isLossyImage(this.findInstanceMetadataBySop(image.seriesInstanceUID, image.sopInstanceUID));
-    if (this.mprController && this.mprController.active) return DV.getSeriesImageInstances(this.selectedSeries).some(isLossy);
+    if (this.mprController && this.mprController.active) return DV.getSeriesImageInstances(this.selectedSeries).some((image) => test(image, null));
     const tiles = this.tileMode;
-    if (!tiles || !tiles.active) return isLossy(selected);
+    if (!tiles || !tiles.active) return test(selected, this.selectedFrameIndex || 0);
     const images = DV.getSeriesImageInstances(this.selectedSeries);
     const [rows, cols] = DVTileGrid.GRIDS[tiles.grid] || [1, 1];
-    return Array.from({ length: rows * cols }, (_, i) => tiles.cellPosition(i)).some((p) => p && isLossy(images[p.imageIndex]));
+    return Array.from({ length: rows * cols }, (_, i) => tiles.cellPosition(i)).some((p) => p && images[p.imageIndex] && test(images[p.imageIndex], p.frameIndex || 0));
+  }
+
+  // Says that the picture is of images whose files lack part of their data (the source's frameWarnings). They are shown, as
+  // what is there may be needed, but never without this. It is known once a frame is decoded, so it's asked with every paint.
+  _syncDataMissing() {
+    const { source } = this;
+    const lacksData = (studyUid, sop, frameIndex) => {
+      const frames = studyUid && typeof source.frameWarnings === "function" ? source.frameWarnings(studyUid, sop) : null;
+      return !!frames && frames.some((f) => f.warning === "image_data_missing" && (frameIndex === null || f.frameIndex === frameIndex));
+    };
+    const slide = this.slideViewport && this.slideViewport.active ? this.slideViewport : null;
+    let text = null;
+    if (slide) {
+      const studyUid = this.studyEntry && this.studyEntry.studyInstanceUID;
+      if (slide.shownTiles.some(({ sop, frame }) => lacksData(studyUid, sop, frame))) text = t("The file of this slide lacks part of its image data. Areas may be blurred or blank, and detail may be lost.");
+    } else if (this._currentDisplayMode && source && this._showsImageThat((image, frameIndex) => lacksData(image.studyInstanceUID, image.sopInstanceUID, frameIndex))) {
+      const isOne = !(this.mprController && this.mprController.active) && !(this.tileMode && this.tileMode.active);
+      text = isOne
+        ? t("The file lacks part of this image's data. Areas may be blurred or blank, and detail may be lost.")
+        : t("The files of some of these images lack part of their data. Areas may be blurred or blank, and detail may be lost.");
+    }
+    if (text === this._dataMissing) return; // the same text again would be read out again (role="status")
+    this._dataMissing = text;
+    const el = this.$root.find(".viewer-data-missing");
+    el.find(".data-missing-label").attr("title", text);
+    el.find(".data-missing-more").text(text || "");
+    if (!text) this._openDataMissing(false);
+    el.prop("hidden", !text);
+  }
+
+  _openDataMissing(isOpen) {
+    this.$root.find(".data-missing-label").attr("aria-expanded", String(isOpen));
+    this.$root.find(".data-missing-more").prop("hidden", !isOpen);
   }
 
   _renderMeasurements() {
@@ -7394,6 +7432,7 @@ class ViewportController {
     this._slideWindowUnsubscribe = this.slideViewport.onChange((sv) => {
       if (this.onPainted) this.onPainted();
       if (DV.viewerExtensions) DV.viewerExtensions.viewMayHaveChanged(this);
+      this._syncDataMissing();
       this._syncSlideWindow();
       this.updateResetViewButton();
       // The zoom panel's 50% / 1x / 200% marks follow the slide's camera.

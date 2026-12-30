@@ -315,6 +315,7 @@ async function main() {
     [fixture("mr_jpeg2000_lossless.dcm"), {}],
     [fixture("dx2.dcm"), {}],
     [fixture("jpeg2000_tiny.dcm"), {}],
+    [fixture("jpeg2000_missing_data.dcm"), { frameIndex: 1 }],
     [fixture("issues/j2k_codestream_precision_above_bits_stored.dcm"), {}],
     [htj2k, {}],
     [htj2kLossy, {}],
@@ -385,6 +386,7 @@ async function main() {
   const us2 = fixture("us2.dcm");
   const stackCases = [
     [[{ file: us2, frameIndices: [0, 5, 226] }], {}],
+    [[{ file: fixture("jpeg2000_missing_data.dcm"), frameIndices: [0, 1, 2] }], {}],
     [series.map((file) => ({ file })), {}],
     [series.map((file) => ({ file })), { windowCenter: 50, windowWidth: 350 }],
     [[{ file: enhanced, frameIndices: [2, 0, 1] }], {}],
