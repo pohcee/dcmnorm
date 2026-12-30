@@ -1153,6 +1153,9 @@ pub struct StoreScuOptions {
     pub calling_ae_title: Option<String>,
     pub called_ae_title: Option<String>,
     pub max_pdu_length: Option<u32>,
+    /// Send a file only in its own transfer syntax: one that the receiver doesn't accept in it gets a result with an
+    /// `error`, and the others still go out. If the receiver accepts none of them, the call fails. A deflated file, and
+    /// one that is no proper Part 10 file, is still read and written again in the same transfer syntax. Default: false.
     pub never_transcode: Option<bool>,
     /// Absolute ceiling (connect through release) for the whole call - not reset by activity.
     pub timeout_ms: Option<u32>,

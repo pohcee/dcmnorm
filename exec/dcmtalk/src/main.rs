@@ -126,8 +126,8 @@ struct StorescuArgs {
     #[arg(long = "max-pdu", default_value_t = DEFAULT_SCU_MAX_PDU)]
     max_pdu: u32,
 
-    /// Propose only each file's native transfer syntax; a peer that can't accept it fails that
-    /// file rather than receiving a transcoded copy
+    /// Send each file only in its own transfer syntax; one that the peer doesn't accept in it is
+    /// reported as failed, and the others are still sent
     #[arg(long, action = ArgAction::SetTrue)]
     never_transcode: bool,
 }

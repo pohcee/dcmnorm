@@ -28,8 +28,10 @@ public final class StoreScuOptions {
         return this;
     }
 
-    /** When true, only each file's own transfer syntax is proposed - a peer that doesn't
-     * support it fails that file rather than receiving a transcoded copy. */
+    /** When true, a file is only sent in its own transfer syntax: one that the peer doesn't accept
+     * in it gets a result with an error, and the others still go out. If the peer accepts none of
+     * them, the call fails. A deflated file, and one that is no proper Part 10 file, is still read
+     * and written again in the same transfer syntax. Defaults to false. */
     public StoreScuOptions neverTranscode(boolean neverTranscode) {
         this.neverTranscode = neverTranscode;
         return this;

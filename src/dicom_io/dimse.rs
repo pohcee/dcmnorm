@@ -763,8 +763,13 @@ pub struct StoreScuOptions {
     pub calling_ae_title: String,
     pub called_ae_title: Option<String>,
     pub max_pdu_length: u32,
-    /// When true, only the file's own transfer syntax is proposed - a peer that doesn't support
-    /// it fails that file rather than receiving a transcoded copy.
+    /// When true, a file is only sent in its own transfer syntax. One whose transfer syntax the
+    /// peer doesn't accept is not sent, gets a result with an `error`, and the other files still
+    /// go out. When the peer accepts nothing at all, the call fails.
+    ///
+    /// This is about the transfer syntax, not a promise of the same bytes: a deflated file, and
+    /// one that is no proper Part 10 file (no header, or one that names the wrong encoding), is
+    /// read and its data set written again in the same transfer syntax, with this option too.
     pub never_transcode: bool,
     /// Absolute ceiling for the whole call - connect through release - not reset by activity
     /// (see `poll_bounded`).
@@ -883,7 +888,8 @@ fn probe_store_file(path: &Path) -> Result<StoreFile, DimseError> {
 /// it was cut off, ends the call with an `Err`, and the files after it are not sent. Not so a video:
 /// one that cannot be read or converted, or that fits no accepted context without losing pixels (also
 /// when the receiver accepted nothing for its class), gets a result with an `error`, and the other
-/// files are still sent.
+/// files are still sent. With `never_transcode` the same goes for every file whose transfer syntax
+/// the receiver didn't accept.
 pub fn store_scu(
     destination: &str,
     files: &[PathBuf],
@@ -1001,9 +1007,11 @@ pub fn store_scu(
 /// target it can't reach; see [`store_scu`]'s doc comment for the failure this avoids.
 /// Uncompressed contexts go first, then lossless ones. Another file's video context is never
 /// eligible: video is lossy and takes few images. A lossy context is none for a video either.
+/// With `never_transcode` only the exact match is, whatever the peer accepted for other files.
 fn select_store_presentation_context<'a>(
     file: &StoreFile,
     negotiated: &'a [PresentationContextNegotiated],
+    never_transcode: bool,
 ) -> Result<(&'a PresentationContextNegotiated, &'static TransferSyntax), DimseError> {
     let exact = negotiated.iter().find(|pc| {
         pc.abstract_syntax == file.sop_class_uid && pc.transfer_syntax == file.transfer_syntax_uid
@@ -1015,7 +1023,7 @@ fn select_store_presentation_context<'a>(
     let eligible = || {
         negotiated
             .iter()
-            .filter(|pc| is_transcode_context(file, pc))
+            .filter(|pc| !never_transcode && is_transcode_context(file, pc))
     };
     let fallback = eligible()
         .find(|pc| is_uncompressed(pc))
@@ -1075,25 +1083,18 @@ enum Stays<'a> {
 
 /// The outcome of a video that stays behind. Says only what is true whatever else the receiver
 /// accepted for other files: a syntax that dcmnorm cannot write is as good as none.
-fn no_context_for_video(file: &StoreFile, why: Stays<'_>, never_transcode: bool) -> Outcome {
-    // With it, no transfer syntax is offered for a file but its own (others' may be, for theirs).
-    let proposed = if never_transcode {
-        " (with never-transcode, no fallback transfer syntax was proposed)"
-    } else {
-        ""
-    };
+fn no_context_for_video(file: &StoreFile, why: Stays<'_>) -> Outcome {
     let (why, advice) = match why {
         Stays::NoContext => (
-            format!(
-                "the receiver accepted none of the transfer syntaxes that dcmnorm can send this \
-                 video in without loss{proposed}"
-            ),
+            "the receiver accepted none of the transfer syntaxes that dcmnorm can send this video \
+             in without loss"
+                .to_owned(),
             true,
         ),
         Stays::TooLong(reason) => (
             format!(
                 "{reason}, and the receiver accepted no compressed transfer syntax that dcmnorm \
-                 can send it in without loss{proposed}"
+                 can send it in without loss"
             ),
             true,
         ),
@@ -1119,7 +1120,6 @@ fn context_for_long_video<'a>(
     object: &dcmnorm_object::DefaultDicomObject,
     file: &StoreFile,
     negotiated: &'a [PresentationContextNegotiated],
-    never_transcode: bool,
 ) -> Result<Option<(&'a PresentationContextNegotiated, &'static TransferSyntax)>, Outcome> {
     let Some(too_long) = too_long_before_decoding(object) else {
         return Ok(None);
@@ -1130,11 +1130,7 @@ fn context_for_long_video<'a>(
         .find_map(|pc| Some((pc, transfer_syntax(&pc.transfer_syntax).ok()?)));
     match lossless {
         Some(_) => Ok(lossless),
-        None => Err(no_context_for_video(
-            file,
-            Stays::TooLong(&too_long),
-            never_transcode,
-        )),
+        None => Err(no_context_for_video(file, Stays::TooLong(&too_long))),
     }
 }
 
@@ -1291,7 +1287,7 @@ fn send_and_receive_store(
                 ) =>
         {
             let reason = format!("the file cannot be got ready to send: {error}");
-            no_context_for_video(file, Stays::Unsendable(&reason), never_transcode)
+            no_context_for_video(file, Stays::Unsendable(&reason))
         }
         Err(Unready::Error(error)) => return Err(error),
     };
@@ -1313,8 +1309,15 @@ fn prepare_store<'a>(
 
     // Nothing more is read once the call is over.
     check_send_limits(deadline, cancel)?;
-    let behind = |why| Unready::Behind(no_context_for_video(file, why, never_transcode));
-    let (pc, ts) = match select_store_presentation_context(file, negotiated) {
+    let behind = |why| Unready::Behind(no_context_for_video(file, why));
+    let (pc, ts) = match select_store_presentation_context(file, negotiated, never_transcode) {
+        Err(DimseError::NoAcceptablePresentationContext { .. }) if never_transcode => {
+            return Err(Unready::Behind(Outcome::NotSent(format!(
+                "the file was not sent: the receiver did not accept its transfer syntax ({}), and \
+                 with never-transcode it is not converted to another one",
+                file.transfer_syntax_uid
+            ))));
+        }
         Err(DimseError::NoAcceptablePresentationContext { .. })
             if is_mpeg_transfer_syntax(&file.transfer_syntax_uid) =>
         {
@@ -1407,8 +1410,7 @@ fn prepare_store<'a>(
     let other = if ts.is_encapsulated_pixel_data() {
         None
     } else {
-        context_for_long_video(&object, file, negotiated, never_transcode)
-            .map_err(Unready::Behind)?
+        context_for_long_video(&object, file, negotiated).map_err(Unready::Behind)?
     };
     if let Some((_, ts)) = other {
         log_event(logger, || {
@@ -3078,7 +3080,8 @@ mod tests {
 
     fn chosen(file: &str, accepted: &[&str]) -> Option<String> {
         let negotiated = contexts(accepted);
-        let (pc, _) = select_store_presentation_context(&store_file(file), &negotiated).ok()?;
+        let (pc, _) =
+            select_store_presentation_context(&store_file(file), &negotiated, false).ok()?;
         Some(pc.transfer_syntax.clone())
     }
 
@@ -3115,6 +3118,25 @@ mod tests {
         assert_eq!(chosen(H264, &[explicit, H264]).unwrap(), H264);
     }
 
+    /// Whatever the peer accepted for other files of the same SOP class.
+    #[test]
+    fn with_never_transcode_only_the_own_transfer_syntax_will_do() {
+        let (explicit, implicit) = (
+            uids::EXPLICIT_VR_LITTLE_ENDIAN,
+            uids::IMPLICIT_VR_LITTLE_ENDIAN,
+        );
+        let chosen = |file: &str, accepted: &[&str]| {
+            let negotiated = contexts(accepted);
+            select_store_presentation_context(&store_file(file), &negotiated, true)
+                .ok()
+                .map(|(pc, _)| pc.transfer_syntax.clone())
+        };
+        for file in [explicit, JPEG_2000, H264] {
+            assert_eq!(chosen(file, &[implicit, HTJ2K]), None);
+            assert_eq!(chosen(file, &[implicit, file]).unwrap(), file);
+        }
+    }
+
     /// NumberOfFrames is only what the file claims, and the index of the stream knows it. What cannot
     /// be read is no long video.
     #[cfg(feature = "video-codec")]
@@ -3127,7 +3149,7 @@ mod tests {
         let explicit = uids::EXPLICIT_VR_LITTLE_ENDIAN;
         let instead = |object: &_, file: &str, accepted: &[&str]| {
             let negotiated = contexts(accepted);
-            match context_for_long_video(object, &store_file(file), &negotiated, false) {
+            match context_for_long_video(object, &store_file(file), &negotiated) {
                 Ok(context) => context.map(|(_, ts)| ts.uid()),
                 Err(_) => panic!("refused"),
             }
