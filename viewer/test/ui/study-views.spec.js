@@ -85,7 +85,8 @@ async function openEverything(page) {
     await until(() => (store.list({})[0].stats || {}).mean === 120, "the measured value");
     s.measured = window.DVMeasurements.describe(store.list({})[0]).lines.join(" ");
     DV.KeyImages.toggleActive();
-    for (const tab of ["findings", "report"]) root.querySelector(`#sidebar-tab-${tab}`).click();
+    root.querySelector(".ol-head").click();
+    root.querySelector("#sidebar-tab-report").click();
     root.querySelector("#btn-tool-measure-toggle").click();
     root.querySelector("#btn-diagnostics").click();
     root.querySelector("#btn-show-metadata").click();

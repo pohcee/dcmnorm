@@ -43,6 +43,7 @@ function studySourceCan(capability) {
 let session = null; // { live(), say(text, owner) }
 let studyStore = null;
 let seriesPanel = null;
+let sidebarWidth = null;
 let viewportGrid = null;
 // The viewer's windows on other screens, with a host's station - see src/viewer/surface-manager.js.
 let surfaceManager = null;
@@ -418,6 +419,7 @@ function followConfig(mine, changed) {
   if (!mine.live()) return;
   initStudyTools(mine); // a feature that wasn't allowed until now
   if (window.DVFindingsPanel) DVFindingsPanel.configChanged();
+  if (sidebarWidth) sidebarWidth.follow();
   if (DV.KeyImages) DV.KeyImages.refresh();
   if (DV.segmentations) DV.segmentations.settingsChanged();
   if (DV.segmentationEditor) DV.segmentationEditor.settingsChanged();
@@ -498,6 +500,8 @@ function startViewer(source, studyUid, { station = null, events = null, askedAt 
   studyStore = new DV.StudyStore(studySource);
   DV.diagnostics = new DV.Diagnostics({ studyStore, source: studySource });
   seriesPanel = new DV.SeriesPanel(studyStore, "#studies-accordion");
+  const [shell, edge] = [".viewer-shell", ".sidebar-edge"].map((selector) => $(selector)[0]);
+  sidebarWidth = shell && edge ? new DV.SidebarWidth({ shell, handle: edge, storage: () => (DV.viewerConfig ? DV.viewerConfig.storage() : window.localStorage) }) : null;
   // The toolbar row: what does not fit goes into More tools.
   DV.toolbarOverflow = new DV.ToolbarOverflow({ root: DV.byId("patient-info-bar"), win: window });
 
@@ -703,6 +707,7 @@ function startViewer(source, studyUid, { station = null, events = null, askedAt 
       () => window.DVReportTab && DVReportTab.close(),
       () => window.DVDocumentsWindow && DVDocumentsWindow.destroy(),
       () => window.DVFindingsPanel && DVFindingsPanel.close(),
+      () => sidebarWidth && sidebarWidth.close(),
       () => DV.segmentationPanel && DV.segmentationPanel.close(),
       () => DV.segmentationEditor && DV.segmentationEditor.close(),
       () => DV.segmentations && DV.segmentations.close(),
@@ -741,7 +746,7 @@ function startViewer(source, studyUid, { station = null, events = null, askedAt 
     }
     if (!configOfHost) clientConfig = VIEWER_CLIENT_CONFIG;
     openStudyUid = "";
-    studySource = studyStore = seriesPanel = viewportGrid = surfaceManager = hangingController = layoutState = studyArrival = null;
+    studySource = studyStore = seriesPanel = sidebarWidth = viewportGrid = surfaceManager = hangingController = layoutState = studyArrival = null;
     loadEvents = revealGate = null;
     DV.toolbarOverflow = DV.diagnostics = DV.segmentations = DV.segmentationEditor = DV.parametricMaps = null;
     return windows;

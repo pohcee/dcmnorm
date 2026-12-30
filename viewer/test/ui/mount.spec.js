@@ -1,6 +1,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { test, expect } = require("./fixtures");
+const { openRow } = require("./list-helpers");
 const { hostPage, expectImage } = require("./host-page");
 
 // mount() (src/index.js, docs/viewer.md "Embedding"): a host's page has one empty element and calls it. The pages here
@@ -319,10 +320,7 @@ test.describe("mount", () => {
     const download = page.waitForEvent("download");
     await page.evaluate(() => globalThis.DV.viewportGrid.controllers[0].downloadCurrentImage());
     await download;
-    await page
-      .locator("#viewer .thumb-item", { has: page.locator(".thumb-title", { hasText: /^Series 5$/ }) })
-      .first()
-      .click(); // a PDF
+    await openRow(page, { kind: "document" }); // a PDF
     await expect(page.locator("#viewer .viewer-pdf-page canvas").first()).toBeVisible({ timeout: 30000 });
 
     const got = await page.evaluate(async () => {

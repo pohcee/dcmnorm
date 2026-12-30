@@ -149,7 +149,7 @@ test("a measurement's values go with the image they were sampled from", async ({
     window.DV.studyStore.getMeasurementStore().add({
       type: "rect", space: "image", studyUid: s.made.studyUid, seriesUid: image.seriesInstanceUID, sopUid: image.sopInstanceUID, frame: 0, points: [[20, 20], [43, 43]], cal: null,
     });
-    document.querySelector("#viewer #sidebar-tab-findings").click();
+    document.querySelector("#viewer .ol-head").click();
   });
   const values = () => page.evaluate(() => window.DV.studyStore.getMeasurementStore().list({})[0].stats);
   await expect.poll(async () => ((await values()) || {}).mean).toBe(40);

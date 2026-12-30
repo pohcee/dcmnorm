@@ -218,6 +218,7 @@ session.features             // FEATURES of the package: see Versions
   | `colour-states` | a pane's colour map and a fusion are saved, and shown again: `kind: "gsps"`, SOP classes `1.2.840.10008.5.1.4.1.1.11.3` (Pseudo-Color Softcopy Presentation State) and `1.2.840.10008.5.1.4.1.1.11.4` (Blending Softcopy Presentation State) ([docs/viewer.md](viewer.md#colour-states)) |
   | `cad-marks` | what Mammography CAD SRs of the study marked is shown over the images ([docs/viewer.md](viewer.md#cad-marks)); `config.cadMarks` has it on from the start (§9.1), `tools.hide: ["cad"]` leaves its line without a menu, and takes it from the icons |
   | `study-objects` | icons at the images that a presentation state, segmentation, parametric map, CAD report or key image note is of, with a menu that turns it on ([docs/viewer.md](viewer.md#on-this-image)); `ctx.session.objects` and `session.objects`, and the event `objects-changed` (§8, §9.3); `segmentations` in a kept view; segmentations are off until the reader or the host turns them on, or `config.segmentation.shown` is `true` (§9.1). A viewer without it has them on from the start |
+  | `findings-documents` | what a study has that is no image is in a list above its series ([docs/viewer.md](viewer.md#findings-documents)), with the measurements and key images; there is no Findings tab, and `findings` in `panels` is that list; series badges are on its rows; `screen.sidebarWidth` in `stores.preferences` |
   | `mpr-volumes` | the preparer's `plan(..., { volumes })` and `planOpen`'s `volumes` (§5.1, §6): the volume of a series that will be opened in MPR or 3D is prepared also where it is its frames in order, and the viewer opens MPR on it. A viewer without it builds such a volume from the frames; a preparer without it ignores the option |
 - 1.0: never published. Everything not listed under a later minor was already in it.
 
@@ -915,7 +916,7 @@ stores: {
   merges the top level only: a member replaces the stored one whole, also an object, and the viewer always sends it whole. The viewer
   calls `save` again only after the last call was answered (or 10 s). `save` SHOULD reject when the settings could not be
   kept (a browser's storage that is full, say): the reader is told. With `onChange` the viewer loads them again when they were changed elsewhere;
-  of two windows that change the same member, the last save stands. What depends on the monitors is in the member `screen` alone (an object, none of it used yet):
+  of two windows that change the same member, the last save stands. What depends on the monitors is in the member `screen` alone (an object; `sidebarWidth`, in pixels, is in it):
   a host MAY keep that for each set of monitors, and gives the one for those of now; all other members are the reader's on any workstation. A host that keeps them in the browser keeps them on that computer: only a store at a
   server takes them to another workstation.
 

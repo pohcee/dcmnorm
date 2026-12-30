@@ -1231,7 +1231,7 @@ test("frame and instance navigation do nothing on a slide and their steppers are
   await expect.poll(() => showsSeries(page, 1)).toBe(true);
 });
 
-test("a key object selection that references a slide opens the slide in the KOS series, and its thumbnail is the slide's", async ({ page }) => {
+test("a key object selection that references a slide opens the slide in the KOS series, and is a row in the list", async ({ page }) => {
   await openFolder(page, folder("slide"));
   await expect.poll(() => slideActive(page), { timeout: 30000 }).toBe(true);
   const sops = await page.evaluate(() => { const g = DV.viewportGrid.activeController.selectedSeries.slide; return { base: g.levels[0].sopInstanceUID, label: g.label.sopInstanceUID, thumb: g.thumbnail.sopInstanceUID }; });
@@ -1248,29 +1248,15 @@ test("a key object selection that references a slide opens the slide in the KOS 
     if (out.added.length !== 1) throw new Error(JSON.stringify(out));
     await c.studyStore.reloadStudyMetadata(studyUid);
   }, sops.base);
+  const thumbs = await page.locator("#studies-accordion .thumb-item").count();
   const before = await page.evaluate(() => window.__dvSource.requestLog.length);
   await page.evaluate(() => { const c = DV.viewportGrid.activeController; return c._selectSeriesIndex(c.studyEntry.seriesList.findIndex((s) => s.representative && s.representative.kind === "kos")); });
   await expect.poll(() => page.evaluate(() => { const c = DV.viewportGrid.activeController; return !!(c.slideViewport.active && c.studyEntry.seriesList[c.seriesIndex].representative.kind === "kos"); }), { timeout: 30000 }).toBe(true);
   expect(await page.evaluate(() => DV.viewportGrid.activeController.slideViewport.slide.base.sop)).toBe(sops.base);
   await expect(page.locator(".viewport-pane.active .viewer-image")).toBeHidden();
-  // The KOS series' thumbnail is the slide's own (its thumbnail level), never one base tile or the label.
-  // (Every tile of the synthetic slide is one flat colour naming its level: the thumbnail's centre says which it is.)
-  const thumbCentre = () => page.evaluate(async () => {
-    const c = DV.viewportGrid.activeController;
-    const index = c.studyEntry.seriesList.findIndex((s) => s.representative && s.representative.kind === "kos");
-    const img = document.querySelector(`#studies-accordion .thumb-item[data-index="${index}"] .series-thumb-media img`);
-    if (!img || !img.getAttribute("src") || !img.complete || !img.naturalWidth) return null;
-    const canvas = document.createElement("canvas");
-    canvas.width = img.naturalWidth; canvas.height = img.naturalHeight;
-    const g = canvas.getContext("2d");
-    g.drawImage(img, 0, 0);
-    return Array.from(g.getImageData(Math.floor(canvas.width / 2), Math.floor(canvas.height / 2), 1, 1).data).slice(0, 3);
-  });
-  await expect.poll(thumbCentre, { timeout: 15000 }).not.toBeNull();
-  const near = (a, b) => a.every((v, i) => Math.abs(v - b[i]) <= 6);
-  const got = await thumbCentre();
-  const F = await import(path.join(TEST_DIR, "fixtures.mjs"));
-  expect(near(got, F.slideTileColour(2, 0, 0)), `${got} is the smallest level's tile`).toBe(true);
+  // It is a row of "Findings, documents", and the slide's own thumbnail is as it was.
+  await expect(page.locator('#studies-accordion .ol-row[data-object-kind="key-images"]')).toHaveCount(1);
+  await expect(page.locator("#studies-accordion .thumb-item")).toHaveCount(thumbs);
   const touched = await page.evaluate(({ from, base, label }) => window.__dvSource.requestLog.slice(from).filter((r) => (r.sopInstanceUID === base && r.action !== "studies.wsiTile") || r.sopInstanceUID === label).map((r) => r.action), { from: before, ...sops });
   expect(touched).toEqual([]);
 });

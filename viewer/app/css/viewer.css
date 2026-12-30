@@ -25,13 +25,14 @@ body {
 
 .viewer-shell {
   display: grid;
-  grid-template-columns: 180px minmax(0, 1fr);
+  grid-template-columns: min(var(--dv-sidebar-w, 180px), 50%) minmax(0, 1fr);
   /* The bar about other screens (.surface-bar, usually absent: no height), the patient details and tools, the cards. */
   grid-template-rows: auto auto 1fr;
   gap: 0;
   height: calc(100% - var(--dv-top-h) - var(--dv-status-h));
   margin-top: var(--dv-top-h); /* the top bar's; below is the status bar's */
   padding: 0;
+  overflow-anchor: none; /* what grows in the viewer's own lists never moves the host's page */
 }
 
 /* The page turned the viewer (src/index.js): a press on an image does nothing. */
@@ -69,7 +70,37 @@ body {
   grid-column: 1;
 }
 
-/* Series | Findings (src/viewer/findings-panel.js): the toolbar's segmented control across the column. */
+/* Over the first pixels of the images: dragged, the sidebar is wider or narrower (src/viewer/sidebar-width.js). */
+.sidebar-edge {
+  grid-row: 3;
+  grid-column: 2;
+  justify-self: start;
+  z-index: 4;
+  width: 6px;
+  margin-left: -3px;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.sidebar-edge:hover,
+.sidebar-edge:active,
+.sidebar-edge:focus-visible {
+  background: var(--primary-color);
+  outline: none;
+}
+
+@media (pointer: coarse) {
+  .sidebar-edge {
+    width: 16px;
+    margin-left: -8px;
+  }
+}
+
+.viewer-shell.no-sidebar > .sidebar-edge {
+  display: none;
+}
+
+/* Series | Segments | Report (src/viewer/findings-panel.js): the toolbar's segmented control across the column. */
 .sidebar-tabs {
   display: flex;
   margin: 6px 8px 2px;
@@ -91,14 +122,6 @@ body {
   box-shadow: none;
 }
 
-.sidebar-tab-count {
-  color: var(--text-muted);
-}
-
-.sidebar-tabs .btn.active .sidebar-tab-count {
-  color: inherit;
-}
-
 .sidebar-pane {
   flex: 1 1 auto;
   min-height: 0;
@@ -114,8 +137,9 @@ body {
   flex: 1 1 auto;
 }
 
-.findings-panel {
-  overflow-y: auto;
+/* One tab is none. */
+.sidebar-tabs:not(:has(.btn:not([hidden], [data-dv-off]) ~ .btn:not([hidden], [data-dv-off]))) {
+  display: none;
 }
 
 .sidebar-tabs .btn[hidden] {
@@ -1080,6 +1104,207 @@ body {
   gap: 4px;
 }
 
+/* "Findings, documents": what a study has beside its images (src/viewer/object-list.js), a line each. */
+.object-list {
+  margin-bottom: 4px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: var(--navbar-bg);
+  color: var(--text-light);
+  font-size: 12px;
+}
+.object-list[hidden],
+.ol-body[hidden],
+.ol-row [hidden] {
+  display: none;
+}
+.ol-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  padding: 6px 5px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: inherit;
+  text-align: start;
+}
+.ol-head .glyphicon {
+  flex: none;
+  color: var(--text-muted);
+  font-size: 9px;
+}
+.ol-head[aria-expanded="true"] .glyphicon {
+  transform: rotate(90deg);
+}
+.ol-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 11.5px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ol-count {
+  color: var(--text-muted);
+}
+.ol-head.has-active[aria-expanded="false"] {
+  box-shadow: 0 0 0 1px var(--primary-color);
+}
+.ol-head:focus-visible,
+.ol-open:focus-visible,
+.ol-icon:focus-visible {
+  outline: 2px solid var(--primary-color);
+  outline-offset: -2px;
+}
+.ol-body {
+  padding: 2px 4px 6px;
+  border-top: 1px solid var(--border-color);
+}
+.ol-heading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 4px 2px;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+.ol-heading-name {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: pre;
+}
+.ol-heading-name > :first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ol-heading-name > :last-child:not(:first-child) {
+  flex: none;
+}
+/* Nothing measured: said only where there is nothing else in the list. */
+.object-list:has(.ol-row) #findings-measurements.is-empty {
+  display: none;
+}
+.ol-rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ol-row {
+  cursor: pointer;
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-height: 24px;
+  border-radius: 4px;
+}
+.ol-row:hover {
+  background: color-mix(in srgb, var(--primary-color) 15%, transparent);
+}
+.ol-row.active {
+  box-shadow: inset 2px 0 0 var(--primary-color);
+}
+.ol-row.selected {
+  background: color-mix(in srgb, var(--primary-color) 25%, transparent);
+}
+.ol-icon {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin: 0 3px 0 2px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: #9aa4b1;
+  font-size: 12px;
+  line-height: 20px;
+  text-align: center;
+}
+.ol-heading > .ol-all {
+  margin: 0 -3px 0 -2px; /* above the icons of its rows */
+}
+.ol-icon.is-on {
+  background: #2a7be0;
+  color: #fff;
+}
+.ol-open {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 3px 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  text-align: start;
+}
+.ol-start {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+.ol-end {
+  flex: none;
+  white-space: pre;
+}
+.ol-row.is-unshown .ol-open,
+.ol-row.is-arriving .ol-open {
+  color: var(--text-muted);
+}
+.ol-failed {
+  flex: none;
+  margin: 0 3px;
+  color: #ffb547;
+}
+.ol-badges {
+  flex: none;
+}
+.ol-tip {
+  position: absolute;
+  z-index: 20;
+  top: 100%;
+  right: 0;
+  left: 0;
+  padding: 6px 8px;
+  border: 1px solid #434c57;
+  border-radius: 4px;
+  background: #0b0f14;
+  color: #fff;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+.ol-tip.is-above {
+  top: auto;
+  bottom: 100%;
+}
+.ol-tip-about {
+  color: #9aa4b1;
+}
+.ol-tip-reason {
+  color: #ffb547;
+}
+/* The host has the series list off, but not the findings (src/config/apply.js). */
+.no-series .thumb-grid,
+.no-series .study-panel:not(.is-open-study) {
+  display: none;
+}
+@media (pointer: coarse) {
+  .ol-head,
+  .ol-row {
+    min-height: 40px;
+  }
+  .ol-icon {
+    width: 36px;
+    height: 36px;
+    line-height: 36px;
+  }
+}
+
 .studies-accordion {
   display: flex;
   flex-direction: column;
@@ -1415,6 +1640,13 @@ body {
   padding: 4px;
 }
 
+/* They are dragged to a pane. The reset (scripts/build-css.mjs) takes back what the attribute alone does. */
+.thumb-item[draggable="true"],
+.ol-row[draggable="true"] {
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-user-drag: element;
+}
 .thumb-item {
   border: 1px solid var(--border-color);
   border-radius: 6px;
@@ -3983,6 +4215,10 @@ body.dv-chrome-compact > .navbar {
   .viewer-card-viewport {
     grid-row: 4;
     grid-column: 1;
+  }
+
+  .sidebar-edge {
+    display: none;
   }
 }
 

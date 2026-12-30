@@ -1,4 +1,5 @@
 const { test, expect } = require("./fixtures");
+const { openRow } = require("./list-helpers");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -26,7 +27,7 @@ async function openPdf(page, pages, { withImages = false } = {}) {
   await page.goto(`${process.env.DV_UITEST_WEB}/${process.env.DV_UITEST_PAGE}`);
   await openFolder(page, dir);
   await expect(page.locator("#local-start")).toBeHidden({ timeout: 30000 });
-  if (withImages) await page.locator(".thumb-item", { has: page.locator(".thumb-title", { hasText: /^Series 7$/ }) }).click();
+  if (withImages) await openRow(page, { kind: "document" });
   await expect(page.locator(".viewer-pdf-page canvas").first()).toBeVisible({ timeout: 30000 });
 }
 

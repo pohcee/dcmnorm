@@ -510,7 +510,7 @@ class PhoneLayout {
   // A tap on the tool that is in use already opens its settings (its chevron is not on a phone's row).
   static TOOL_PANELS = { "btn-tool-window": "btn-tool-window-toggle", "btn-tool-zoom": "btn-tool-zoom-toggle", "btn-tool-measure": "btn-tool-measure-toggle", "btn-tool-segment": "btn-tool-segment-toggle" };
   // What, chosen in the series list, is what the reader wanted from it.
-  static CHOSEN = ".thumb-item, .fm-open, .kis-tile";
+  static CHOSEN = ".thumb-item, .ol-open, .fm-open, .kis-tile";
   static OVERLAYS = ["dv-series-open", "dv-details-open", "dv-sheet-open"];
 
   // Pure, for node tests.
@@ -675,7 +675,7 @@ class PhoneLayout {
     const target = event.target;
     if (!target || !target.closest) return;
     const on = (selector) => target.closest(selector);
-    if (this.touch) return this._touchClick(on);
+    if (this.touch) return this._touchClick(on, event);
     if (!this.phone) return;
     if (on("#dv-phone-series")) return this.toggle("dv-series-open");
     if (on("#dv-phone-more")) return this.toggle("dv-sheet-open");
@@ -684,7 +684,7 @@ class PhoneLayout {
     // A choice in the menu, or of the series list, is made; then the overlay goes (after the choice's own handlers).
     const done = () => this.win.setTimeout(() => this.close(), 0);
     if (on("#dv-phone-sheet a, #dv-phone-sheet button")) return done();
-    if (this.isOpen("dv-series-open") && on(".viewer-card-series") && on(PhoneLayout.CHOSEN) && !on("button:not(.fm-open), .try-again, .dropdown-menu")) return done();
+    if (this.isOpen("dv-series-open") && this._isChosen(on)) return this._closeAfter(event);
     if (this.isOpen("dv-details-open")) this.close();
     const tool = on(Object.keys(PhoneLayout.TOOL_PANELS).map((id) => `#${id}`).join(", "));
     if (tool && tool.classList.contains("active") && !tool.closest("[data-tb-over]")) {
@@ -696,8 +696,20 @@ class PhoneLayout {
     }
   }
 
+  _isChosen(on) {
+    return on(".viewer-card-series") && on(PhoneLayout.CHOSEN) && !on("button:not(.fm-open, .ol-open), .try-again, .dropdown-menu");
+  }
+
+  // After the choice's own handlers. The end of a hold on a row, which shows its whole name, chooses nothing (object-list.js).
+  _closeAfter(event) {
+    const isRow = !!event.target.closest(".ol-row");
+    this.win.setTimeout(() => {
+      if (!(isRow && event.defaultPrevented)) this.close();
+    }, 0);
+  }
+
   // A tablet: the series toggle, and the list over the images closed as a phone's is.
-  _touchClick(on) {
+  _touchClick(on, event) {
     if (on("#dv-side-toggle")) {
       if (this.mode === "touch-narrow") this.toggle("dv-series-open");
       else {
@@ -709,7 +721,7 @@ class PhoneLayout {
     }
     if (!this.isOpen("dv-series-open")) return;
     if (on("#dv-phone-scrim")) return this.close();
-    if (on(".viewer-card-series") && on(PhoneLayout.CHOSEN) && !on("button:not(.fm-open), .try-again, .dropdown-menu")) this.win.setTimeout(() => this.close(), 0);
+    if (this._isChosen(on)) this._closeAfter(event);
   }
 
   _key(event) {

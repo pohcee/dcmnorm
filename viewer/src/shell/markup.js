@@ -395,13 +395,10 @@ export const MARKUP = `
     </div>
 
     <section class="viewer-card viewer-card-series">
-      <!-- Series | Findings (src/viewer/findings-panel.js): the tab is remembered per browser. -->
+      <!-- Series | Segments | Report (src/viewer/findings-panel.js): the tab is remembered per browser. -->
       <div class="sidebar-tabs tool-segmented" id="sidebar-tabs" role="tablist" aria-label="Sidebar">
         <button type="button" class="btn btn-default btn-sm active" role="tab" id="sidebar-tab-series" data-sidebar-tab="series"
           aria-selected="true" aria-controls="sidebar-pane-series">Series</button>
-        <button type="button" class="btn btn-default btn-sm" role="tab" id="sidebar-tab-findings" data-sidebar-tab="findings"
-          aria-selected="false" aria-controls="sidebar-pane-findings" tabindex="-1"
-          title="Key images and measurements of this study">Findings <span class="sidebar-tab-count">(0)</span></button>
         <button type="button" class="btn btn-default btn-sm" role="tab" id="sidebar-tab-segments" data-sidebar-tab="segments"
           aria-selected="false" aria-controls="sidebar-pane-segments" tabindex="-1"
           title="The segmentations of this study" hidden>Segments</button>
@@ -416,13 +413,14 @@ export const MARKUP = `
         </div>
         <div class="card-body">
           <div id="studies-accordion" class="panel-group studies-accordion" role="tablist"></div>
+          <!-- The open study's list "Findings, documents" (src/viewer/object-list.js) takes these in while it is there. -->
+          <div id="findings-home" hidden>
+            <!-- Every measurement of the study, by the file it is in and its series (src/viewer/findings-panel.js). -->
+            <div id="findings-measurements" class="findings-section"></div>
+            <!-- Key images (src/viewer/key-images.js; shown only with study.key_images). -->
+            <div id="key-images-strip" class="findings-section" hidden></div>
+          </div>
         </div>
-      </div>
-      <div class="sidebar-pane findings-panel" id="sidebar-pane-findings" role="tabpanel" aria-labelledby="sidebar-tab-findings" hidden>
-        <!-- Key images (src/viewer/key-images.js; shown only with study.key_images). -->
-        <div id="key-images-strip" class="findings-section" hidden></div>
-        <!-- Every measurement of the study, by series (src/viewer/findings-panel.js). -->
-        <div id="findings-measurements" class="findings-section"></div>
       </div>
       <!-- Segmentations and their segments (src/viewer/segmentation-panel.js): there once the study has one. -->
       <div class="sidebar-pane segments-panel" id="sidebar-pane-segments" role="tabpanel" aria-labelledby="sidebar-tab-segments" hidden>
@@ -449,6 +447,8 @@ export const MARKUP = `
         </div>
       </div>
     </section>
+    <!-- Its edge, to drag (src/viewer/sidebar-width.js). -->
+    <div class="sidebar-edge" role="separator" tabindex="0" aria-orientation="vertical" aria-valuemin="140" aria-valuemax="600" aria-valuenow="180" aria-label="Sidebar width"></div>
 
     <section class="viewer-card viewer-card-viewport">
       <!-- The panels of a host's extensions (src/extensions/page.js); the images have the rest. -->

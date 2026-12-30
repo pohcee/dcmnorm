@@ -115,7 +115,7 @@ body.dv-touch .dropdown-menu {
 /* ---- The series list ---- */
 
 body.dv-touch .viewer-shell {
-  grid-template-columns: 220px minmax(0, 1fr);
+  grid-template-columns: min(var(--dv-sidebar-w, 220px), 50%) minmax(0, 1fr);
   grid-template-rows: auto auto minmax(0, 1fr);
 }
 
@@ -160,7 +160,7 @@ body.dv-touch .viewer-shell.no-sidebar #patient-info-bar .dv-side-toggle {
   display: none;
 }
 
-/* Each tab as wide as its name: "Findings (12)" is the long one. */
+/* Each tab as wide as its name: a long one is "Segments". */
 body.dv-touch .sidebar-tabs .btn {
   flex: 1 1 auto;
   min-height: 42px;
@@ -172,6 +172,10 @@ body.dv-touch .sidebar-tabs .btn {
 /* Folded, and upright: the images have the width. */
 body.dv-touch:is(.dv-side-folded, .dv-touch-narrow) .viewer-shell {
   grid-template-columns: 0 minmax(0, 1fr);
+}
+
+body.dv-touch:is(.dv-side-folded, .dv-touch-narrow) .sidebar-edge {
+  display: none;
 }
 
 /* Diagnostics of a small viewer are in the series column's place; without one, a row of their own above the status bar. */

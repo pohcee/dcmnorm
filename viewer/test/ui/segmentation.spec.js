@@ -2,6 +2,7 @@
 // pixels are bright where a segment is (test/segmentation-fixtures.mjs). So where a mask has to be is read from the picture.
 const fs = require("node:fs");
 const { test, expect } = require("./fixtures");
+const { openList, openRow, rows } = require("./list-helpers");
 const { openFiles } = require("./write-helpers");
 const { pane, load, open, settle } = require("./segment-helpers");
 
@@ -184,8 +185,7 @@ test("the Segments tab: names, sizes, the eye, a color, and going to a segment",
 test("a segmentation in the series list opens on its images, isn't hung by itself, and can be seen as plain frames", async ({ page }, testInfo) => {
   await open(page, testInfo, "ct", ["binary", "xray"]);
   expect(await page.evaluate(() => DV.viewportGrid.controllers.map((c) => c.selectedSeries && c.selectedSeries.modality).filter(Boolean))).toEqual(["CT"]);
-  const thumb = page.locator(".thumb-item", { hasText: "SEG" }).first();
-  await thumb.click();
+  await openRow(page, { kind: "segmentation" });
   await expect(page.locator("#viewer")).toContainText("is shown on its images");
   await expect.poll(() => page.evaluate(() => DV.viewportGrid.activeController.selectedSeries.modality)).toBe("CT");
   await page.getByRole("tab", { name: "Segments" }).click();
@@ -194,6 +194,33 @@ test("a segmentation in the series list opens on its images, isn't hung by itsel
   await expect(pane(page)).toHaveAttribute("data-picture", /./);
   await page.getByRole("button", { name: "Not as plain frames" }).first().click();
   await expect.poll(() => page.evaluate(() => DV.viewportGrid.activeController.selectedSeries.modality)).toBe("CT");
+});
+
+test("all segmentations of a study go on and off with one click at their heading", async ({ page }, testInfo) => {
+  await open(page, testInfo, "ct", ["binary", "fractional"]);
+  await showAll(page, false);
+  await openList(page.locator("#viewer .object-list").first());
+  const all = page.locator('#viewer [data-ol-all="segmentation"]');
+  const icons = rows(page, { kind: "segmentation" }).locator(".ol-icon");
+  const on = () => icons.evaluateAll((list) => list.map((el) => el.getAttribute("aria-pressed")));
+  await expect(all).toHaveAttribute("aria-pressed", "false");
+  await icons.first().click();
+  await expect(all).toHaveAttribute("aria-pressed", "mixed");
+  await all.click();
+  await expect(all).toHaveAttribute("aria-pressed", "true");
+  expect(await on()).toEqual(["true", "true"]);
+  await expect(all).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(all).toHaveAttribute("aria-pressed", "false");
+  expect(await on()).toEqual(["false", "false"]);
+
+  // And from the image.
+  await pane(page).locator(".hud-objects").click();
+  await page.getByText("Turn all on", { exact: true }).click();
+  await expect(all).toHaveAttribute("aria-pressed", "true");
+  await pane(page).locator(".hud-objects").click();
+  await page.getByText("Turn all off", { exact: true }).click();
+  await expect(all).toHaveAttribute("aria-pressed", "false");
 });
 
 test("a segmentation in the study with another patient's ID is drawn, and the tab says both IDs", async ({ page }, testInfo) => {
@@ -215,8 +242,7 @@ test("a segmentation whose images aren't there says so", async ({ page }, testIn
   fs.writeFileSync(file, S.segFile("xray"));
   await page.goto(`${process.env.DV_UITEST_WEB}/${process.env.DV_UITEST_PAGE}`);
   await openFiles(page, [file]);
-  await expect(page.locator(".thumb-item", { hasText: "SEG" })).toBeVisible();
-  await page.locator(".thumb-item", { hasText: "SEG" }).click();
+  await openRow(page, { kind: "segmentation" });
   await expect(pane(page).locator(".viewer-placeholder")).toHaveText("The images it belongs to are not in this study");
 });
 

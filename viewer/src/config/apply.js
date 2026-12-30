@@ -157,15 +157,19 @@ function paintHidden() {
   for (const id of TOOL_IDS) for (const selector of TOOL_PARTS[id] || []) setOff(selector, toolOff(id));
   setOff("#btn-info-select", toolOff("metadata") && toolOff("histogram"));
   for (const id of PANEL_IDS) {
+    if (id === "findings") continue; // in the list above the series
     const part = id === "documents" ? "#btn-documents" : `#sidebar-tab-${id}, #sidebar-pane-${id}`;
-    setOff(part, panelOff(id));
+    setOff(part, panelOff(id) && !(id === "series" && !panelOff("findings")));
   }
+  // Without the series there is still the open study's list of findings and documents.
+  root.querySelector(".viewer-shell").classList.toggle("no-series", panelOff("series"));
+  setOff("#findings-measurements", panelOff("findings"));
   // The sidebar has a place in the row only for what is left in it.
-  const none = ["series", "findings", "segments", "report"].every((id) => panelOff(id) || root.querySelector(`#sidebar-tab-${id}`).hidden);
+  const none = ["series", "findings", "segments", "report"].every((id) => panelOff(id) || (id !== "findings" && root.querySelector(`#sidebar-tab-${id}`).hidden));
   setOff(".viewer-card-series", none);
   root.querySelector(".viewer-shell").classList.toggle("no-sidebar", none);
   setOff("#dv-save-group", !allowed("save")); // what was downloaded and where it belongs (#dv-save-note) stays
-  setOff("#key-images-strip", !allowed("keyImages"));
+  setOff("#key-images-strip", !allowed("keyImages") || panelOff("findings"));
 }
 
 function paintKeys() {
