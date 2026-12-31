@@ -56,15 +56,30 @@ impl InMemDicomObject {
         InMemDicomObject { elements }
     }
 
-    /// Build a DIMSE command data set from a list of elements. DIMSE command sets have the
-    /// same shape as a regular data set (a flat list of primitive elements, always Implicit VR
-    /// Little Endian on the wire per PS3.7) - this is an alias for [`Self::from_element_iter`]
-    /// kept for call-site clarity in `dimse.rs`/`scp.rs`.
+    /// Build a DIMSE command set from a list of elements, all of group 0000 with primitive values. Command sets are
+    /// always Implicit VR Little Endian on the wire (PS3.7 6.3.1). The Command Group Length (0000,0000) that every
+    /// command has to start with is added here, or replaced: the number of bytes of all the elements after it. Don't
+    /// add elements to the result, as the length would no longer be right.
     pub fn command_from_element_iter<T>(iter: T) -> Self
     where
         T: IntoIterator<Item = InMemElement>,
     {
-        Self::from_element_iter(iter)
+        const GROUP_LENGTH: Tag = Tag(0x0000, 0x0000);
+        let mut command =
+            Self::from_element_iter(iter.into_iter().filter(|e| e.tag() != GROUP_LENGTH));
+        let length: usize = command
+            .elements
+            .iter()
+            .map(|element| {
+                let value = element.value().primitive();
+                let length = value.map_or(0, PrimitiveValue::calculate_byte_len);
+                // Tag and length, and the value padded to an even length.
+                8 + length.next_multiple_of(2)
+            })
+            .sum();
+        let length = DataElement::new(GROUP_LENGTH, VR::UL, PrimitiveValue::from(length as u32));
+        command.elements.insert(0, length);
+        command
     }
 
     fn binary_search(&self, tag: Tag) -> Result<usize, usize> {

@@ -6,6 +6,8 @@ mod cad_report;
 #[cfg(test)]
 mod cad_report_tests;
 mod cad_report_write;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod command_set_tests;
 mod common;
 mod consistency;
 pub mod dataset_api;
