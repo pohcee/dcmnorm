@@ -497,7 +497,7 @@ export interface ReaderSettings {
   overlays?: OverlaySet;
   /**
    * What suits the screens it was set on, such as a panel's width; everything else is the reader's on any workstation. A host may
-   * keep it for each set of monitors, and give the one for those of now. Not in a SettingsFile.
+   * keep it for each set of monitors, and give the one for those of now. A SettingsFile has `sidebarHidden` of it alone.
    */
   screen?: { /** Pixels: 140 to 600. */ sidebarWidth?: number; /** The reader hid the sidebar. */ sidebarHidden?: boolean };
 }
@@ -590,7 +590,10 @@ export interface OverlayExplanation {
 export interface SettingsFile {
   type: "dcmnorm-viewer-settings";
   version: 1;
-  settings: Omit<ReaderSettings, "readerName" | "screen">;
+  settings: Omit<ReaderSettings, "readerName" | "screen"> & {
+    /** Always in an exported file. Without it, as in those of earlier versions, importing leaves the sidebar as it is. */
+    screen?: { /** `true`: hidden, `false`: shown. */ sidebarHidden?: boolean };
+  };
   /** The reader's own hanging protocols, without `id` and `version`. */
   protocols: Partial<Protocol>[];
 }

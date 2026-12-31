@@ -294,6 +294,24 @@ test("the sidebar can be hidden, also after a reload, and what asks for it shows
   await expect.poll(stage).toBe(was);
 });
 
+test("settings from a file hide the sidebar and show it, and one without it leaves it", async ({ page }) => {
+  await open(page);
+  const take = (settings) => page.evaluate((given) => window.__s.session.settings.import({ type: "dcmnorm-viewer-settings", version: 1, settings: given, protocols: [] }), settings);
+  const hidden = () => page.evaluate(async () => (await window.__s.session.settings.export()).settings.screen);
+  expect(await hidden()).toEqual({ sidebarHidden: false });
+  expect((await take({ sidebarTab: "series", screen: { sidebarHidden: true } })).skipped).toEqual([]);
+  await expect(card(page)).toBeHidden();
+  expect(await hidden()).toEqual({ sidebarHidden: true });
+  await take({ sidebarTab: "findings" });
+  await expect(card(page)).toBeHidden();
+  await open(page);
+  await expect(card(page)).toBeHidden();
+  await take({ screen: { sidebarHidden: false } });
+  await expect(card(page)).toBeVisible();
+  await expect(page.locator("#viewer .sidebar-fold")).toHaveAttribute("aria-expanded", "true");
+  expect(await page.evaluate(() => localStorage.getItem("dv-viewer-screen"))).toBe(null);
+});
+
 test("dragged to a pane, it is the row's own report that is shown", async ({ page }) => {
   await storagePage(page);
   await page.evaluate(async () => {

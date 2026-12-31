@@ -15,7 +15,7 @@ const members = (checks) => (value) => {
 };
 const isFlag = (value) => typeof value === "boolean";
 
-/** name -> { key, read(value) -> what of it can be used, or null; isObject; merge(kept, given): instead of member by member; isForeign(value): of a version that this viewer doesn't know, not to be written over; travels: it is in the file of the reader's settings }. */
+/** name -> { key, read(value) -> what of it can be used, or null; isObject; merge(kept, given): instead of member by member; isForeign(value): of a version that this viewer doesn't know, not to be written over; travels: it is in the file of the reader's settings; inFile: { take, read, put }, where the file has another form of it than Storage }. */
 export const SETTINGS = Object.freeze({
   sidebarTab: { key: "dv-viewer-sidebar-tab", read: text, travels: true },
   // Whose work is saved: a file that a colleague takes over must not sign theirs with another's name.
@@ -54,7 +54,23 @@ export const SETTINGS = Object.freeze({
   },
   // What suits the screens it was set on, and not the reader wherever they are (a panel's width, say): a member of this
   // one, so that a host can keep it for each set of monitors. Whoever sets a member writes the others back.
-  screen: { key: "dv-viewer-screen", isObject: true, travels: false, read: members({ sidebarWidth: (value) => isBetween(value, 140, 600), sidebarHidden: isFlag }) },
+  screen: {
+    key: "dv-viewer-screen",
+    isObject: true,
+    travels: true,
+    read: members({ sidebarWidth: (value) => isBetween(value, 140, 600), sidebarHidden: isFlag }),
+    // Of these only whether the sidebar is hidden. The file always says it: Storage has nothing for a sidebar that is there (sidebar-width.js),
+    // but in a file nothing is one of an earlier version, which changes nothing.
+    inFile: {
+      take: (kept) => ({ sidebarHidden: !!kept && kept.sidebarHidden === true }),
+      read: members({ sidebarHidden: isFlag }),
+      put(kept, { sidebarHidden }) {
+        const { sidebarHidden: _, ...others } = kept || {};
+        const next = sidebarHidden ? { ...others, sidebarHidden } : others;
+        return Object.keys(next).length ? next : null;
+      },
+    },
+  },
 });
 
 /** The setting that Storage's `key` is -> [name, setting], or null. */
@@ -79,7 +95,8 @@ export function takeSettings(storage) {
   const taken = {};
   for (const [name, setting] of Object.entries(SETTINGS)) {
     if (!setting.travels) continue;
-    const value = parse(setting, storage.getItem(setting.key));
+    const kept = parse(setting, storage.getItem(setting.key));
+    const value = setting.inFile ? setting.inFile.take(kept) : kept;
     if (value !== null) taken[name] = value;
   }
   return taken;
@@ -91,14 +108,15 @@ export function putSettings(storage, given) {
   const unused = [];
   for (const [name, value] of Object.entries(isObject(given) ? given : {})) {
     const setting = Object.hasOwn(SETTINGS, name) && SETTINGS[name].travels ? SETTINGS[name] : null;
-    const right = setting ? setting.read(value) : null;
+    const right = setting ? (setting.inFile || setting).read(value) : null;
     if (right === null) {
       unused.push(name);
       continue;
     }
     const kept = setting.isObject ? parse(setting, storage.getItem(setting.key)) : null;
-    const next = setting.merge ? setting.merge(kept, right) : setting.isObject ? { ...kept, ...right } : right;
-    storage.setItem(setting.key, written(setting, next));
+    const next = setting.inFile ? setting.inFile.put(kept, right) : setting.merge ? setting.merge(kept, right) : setting.isObject ? { ...kept, ...right } : right;
+    if (next !== null) storage.setItem(setting.key, written(setting, next));
+    else if (kept !== null) storage.removeItem(setting.key);
     if (setting.isObject) unused.push(...Object.keys(value).filter((member) => !Object.hasOwn(right, member)).map((member) => `${name}.${member}`));
     used.push(name);
   }

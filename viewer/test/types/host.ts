@@ -264,7 +264,7 @@ export async function show(element: Element, storage: StudyStorage, files: File[
     console.log(session.hanging.list().length, (await session.hanging.refresh()).length);
     const mine = await session.settings.export();
     const { settings: used, protocols: added, skipped, notes: remarks } = await session.settings.import(JSON.stringify(mine));
-    console.log(mine.settings.brush?.size, used.join(), added[0]?.id, skipped.join(), remarks.join());
+    console.log(mine.settings.brush?.size, mine.settings.screen?.sidebarHidden, used.join(), added[0]?.id, skipped.join(), remarks.join());
     const rules: OverlaySet = {
       version: 1,
       rules: [

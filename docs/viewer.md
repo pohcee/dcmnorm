@@ -1659,8 +1659,15 @@ start from. A rule that is wrong is named on the console and left out; the other
 **Info > Export my settings** downloads `viewer-settings.json`: the reader's settings (above), own hanging protocols and own rules of the text on the images. **Import
 my settings** takes such a file over on another computer. The settings of the file replace those there. Its protocols are added: one with the
 same rules isn't added again, and one with a name that is taken gets a number. What can't be used is said, and the rest
-is used. Of a file up to 200 protocols are taken. The reader is told how many rules of the text on the images changed, and when the file switches the viewer's own text off. The file never has the reader's name (a colleague's work would be signed with it), what depends on the monitors (`screen`), saved states, drafts or
+is used. Of a file up to 200 protocols are taken. The reader is told how many rules of the text on the images changed, and when the file switches the viewer's own text off. The file never has the reader's name (a colleague's work would be signed with it), the sidebar's width (it depends on the monitors), saved states, drafts or
 anything else of a patient.
+
+Whether the sidebar is hidden is in the file as `settings.screen.sidebarHidden`, `true` or `false`, and importing it hides or shows the sidebar.
+A file of an earlier version doesn't have it, and leaves the sidebar as it is. To set it from code, import a file with that alone:
+
+```js
+await session.settings.import({ type: "dcmnorm-viewer-settings", version: 1, settings: { screen: { sidebarHidden: true } }, protocols: [] });
+```
 
 `session.settings.export()` resolves with the same content (`SettingsFile` in the types), and `session.settings.import(file)`
 takes it, or its text, and resolves with `{ settings, protocols, skipped, notes }`, the last two as lines to show. It rejects with the code `"not-settings"` or
