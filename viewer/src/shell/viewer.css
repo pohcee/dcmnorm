@@ -3307,6 +3307,11 @@
 .dv-viewer:not(#_) .dv-chrome-end:not(:has(> :not([hidden]))) { display: none; }
 .dv-viewer:not(#_) .dv-chrome-end [hidden], .dv-viewer:not(#_) .dv-chrome-end .dv-save-group .dropdown-menu [hidden] { display: none !important; }
 .dv-viewer:not(#_) .dv-chrome-end .local-not-diagnostic { max-width: 220px; overflow: hidden; font-size: 11px; font-weight: 500; color: rgba(240, 173, 78, 0.85); white-space: nowrap; text-overflow: ellipsis; }
+.dv-viewer:not(#_) .dv-update[hidden] { display: none !important; }
+.dv-viewer:not(#_) .dv-update .dropdown-toggle { color: #f0ad4e; }
+.dv-viewer:not(#_) .dv-update .dropdown-menu { width: 280px; max-width: calc(100cqw - 16px); }
+.dv-viewer:not(#_) .dv-update #dv-update-reload { font-weight: 600; color: #6cb6ff; }
+.dv-viewer:not(#_) .dv-update .dv-update-says { padding: 4px 20px; white-space: normal; line-height: 1.35; }
 .dv-viewer:not(#_) .dv-chrome-end .local-topbar-help { display: inline-flex; align-items: center; justify-content: center; min-width: 28px; height: var(--tb-h); color: var(--text-muted); font-size: var(--tb-icon); }
 .dv-viewer:not(#_) .dv-chrome-end .local-topbar-help:hover, .dv-viewer:not(#_) .dv-chrome-end .local-topbar-help:focus { color: #fff; text-decoration: none; }
 .dv-viewer:not(#_) .dv-chrome-end .dv-chrome-label { display: none; }
@@ -3342,7 +3347,7 @@
 .dv-viewer:not(#_) .diagnostics-part-headers { --part: #2f9f54; }
 .dv-viewer:not(#_) .diagnostics-part-image { --part: #b23a9c; }
 .dv-viewer:not(#_) .diagnostics-study ul { margin: 0; padding-left: 16px; }
-.dv-viewer:not(#_) #btn-diagnostics[aria-checked="true"]::after { content: "\2713"; margin-left: 8px; }
+.dv-viewer:not(#_) #btn-diagnostics[aria-checked="true"]::after, .dv-viewer:not(#_) #btn-updates[aria-checked="true"]::after { content: "\2713"; margin-left: 8px; }
 .dv-viewer:not(#_) #instance-metadata-modal .modal-dialog { width: min(92cqw, 1100px); }
 .dv-viewer:not(#_) #instance-metadata-modal .modal-content { background: var(--card-bg); color: var(--text-light); border: 1px solid var(--border-color); }
 .dv-viewer:not(#_) #instance-metadata-modal .modal-header, .dv-viewer:not(#_) #instance-metadata-modal .modal-footer { border-color: var(--border-color); }

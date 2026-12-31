@@ -228,6 +228,7 @@ session.features             // FEATURES of the package: see Versions
   | `mpr-volumes` | the preparer's `plan(..., { volumes })` and `planOpen`'s `volumes` (§5.1, §6): the volume of a series that will be opened in MPR or 3D is prepared also where it is its frames in order, and the viewer opens MPR on it. A viewer without it builds such a volume from the frames; a preparer without it ignores the option |
   | `filled-panes` | the protocol whose panes a study fills best hangs, and panes that stay empty go ([docs/viewer.md](viewer.md#no-blank-panes)): `emptyPanes` of a protocol and `accepts` of `stores.protocols` (§9.2), `searching` and `incomplete` of `planOpen` (§6). Without it the closest rules alone decide, and every pane of the layout is there |
   | `relevant-priors` | only relevant priors hang by themselves ([docs/viewer.md](viewer.md#prior-studies)): `priors` of a protocol, for a store whose `accepts` has it (§9.2), `priorRelevance` and the third argument of `selectPrior`, and `anatomy` and `sides` of a `StudySummary`; `planOpen` passes over a candidate whose headers show another body part (§6). Without it any limb is a prior of any other, and a study whose body part isn't known hangs without a warning |
+  | `updates` | the viewer says when the site has a newer version of it ([docs/viewer.md](viewer.md#newer-versions)): `mount`'s `updates: { latest, reload }`, `config.updates`, `session.updates`, the event `update-available`, the `closed` reason `"reload"`, `updates` in `stores.preferences`, and the export `VERSION` |
   | `series-counts` | `expected.series` of a snapshot (§3.1): what a study that is still being listed is laid out by |
 - 1.0: never published. Everything not listed under a later minor was already in it.
 
@@ -959,7 +960,7 @@ stores: {
 - The headless module `dcmnorm-viewer/hanging` has the same rules without a viewer: `validate`, `describe`, `selectProtocol`,
   `selectPrior`, `priorRelevance`, `planOpen` (§6). A server MAY accept or refuse protocols by `validate`; it calls members that it doesn't know wrong, so
   it has to be at least of the viewer's version. It comes with its test vectors, since a host's server picks priors by the same rules.
-- `preferences` holds the reader's own settings: `sidebarTab`, `readerName`, since 1.4 `segmentLook` and `brush`, and with the feature `overlay-planes` `overlayPlanes`, which are objects.
+- `preferences` holds the reader's own settings: `sidebarTab`, `readerName`, since 1.4 `segmentLook` and `brush`, and with the feature `overlay-planes` `overlayPlanes`, and with the feature `updates` `updates`, which are objects.
   Without it they're kept in the browser. Never patient data. A host MUST keep members that it doesn't know and give all of them back. `save(partial)`
   merges the top level only: a member replaces the stored one whole, also an object, and the viewer always sends it whole. The viewer
   calls `save` again only after the last call was answered, however late; after 10 s the reader is told that the settings are not saved yet. `save` SHOULD reject when the settings could not be

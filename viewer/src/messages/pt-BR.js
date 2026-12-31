@@ -345,6 +345,18 @@ globalThis.DVI18n.add("pt-BR", {
   "Loading...": "Carregando...",
   "The viewer's styles have not arrived. Reload this window, or open the screen again from the bar at the top of the viewer, if there is one.": "Os estilos do visualizador não chegaram. Recarregue esta janela, ou abra a tela novamente pela barra no topo do visualizador, se houver.",
   "The viewer's styles could not be loaded. Reload this window, or open the screen again from the bar at the top of the viewer, if there is one.": "Não foi possível carregar os estilos do visualizador. Recarregue esta janela, ou abra a tela novamente pela barra no topo do visualizador, se houver.",
+  // src/updates.js
+  "A newer version of the viewer is available": "Há uma versão mais recente do visualizador",
+  "Reload with the new version": "Recarregar com a nova versão",
+  "An icon at the top when the site has a newer version of the viewer than this page runs": "Um ícone no topo quando o site tem uma versão do visualizador mais recente que a desta página",
+  "Tell me about newer versions": "Avisar-me de versões mais recentes",
+  "The page was loaded again for it, but the server still gave this version. It may take some minutes: try again later.": "A página foi recarregada, mas o servidor ainda forneceu esta versão. Pode levar alguns minutos: tente mais tarde.",
+  "Version {latest} of the viewer is available. This page runs {running}.": "A versão {latest} do visualizador está disponível. Esta página usa a {running}.",
+  "You are asked first if work would be lost.": "Você será consultado antes se houver trabalho a perder.",
+  "You are asked first if work would be lost. Files from your computer have to be opened again.": "Você será consultado antes se houver trabalho a perder. Os arquivos do seu computador precisarão ser abertos de novo.",
+  "Loading the new version of the viewer...": "Carregando a nova versão do visualizador...",
+  "Getting the new version...": "Obtendo a nova versão...",
+  "The new version could not be loaded. Check the connection and try again.": "Não foi possível carregar a nova versão. Verifique a conexão e tente novamente.",
   // src/viewer/branding.js
   "DICOM studies from your computer, in your browser · nothing is uploaded": "Estudos DICOM do seu computador, no seu navegador · nada é enviado",
   "Viewer version": "Versão do visualizador",

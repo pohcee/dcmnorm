@@ -16,6 +16,7 @@
 //   session.view      .state(pane), .open(reference, { onMissing }), .capture(pane): what the panes show, as an
 //                     extension's ctx.session.view
 //   session.configure(partial)  changes options.config while the viewer runs: what `partial` names, the rest stays
+//   session.updates   .running, .latest, .check(), .reload(): whether the site has a newer version (updates.js)
 //   session.hanging   .edit(id) shows a hanging protocol in the viewer's dialog -> whether there is one;
 //                     .saveCurrentAs({ name, scope, auto, match | studies }) -> Promise of the protocol saved of what is
 //                     on screen; .list() -> the reader's and the organisation's; .refresh() -> Promise of them, read again
@@ -54,12 +55,15 @@ import { leaveLanguage, translate, useLanguage } from "./shell/language.js";
 import { loadAll, preload } from "./shell/loading.js";
 import { bindPage, discard, empty } from "./shell/jquery-private.js";
 import { FEATURES } from "./features.js";
+import { VERSION, problemOf, watchUpdates } from "./updates.js";
 import "./viewer/start-sources.js"; // DVStartSources: the options are checked before the scripts are loaded
 
 /** The contract version this viewer implements. */
 export const CONTRACT = "1.5";
 /** The optional parts of the contract this viewer has (src/features.js). */
 export { FEATURES };
+/** The version of these files (src/version.js). */
+export { VERSION };
 const STYLES = new URL("./shell/viewer.css", import.meta.url).href;
 const DV = (globalThis.DV = globalThis.DV || {});
 const { DVI18n } = globalThis; // src/viewer/i18n.js, which shell/language.js imports
@@ -86,6 +90,8 @@ function checkOptions(options) {
   const { windows } = options;
   if (windows !== undefined && (windows === null || typeof windows !== "object" || ("linked" in windows && typeof windows.linked !== "boolean")))
     throw new TypeError("windows is { linked: boolean }");
+  const amiss = problemOf(options.updates);
+  if (amiss) throw new TypeError(amiss);
   const { startScreen, storage } = options;
   if (startScreen !== undefined && (startScreen === null || typeof startScreen !== "object")) throw new TypeError("startScreen is { sources }");
   const wrong = startScreen && globalThis.DVStartSources.problem(startScreen.sources);
@@ -113,10 +119,10 @@ function checkStorage(storage) {
 }
 
 // chrome "compact" (docs/viewer-host-contract.md section 2): no top bar. What of it a reader uses is at the end of the
-// toolbar's row, in this order: the notice, what Save says, Save, Help, Open... The logo is at the row's start only when
+// toolbar's row, in this order: the notice, the one about a newer version, what Save says, Save, Help, Open... The logo is at the row's start only when
 // the host's branding gives one. The elements are moved, not copied: their ids, their handlers and branding.js's
 // [data-dv-brand] work as in the top bar.
-const COMPACT_END = ["local-topbar-notice", "dv-save-note", "dv-save-group", "local-help-link", "local-btn-open"];
+const COMPACT_END = ["local-topbar-notice", "dv-update", "dv-save-note", "dv-save-group", "local-help-link", "local-btn-open"];
 
 function classesOf(chrome) {
   return chrome.compact ? `${CLASSES} dv-chrome-compact` : CLASSES;
@@ -297,9 +303,9 @@ function failedText(error) {
     reason: error.message,
   });
 }
-function sayFailed(element, said) {
+function sayFailed(element, said, role = "alert") {
   const text = document.createElement("p");
-  text.setAttribute("role", "alert");
+  text.setAttribute("role", role);
   text.style.cssText = "margin: 0; padding: 24px; font: 14px/1.5 sans-serif; color: #c9d1d9; background: #0d1117";
   text.textContent = said;
   element.replaceChildren(text);
@@ -333,8 +339,10 @@ export async function mount(element, options = {}) {
   };
   let root = build(chrome, options.branding);
   let unbind = null;
+  let updates = null;
   // Lets go of everything: a host may keep the closed session.
   const unmount = () => {
+    if (updates) updates.close();
     viewerExtensions.close();
     viewerConfig.close();
     leaveLanguage();
@@ -426,6 +434,7 @@ export async function mount(element, options = {}) {
         renew(root, chrome, options.branding);
         unbind = bindAll();
         viewerConfig.renew();
+        if (updates) updates.paint();
       },
     });
     shown();
@@ -444,10 +453,12 @@ export async function mount(element, options = {}) {
     session.on = (name, fn) => {
       const isRead = viewerExtensions.EVENTS.includes(name);
       const isRules = name === "overlay-rules-changed";
-      if (name !== "closed" && !isRead && !isRules) return on(name, fn);
+      const isUpdate = name === "update-available";
+      if (name !== "closed" && !isRead && !isRules && !isUpdate) return on(name, fn);
       if (typeof fn !== "function") throw new TypeError("session.on needs a function");
       if (isRead) return closing ? () => {} : viewerExtensions.hear(name, fn);
       if (isRules) return closing ? () => {} : viewerConfig.overlays.on(fn);
+      if (isUpdate) return closing ? () => {} : updates.on(fn);
       if (ended) queueMicrotask(() => fn(ended));
       listeners.add(fn);
       return () => listeners.delete(fn);
@@ -569,13 +580,13 @@ export async function mount(element, options = {}) {
       const there = !closing && open === mine && !mine.failed && (!mine.uid || study === mine.uid);
       return viewerExtensions.save(there, study);
     };
-    session.close = async (given) => {
+    const end = async (given, reason) => {
       // The reader is asked for work that would be lost (no draft can keep it: the draft is written first, and waited
       // for up to 5 s) and for an extension's objection; work that a draft keeps is written as the study closes.
       // With nothing unsaved it is decided at once: a close() called by an extension as it is activated ends the
       // session before the next one is.
       let ask = !closing && !(given && given.ask === false) && viewerExtensions.asksOnceDrafted("close", true);
-      if (ask === false) return shut("closed");
+      if (ask === false) return shut(reason);
       const held = viewerExtensions.holdWindows(); // as openStudy()
       try {
         if (typeof ask.then === "function") ask = await ask;
@@ -584,11 +595,23 @@ export async function mount(element, options = {}) {
           if (!(await viewerExtensions.before("close", true))) return closing || false;
           if (!(await viewerExtensions.confirmLeave("close", mark))) return closing || false;
         }
-        return shut("closed");
+        return shut(reason);
       } finally {
         held();
       }
     };
+    session.close = (given) => end(given, "closed");
+    updates = watchUpdates({
+      root,
+      given: options.updates,
+      config: viewerConfig,
+      keepsFiles: !!options.storage,
+      leave: () => end(null, "reload"),
+      say: (text) => {
+        if (element.isConnected && !mounted) sayFailed(element, text, "status");
+      },
+    });
+    session.updates = updates.session;
     if (revoked) shut(revoked);
     return session;
   } catch (error) {

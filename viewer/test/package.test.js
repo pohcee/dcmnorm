@@ -53,5 +53,7 @@ test("the viewer shows the package's version", () => {
   const html = fs.readFileSync(path.join(__dirname, "..", "src", "shell", "markup.js"), "utf8");
   const shown = /<span class="dv-brand-version"[^>]*>v([^<]+)<\/span>/.exec(html);
   assert.ok(shown, "the top bar has a version");
-  assert.equal(shown[1], require("../package.json").version);
+  assert.equal(shown[1], "${VERSION}");
+  const [, version] = /VERSION = "([^"]+)"/.exec(fs.readFileSync(path.join(__dirname, "..", "src", "version.js"), "utf8"));
+  assert.equal(version, require("../package.json").version);
 });

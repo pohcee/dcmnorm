@@ -47,6 +47,9 @@ export const CONTRACT: string;
 /** The optional parts this viewer has. A viewer from before this list has none of them, and no `FEATURES`. */
 export const FEATURES: readonly Feature[];
 
+/** The version of the viewer, such as "0.62.0". */
+export const VERSION: string;
+
 /**
  * Builds the viewer in `element`, which needs a height, and starts it. One viewer at a time on a page. An error the
  * host can act on is a `ViewerError`.
@@ -82,6 +85,16 @@ export interface MountOptions {
   branding?: Branding;
   /** What the start screen offers, where the viewer is given no study. A list that can't be used rejects with a TypeError. */
   startScreen?: { sources?: ("folder" | "files" | "drop" | StartSource)[] };
+  /**
+   * Which version of the viewer the site has, and how to get it. Left out: `version.json` of the viewer's own folder says it, and the page
+   * is loaded again. Anything but functions rejects with a TypeError. Feature "updates".
+   */
+  updates?: {
+    /** The newest version the site has, as "0.62.0"; `null`: not known. Asked soon after the start, then at most once an hour. */
+    latest?: () => string | null | Promise<string | null>;
+    /** Instead of `location.reload()`, once the session is closed and the files are fetched. */
+    reload?: (found: { running: string; latest: string | null }) => void | Promise<void>;
+  };
   /** Of a page on a patient disc, which sets `window.DV_DISC_CONTENT` (docs/viewer.md "A page on a disc"). */
   disc?: DiscPage;
   /** `false`: none. Default: one in IndexedDB. */
@@ -166,6 +179,8 @@ export interface ViewerSession {
    * told last, once for a turn. Nothing after the session is closed, or of a study that was left. -> takes the listener off.
    */
   on<Name extends keyof WorkEventMap>(event: Name, listener: (event: WorkEventMap[Name]) => void | Promise<void>): () => void;
+  /** The site has a newer version than this one: once for each, also to a listener that comes later. Feature "updates". */
+  on(event: "update-available", listener: (found: { running: string; latest: string }) => void): () => void;
   /** What is on the screens is another now, at most ten times a second. -> takes the listener off. */
   on(event: "layout-changed", listener: (state: LayoutState) => void): () => void;
   /**
@@ -211,6 +226,21 @@ export interface ViewerSession {
   readonly parametricMaps: ParametricMaps;
   /** What the study has beside its images, likewise. Feature "study-objects". */
   readonly objects: StudyObjects;
+  /** Whether the site has a newer version of the viewer (docs/viewer.md "Newer versions"). Feature "updates". */
+  readonly updates: {
+    /** The version of the files that run here, `VERSION`. */
+    readonly running: string;
+    /** The newest one heard of; `null` before the first answer. */
+    readonly latest: string | null;
+    /** Asks now. Rejects when there is no answer. `latest` is `null` where nothing says which version the site has. */
+    check(): Promise<{ running: string; latest: string | null; isNewer: boolean }>;
+    /**
+     * Closes the session (reason "reload"), asking as `close()` does, fetches the viewer's files past the browser's cache and loads the page
+     * again, or calls `MountOptions.updates.reload`. `false`: the reader stays. Rejects, with the study still open, when the new version
+     * can't be reached.
+     */
+    reload(): Promise<boolean>;
+  };
   /** Changes the config: what `partial` names, the rest stays. `null` puts the viewer's own back (ViewerConfig). */
   configure(partial: ViewerConfig): void;
   /**
@@ -433,8 +463,8 @@ export interface LayoutRequest {
   active?: { screenId: string; pane: number };
 }
 
-/** "closed": by `close()`. Else why the storage took the study back (StudyEvent "revoked"). */
-export type ClosedReason = "closed" | "signed-out" | "access" | "storage-cleared";
+/** "closed": by `close()`. "reload": the page is about to be loaded again for a newer version (`updates.reload()`, or the reader's own). Else why the storage took the study back (StudyEvent "revoked"). */
+export type ClosedReason = "closed" | "reload" | "signed-out" | "access" | "storage-cleared";
 
 export interface Branding {
   name?: string;

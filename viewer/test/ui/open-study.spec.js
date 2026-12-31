@@ -556,6 +556,14 @@ test("unsaved work that no draft can keep: the reader is asked; staying keeps th
   await page.locator("#viewer #extension-ask-stay").click();
   expect(await page.evaluate(() => window.__s.asked)).toBe(false);
   await shows(page, "C");
+  // So does the reload for a newer version of the viewer.
+  await page.evaluate(() => {
+    window.__s.asked = window.__s.session.updates.reload();
+  });
+  await expect(question(page)).toContainText("Leaving loses it: no draft can be kept.");
+  await page.locator("#viewer #extension-ask-stay").click();
+  expect(await page.evaluate(() => window.__s.asked)).toBe(false);
+  await shows(page, "C");
   expect(await page.evaluate(() => window.__s.session.close({ ask: false }))).toBe(true);
 });
 

@@ -593,6 +593,9 @@ const api = {
   /** Whether overlay planes are on before the reader says anything. */
   overlayPlanes: () => config.overlayPlanes !== false,
 
+  /** Whether the viewer looks for a newer version of itself, and says so. */
+  updates: () => config.updates !== false,
+
   /** What the host says of segments: { labels, overlap, encoding, shown }. */
   segmentation: () => config.segmentation || {},
 

@@ -4,6 +4,7 @@
 //                                   <meta name="dv-service-worker"> set to sw.js
 //   dist/site/manifest.webmanifest  the app manifest, icons pointed into app-<hash>/
 //   dist/site/sw.js                 app/sw.js with __DV_BUILD__ (the hash) and __DV_PRECACHE__ filled in
+//   dist/site/version.json          { version }, which a running page compares with its own (src/updates.js); never in the worker's cache
 //   dist/site/app-<hash>/{app,src}/ the page's closure (scripts/closure.mjs), keeping the repo's relative layout (code
 //                                   computes some URLs from its own file), so a new build is a new folder
 //
@@ -47,6 +48,9 @@ function copyClosure(root, out, dir, closure) {
     mkdirSync(dirname(join(out, dir, f)), { recursive: true });
     copyFileSync(join(root, f), join(out, dir, f));
   }
+  // Beside the viewer's files, for a page that uses these; the built page asks for the one beside sw.js.
+  const [, version] = /VERSION = "([^"]+)"/.exec(readFileSync(join(root, "src/version.js"), "utf8"));
+  writeFileSync(join(out, dir, "version.json"), JSON.stringify({ version }) + "\n");
 }
 
 // The page: every local src/href that names a closure file moves into app-<hash>/; the manifest link stays (the manifest
@@ -96,6 +100,9 @@ export function buildSite({ root = ROOT, out = join(root, "dist", "site"), idc =
   const manifest = JSON.parse(readFileSync(join(root, MANIFEST), "utf8"));
   for (const icon of manifest.icons || []) icon.src = `${dir}/${resolveRef(MANIFEST, icon.src)}`;
   writeFileSync(join(out, "manifest.webmanifest"), JSON.stringify(manifest, null, 2) + "\n");
+
+  // Nothing to fetch past the cache: a new build has new addresses, and the page is asked for again by a reload.
+  copyFileSync(join(out, dir, "version.json"), join(out, "version.json"));
 
   const files = closure.map((f) => `${dir}/${f}`);
   const precache = ["index.html", "manifest.webmanifest", ...files];

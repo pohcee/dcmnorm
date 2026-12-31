@@ -6,6 +6,8 @@
 // folds take data-dv-toggle for data-toggle (scripts/build-jquery.mjs). The texts are English: src/shell/language.js
 // translates them when the viewer is mounted. What is a name, a version, a key or a letter of the patient's
 // orientation is in an element with translate="no".
+import { VERSION } from "../version.js";
+
 const LOGO = new URL("../../app/img/dcmnorm-icon.png", import.meta.url).href;
 
 export const MARKUP = `
@@ -20,8 +22,8 @@ export const MARKUP = `
         <div class="dv-brand-text">
           <div class="dv-brand-row">
             <a class="dv-brand-name" href="https://github.com/pohcee/dcmnorm" data-dv-brand="home" target="_blank" rel="noopener noreferrer"><span data-dv-brand="name" translate="no">dcmnorm Viewer</span></a>
-            <!-- Written by scripts/check-versions.py with every release. Its title is branding.js's. -->
-            <span class="dv-brand-version" data-dv-brand="links" title="Viewer version" translate="no" hidden>v0.61.0</span>
+            <!-- Its title is branding.js's. -->
+            <span class="dv-brand-version" data-dv-brand="links" title="Viewer version" translate="no" hidden>v${VERSION}</span>
             <a class="dv-pill" href="https://github.com/pohcee/dcmnorm" data-dv-brand="links" hidden target="_blank" rel="noopener noreferrer" title="Source code on GitHub"><svg class="dv-pill-icon" viewBox="0 0 16 16" width="13" height="13" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg> <span translate="no">GitHub</span></a>
             <a class="dv-pill" href="https://pohcee.github.io/dcmnorm/" data-dv-brand="links" hidden target="_blank" rel="noopener noreferrer" title="The dcmnorm toolkit and its in-browser demo"><span translate="no">dcmnorm toolkit</span></a>
           </div>
@@ -30,6 +32,16 @@ export const MARKUP = `
       </div>
       <span class="local-not-diagnostic" id="local-topbar-notice" data-dv-brand="notice">Not for diagnostic use</span>
       <a href="https://github.com/pohcee/dcmnorm/blob/main/docs/viewer.md" data-dv-brand="help" target="_blank" rel="noopener noreferrer" class="local-topbar-help" id="local-help-link" aria-label="Help" title="How this viewer works (opens the dcmnorm docs)"><span class="glyphicon glyphicon-question-sign" aria-hidden="true"></span> <span class="dv-chrome-label">Help</span></a>
+      <!-- The site has a newer version of the viewer (src/updates.js shows it and writes its texts). -->
+      <div class="btn-group dv-update" id="dv-update" hidden>
+        <button type="button" class="btn btn-default btn-sm dropdown-toggle" id="dv-btn-update" data-dv-toggle="dropdown" aria-haspopup="true" aria-expanded="false"
+          aria-label="A newer version of the viewer is available" title="A newer version of the viewer is available"><span class="glyphicon glyphicon-refresh" aria-hidden="true"></span></button>
+        <ul class="dropdown-menu dropdown-menu-right" role="menu" id="dv-update-menu">
+          <li role="presentation" class="dv-update-says"><span id="dv-update-text"></span></li>
+          <li role="presentation"><a href="#" role="menuitem" id="dv-update-reload">Reload with the new version</a></li>
+          <li role="presentation" class="dv-update-says"><small id="dv-update-note" role="status"></small></li>
+        </ul>
+      </div>
       <!-- Save (src/viewer/study-save.js shows it once a study opens with a sink; DcmnormViewer.sink() null keeps it hidden). -->
       <span id="dv-save-note" class="dv-save-note" hidden></span>
       <div class="btn-group dv-save-group" id="dv-save-group" hidden>
@@ -303,6 +315,7 @@ export const MARKUP = `
                 <li><a href="#" id="btn-overlay-rules" title="What the corners of the images say, by rules"><span class="glyphicon glyphicon-text-size"></span> Text on the images...</a></li>
                 <li><a href="#" id="btn-settings-export" title="Your settings and hanging protocols as a file, for another computer"><span class="glyphicon glyphicon-export"></span> Export my settings</a></li>
                 <li><a href="#" id="btn-settings-import"><span class="glyphicon glyphicon-import"></span> Import my settings...</a></li>
+                <li><a href="#" id="btn-updates" role="menuitemcheckbox" aria-checked="true" title="An icon at the top when the site has a newer version of the viewer than this page runs"><span class="glyphicon glyphicon-refresh"></span> Tell me about newer versions</a></li>
               </ul>
             </div>
             <button class="btn btn-default btn-sm" id="btn-save-image" title="Save Image">
