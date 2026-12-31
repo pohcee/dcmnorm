@@ -792,9 +792,13 @@ session.on("update-available", ({ running, latest }) => { /* a notice of your ow
 
 The reload asks the reader about work that would be lost, as `close()` does, and closes the session with the reason `"reload"`: don't leave
 the page on that one. Then it fetches the viewer's files past the browser's cache (scripts, workers, WebAssembly and styles, as `version.json`
-lists them) and loads the page again, or calls `updates.reload`. The installed viewer's new files are stored completely before the study is
+lists them) and loads the page again, or calls `updates.reload`. With `updates.latest` they are fetched only if that `version.json` is of a
+newer version: a host with a folder for each version waits for nothing. The installed viewer's new files are stored completely before the study is
 closed. If the new version can't be reached the study stays open and the menu says so. If the page still runs the older version afterwards,
 the menu says that too, and nothing is repeated.
+
+The windows on other screens stay open. A viewer that finds one with the page of another version loads that page again, once, before it
+uses it. In a folder of the old version it stays the old page: let `station.openSurface` give the window the new address.
 
 - `session.updates` has `running`, `latest` (`null` before the first answer), `check()` and `reload()`, which gives `false` when the reader stays.
 - `config.updates: false` turns the look-out and the notice off; `session.updates` and `update-available` still work with `check()`.

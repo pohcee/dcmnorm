@@ -242,7 +242,8 @@ export function watchUpdates({ root, given = {}, config, keepsFiles, leave, say 
     if (!(await leave())) return false;
     say(t("Loading the new version of the viewer..."));
     if (there()) tried.set(latest);
-    if (manifest) await fetchAgain(manifest.files, url);
+    // A host that names the version may have a folder for each: then these files are the old ones, and nothing is fetched.
+    if (manifest && (!given.latest || isNewer(manifest.version, VERSION))) await fetchAgain(manifest.files, url);
     if (worker) await activate(worker).catch((error) => console.warn(`[viewer] the new version is not active yet: ${error.message}`));
     if (given.reload) {
       try {

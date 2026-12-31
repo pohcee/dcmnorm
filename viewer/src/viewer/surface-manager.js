@@ -117,6 +117,42 @@ function watchLeaving(w) {
 // window -> the document in it that the surface page didn't come in. Emptied with the session: it holds on to both.
 const stuck = new Map();
 
+// window -> { doc, leaving, since, isDone }: the surface page in it is of another version of the viewer, as after a reload for
+// a newer one: other styles and another script than this viewer's panes are made for. It is loaded again, once.
+const outdated = new WeakMap();
+
+// Whether the page in `w` is still to be waited for because of that. A host may send the window to another address as it
+// gives it, and that navigation wins: hence the pause. A page that is still another one after it was loaded again, or
+// that doesn't go, is taken as it is.
+function isOutdated(w, page) {
+  const known = outdated.get(w);
+  if (!DV.viewerVersion || page.viewer === DV.viewerVersion) {
+    if (known) known.leaving.off();
+    outdated.delete(w);
+    return false;
+  }
+  if (!known) {
+    outdated.set(w, { doc: w.document, leaving: watchLeaving(w), since: Date.now(), isDone: false });
+    return true;
+  }
+  if (known.doc !== w.document) {
+    known.leaving.off();
+    // The host's own navigation led to an old page too: that one is loaded again.
+    if (!known.isDone) outdated.delete(w);
+    return !known.isDone;
+  }
+  const passed = Date.now() - known.since;
+  if (!known.isDone && !known.leaving.left && passed >= SurfaceManager.SCRIPT_MS) {
+    known.isDone = true;
+    known.since = Date.now();
+    // Another viewer that has it lets go first, and doesn't take it back.
+    if (page.owned) page.adopt(window, { studyUid: null, lost() {} }).release();
+    w.location.reload();
+    return true;
+  }
+  return passed < SurfaceManager.OLD_MS;
+}
+
 // They are watched while the host is asked for a window: it may send one of them to an address as it gives it.
 // -> window -> { doc, leaving }
 function watchStuck() {
@@ -589,7 +625,7 @@ class SurfaceManager {
     try {
       const w = surface.window;
       const page = w.DVSurface;
-      if (!page || page.version !== 1 || w.document.readyState === "loading") return null;
+      if (!page || page.version !== 1 || w.document.readyState === "loading" || isOutdated(w, page)) return null;
       const lease = { studyUid: null, lost: () => this._lost(surface, lease) };
       surface.lease = lease;
       surface.handle = page.adopt(window, lease);

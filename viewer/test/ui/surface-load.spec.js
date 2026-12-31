@@ -452,3 +452,24 @@ test("a window that failed with one patient shows only the next one", async ({ p
   const patients = seen().filter((entry) => entry.window === "2").map((entry) => entry.patient);
   expect(new Set(patients.filter(Boolean))).toEqual(new Set(["B"]));
 });
+
+// After a reload for a newer version of the viewer the windows are still there, with the page of the older one.
+for (const [name, count] of [["the new page comes", 1], ["it stays the old one, which is used", Infinity]]) {
+  test(`a window with the page of another version is loaded again, once: ${name}`, async ({ page, context }) => {
+    let asked = 0;
+    await context.route("**/src/version.js", (route) => {
+      if (route.request().frame().page() === page) return route.fallback();
+      asked += 1;
+      return asked > count ? route.fallback() : route.fulfill({ contentType: "text/javascript", body: 'export const VERSION = "0.0.1";' });
+    });
+    await stationPage(page, { screens: ["2"] });
+    await openOn(page, "A");
+    const two = await surfacePage(context, "2");
+    await comesBack(two);
+    const current = await page.evaluate(() => globalThis.DV.viewerVersion);
+    expect(await two.evaluate(() => window.DVSurface.viewer)).toBe(count === 1 ? current : "0.0.1");
+    await two.waitForTimeout(1500);
+    expect(asked).toBe(2);
+    await showsPatient(two, "A");
+  });
+}

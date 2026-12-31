@@ -98,6 +98,31 @@ test("a host's own reload comes after the session is closed; one that can't reac
   await expect(page.locator(".viewport-area").first()).toBeVisible();
 });
 
+test("a host that names the version and keeps its folder: the old files are not fetched again", async ({ page }) => {
+  await hostPage(page);
+  await page.evaluate(async (next) => {
+    await window.__host.open({ updates: { latest: () => next, reload: () => void (window.reloaded = true) } });
+    await window.__host.session.updates.check();
+  }, NEXT);
+  const files = ["src/start.js", "src/index.js"];
+  let version = RUNNING;
+  await page.route("**/version.json", (route) => route.fulfill({ json: { version, files } }));
+  const asked = [];
+  page.on("request", (request) => asked.push(new URL(request.url()).pathname));
+  await page.evaluate(() => window.__host.session.updates.reload());
+  expect(await page.evaluate(() => window.reloaded)).toBe(true);
+  expect(asked.filter((name) => name.endsWith(".js"))).toEqual([]);
+
+  version = NEXT; // the same folder, with the new files
+  await page.evaluate(async (next) => {
+    await window.__host.open({ updates: { latest: () => next, reload: () => {} } });
+    await window.__host.session.updates.check();
+  }, NEXT);
+  asked.length = 0;
+  await page.evaluate(() => window.__host.session.updates.reload());
+  for (const file of files) expect(asked.some((name) => name.endsWith(`/${file}`)), file).toBe(true);
+});
+
 test.describe("on a server that gets a newer version", () => {
   let tmp;
   let next;

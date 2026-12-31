@@ -66,6 +66,7 @@ export { FEATURES };
 export { VERSION };
 const STYLES = new URL("./shell/viewer.css", import.meta.url).href;
 const DV = (globalThis.DV = globalThis.DV || {});
+DV.viewerVersion = VERSION; // for surface-manager.js
 const { DVI18n } = globalThis; // src/viewer/i18n.js, which shell/language.js imports
 const { t } = DVI18n;
 

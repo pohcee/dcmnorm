@@ -600,5 +600,6 @@ test("the surface page alone shows nothing and asks for nothing", async ({ page 
     "/src/shell/viewer.css",
     "/src/surface/index.html",
     "/src/surface/index.js",
+    "/src/version.js",
   ]);
 });
