@@ -51,6 +51,8 @@ async function openBall(page, testInfo, { pet = null, structures = null, surface
   if (before) await before(page);
   await openFiles(page, files);
   await expect(pane(page)).toHaveAttribute("data-picture", /./, { timeout: 30000 });
+  // Half the window: without a graphics processor a volume takes as long as its pane has pixels.
+  await page.evaluate(() => DV.viewportGrid.controllers.length === 1 && DV.viewportGrid.setLayout("1x2", { autoFill: false })); // eslint-disable-line no-undef
   await showStored(page);
   return made ? { ...S, structures: made } : S;
 }
