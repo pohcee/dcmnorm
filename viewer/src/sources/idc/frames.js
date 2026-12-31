@@ -50,8 +50,14 @@ export function frameService({ url, retryMs = RETRY_MS, onLimit = () => {} }) {
 
   function gather(address, index, signal) {
     return new Promise((resolve, reject) => {
-      const one = { index, signal, resolve, reject };
-      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      const given = () => reject(signal.reason);
+      // The signal may be the study's own: nothing of a tile stays with it.
+      const done = (settle) => (value) => {
+        signal.removeEventListener("abort", given);
+        settle(value);
+      };
+      const one = { index, signal, resolve: done(resolve), reject: done(reject) };
+      signal.addEventListener("abort", given, { once: true });
       const others = waiting.get(address);
       if (others) others.push(one);
       else waiting.set(address, [one]);

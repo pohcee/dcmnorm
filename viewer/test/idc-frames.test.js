@@ -78,6 +78,18 @@ test("a request ends when nobody waits for any of its tiles, and not before", as
   assert.equal(asked[0].signal.aborted, true);
 });
 
+test("nothing of a tile stays with its signal, which may be the study's own", async () => {
+  const { one } = service();
+  const { signal } = new AbortController();
+  let held = 0;
+  const { addEventListener, removeEventListener } = signal;
+  signal.addEventListener = function (...given) { held += 1; return addEventListener.apply(this, given); };
+  signal.removeEventListener = function (...given) { held -= 1; return removeEventListener.apply(this, given); };
+  await Promise.all([one(1, signal), one(2, signal)]);
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal(held, 0);
+});
+
 test("the day's limit: said once, asked no more", async () => {
   const { asked, limits, one } = service(() => new Response("no", { status: 429 }));
   await assert.rejects(Promise.all([one(1), one(2, undefined, "4")]), /429/);

@@ -1716,6 +1716,12 @@ export class StorageStudySource extends WasmStudySource {
       }
       if (!failure) return answer;
       const code = failure.code;
+      // A frame that came by its number and doesn't decode is asked for anew by the next request for it.
+      const damaged = code === DATA_PENDING || code === STORAGE_FAILED ? [] : need.entries.flatMap(({ entry: e, frames }) => (frames || []).filter((k) => this._broughtFrame(e.record, k)).map((k) => `${e.record.id}:${k}`));
+      if (damaged.length) {
+        for (const key of damaged) this._dropFrame(key);
+        throw failure;
+      }
       const ranged = need.entries.filter(({ entry: e }) => this._ranged(link, e));
       // Read by ranges: what the readable said was there wasn't, or a table's span was wrong (the frames are walked then).
       if (ranged.length && (code === DATA_PENDING || code === "FRAME_SPAN_INVALID") && failures < 3) {
@@ -1727,8 +1733,6 @@ export class StorageStudySource extends WasmStudySource {
         await this._wait(link, entry, need, true);
         continue;
       }
-      // A frame that came by its number and doesn't decode is asked for anew by the next request for it.
-      for (const { entry: e, frames } of need.entries) for (const k of frames || []) if (this._broughtFrame(e.record, k)) this._dropFrame(`${e.record.id}:${k}`);
       if (code !== DATA_PENDING && code !== STORAGE_FAILED) throw failure;
       // The parts are not what they were: the stored state says what is there now, and the files are looked at again.
       failures += 1;
@@ -1882,6 +1886,7 @@ export class StorageStudySource extends WasmStudySource {
       const found = this._rangedFrames(link, entry);
       for (const k of list) {
         const span = found && found.spanOf(k);
+        if (this._broughtFrame(entry.record, k)) continue;
         if (span) ranges.push(span);
         else if (found && this._isFramed(link, entry)) {
           if (entry.byNumber && entry.byNumber.version === entry.version) this._bringFrame(link, entry, k, request);
@@ -1957,8 +1962,9 @@ export class StorageStudySource extends WasmStudySource {
   // be thousands of reads. A host that says onDemand.frames gives them by their number instead (handle.frames). Each is kept
   // for a while as a file of its own: the instance's header and the frame. What the host refuses is walked for.
 
+  // An uncompressed frame needs no table to be found.
   _isFramed(link, entry) {
-    return link.framed && (entry.byNumber === undefined || entry.byNumber.version !== entry.version || entry.byNumber.is);
+    return link.framed && entry.record.frameIndex.pixel.encapsulated && (entry.byNumber === undefined || entry.byNumber.version !== entry.version || entry.byNumber.is);
   }
 
   _setFramed(entry, is) {
@@ -1971,7 +1977,8 @@ export class StorageStudySource extends WasmStudySource {
     entry.lookingForTable = found;
     found.hasTable().then(
       (hasTable) => {
-        if (entry.rangedFrames && entry.rangedFrames.found === found) this._setFramed(entry, !hasTable);
+        if (this.closed || link.closed || !entry.rangedFrames || entry.rangedFrames.found !== found || entry.rangedFrames.version !== entry.version) return;
+        this._setFramed(entry, !hasTable);
         const { record } = entry;
         if (hasTable && record && record.frameIndex) record.frameIndex = { ...record.frameIndex, spans: found.spans, method: found.method, ranged: true };
       },
@@ -2044,6 +2051,7 @@ export class StorageStudySource extends WasmStudySource {
 
   // The last ones that came stay: a tile is asked for again when its texture had to go.
   _keepFrame(key, brought) {
+    if (this._brought.has(key)) this._dropFrame(key);
     this._brought.set(key, brought);
     this._broughtBytes += brought.item.length;
     for (const old of this._brought.keys()) {
@@ -2114,16 +2122,10 @@ export class StorageStudySource extends WasmStudySource {
     });
   }
 
-  // A table's span turned out wrong: the frames are asked for by number, or found by walking the fragments from now on. The
-  // same of a frame that came by number: they are looked for in the file.
+  // A table's span turned out wrong: the frames are asked for by number, or found by walking the fragments from now on.
   _rangedByScan(link, entry) {
-    if (link.framed && entry.record) {
-      const own = [...this._brought.keys()].filter((key) => key.startsWith(`${entry.record.id}:`));
-      if (own.length) this._setFramed(entry, false);
-      else if (!entry.rangedScan) entry.byNumber = undefined;
-      for (const key of own) this._dropFrame(key);
-    }
     if (entry.rangedScan) return;
+    entry.byNumber = undefined;
     entry.rangedScan = true;
     entry.rangedFrames = null;
     const { record } = entry;

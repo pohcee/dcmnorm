@@ -421,3 +421,35 @@ test("a frame that came damaged fails alone, and is asked for anew the next time
     source.close();
   }
 });
+
+test("a frame that came as it can't be read (its span is wrong) doesn't end the others: they are still asked for by number", async () => {
+  const { source, objects: [base], study } = rangedSlide({ ts: JPEG, table: "none", ...LARGE, onDemand: FRAMED });
+  try {
+    assert.ok(F.tileColour(await tileOf(source, base, 2000)));
+    const frameRecord = source._frameRecord.bind(source);
+    source._frameRecord = (record, k) => {
+      const made = frameRecord(record, k);
+      if (k === 2001 && made !== record) made.frameIndex.spans[2 * k] += 4;
+      return made;
+    };
+    await assert.rejects(tileOf(source, base, 2001));
+    source._frameRecord = frameRecord;
+    assert.ok(F.tileColour(await tileOf(source, base, 2002)));
+    assert.ok(F.tileColour(await tileOf(source, base, 2001)));
+    assert.deepEqual(study.framed.map(({ indexes: [k] }) => k), [2000, 2001, 2002, 2001]);
+  } finally {
+    source.close();
+  }
+});
+
+test("a request for several frames asks for each once, and what is kept is counted once", async () => {
+  const { source, objects: [base], study } = rangedSlide({ ts: JPEG, table: "none", ...LARGE, onDemand: FRAMED });
+  try {
+    const answer = await source.wsRequest("studies.imageStackTexture", { studyInstanceUID: base.study, sopInstanceUID: base.sop, frameStart: 2000, frameCount: 6 });
+    assert.equal(answer.texture.depth, 6);
+    assert.deepEqual(study.framed.map(({ indexes: [k] }) => k).sort(), [2000, 2001, 2002, 2003, 2004, 2005]);
+    assert.equal(source._broughtBytes, [...source._brought.values()].reduce((n, { item }) => n + item.length, 0));
+  } finally {
+    source.close();
+  }
+});

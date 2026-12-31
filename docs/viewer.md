@@ -248,7 +248,7 @@ button's text, `api` another address of IDC's API, `dicomweb` one of its DICOMwe
 
 - What is searched for is sent to [IDC's API](https://api.imaging.datacommons.cancer.gov/v3/docs), which is a beta. The files come from IDC's public buckets in
   Google Cloud Storage, which have no limit on how much is read.
-- The tiles of a slide come from IDC's DICOMweb service, one by one, because its slides' files have no offset table to find a tile with. A file that has one is read from its
+- The tiles of a slide come from IDC's DICOMweb service by their numbers, up to ten in a request, because its slides' files have no offset table to find a tile with. A file that has one is read from its
   bucket. The service gives a user 15 GB a day. After that, or on a page whose policy doesn't have its address, a tile is looked for in the file, which can take
   minutes for the finest level; the status bar says when the limit is reached.
 - A study opens with the first bytes of its files, those of the series on the screen before the others. What the reader looks at comes first, then the rest. Slides are read by the
