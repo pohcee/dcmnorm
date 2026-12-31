@@ -1483,8 +1483,9 @@ stores: {
   list is read again, and the change has failed when the list doesn't show it. `update` gets the whole protocol and the version the reader changed. Reject with `status: 409` when
   the stored one is newer. Without this store the reader's protocols are kept in the browser. **Keep every member of a
   protocol, also ones you don't know:** a server that drops `studies`, `look` or a pane's `words` changes what is hung.
-  `accepts: ["emptyPanes"]` says that the store takes that member too ([No blank panes](#no-blank-panes)); without it the viewer doesn't
-  offer it and never writes it, so a server that refuses unknown members goes on working.
+  `accepts: ["emptyPanes", "priors"]` says that the store takes those members too ([No blank panes](#no-blank-panes),
+  [Prior studies](#prior-studies)); one that isn't named the viewer doesn't offer and never writes, so a server that refuses unknown
+  members goes on working.
 - **`states`**: the screens of one patient as a reader left them ([Hanging protocols](#hanging-protocols-and-saved-states)). A
   state names its studies by their UIDs (`studies`), so it is patient data, unlike a protocol: keep it with the reader and
   the patient, not with the settings. `list` is asked for the open study and answers with the reader's states that have it in
@@ -1562,13 +1563,13 @@ session.on("protocols-changed", ({ source, protocols, added, updated, removed, r
 - The event has the protocols themselves, with the words their rules look for. They hold no UIDs, dates or patient's name.
 
 **From the host's own buttons.** `session.hanging.edit(id)` shows a protocol in "Manage my protocols" and returns whether
-there is one. `session.hanging.saveCurrentAs({ name, scope, auto, match, studies, emptyPanes })` stores what is on the screens and resolves
+there is one. `session.hanging.saveCurrentAs({ name, scope, auto, match, studies, emptyPanes, priors })` stores what is on the screens and resolves
 with the protocol; only `name` is needed. The studies it is for come from the screens: a rule for each study there,
 one to four; the latest prior alone needs none. `studies` replaces members of those rules (one object for each; `{ prior: 1 }`
 or `{ prior: "oldest" }` for an earlier study like the first), and `match` makes it a protocol for one kind of
 study with any one of its modalities. It rejects when there is nothing on the screen, when `scope` is neither `"personal"` nor
 `"org"`, when a member of a rule (`modalities`, `bodyParts`, `descriptions`) is no list of texts, when both `match` and
-`studies` are given, for `match` with more than one rule, for `emptyPanes: "keep"` with a store that doesn't accept it, and for `"org"` without `stores.protocols` or while
+`studies` are given, for `match` with more than one rule, for `emptyPanes: "keep"` or `priors` with a store that doesn't accept it, and for `"org"` without `stores.protocols` or while
 `allow.editOrgProtocols` is false.
 
 `session.hanging.exportDicom(id)` resolves with the bytes of a DICOM Hanging Protocol file, and
@@ -2250,7 +2251,51 @@ says so.
 
 ## Prior studies
 
-The prior a hanging protocol shows is the most recent earlier study of the same kind of modality and body region.
+A hanging protocol shows an earlier study by itself only when it is **relevant** to the open one: of the same kind of modality (CR and DX are
+one kind), and of the same body part or one next to it. When there is none, there is no prior on the screen; the reader can open any
+earlier study by hand, and one that they opened is never replaced.
+
+**How relevant.** Each earlier study is one of these, and only studies of the best kind that there is are taken, the most recent first. So
+an ankle of three years ago goes before a foot of last week, and "the second prior" and "the oldest prior" count among the ankles.
+
+| | |
+| --- | --- |
+| The same | The same body part: a limb by its joint or bone, the spine by its level (below) |
+| Near | A part next to it (ankle and foot, hip and pelvis, heart and chest), or one that holds it (a whole arm and an elbow; a whole-body study and any part); a spine whose level isn't said; the right or left one alone, where the open study is of both |
+| Not known | What the earlier study or the open one is of can't be told. It is hung, with a warning sign beside its date: point at it, or tap it, to read why |
+| Other | Another body part, or the other side. Never hung by itself |
+
+A study of several parts, as a cervical and lumbar spine, is like an earlier study of any of them.
+
+**What a study is of** is read from its Study Description first, in English, Spanish, Portuguese or French. Body Part Examined and the
+Anatomic Region Sequence count where the description names no part, or only a limb ("LOWER EXTREMITY"): they are often a default of the
+machine. "Arm" and "leg" are the whole limb. A PET that names no part is of the whole body, and a mammogram of the breast.
+
+**The side** is the one in the description, for each part its own ("LEFT KNEE, RIGHT ANKLE"). When it isn't said, the study may be of either
+side, and is never refused for it. Only for mammograms do the images say it too (Laterality), and one that doesn't say it is of both.
+
+**The headers have the last word.** A list of studies often says little of them. When the earlier study is read and its headers show another
+body part, it isn't hung, and the next one is looked at. That goes on only until the reader has done something, or 15 seconds after
+the opening: after that a prior on the screen stays.
+
+**For a protocol of your own** all of this can be chosen under "Prior studies", in the Save dialog or in "Manage my protocols". In the protocol
+it is `priors`, which a host sets with `session.hanging.saveCurrentAs({ priors })` or in the protocols of its store:
+
+| `priors` | |
+| --- | --- |
+| `bodyPart` | `"near"` (default), `"same"`, or `"any"`: the most recent study, whatever part and side it is of |
+| `laterality` | `"same"` (default), or `"any"`: the other knee is a prior too |
+| `modality` | `"same"` (default) or `"any"` |
+| `unknown` | `"show"` (default), with the warning sign, or `"hide"` |
+| `maxYears` | None older than this. No limit by default |
+
+It is for `{ prior: 1 }`, `{ prior: "oldest" }` and the like, and for the "prior" panes of a protocol without them, not for another kind of
+study that a protocol asks for. A host's store has to say that it takes it: `accepts: ["priors"]` in [`stores.protocols`](#stores). The
+built-in protocols have the defaults.
+
+It goes along when a protocol is exported and imported, in a settings file and in a DICOM Hanging Protocol file. DICOM has no attribute for it, so
+there it is in the private element that this viewer reads back, and another product doesn't see it. Imported where the store doesn't take it, the
+protocol is saved without it, and a note says so.
 
 Spine studies also have levels: cervical, thoracic, lumbar (with the sacrum and coccyx), or all of them for a whole
 spine or scoliosis study. Two spine studies that both name a level, in the study description or Body Part Examined, by
@@ -2267,11 +2312,11 @@ wins over it.
 `dcmnorm-viewer/hanging` (`viewer/src/hanging/index.js`) is an ES module with the viewer's hanging protocols and prior selection and nothing else:
 no DOM, no WebGL, no request. Load it in a page, a worker or Node to fetch a study before it is opened. It runs the
 viewer's own rules, so what it answers is what the viewer does when it opens the study. In a page or a worker it leaves
-four names on `globalThis`, by which its own parts find each other: `DVPrivateTags`, `DVStudyStoreApi`, `DVHangingRules`
+five names on `globalThis`, by which its own parts find each other: `DVPrivateTags`, `DVStudyStoreApi`, `DVBodyParts`, `DVHangingRules`
 and `DVSeriesParts`. A viewer on the same page is not affected.
 
 ```js
-import { planOpen, selectPrior, selectProtocol, validate, describe } from "dcmnorm-viewer/hanging";
+import { planOpen, selectPrior, priorRelevance, selectProtocol, validate, describe } from "dcmnorm-viewer/hanging";
 
 const { priors, order, priorOrder, volumes } = planOpen({
   current: { summary, headers },           // headers: DICOM JSON (PS3.18 F.2)
@@ -2286,8 +2331,10 @@ const { priors, order, priorOrder, volumes } = planOpen({
 ```
 
 - A summary is `StudySummary` of the [host contract](viewer-host-contract.md) (3.1). The rules read `studyInstanceUID`,
-  `studyDate`, `studyTime`, `studyDescription`, `modalities` and `bodyParts`. A study without `studyDate` is never a
-  prior.
+  `studyDate`, `studyTime`, `studyDescription`, `modalities` and `bodyParts`, and where you have them `anatomy` and `sides`. A study without
+  `studyDate` is never a prior.
+- Give `priorHeaders` as they come, one per series: a candidate whose headers show another body part gives way to the next one, as in the
+  viewer ([Prior studies](#prior-studies)). So ask again once you have those of the studies in `priors`, until the answer stays the same.
 - Once you give headers of the current study, they choose its protocol and prior, as in the viewer; its summary is used
   only while there are none. So keep the study-level attributes (Study Date, Study Description) in the headers.
 - Which protocol hangs depends on what the study fills ([No blank panes](#no-blank-panes)), so give a header of every series. While you don't
@@ -2325,11 +2372,13 @@ output.
 alone. It knows no series: which one hangs in the end `planOpen` says. One for
 several studies is chosen only when `related`, the summaries of the patient's other studies, has all the others; give `study` its
 `studyInstanceUID` and `studyDate` then. `planOpen` does so with its `candidates`, and those studies are in `priors`.
-`selectPrior(current, related)` gives the latest prior's summary, or `null` (see [Prior studies](#prior-studies)).
+`selectPrior(current, related, priors)` gives the summary of the latest of the most relevant priors, or `null`, and
+`priorRelevance(current, prior, priors)` says `"same"`, `"near"`, `"unknown"` or `"other"` of one (see [Prior studies](#prior-studies)); `priors` is a
+protocol's own, and may be left out.
 `validate(protocol)` gives `{ valid, errors }`: a host's server can accept or refuse a protocol by it. A member it doesn't
 know is an error, so it has to be of the version of the viewer that wrote the protocol, or a later one. And `describe(protocol)` one line of text.
 
-`viewer/src/hanging/vectors.json` has inputs with their expected answers (`spineLevels`, `priors`, `planOpen`) and names
+`viewer/src/hanging/vectors.json` has inputs with their expected answers (`spineLevels`, `priors`, `relevance`, `planOpen`) and names
 of one spine level (`spineNames`), for a host that checks code of its own against these rules.
 
 ## Preparing without a viewer

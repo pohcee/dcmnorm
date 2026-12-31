@@ -26,7 +26,7 @@
   const MOST_PROTOCOLS = 200; // each is checked, compared and stored by itself
   const MOST_SAID = 20;
   // Of a protocol: what the reader made of it. Its id, version and place are the store's.
-  const MEMBERS = ["name", "enabled", "auto", "match", "studies", "layout", "link", "panes", "screens", "fold", "emptyPanes"];
+  const MEMBERS = ["name", "enabled", "auto", "match", "studies", "layout", "link", "panes", "screens", "fold", "emptyPanes", "priors"];
 
   const isObject = (value) => !!value && typeof value === "object" && !Array.isArray(value);
   const contentOf = (protocol) => Object.fromEntries(MEMBERS.filter((key) => protocol[key] !== undefined).map((key) => [key, protocol[key]]));
@@ -100,18 +100,19 @@
     const protocols = [];
     // The last one first: most stores put a new one at the top.
     for (const listed of file.protocols.slice(0, MOST_PROTOCOLS).reverse()) {
-      const protocol = isObject(listed) ? contentOf(listed) : {};
-      const name = typeof protocol.name === "string" && protocol.name.trim() ? protocol.name.slice(0, 200) : t("without a name");
-      const errors = errorsOf(protocol);
+      const asGiven = isObject(listed) ? contentOf(listed) : {};
+      const name = typeof asGiven.name === "string" && asGiven.name.trim() ? asGiven.name.slice(0, 200) : t("without a name");
+      const errors = errorsOf(asGiven);
       if (errors.length) {
         skipped.push(t("The protocol {name} can't be used: {why}", { name, why: errors.slice(0, 3).join("; ") }));
         continue;
       }
-      const rulesHere = rulesOf(DVHangingFiles.takenBy(store, protocol)); // eslint-disable-line no-undef
-      if (there.has(rulesHere)) continue; // there already, perhaps under another name
+      const { protocol, notes: left } = DVHangingFiles.forStore(store, asGiven); // eslint-disable-line no-undef
+      if (there.has(rulesOf(protocol))) continue; // there already, perhaps under another name
       try {
         protocols.unshift((await DVHangingFiles.keep(store, { protocol, notes: [] })).protocol); // eslint-disable-line no-undef
-        there.add(rulesHere);
+        there.add(rulesOf(protocol));
+        notes.push(...left.map((why) => `${name}: ${why}`));
       } catch (error) {
         skipped.push(t("The protocol {name} was not saved: {why}", { name, why: DVHangingProtocols.errorMessage(error) })); // eslint-disable-line no-undef
       }

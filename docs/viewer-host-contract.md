@@ -227,6 +227,7 @@ session.features             // FEATURES of the package: see Versions
   | `findings-documents` | what a study has that is no image is in a list with its series ([docs/viewer.md](viewer.md#findings-documents)), with the measurements and key images; there is no Findings tab, and `findings` in `panels` is that list; series badges are on its rows; `screen.sidebarWidth`, and in later versions `screen.sidebarHidden`, in `stores.preferences` |
   | `mpr-volumes` | the preparer's `plan(..., { volumes })` and `planOpen`'s `volumes` (§5.1, §6): the volume of a series that will be opened in MPR or 3D is prepared also where it is its frames in order, and the viewer opens MPR on it. A viewer without it builds such a volume from the frames; a preparer without it ignores the option |
   | `filled-panes` | the protocol whose panes a study fills best hangs, and panes that stay empty go ([docs/viewer.md](viewer.md#no-blank-panes)): `emptyPanes` of a protocol and `accepts` of `stores.protocols` (§9.2), `searching` and `incomplete` of `planOpen` (§6). Without it the closest rules alone decide, and every pane of the layout is there |
+  | `relevant-priors` | only relevant priors hang by themselves ([docs/viewer.md](viewer.md#prior-studies)): `priors` of a protocol, for a store whose `accepts` has it (§9.2), `priorRelevance` and the third argument of `selectPrior`, and `anatomy` and `sides` of a `StudySummary`; `planOpen` passes over a candidate whose headers show another body part (§6). Without it any limb is a prior of any other, and a study whose body part isn't known hangs without a warning |
   | `series-counts` | `expected.series` of a snapshot (§3.1): what a study that is still being listed is laid out by |
 - 1.0: never published. Everything not listed under a later minor was already in it.
 
@@ -665,6 +666,9 @@ Feature `filled-panes`: the viewer hangs the protocol whose panes the study fill
 host SHOULD give a header of every series, and otherwise name the study in `incomplete`; it SHOULD set `searching` until it
 knows all of the patient's studies. Absent, they mean that all is known. `selectProtocol` gives the first choice by the rules alone.
 
+Feature `relevant-priors`: a candidate that its summary makes a prior and its headers don't is passed over, as in the viewer. A host SHOULD
+ask again with the `priorHeaders` of the studies in `priors` before it downloads them, until the answer stays the same.
+
 `StudySummary` is the type of §3.1. Once there are headers of the current study, they decide, as they do in the viewer;
 its summary is used only while there are none.
 
@@ -914,7 +918,7 @@ interface ViewerConfig {
 
 ```ts
 stores: {
-  protocols?:     { accepts?: string[];                                                                   // feature filled-panes
+  protocols?:     { accepts?: string[];                                                                   // features filled-panes, relevant-priors
                     list(): Promise<Protocol[]>; create(p); update(id, p, version); remove(id); reorder(scope, ids);
                     onChange?(listener: () => void): () => void },                                        // onChange: 1.3
   states?:        { list(studyUids: string[]): Promise<SavedState[]>; save(state); remove(id) },          // 1.3
@@ -933,6 +937,9 @@ stores: {
 - Feature `filled-panes`: a protocol may have `emptyPanes`, `"drop"` (as when it is absent) or `"keep"`: whether the panes of the main window
   that a study has nothing for go or stay. The viewer writes it only to a store whose `accepts` has `"emptyPanes"`, so a server
   that validates protocols by an older module is never sent one that it refuses. It hangs one that comes from the store either way.
+- Feature `relevant-priors`: a protocol may have `priors`, which says which earlier studies count for its `{ prior }` rules and "prior" panes:
+  `{ bodyPart?: "near" | "same" | "any", laterality?: "same" | "any", modality?: "same" | "any", unknown?: "show" | "hide", maxYears?: number }`,
+  the first value being the default. The viewer writes it only to a store whose `accepts` has `"priors"`.
 - 1.3: a store that others change too SHOULD have `onChange`: the host calls its listener after any change, and the viewer reads
   `list` again. `session.hanging.refresh()` does the same once, and rejects when the list can't be read. The viewer tells of every difference with `protocols-changed` (§8),
   and with `source` whether it was made here. It never hangs a study again because of one.
@@ -950,7 +957,7 @@ stores: {
   lists them in its Protocol menu and never applies one by itself. Without the store they are in the browser's storage, which doesn't
   know one reader from another: a host whose readers share a browser profile SHOULD have it, or use `persistence: "none"`.
 - The headless module `dcmnorm-viewer/hanging` has the same rules without a viewer: `validate`, `describe`, `selectProtocol`,
-  `selectPrior`, `planOpen` (§6). A server MAY accept or refuse protocols by `validate`; it calls members that it doesn't know wrong, so
+  `selectPrior`, `priorRelevance`, `planOpen` (§6). A server MAY accept or refuse protocols by `validate`; it calls members that it doesn't know wrong, so
   it has to be at least of the viewer's version. It comes with its test vectors, since a host's server picks priors by the same rules.
 - `preferences` holds the reader's own settings: `sidebarTab`, `readerName`, since 1.4 `segmentLook` and `brush`, and with the feature `overlay-planes` `overlayPlanes`, which are objects.
   Without it they're kept in the browser. Never patient data. A host MUST keep members that it doesn't know and give all of them back. `save(partial)`

@@ -2,12 +2,12 @@
 // (docs/viewer.md "What to fetch first, without a viewer"; contract 6). Its test vectors are in
 // dcmnorm-viewer/hanging/vectors.json.
 //
-// In a page or a worker (not in Node) it leaves four names on globalThis, which its own parts find each other by:
-// DVPrivateTags, DVStudyStoreApi, DVHangingRules and DVSeriesParts. A host neither uses nor changes them. A viewer on
+// In a page or a worker (not in Node) it leaves five names on globalThis, which its own parts find each other by:
+// DVPrivateTags, DVStudyStoreApi, DVBodyParts, DVHangingRules and DVSeriesParts. A host neither uses nor changes them. A viewer on
 // the same page isn't affected.
-import type { DemandItem, DicomJson, Feature, Protocol, StudySummary } from "./contract.js";
+import type { DemandItem, DicomJson, Feature, Protocol, ProtocolPriors, StudySummary } from "./contract.js";
 
-export type { DemandItem, DicomJson, Feature, Protocol, ProtocolPane, StudySummary } from "./contract.js";
+export type { DemandItem, DicomJson, Feature, Protocol, ProtocolPane, ProtocolPriors, StudySummary } from "./contract.js";
 
 /** The optional parts this viewer has: the same list as the main entry point's, for a worker with no document. */
 export const FEATURES: readonly Feature[];
@@ -66,8 +66,18 @@ export function selectProtocol(
   related?: StudySummary[] | null,
 ): Protocol;
 
-/** The latest prior, or `null`. What a protocol hangs may be others: `planOpen` says which. */
-export function selectPrior<T extends StudySummary>(current: StudySummary, related: T[]): T | null;
+/**
+ * The latest of the most relevant priors, or `null` when none is relevant. `priors`: a protocol's own; without it the defaults. What
+ * a protocol hangs may be others: `planOpen` says which.
+ */
+export function selectPrior<T extends StudySummary>(current: StudySummary, related: T[], priors?: ProtocolPriors): T | null;
+
+/**
+ * How relevant a study is as a prior of `current` (feature `relevant-priors`). "same": the same body part, not of the other side.
+ * "near": one next to it, or one that holds it. "unknown": what one of the two is of can't be told. "other": it is never hung by
+ * itself, also for what `priors` leaves out. Which of the two is the earlier isn't looked at.
+ */
+export function priorRelevance(current: StudySummary, prior: StudySummary, priors?: ProtocolPriors): "same" | "near" | "unknown" | "other";
 
 /** `errors` name each thing that is wrong, for a person. */
 export function validate(protocol: unknown): { valid: boolean; errors: string[] };

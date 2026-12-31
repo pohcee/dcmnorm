@@ -8,6 +8,7 @@
  *     studies              [{ uid, seriesList, summary }], the open one and every other one on screen
  *     related              the patient's studies, as DV.selectPrior takes them
  *     layout, screens?     as in a protocol
+ *     priors?              which priors count in the protocol that is hung, as in a protocol
  *     link                 whether Link is on
  *     panes                in order, every cell: { blank: true, screen? }, { absent: a protocol's pane, screen? } for a prior that
  *                          this patient hasn't, or { studyUid, seriesIndex, view?, preset?, camera?,
@@ -18,7 +19,7 @@
  *              paired: the protocol says which studies it needs (not where the other one is only the latest prior)
  *     rules    one { modalities, bodyParts, descriptions } or { prior } per study
  *     panes    per cell { on, isBlank, study, choices, choice, withLook, look, ... }
- *   protocolOf(draft, { name, scope, auto, emptyPanes }) -> the protocol, for a store; emptyPanes: "keep" alone is written
+ *   protocolOf(draft, { name, scope, auto, emptyPanes, priors }) -> the protocol, for a store; emptyPanes: "keep" alone is written
  *   replay(draft, protocol) -> per cell "" or what would be there instead, for a person
  *   describe(draft, i) -> one line of plain words; noteOf(draft, i) -> "" or what the reader should know of the rule
  */
@@ -133,10 +134,10 @@ function rolesOf(screen) {
   counts.delete(screen.open);
   const others = [...counts].sort((a, b) => b[1] - a[1]).map(([uid]) => uid).slice(0, rules.HP_MAX_STUDIES - 1);
   const summaryOf = (uid) => screen.studies.find((s) => s.uid === uid).summary;
-  const isPriorOf = (uid, of) => uid !== of && !!rules.selectPrior(summaryOf(of), [summaryOf(uid)]);
+  const isPriorOf = (uid, of) => uid !== of && !!rules.selectPrior(summaryOf(of), [summaryOf(uid)], screen.priors);
   const alike = [screen.open, ...others.filter((uid) => isPriorOf(uid, screen.open) || isPriorOf(screen.open, uid))];
   const current = alike.find((uid) => alike.every((other) => other === uid || isPriorOf(other, uid))) || screen.open;
-  const all = rules.selectPriors(summaryOf(current), screen.related.filter((row) => row.studyInstanceUID !== current)).map((row) => row.studyInstanceUID);
+  const all = rules.selectPriors(summaryOf(current), screen.related.filter((row) => row.studyInstanceUID !== current), screen.priors).map((row) => row.studyInstanceUID);
   // By their place among all the priors that the patient has; one that isn't among them (replay says so) as the next.
   const priors = alike.filter((uid) => isPriorOf(uid, current)).map((uid) => ({ uid, place: all.indexOf(uid) }))
     .sort((a, b) => (a.place < 0) - (b.place < 0) || a.place - b.place);
@@ -217,7 +218,7 @@ function followOf(screen, panes, pane, i) {
 
 const isLeft = (pane) => pane.isBlank || !pane.on;
 
-function protocolOf(draft, { name, scope, auto, emptyPanes } = {}) {
+function protocolOf(draft, { name, scope, auto, emptyPanes, priors } = {}) {
   const { screen, roles } = draft;
   const list = draft.rules.map((rule) => (rules.isPriorRule(rule) ? { prior: rule.prior } : Object.fromEntries(MATCH_KEYS.filter((key) => (rule[key] || []).length).map((key) => [key, [...rule[key]]]))));
   const panes = draft.panes.map((pane, i) => {
@@ -256,6 +257,7 @@ function protocolOf(draft, { name, scope, auto, emptyPanes } = {}) {
     layout: screen.screens ? screen.screens[0].layout : screen.layout,
     link: !!screen.link,
     ...(emptyPanes === "keep" ? { emptyPanes } : {}),
+    ...(priors && Object.keys(priors).length ? { priors: { ...priors } } : {}),
     panes,
   };
   if (screen.screens && screen.screens.length > 1) protocol.screens = screen.screens.map(({ layout }) => ({ layout }));
@@ -271,7 +273,7 @@ function replay(draft, protocol) {
   const current = studyOf(roles.current);
   const bound = rules.bindProtocol(protocol, current.summary, screen.related);
   const isTurned = !!bound && bound.protocol !== protocol;
-  const chosen = roles.paired ? (bound && bound.companions) || [] : [null, roles.prior ? rules.selectPrior(current.summary, screen.related) : null];
+  const chosen = roles.paired ? (bound && bound.companions) || [] : [null, roles.prior ? rules.selectPrior(current.summary, screen.related, protocol.priors) : null];
   const isOther = (role) => {
     const i = rules.HP_ROLES.indexOf(role);
     return i > 0 && (isTurned || !chosen[i] || chosen[i].studyInstanceUID !== roles[role]);

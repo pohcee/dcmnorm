@@ -166,7 +166,7 @@ test("the folder under any path, with the contract's policy: opens a study from 
     }, root);
     expect(hanging).toEqual([[], true]);
     const left = (await page.evaluate(ownNames)).filter((name) => !before.includes(name));
-    expect(left).toEqual(["DVHangingRules", "DVPrivateTags", "DVSeriesParts", "DVStudyStoreApi"]);
+    expect(left).toEqual(["DVBodyParts", "DVHangingRules", "DVPrivateTags", "DVSeriesParts", "DVStudyStoreApi"]);
     const text = fs.readFileSync(path.join(built, "hanging.d.ts"), "utf8");
     for (const name of left) expect(text, "the types say so").toContain(name);
 

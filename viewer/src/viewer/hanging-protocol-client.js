@@ -111,10 +111,10 @@
     if (hears) window.addEventListener("storage", onStorage);
     const fail = (status, code, message) => Object.assign(new Error(message), { status, code, errors: null, protocol: null, protocols: null });
     const newId = () => `local-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-    const KEYS = ["name", "enabled", "auto", "match", "studies", "layout", "link", "panes", "screens", "fold", "emptyPanes"];
+    const KEYS = ["name", "enabled", "auto", "match", "studies", "layout", "link", "panes", "screens", "fold", "emptyPanes", "priors"];
     const content = (input) => KEYS.reduce((out, k) => (input[k] !== undefined ? { ...out, [k]: input[k] } : out), {});
     return {
-      accepts: ["emptyPanes"],
+      accepts: ["emptyPanes", "priors"],
       load: () => Promise.resolve(list()),
       refresh: () => Promise.resolve(reread()),
       list,

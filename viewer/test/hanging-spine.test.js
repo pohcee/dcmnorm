@@ -12,10 +12,10 @@ test("the levels a study names, from its description and BodyPartExamined", () =
   }
 });
 
-for (const { name, current, related, prior } of vectors.priors) {
+for (const { name, current, related, priors, prior } of vectors.priors) {
   test(`prior: ${name}`, () => {
     for (const rows of [related, [...related].reverse()]) {
-      const row = selectPrior(current, rows);
+      const row = selectPrior(current, rows, priors);
       assert.equal(row ? row.studyInstanceUID : null, prior);
     }
   });
