@@ -41,10 +41,9 @@ function sourceList(sources, titles) {
     }
     const facts = element("div", "dv-credit-facts");
     facts.append(...[doi && doiLink(doi), license && element("span", "", license)].filter(Boolean));
-    one.append(
-      element("div", "dv-credit-title", titles.get(id) || id), facts,
-      element("div", "dv-credit-series", [...names].map(([said, n]) => (n > 1 ? `${said} (${n})` : said)).join(", ")),
-    );
+    const own = element("ul", "dv-credit-series");
+    own.append(...[...names].map(([said, n]) => element("li", "", n > 1 ? `${said} (${n})` : said)));
+    one.append(element("div", "dv-credit-title", titles.get(id) || id), facts, own);
     return one;
   }));
   made.append(element("summary", "", t("Sources: {count}", { count: sources.length })), all);

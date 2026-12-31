@@ -240,7 +240,7 @@ test("a study of several sources lists them with their series; a slide's link le
   const summary = credit(page).getByText("Sources: 3");
   await summary.focus();
   await page.keyboard.press("Enter");
-  const items = credit(page).locator(".dv-credit-sources li");
+  const items = credit(page).locator(".dv-credit-sources .dv-credit-list > li");
   await expect(items).toHaveCount(3);
   await expect(items.nth(0)).toHaveText(/^Synthetic Collection.*10\.5072\/synthetic.*CC BY 4\.0.*SERIES 1$/);
   await expect(items.nth(1)).toHaveText(/^Organs of the synthetic collection.*SEG SERIES 2$/);
