@@ -616,12 +616,13 @@ test("a prior found before the open study's first series comes takes its pane, w
   await expect(pane(page, 1).locator(".hud-prior")).toContainText("PRIOR");
   // The open study's date came with its header: it is the newer one, and is listed first.
   await expect(page.locator("#viewer .study-panel").first()).toHaveClass(/is-open-study/);
-  await expect(page.locator("#viewer .study-panel").first().locator(".study-panel-date")).not.toHaveText("");
+  const date = page.locator("#viewer .study-panel").first().locator(".study-panel-date");
+  const came = await page.evaluate(() => DVDateFormat.format(DV.viewportGrid.controllers[0].studyEntry.metadata.StudyDate));
+  expect(came).toMatch(/\d{4}/);
+  await expect(date).toHaveText(came);
   // Another date format says the date that came, not the one that was missing.
-  const dates = page.locator("#viewer .study-panel-date");
-  const before = await dates.allTextContents();
   await page.evaluate(() => DV.viewportGrid.seriesPanel.refreshDates());
-  await expect(dates).toHaveText(before);
+  await expect(date).toHaveText(came);
   await page.evaluate(async () => {
     const s = window.__s;
     s.study.list(s.made.objects, { listing: "complete", summary: s.summary });
@@ -638,21 +639,22 @@ test("a prior found before the open study's first series comes takes its pane, w
   expect(shown).toEqual([await page.evaluate(() => window.__s.prior.made.studyUid)]);
 });
 
-test("the list of studies has the newest first, also when the open study's date comes after the others", async ({ page }) => {
+for (const [when, described] of [["comes after the others", false], ["is known before its first series", true]]) test(`the list of studies has the newest first, also when the open study's date ${when}`, async ({ page }) => {
   await storagePage(page, { list: false });
-  await page.evaluate(() => {
+  await page.evaluate((described) => {
     const s = window.__s;
+    if (described) s.study.describe(s.summary);
     const other = (n, date) => {
       const made = s.synthetic.syntheticStudy(n, { date });
       return s.synthetic.summaryOf(made.studyUid, made.objects);
     };
     s.storage.relate(s.made.studyUid, [other(2, "19990305"), other(3, "20990101"), other(4, "19980101")]);
     return s.open();
-  });
+  }, described);
   const panels = page.locator("#viewer .study-panel");
   const place = () => panels.evaluateAll((all) => all.map((el) => (el.classList.contains("is-open-study") ? "open" : (/19\d\d|20\d\d/.exec(el.querySelector(".study-panel-date").textContent) || [""])[0])));
-  // Nothing is known of the open study yet.
-  await expect.poll(place).toEqual(["open", "2099", "1999", "1998"]);
+  // Without a date it is the first one.
+  await expect.poll(place).toEqual(described ? ["2099", "open", "1999", "1998"] : ["open", "2099", "1999", "1998"]);
   await page.evaluate(async () => {
     const s = window.__s;
     s.study.list(s.made.objects, { listing: "complete", summary: s.summary });

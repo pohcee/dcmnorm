@@ -249,10 +249,10 @@ class SeriesPanel {
   }
 
   // The studies as a list has them, the newest first. The open study is before others of the same time, and before all of
-  // them until its own is known.
+  // them while its own is not known yet.
   inOrder(studies) {
     const isOpen = (summary) => summary.studyInstanceUID === this.currentStudyUid;
-    const at = (summary) => (this._isKnown(summary, isOpen(summary)) ? listedAt(summary) : "\uffff");
+    const at = (summary) => listedAt(summary) || (this._isKnown(summary, isOpen(summary)) ? "" : "\uffff");
     const compare = (a, b) => (a === b ? 0 : a > b ? -1 : 1);
     return [...studies].sort((a, b) => compare(at(a), at(b)) || isOpen(b) - isOpen(a));
   }
