@@ -55,7 +55,6 @@ export const isVideo = (metadata) => VIDEO_TRANSFER_SYNTAXES.has(metadata && met
  */
 export function frameSlabs(metadata, frames) {
   if (frameDecodeMsPerMb(metadata, frames) === undefined || metadata.SOPClassUID === WSI_SOP_CLASS_UID) return [];
-  if (VC.hasOverlayPlane(metadata)) return [];
   const frameBytes = Number(metadata.Rows) * Number(metadata.Columns) * (VC.isColorInstance(metadata) ? 4 : 2);
   return slabsOf(frames, frameBytes).map(([first, count]) => ({ first, count, bytes: count * frameBytes }));
 }

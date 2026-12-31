@@ -88,10 +88,29 @@ export function renderMessage(record, k, options, wholeReadMaxBytes) {
   };
 }
 
-/** The renderFrame options of a picture fitted to a viewport, with `window` when it has both numbers. */
-export function renderOptions({ format, width, height, windowCenter, windowWidth }) {
+/** Whether an overlay plane of the image may be kept in unused bits of Pixel Data: its own bits allocated are then the image's. */
+export function hasEmbeddedOverlay(metadata) {
+  const isIn = (value) => Number(Array.isArray(value) ? value[0] : value) > 1;
+  if (isIn(metadata && metadata.OverlayBitsAllocated)) return true;
+  for (let group = 0x6002; metadata && group <= 0x601e; group += 2) if (isIn(metadata[`${group.toString(16).toUpperCase()}0100`])) return true;
+  return false;
+}
+
+/** The `overlays` op's message for `frames` of an instance record. */
+export function overlaysMessage(record, frames, wholeReadMaxBytes) {
+  const index = record.frameIndex;
+  const spans = frames.map((k) => spanOf(index, k));
+  return { file: wireFile(record), frames, spans, pixel: spans.some(Boolean) ? index.pixel : null, pixelDataOffset: pixelDataOffsetOf(index), wholeReadMaxBytes };
+}
+
+/**
+ * The renderFrame options of a picture fitted to a viewport, with `window` when it has both numbers. showOverlays, overlayIndex: whether
+ * an overlay plane is drawn into it, and which; without them the first.
+ */
+export function renderOptions({ format, width, height, windowCenter, windowWidth, showOverlays, overlayIndex }) {
   const window = windowCenter != null && windowWidth != null ? { windowCenter, windowWidth } : {};
-  return { format, outputWidth: width, outputHeight: height, ...window };
+  const plane = { ...(typeof showOverlays === "boolean" ? { showOverlays } : {}), ...(Number.isInteger(overlayIndex) && overlayIndex >= 0 ? { overlayIndex } : {}) };
+  return { format, outputWidth: width, outputHeight: height, ...window, ...plane };
 }
 
 /**

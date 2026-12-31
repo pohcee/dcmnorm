@@ -53,7 +53,6 @@ const TOOL_PARTS = {
   transform: ["#btn-transform-select"],
   mpr: ["#btn-mpr-select", "#mpr-tool-panel"],
   link: ["#btn-link-select", "#link-tool-panel"],
-  overlay: ["#btn-overlay-select"],
   metadata: ["li:has(> #btn-show-metadata)"],
   settings: ["li:has(> #btn-settings-export)", "li:has(> #btn-settings-import)"],
   histogram: ["li:has(> #btn-tool-histogram)"],
@@ -590,6 +589,9 @@ const api = {
 
   /** Whether marks of CAD reports are on before the reader says anything. */
   cadMarks: () => !!config.cadMarks,
+
+  /** Whether overlay planes are on before the reader says anything. */
+  overlayPlanes: () => config.overlayPlanes !== false,
 
   /** What the host says of segments: { labels, overlap, encoding, shown }. */
   segmentation: () => config.segmentation || {},

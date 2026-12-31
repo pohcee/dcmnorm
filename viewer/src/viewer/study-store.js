@@ -393,7 +393,7 @@ function isFrameStackEligible(rawInstances, imageInstances) {
     const key = `${Number(raw.Rows) || 0}x${Number(raw.Columns) || 0}`;
     if (dims == null) dims = key;
     else if (key !== dims) return false;
-    if (typeof DV.vcHasOverlayPlane === "function" && DV.vcHasOverlayPlane(raw)) return false;
+    if (typeof DV.vcHasOverlayPlane === "function" && DV.vcHasOverlayPlane(raw, stackSlabSource)) return false;
     if (colourPassthrough(raw)) return false;
     const isColor = typeof DV.vcIsColorImage === "function" ? !!DV.vcIsColorImage(raw) : false;
     if (color == null) color = isColor;
@@ -2462,7 +2462,7 @@ class StudyStore {
         if (instanceInfo.kind === "image") {
           const instanceMetadata = findInstanceMetadataInStudy(entry.metadata, instanceInfo.seriesInstanceUID, instanceInfo.sopInstanceUID);
           losslessExempt =
-            (typeof DV.vcHasOverlayPlane === "function" && DV.vcHasOverlayPlane(instanceMetadata)) ||
+            (typeof DV.vcHasOverlayPlane === "function" && DV.vcHasOverlayPlane(instanceMetadata, this.source)) ||
             colourPassthrough(instanceMetadata, this.source || undefined);
         }
         const state = {
@@ -2823,7 +2823,7 @@ class StudyStore {
   // overlay plane, not a colour JPEG passthrough. Everything else is drawn from its texture on a GPU client.
   _instanceDrawnFromTexture(entry, instanceInfo) {
     const metadata = findInstanceMetadataInStudy(entry.metadata, instanceInfo.seriesInstanceUID, instanceInfo.sopInstanceUID);
-    if (typeof DV.vcHasOverlayPlane === "function" && DV.vcHasOverlayPlane(metadata)) return false;
+    if (typeof DV.vcHasOverlayPlane === "function" && DV.vcHasOverlayPlane(metadata, this.source)) return false;
     if (colourPassthrough(metadata, this.source || undefined)) return false;
     return true;
   }
@@ -3005,7 +3005,7 @@ class StudyStore {
     images.forEach((instanceInfo, imageIndex) => {
       const metadata = findInstanceMetadataInStudy(entry.metadata, instanceInfo.seriesInstanceUID, instanceInfo.sopInstanceUID);
       if (
-        (typeof DV.vcHasOverlayPlane === "function" && DV.vcHasOverlayPlane(metadata)) ||
+        (typeof DV.vcHasOverlayPlane === "function" && DV.vcHasOverlayPlane(metadata, this.source)) ||
         colourPassthrough(metadata, this.source || undefined)
       ) {
         return;
@@ -3113,7 +3113,7 @@ class StudyStore {
       if (getFrameCountForInstance(instanceInfo) > 1) return;
       const metadata = findInstanceMetadataInStudy(entry.metadata, instanceInfo.seriesInstanceUID, instanceInfo.sopInstanceUID);
       if (
-        (typeof DV.vcHasOverlayPlane === "function" && DV.vcHasOverlayPlane(metadata)) ||
+        (typeof DV.vcHasOverlayPlane === "function" && DV.vcHasOverlayPlane(metadata, this.source)) ||
         colourPassthrough(metadata, this.source || undefined)
       ) {
         return;
@@ -3555,7 +3555,7 @@ class StudyStore {
   // decoded into its stack (a remote source passes a baseline one through and builds none).
   _isCineLoop(instanceInfo, metadata) {
     if (!studySourceDrawsStoredImage(this.source) || getFrameCountForInstance(instanceInfo) <= 1 || !metadata) return false;
-    if (typeof DV.vcHasOverlayPlane === "function" && DV.vcHasOverlayPlane(metadata)) return false;
+    if (typeof DV.vcHasOverlayPlane === "function" && DV.vcHasOverlayPlane(metadata, this.source)) return false;
     if (typeof DV.vcIsColorImage !== "function" || !DV.vcIsColorImage(metadata)) return false;
     // 8-bit colour JPEG baseline or extended (the preparer's colour JPEG cine too: frameDecodeMsPerMb).
     const ts = String(metadata.TransferSyntaxUID || "").trim();
@@ -4070,7 +4070,6 @@ class StudyStore {
         this.seriesImageCache[task.cacheKey] = {
           imageSrc, mimeType: cachedFrame.mimeType,
           windowCenter: cachedFrame.windowCenter || null, windowWidth: cachedFrame.windowWidth || null,
-          overlays: cachedFrame.overlays, selectedOverlayIndex: cachedFrame.selectedOverlayIndex,
           // Read from the browser cache, not fetched: a pane painting it is a local-warm image (viewer metrics).
           origin: "opfs",
         };
@@ -4085,6 +4084,7 @@ class StudyStore {
         studyInstanceUID: task.studyInstanceUID, seriesInstanceUID: task.seriesInstanceUID, sopInstanceUID: task.sopInstanceUID,
         frameIndex: task.frameIndex, viewportWidth: viewport.width, viewportHeight: viewport.height, format: "jpeg",
         ...(hasWindowLevel ? { windowCenter: task.windowCenter, windowWidth: task.windowWidth } : {}),
+        ...(DV.vcWithoutPlanes ? DV.vcWithoutPlanes(this.source) : {}),
         priority: this.priorityClass || "prefetch",
       });
     } catch (error) {
@@ -4101,7 +4101,6 @@ class StudyStore {
       this.seriesImageCache[task.cacheKey] = {
         imageSrc, mimeType: response.mimeType,
         windowCenter: response.windowCenter || null, windowWidth: response.windowWidth || null,
-        overlays: response.overlays, selectedOverlayIndex: response.selectedOverlayIndex,
       };
     }
     if (!hasWindowLevel) {

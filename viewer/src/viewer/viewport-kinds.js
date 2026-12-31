@@ -9,8 +9,7 @@
  *                              zoom panel's "btn-zoom-fit" and "btn-zoom-native-100", "measure:<tool>" for each
  *                              measuring tool (DVMeasurements.TOOLS) and "key-image" (the K key and the pane's star)
  *   DATA_DEPENDENT             { kind: Set<id> } controls of the kind that the page shows only when the open data allows
- *                              them (a stack: MPR needs a volume, cine a multi-frame image, Save Movie a source that can,
- *                              Overlay a fusion-capable series; MPR: Overlay). They are in TOOLS_BY_KIND, and the audit
+ *                              them (a stack: MPR needs a volume, cine a multi-frame image, Save Movie a source that can). They are in TOOLS_BY_KIND, and the audit
  *                              does not expect them shown. A control not listed for the kind must be shown in it
  *   NEVER_USABLE               { mpr, "3d" } controls that are shown but greyed out in every MPR / 3D state because they
  *                              can never apply there. The audit found none (every greyed control it saw is state:
@@ -62,7 +61,6 @@
     "btn-mpr-select",
     "btn-tool-crosshair-group",
     "btn-link-select",
-    "btn-overlay-select",
     "btn-info-select",
     "btn-show-metadata",
     "btn-tool-histogram",
@@ -74,10 +72,10 @@
   ]);
 
   const DATA_DEPENDENT = Object.freeze({
-    stack: new Set(["multiframe-controls", "btn-mpr-select", "btn-overlay-select", "btn-save-movie"]),
+    stack: new Set(["multiframe-controls", "btn-mpr-select", "btn-save-movie"]),
     tiles: new Set(),
     slide: new Set(),
-    mpr: new Set(["btn-overlay-select"]),
+    mpr: new Set(),
     "3d": new Set(["btn-save-movie"]),
     document: new Set(),
   });
@@ -97,11 +95,14 @@
   // The previous / next slide keys (, and .) of the slide tray: a slide's only (its steppers show only with 2+ slides).
   const SLIDE_NAV = "slide-nav";
 
+  // H, [ and ]: a fused series, or a parametric map (viewport-controller.js).
+  const FUSION_KEYS = "fusion-keys";
+
   const TOOLS_BY_KIND = Object.freeze({
     stack: new Set([
       ...GLOBAL, "btn-tool-scroll", "btn-tool-window-group", "btn-tool-zoom-group", "btn-tool-pan", "btn-tool-measure-group", "btn-tool-segment-group",
       "btn-transform-select", "btn-tool-crosshair-group", "btn-link-select", "btn-tool-histogram", "btn-save-image",
-      "btn-save-image-dicom", "multiframe-controls", "btn-mpr-select", "btn-overlay-select", "btn-save-movie",
+      "btn-save-image-dicom", "multiframe-controls", "btn-mpr-select", FUSION_KEYS, "btn-save-movie",
       "btn-zoom-fit", "btn-zoom-native-100", "key-image", IMAGE_NAV, ...measure(IMAGE_MEASURE_TOOLS),
     ]),
     tiles: new Set([
@@ -114,7 +115,7 @@
     ]),
     mpr: new Set([
       ...GLOBAL, "btn-tool-mpr-rotate", "btn-tool-window-group", "btn-tool-zoom-group", "btn-tool-pan", "btn-tool-measure-group", "btn-tool-segment-group",
-      "btn-mpr-select", "btn-tool-crosshair-group", "btn-link-select", "btn-overlay-select", "btn-save-image", "btn-save-image-dicom",
+      "btn-mpr-select", "btn-tool-crosshair-group", "btn-link-select", FUSION_KEYS, "btn-save-image", "btn-save-image-dicom",
       "btn-zoom-fit", "btn-zoom-native-100", IMAGE_NAV, ...measure(IMAGE_MEASURE_TOOLS),
     ]),
     "3d": new Set([
@@ -150,9 +151,9 @@
     ...Object.fromEntries("0123456789".split("").map((digit) => [digit, "btn-tool-window-group"])), // window presets
     l: "btn-link-select", // cycle the pane's link group
     k: "key-image",
-    h: "btn-overlay-select",
-    "[": "btn-overlay-select",
-    "]": "btn-overlay-select",
+    h: FUSION_KEYS,
+    "[": FUSION_KEYS,
+    "]": FUSION_KEYS,
     v: "btn-mpr-select",
     ",": SLIDE_NAV,
     ".": SLIDE_NAV,

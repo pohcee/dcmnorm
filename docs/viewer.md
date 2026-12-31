@@ -1373,6 +1373,7 @@ config: {
   `font`, each a CSS value. A `text` or `textMuted` that can't be seen on `bar`, `background` or `card` is refused.
 - **`measurementReport`**: `true` writes a [measurement report](#measurement-report) with the measurements, `false` never does. Without it, one is written unless the host has its own `reporting`.
 - **`cadMarks`**: `true` shows [what CAD reports marked](#cad-marks) from the start. Without it the reader turns it on.
+- **`overlayPlanes`**: `false` leaves the [overlay planes](#overlay-planes) of the images off until the reader turns them on. Without it they are on from the start.
 - **`segmentation`**, how the reader [draws segments](#drawing-segments):
   - `labels`: the segments that they can make, `[{ id, name, color, type?, category?, anatomicRegion?, laterality? }]`, with colors as `"#rrggbb"`
     and codes as `{ value, scheme, meaning }`. They pick one and can't rename or recolor it. Without a list the names are free. Segments that are
@@ -1503,7 +1504,8 @@ stores: {
   theirs was not saved. Resetting it removes the host's of that pair too. While the store isn't allowed, the host is asked
   nothing, so a reset then only counts on the page.
 - **`preferences`**: the reader's own settings, so that they are the same on every workstation: `sidebarTab`, `segmentLook`
-  (how segments are drawn: `mode`, `width`, `opacity`), `brush` (`size`, `ball`, `spread`, `through`) and, without `identity`,
+  (how segments are drawn: `mode`, `width`, `opacity`), `brush` (`size`, `ball`, `spread`, `through`), `overlayPlanes` (`shown`: whether
+  [overlay planes](#overlay-planes) are on from the start) and, without `identity`,
   `readerName`. Never patient data. Without this store they are in the browser's localStorage, on that computer alone. Later
   versions have more, so **keep every member, also ones you don't know**, and give all of them back.
   - `save` gets the members that changed. Each replaces the stored one **whole**, also an object: merge the top level only.
@@ -2402,7 +2404,7 @@ functions checks the asset against its `meta` and throws `DV_ASSET_INVALID` for 
 series attributes are in no asset but the index.
 
 Not planned, so these are still decoded from the file when a study opens: frames that decode about as fast as a copy is read
-(uncompressed, deflated, RLE, 8-bit grey JPEG, a colour JPEG still), images with an overlay plane, the tiles of a whole
+(uncompressed, deflated, RLE, 8-bit grey JPEG, a colour JPEG still), the tiles of a whole
 slide image, and videos. `formats()` has no `video`. The frames of an 8-bit colour JPEG baseline or extended cine (a
 multi-frame instance, such as an ultrasound loop) are planned, as `frames/1` RGBA8 like any colour frames: its `savesMs` for
 each byte is low (they decode fast and are about 25 times the file's size), so a host that ranks within a budget prepares them
@@ -2732,16 +2734,25 @@ above it are in a row, with nothing between them. A series that has images and o
 - `badges.add({ target: "series" })` of an [extension](#extensions) is on the rows as on the thumbnails. (Feature `findings-documents`.)
 
 <a id="on-this-image"></a>**On this image.** Presentation states, segmentations, parametric maps, CAD reports and key image notes are about images that are in the
-study. An image that one of them is of says so with small icons under the pane's first lines, whether it is on or not, and so does the thumbnail of its series.
+study, and images have [overlay planes](#overlay-planes) of their own. An image that one of them is of says so with small icons under the pane's first lines, whether it is on or not, and so does the thumbnail of its series.
 - One icon for each kind, with their number if there are several. It is filled while one of them is on. A warning sign beside them: something can't be shown, or not all of it.
 - A click opens "On this image", which the pane's menu has too: each by its name, to turn on or off where it is, with the reason of what can't be shown and the notes of what is on. What is turned on is on at every
-  image that it is of. "Turn all on" is for all segmentations, parametric maps and CAD results of the series. Only
+  image that it is of. "Turn all on" is for all segmentations, parametric maps, CAD results and overlay planes of the series. Only
   this menu has longer texts; over the image there are none.
 - The star at the top right is for your own key images: gold when you marked the image, and filled in white when it is only in a key image note of the study, which its tip names.
 - Key images are shown alone, one after the other, and turning them off gives the whole series back at the same image. A CAD report of another kind than mammography opens as a report.
 - `objects.list()` has these and the documents: `{ sop, study, series, kind, name, date, shown, canShow, reason }`. `kind` is `"presentation-state"`, `"segmentation"`,
   `"parametric-map"`, `"cad"`, `"key-images"`, `"document"` or `"other"`. `await objects.setShown(sop, true)` turns one on, a presentation state, key images or a document in the active pane; it
   gives whether it is so now. (Feature `study-objects`.)
+
+<a id="overlay-planes"></a>**Overlay planes.** An image can hold up to 16 overlays (groups 6000 to 601E): text and graphics that a scanner or a workstation put over it. They are read
+apart from the picture and drawn over it, also those that older files keep in unused bits of Pixel Data, and those that differ from frame to frame.
+- An image that has any shows [their icon](#on-this-image), two squares in a frame, whether they are on or not. Its menu has each by its label, to turn on or off. Several can be on at once.
+- A choice is for the series, in every pane, until the viewer closes. "Overlays on from the start" in the same menu is your setting for all others. It wins over the host's `config.overlayPlanes`.
+  One that only says which area of the detector was active (Overlay Subtype) covers most of an image, and is off until you turn it on.
+- They are white, in color images too, and black while the image is inverted. In a reduced image thin lines are kept.
+- They are on 2D images, in tiles, in saved images and in movies, as the pane has them. MPR planes, 3D and slides have none. The small pictures of the series list, `images.render` and what the libraries render have the first one drawn into the picture.
+- A remote source without the capability `overlays` draws the first one into the picture that it sends; the menu says so. (Feature `overlay-planes`.)
 
 <a id="cad-marks"></a>**CAD marks.** When a study has a Mammography CAD SR, each pane whose image it is about has [its icon](#on-this-image), a target. Its menu, which is
 in the pane's menu too, shows what the algorithm marked: the outline or centre of each finding with its name and certainty, in every pane of the study.
@@ -3185,7 +3196,7 @@ pane's menu and in its image line's menu offers 1×1 (off), 1×2, 2×2, 3×3 and
 - Only the tiles on screen are requested; a tile scrolled away is cancelled. A tile that can't be shown is marked red
   and the status bar names its image; it is tried again when it comes back on screen or the grid changes. While the
   browser has taken the graphics context away, a tile without its image says so; it is drawn once the context is back.
-- An image the 1×1 view takes from the source's render (a burned-in overlay plane, a colour JPEG sent as it is, or no GPU
+- An image the 1×1 view takes from the source's render (an overlay plane that the source can't give apart, a colour JPEG sent as it is, or no GPU
   texture tier) is drawn from that render in its tile too, at the grid's window, and rendered again when the window
   changes (once a W/L drag stops; the tile keeps its last render meanwhile).
 - Tiles are full-resolution textures. A 4×4 grid of very large images (full-field mammograms) can hold more than the
@@ -3196,8 +3207,7 @@ pane's menu and in its image line's menu offers 1×1 (off), 1×2, 2×2, 3×3 and
   patient's proportions.
 - Tile mode is not offered on a slide, in MPR or 3D, or with fusion; turning any of those on turns it off. Choosing
   another series turns it off too.
-- Overlays: each tile shows its image's overlays as the source draws them (a graphic overlay plane is burned into that
-  image's render). Hiding an overlay, or choosing which to show, is a 1×1 setting.
+- Each tile shows the [overlay planes](#overlay-planes) of its image that are on.
 - Measurements belong to the tile they are drawn on and are saved as in 1×1. ROI statistics are read in 1×1 only: a
   tile's ROI shows "Statistics in 1×1".
 - A double-click on a tile returns to 1×1 on that image; linked panes follow it.
@@ -3238,8 +3248,8 @@ workers, without the browser's own video player.
 ### Cine
 
 Any other multi-frame image (an ultrasound loop of colour JPEG baseline frames, an angiography run) plays as a video does
-where the source has the files or the host's storage (`textureFirst`: the local files, a storage) and the page has WebGL 2,
-unless it has an overlay plane: its frames are decoded once, in the decode workers, into the pane's frame stack (a colour JPEG
+where the source has the files or the host's storage (`textureFirst`: the local files, a storage) and the page has WebGL 2:
+its frames are decoded once, in the decode workers, into the pane's frame stack (a colour JPEG
 by the browser's own JPEG decoder where it is faithful, else dcmnorm-wasm's; never decoded, windowed and encoded again), and
 playing goes by the clock from there. A long one is read in slabs ahead of the playhead and kept as a window, as a video is.
 This clock never skips a frame: on Play (and when the reader moves to another frame while it plays) it

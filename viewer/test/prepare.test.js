@@ -166,9 +166,8 @@ test("uncompressed frames are not planned, nor what decodes as fast as it reads"
     assert.equal(planned(F.colourClip(wasm, { frames: 4, rows: 32, cols: 48, ts })), 1, `colour cine ${ts}`);
     assert.equal(planned(transcoded(multi, ts)), 0, `grey ${ts}`);
   }
+  assert.equal(planned(F.colourClip(wasm, { frames: 3, rows: 16, cols: 16, overlay: true, ts: HTJ2K })), 1, "an overlay plane, which is drawn over it");
   // What the viewer doesn't draw from a texture, or not all at once.
-  const overlaid = F.colourClip(wasm, { frames: 3, rows: 16, cols: 16, overlay: true, ts: HTJ2K });
-  assert.equal(planned(overlaid), 0, "an overlay plane");
   const slide = F.syntheticSlide(wasm, { columns: 64, rows: 48, tile: 16, levels: [1, 2] });
   assert.equal(planned(...slide.map((f) => transcoded(f, HTJ2K))), 0, "a slide's tiles");
   assert.equal(planned({ ...multi, state: { transferSyntax: JPIP } }), 0, "no decoder");

@@ -43,9 +43,11 @@
   // A server renders the stored image in one window or the file's own, without the pane's inversion and without what lies over it: anything else is drawn here.
   const serverMakes = (controller, what) => what === "frames" && !isLocal(controller) && controller.sourceCan("movie") && !controller.viewerImageState.invert && !autoWindow(controller) && !hasOver(controller);
 
-  // Whether a map or a segmentation is shown over any frame of the image, or may be: one that isn't read yet.
+  // Whether an overlay plane, a map or a segmentation is shown over any frame of the image, or may be: one that isn't read yet.
   function hasOver(controller) {
     const selected = controller.getSelectedImageInstance();
+    const { studyInstanceUID: study, seriesInstanceUID: series, sopInstanceUID: sop } = selected;
+    if (DV.overlayPlanes && DV.overlayPlanes.canRead && DV.overlayPlanesOf(controller.findInstanceMetadataBySop(series, sop)).some((plane) => DV.overlayPlanes.isOn({ study, series, ...plane }))) return true;
     if (![DV.parametricMaps, DV.segmentations].some((of) => of && of.records(selected.studyInstanceUID).some((r) => r.visible))) return false;
     return overlaysOf(selected, controller.findInstanceMetadataBySop(selected.seriesInstanceUID, selected.sopInstanceUID) || {}, controller.getSelectedImageFrameCount())
       .some(({ record, isOver }) => record.state !== "ready" || isOver());
@@ -135,7 +137,7 @@
       const { data } = ctx.getImageData(0, 0, width, height);
       if (invert) invertPixels(data);
       if (!over) return data;
-      // The segments, in their own colours whether the image is inverted or not.
+      // The segments and overlay planes, in their own colours whether the image is inverted or not.
       ctx.putImageData(new ImageData(data, width, height), 0, 0);
       return over(ctx, frameIndex) ? ctx.getImageData(0, 0, width, height).data : data;
     };
@@ -163,13 +165,13 @@
       window: asked ? { windowCenter: Number(asked.center), windowWidth: Number(asked.width) } : {},
       auto,
       invert: !!controller.viewerImageState.invert,
-      overlay: controller.overlayIndexOverride,
       ids: { studyInstanceUID: selected.studyInstanceUID, seriesInstanceUID: selected.seriesInstanceUID, sopInstanceUID: selected.sopInstanceUID },
     };
   }
 
-  // Draws the parametric maps and the segments that are shown over a frame of the image: (ctx, frame) -> whether there are any; ready(frame): once they are read.
-  function segmentsOver(selected, metadata, size, count) {
+  // Draws the overlay planes, the parametric maps and the segments that are shown over a frame of the image: (ctx, frame) -> whether there are any; ready(frame): once they are read.
+  function segmentsOver(selected, metadata, size, count, isInverted) {
+    const planes = DV.overlayPlanes;
     const store = DV.segmentations;
     const maps = DV.parametricMaps;
     const imageOf = (frame) => DV.segmentationImageOf(selected.sopInstanceUID, frame, metadata);
@@ -179,7 +181,8 @@
       const where = { toScreen: [1, 0, 0, 1, 0, 0], image: { columns: size.width, rows: size.height } };
       const hasMaps = under.length > 0 && DV.drawMaps(ctx, under, where);
       const hasSegments = items.length > 0 && DV.drawSegments(ctx, items, { ...where, style: store.style });
-      return (hasMaps && DV.drawMapScales(ctx, under, size)) || hasSegments || hasMaps;
+      const hasPlanes = !!planes && DV.drawOverlayPlanes(ctx, planes.shownFor(selected.studyInstanceUID, metadata, frame), { ...where, isInverted });
+      return (hasMaps && DV.drawMapScales(ctx, under, size)) || hasSegments || hasMaps || hasPlanes;
     };
     // Those that are in the movie: known once one is read.
     let unread = overlaysOf(selected, metadata, count);
@@ -194,6 +197,7 @@
     over.ready = async (frame) => {
       await Promise.all(unread.map(({ of, record }) => of.describe(record)));
       look();
+      if (planes) await planes.readyFor(selected.studyInstanceUID, metadata, frame);
       for (const of of [maps, store]) if (of) await of.readyFor(selected.studyInstanceUID, imageOf(frame));
       // It would go from the picture in the middle of the movie.
       const lost = wanted.find((r) => r.visible && r.state === "failed");
@@ -203,9 +207,9 @@
   }
 
   // A multi-frame image's frames, whole and at their own size, in the window held, inverted if the pane was. They are drawn
-  // in a canvas of their own: the pane is not touched. An image with an overlay plane, or colour JPEG frames, is
-  // rendered by the source, as the pane has it. -> {count, width, height, frame(i) -> Promise<pixels>, close()}
-  function imageFrames(controller, { selected, metadata, count, size, window, auto, invert, overlay, ids }) {
+  // in a canvas of their own: the pane is not touched. Colour JPEG frames, or an image
+  // whose overlay plane the source can't give apart, are rendered by the source, as the pane has them. -> {count, width, height, frame(i) -> Promise<pixels>, close()}
+  function imageFrames(controller, { selected, metadata, count, size, window, auto, invert, ids }) {
     const { source } = controller;
     if (controller._isLocalVideo(selected)) {
       const status = videoStatus(controller, selected);
@@ -222,19 +226,18 @@
       return answered;
     };
     let read = null;
-    const over = segmentsOver(selected, metadata, size, count);
+    const over = segmentsOver(selected, metadata, size, count, invert);
     const drawn = (canvas, frameIndex) => {
       if (!read) read = reader(size.width, size.height, invert, over);
       return read(canvas, frameIndex);
     };
 
-    if (DV.vcHasOverlayPlane(metadata) || DV.vcColorPassthroughEligible(metadata, source) || typeof DV.GpuVolumeRenderer === "undefined" || !DV.resolveGpuRenderMode()) { // eslint-disable-line no-undef
-      const shown = overlay === -1 ? { showOverlays: false } : overlay != null ? { overlayIndex: overlay } : {};
+    if (DV.vcHasOverlayPlane(metadata, source) || DV.vcColorPassthroughEligible(metadata, source) || typeof DV.GpuVolumeRenderer === "undefined" || !DV.resolveGpuRenderMode()) { // eslint-disable-line no-undef
       return {
         count,
         ...size,
         async frame(frameIndex) {
-          const { dataBytes, mimeType } = await ask("studies.render", { frameIndex, viewportWidth: size.width, viewportHeight: size.height, ownSize: true, format: "png", ...window, ...shown });
+          const { dataBytes, mimeType } = await ask("studies.render", { frameIndex, viewportWidth: size.width, viewportHeight: size.height, ownSize: true, format: "png", ...window, ...DV.vcWithoutPlanes(source) });
           const bitmap = await createImageBitmap(new Blob([dataBytes], { type: mimeType }));
           await over.ready(frameIndex);
           const pixels = drawn(bitmap, frameIndex);

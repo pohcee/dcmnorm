@@ -3631,7 +3631,6 @@
 .dv-viewer:not(#_) #patient-info-bar [data-tb-slot="16"] { --tb-at: var(--tb-at-16); }
 .dv-viewer:not(#_) #patient-info-bar [data-tb-slot="17"] { --tb-at: var(--tb-at-17); }
 .dv-viewer:not(#_) #patient-info-bar [data-tb-slot="18"] { --tb-at: var(--tb-at-18); }
-.dv-viewer:not(#_) #patient-info-bar [data-tb-slot="19"] { --tb-at: var(--tb-at-19); }
 /* app/css/segments.css */
 .dv-viewer:not(#_) .viewer-seg-canvas { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; z-index: 4; }
 .dv-viewer:not(#_) .nothing-shown .viewer-seg-canvas, .dv-viewer:not(#_) .mpr-awaiting-plane .viewer-seg-canvas { visibility: hidden; }

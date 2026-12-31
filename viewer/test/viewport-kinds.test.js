@@ -59,11 +59,11 @@ test("viewportKindOf reads the controller's modes", () => {
   assert.equal(K.shortcutAllowed(K.viewportKindOf(null), "m"), false);
 });
 
-test("every SHORTCUT_CONTROL value is a toolbar control, a measuring tool of DVMeasurements.TOOL_KEYS, key-image, image or slide navigation", () => {
+test("every SHORTCUT_CONTROL value is a toolbar control, a measuring tool of DVMeasurements.TOOL_KEYS, key-image, fusion, image or slide navigation", () => {
   const M = require("../src/viewer/measurements.js");
   const measuring = new Set(Object.values(M.TOOL_KEYS).map((tool) => `measure:${tool}`));
   for (const [key, id] of Object.entries(K.SHORTCUT_CONTROL)) {
-    assert.ok(K.TOOLBAR_CONTROLS.includes(id) || measuring.has(id) || id === "key-image" || id === "image-nav" || id === "slide-nav", `${key} -> ${id}`);
+    assert.ok(K.TOOLBAR_CONTROLS.includes(id) || measuring.has(id) || ["key-image", "fusion-keys"].includes(id) || id === "image-nav" || id === "slide-nav", `${key} -> ${id}`);
   }
   for (const [key, tool] of Object.entries(M.TOOL_KEYS)) assert.equal(K.SHORTCUT_CONTROL[key], `measure:${tool}`, key);
 });
@@ -233,8 +233,8 @@ test("a selected slide whose layout is loading or failed is still the slide kind
   // A series of only a LABEL and an OVERVIEW (no level) is not opened as a slide.
   assert.equal(K.viewportKindOf({ selectedSeries: { slide: { levels: [] } }, isImageSelectionActive: () => false }), "document");
 });
-test("tiles are exactly the stack's tools minus MPR/3D, crosshair, cine, histogram, single-image saves and the overlay choice (a 1x1 setting)", () => {
-  const excluded = ["btn-mpr-select", "btn-tool-crosshair-group", "multiframe-controls", "btn-save-movie", "btn-tool-histogram", "btn-save-image", "btn-save-image-dicom", "btn-overlay-select"];
+test("tiles are exactly the stack's tools minus MPR/3D, crosshair, cine, histogram, single-image saves and the keys of a fused series", () => {
+  const excluded = ["btn-mpr-select", "btn-tool-crosshair-group", "multiframe-controls", "btn-save-movie", "btn-tool-histogram", "btn-save-image", "btn-save-image-dicom", "fusion-keys"];
   const want = [...K.TOOLS_BY_KIND.stack].filter((id) => !excluded.includes(id)).sort();
   assert.deepEqual([...K.TOOLS_BY_KIND.tiles].sort(), want);
 });

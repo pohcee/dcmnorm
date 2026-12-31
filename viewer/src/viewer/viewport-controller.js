@@ -65,13 +65,14 @@ function vcNotAboutAFrame(error) {
   return status >= 500 || status === 408 || status === 429;
 }
 
-// Whether `metadata` (a per-instance DICOM JSON dataset, as returned by studies.metadata) has
-// any burned-in DICOM overlay plane (group 6000-601E, even groups only per PS3.3 C.9.2 - checked
-// via each group's own OverlayRows tag, xx10, as a cheap presence proxy for the whole group)
-// - dcmnorm's texture-export path (studies.imageTexture) is a raw grayscale decode with no
-// overlay compositing, unlike studies.render, so an instance with an overlay plane must stay on
-// the server-side render path regardless of GPU eligibility (see renderCurrentSeriesImage) -
-// otherwise a burned-in annotation/measurement would silently vanish in GPU mode.
+// Whether `source` gives overlay planes apart from the picture; they are then drawn over it (overlay-planes.js).
+const vcGivesPlanes = (source) => !!source && typeof source.can === "function" && source.can("overlays");
+// What studies.render is asked for in addition, for a picture that the planes are drawn over.
+const vcWithoutPlanes = (source) => (vcGivesPlanes(source) ? { showOverlays: false } : {});
+
+// Whether an image is drawn with an overlay plane in its picture: it has one (groups 6000 to 601E, by each group's Overlay Rows), and
+// `source` can't give it apart (capability `overlays`). Such an image stays on studies.render, whatever the graphics card can do: a
+// texture has the stored pixels alone, and the plane would be missing without a word. Of a source that can, overlay-planes.js draws them.
 //
 // The dictionary only assigns a public KEYWORD to the repeating group family's base entry, group
 // 6000 - dcmnorm's JSON writer names that group's own tags "OverlayRows" etc. (plain keyword,
@@ -79,8 +80,8 @@ function vcNotAboutAFrame(error) {
 // overlay groups (6002-601E) beyond the first, which have no keyword of their own. A hex-only
 // scan (as this used to be) never matches the common single-overlay case at all - group 6000's
 // own field is never hex-keyed - so this checks the keyword first, then hex for 6002+.
-function vcHasOverlayPlane(metadata) {
-  if (!metadata) return false;
+function vcHasOverlayPlane(metadata, source) {
+  if (!metadata || vcGivesPlanes(source)) return false;
   if (metadata.OverlayRows != null) return true;
   for (let group = 0x6002; group <= 0x601e; group += 2) {
     const key = group.toString(16).padStart(4, "0").toUpperCase() + "0010";
@@ -699,10 +700,6 @@ class ViewportController {
     this._probeRafPending = false;
     this.currentWindowCenter = null;
     this.currentWindowWidth = null;
-    this.overlayIndexOverride = undefined;
-    this.overlayOverrideSopInstanceUID = null;
-    this.latestOverlays = [];
-    this._lastSelectedOverlayIndex = null;
     this.windowLevelPresets = [];
     this.windowLevelPresetActiveIndex = 0;
     this.windowLevelPresetSopInstanceUID = null;
@@ -852,7 +849,6 @@ class ViewportController {
     if (!this.isActivePane) return;
     this._syncToolbarForToolMode();
     this.updateWindowLevelPresetToolbar();
-    this.updateOverlayToolbar(this.latestOverlays, this._lastSelectedOverlayIndex);
     this.updateViewerToolControls();
     this.updateNavToolbar();
     this._applyToolbarKind();
@@ -1288,7 +1284,7 @@ class ViewportController {
       if (this.destroyed || !now || this.mprController.active || this._freshSeriesSelection || !this.drawsStoredImageDirectly()) return;
       if (this._seriesTextureAskedFor === this._seriesTextureKey(now) || !this.studyStore.imageArrived(now, this.selectedFrameIndex)) return;
       const metadata = this.findInstanceMetadataBySop(now.seriesInstanceUID, now.sopInstanceUID);
-      if (!DV.resolveGpuRenderMode() || vcHasOverlayPlane(metadata) || vcColorPassthroughEligible(metadata, this.source)) return;
+      if (!DV.resolveGpuRenderMode() || vcHasOverlayPlane(metadata, this.source) || vcColorPassthroughEligible(metadata, this.source)) return;
       this._startSeriesTexture(now, this.selectedFrameIndex, null, null, metadata && metadata.TransferSyntaxUID);
     });
   }
@@ -2166,9 +2162,6 @@ class ViewportController {
     this.currentWindowWidth = null;
     this.clearPresentationStateAnnotations();
     this.setCrosshairOverlay([], null);
-    this.overlayIndexOverride = undefined;
-    this.overlayOverrideSopInstanceUID = null;
-    this.updateOverlayToolbar([], null);
     this.windowLevelPresets = [];
     this.windowLevelPresetActiveIndex = 0;
     this.windowLevelPresetSopInstanceUID = null;
@@ -2340,7 +2333,7 @@ class ViewportController {
     if (!selected || !this.studyStore.imageArrived(selected)) return;
     if (this._stackTextureKey === this._paneStackKey("instance", selected)) return; // already resident/in flight
     const instanceMetadata = this.findInstanceMetadataBySop(selected.seriesInstanceUID, selected.sopInstanceUID);
-    const eligible = DV.resolveGpuRenderMode() && !vcHasOverlayPlane(instanceMetadata) && !vcColorPassthroughEligible(instanceMetadata, this.source);
+    const eligible = DV.resolveGpuRenderMode() && !vcHasOverlayPlane(instanceMetadata, this.source) && !vcColorPassthroughEligible(instanceMetadata, this.source);
     if (!eligible) return;
     const lossySourceSyntax = DV.lossySourceSyntax(instanceMetadata);
     const asked = this.askedWindow(selected);
@@ -2416,7 +2409,7 @@ class ViewportController {
     if (this._isLocalVideo(selected)) return true;
     if (!this.drawsStoredImageDirectly() || !DV.resolveGpuRenderMode()) return false;
     const metadata = this.findInstanceMetadataBySop(selected.seriesInstanceUID, selected.sopInstanceUID);
-    return !!metadata && !vcHasOverlayPlane(metadata) && !vcColorPassthroughEligible(metadata, this.source);
+    return !!metadata && !vcHasOverlayPlane(metadata, this.source) && !vcColorPassthroughEligible(metadata, this.source);
   }
 
   // The next frame of a cine played by the clock to draw, or null. Once its stack is there only frames that are in it are
@@ -4851,52 +4844,6 @@ class ViewportController {
     $("#btn-windowlevel-preset-select").show();
   }
 
-  // Populates/shows the toolbar "Overlay" dropdown from the overlay list a render response
-  // reported for the currently displayed image. Hidden entirely when the instance has no
-  // overlays. latestOverlays/_lastSelectedOverlayIndex track this pane's own overlay state
-  // unconditionally (so re-activating this pane later repaints it correctly via paintToolbar);
-  // only the actual DOM write is gated on being the active pane.
-  updateOverlayToolbar(overlays, selectedOverlayIndex) {
-    this.latestOverlays = Array.isArray(overlays) ? overlays : [];
-    this._lastSelectedOverlayIndex = selectedOverlayIndex;
-    if (!this.isActivePane) return;
-
-    const menu = $("#overlay-select-menu");
-    menu.empty();
-
-    if (this.latestOverlays.length === 0) {
-      $("#btn-overlay-select").hide();
-      return;
-    }
-
-    const activeIndex = selectedOverlayIndex == null ? -1 : selectedOverlayIndex;
-
-    const addItem = (index, label) => {
-      const isActive = index === activeIndex;
-      const item = $("<li></li>");
-      const link = $("<a href='#'></a>")
-        .append($('<span class="glyphicon glyphicon-ok"></span>').css("visibility", isActive ? "visible" : "hidden"), " ")
-        .append(document.createTextNode(label))
-        .on("click", (event) => {
-          event.preventDefault();
-          this.overlayIndexOverride = index;
-          this.renderCurrentSeriesImage().catch((error) => {
-            console.error(error);
-            this.setStatusText(error.message || t("Overlay selection failed"));
-          });
-        });
-      item.append(link);
-      menu.append(item);
-    };
-
-    addItem(-1, t("No Overlay"));
-    this.latestOverlays.forEach((overlay) => {
-      addItem(overlay.index, overlay.label || t("Overlay {number}", { number: overlay.index + 1 }));
-    });
-
-    $("#btn-overlay-select").show();
-  }
-
   isCurrentImageSelection(seriesInstanceUID, sopInstanceUID, frameIndex) {
     const active = this.getSelectedImageInstance();
     if (!active) return false;
@@ -5148,11 +5095,6 @@ class ViewportController {
       if (this.isActivePane) this.studyStore.slidePrefetchWindow(this.studyEntry.studyInstanceUID, this.seriesIndex, this.selectedSeriesImageIndex, this.selectedFrameIndex);
     }
 
-    if (this.overlayOverrideSopInstanceUID !== selected.sopInstanceUID) {
-      this.overlayIndexOverride = undefined;
-      this.overlayOverrideSopInstanceUID = selected.sopInstanceUID;
-    }
-
     this._refreshWindowLevelPresets(selected);
 
     const asked = overrideWindowCenter == null && overrideWindowWidth == null ? this.askedWindow(selected) : null;
@@ -5162,9 +5104,7 @@ class ViewportController {
     const requestFrameIndex = this.selectedFrameIndex;
     const cacheKey = DV.getFrameCacheKey(selected.sopInstanceUID, this.selectedFrameIndex, effectiveWindowCenter, effectiveWindowWidth);
     const hasWindowOverride = effectiveWindowCenter != null && effectiveWindowWidth != null;
-    const hasOverlayOverride = this.overlayIndexOverride !== undefined;
-    const canUseMemoryCache = !hasOverlayOverride;
-    const canUseOpfsCache = !hasWindowOverride && !hasOverlayOverride;
+    const canUseOpfsCache = !hasWindowOverride;
 
     const shownKey = this._frameKey(selected, requestFrameIndex);
     this.shownSopInstanceUID = selected.sopInstanceUID;
@@ -5226,16 +5166,15 @@ class ViewportController {
     // volume for a volumetric series) is a BACKGROUND upgrade scheduled after a successful server
     // render lands (see _scheduleGpuUpgrade, called from each of the three server-side landing
     // points below), never an upfront choice. Two per-instance safety exceptions always stay on
-    // the server-side path regardless of GPU eligibility: an instance carrying a burned-in DICOM
-    // overlay plane (the texture pipeline has no overlay compositing, see vcHasOverlayPlane) and
+    // the server-side path regardless of GPU eligibility: an instance with a DICOM overlay
+    // plane that the source can't give apart (see vcHasOverlayPlane) and
     // a color instance eligible for the server's own byte-for-byte JPEG-Baseline passthrough
     // instead (strictly cheaper than a GPU texture for that one case - see
     // vcColorPassthroughEligible's own doc). Every OTHER color instance IS GPU-eligible.
     const instanceMetadataForGpuCheck = this.findInstanceMetadataBySop(selected.seriesInstanceUID, selected.sopInstanceUID);
     const gpuUpgradeEligible =
       DV.resolveGpuRenderMode() &&
-      !hasOverlayOverride &&
-      !vcHasOverlayPlane(instanceMetadataForGpuCheck) &&
+      !vcHasOverlayPlane(instanceMetadataForGpuCheck, this.source) &&
       !vcColorPassthroughEligible(instanceMetadataForGpuCheck, this.source);
     const lossySourceSyntax = DV.lossySourceSyntax(instanceMetadataForGpuCheck);
 
@@ -5269,7 +5208,6 @@ class ViewportController {
         this.applyPresentationStateVisualsForCurrentImage(selected);
         this.currentWindowCenter = applied.windowCenter;
         this.currentWindowWidth = applied.windowWidth;
-        this.updateOverlayToolbar([], null);
         this.updateQualityHud(DV.classifyDisplayQuality({
           mode: "client",
           lossless: applied.lossless,
@@ -5322,7 +5260,6 @@ class ViewportController {
         this.applyPresentationStateVisualsForCurrentImage(selected);
         this.currentWindowCenter = windowCenter != null ? windowCenter : null;
         this.currentWindowWidth = windowWidth != null ? windowWidth : null;
-        this.updateOverlayToolbar([], null);
         this.updateQualityHud(DV.classifyDisplayQuality({
           mode: "client",
           lossless: stackMeta.lossless,
@@ -5364,7 +5301,6 @@ class ViewportController {
         this.applyPresentationStateVisualsForCurrentImage(selected);
         this.currentWindowCenter = windowCenter != null ? windowCenter : null;
         this.currentWindowWidth = windowWidth != null ? windowWidth : null;
-        this.updateOverlayToolbar([], null);
         this.updateQualityHud(DV.classifyDisplayQuality({
           mode: "client",
           lossless: frameMeta.lossless,
@@ -5403,7 +5339,7 @@ class ViewportController {
     // the per-tick-overhead concern above is about); a multi-image DX/CR-style series is small
     // enough that an extra local cache check per scroll tick doesn't reintroduce that cost, and
     // never flashing lossy over data already in hand is worth it.
-    if (!canUseMemoryCache || !this.studyStore.seriesImageCache[cacheKey] || gpuUpgradeEligible) blankFirst();
+    if (!this.studyStore.seriesImageCache[cacheKey] || gpuUpgradeEligible) blankFirst();
     if (gpuUpgradeEligible && this._freshSeriesSelection) {
       const handledFromCache = await this._performGpuUpgrade(
         selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, lossySourceSyntax, { cacheOnly: true }
@@ -5446,7 +5382,7 @@ class ViewportController {
       storedImageFailed = true;
     }
 
-    if (canUseMemoryCache && this.studyStore.seriesImageCache[cacheKey]) {
+    if (this.studyStore.seriesImageCache[cacheKey]) {
       const cached = this.studyStore.seriesImageCache[cacheKey];
       if (this._lateLossyPictureUnwanted(selected, requestFrameIndex)) return;
       // An entry the prefetch (or an earlier paint) read from OPFS is a browser-cache image, like the OPFS path below.
@@ -5454,7 +5390,6 @@ class ViewportController {
       this.applyPresentationStateVisualsForCurrentImage(selected);
       this.currentWindowCenter = cached.windowCenter;
       this.currentWindowWidth = cached.windowWidth;
-      this.updateOverlayToolbar(cached.overlays, cached.selectedOverlayIndex);
       finishRenderUi();
       if (gpuUpgradeEligible && !storedImageFailed) this._dispatchGpuUpgrade(selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, lossySourceSyntax);
       return;
@@ -5482,8 +5417,6 @@ class ViewportController {
           mimeType: cachedFrame.mimeType,
           windowCenter: cachedFrame.windowCenter,
           windowWidth: cachedFrame.windowWidth,
-          overlays: cachedFrame.overlays,
-          selectedOverlayIndex: cachedFrame.selectedOverlayIndex,
           passthrough: cachedFrame.passthrough,
         };
         if (this._lateLossyPictureUnwanted(selected, requestFrameIndex)) return;
@@ -5491,7 +5424,6 @@ class ViewportController {
         this.applyPresentationStateVisualsForCurrentImage(selected);
         this.currentWindowCenter = cachedFrame.windowCenter;
         this.currentWindowWidth = cachedFrame.windowWidth;
-        this.updateOverlayToolbar(cachedFrame.overlays, cachedFrame.selectedOverlayIndex);
         finishRenderUi();
         if (gpuUpgradeEligible && !storedImageFailed) this._dispatchGpuUpgrade(selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, lossySourceSyntax);
         return;
@@ -5515,15 +5447,9 @@ class ViewportController {
       renderPayload.windowWidth = effectiveWindowWidth;
     }
 
-    if (this.overlayIndexOverride === -1) {
-      renderPayload.showOverlays = false;
-    } else if (this.overlayIndexOverride != null) {
-      renderPayload.overlayIndex = this.overlayIndexOverride;
-    }
+    Object.assign(renderPayload, vcWithoutPlanes(this.source));
 
-    if (canUseMemoryCache) {
-      this.studyStore.setInstanceFrameInFlight(selected, requestFrameIndex, true);
-    }
+    this.studyStore.setInstanceFrameInFlight(selected, requestFrameIndex, true);
 
     // Interactive: the server's work scheduler runs it ahead of prefetch and texture builds. A pane
     // only ever needs its newest frame, so a previous one still waiting in the server's queue is
@@ -5539,39 +5465,29 @@ class ViewportController {
       this._queuedRender = { key: renderKey, requestId: pendingRender.requestId };
       response = await pendingRender;
     } catch (error) {
-      if (canUseMemoryCache) {
-        this.studyStore.setInstanceFrameInFlight(selected, requestFrameIndex, false);
-      }
+      this.studyStore.setInstanceFrameInFlight(selected, requestFrameIndex, false);
       // Superseded by a newer frame in this pane (see above) - not a failure, nothing to show.
       if (error && error.code === "CANCELLED") return;
-      if (canUseMemoryCache) {
-        this.studyStore.markInstanceFrameFailed(selected, requestFrameIndex);
-      }
+      this.studyStore.markInstanceFrameFailed(selected, requestFrameIndex);
       throw error;
     } finally {
       if (this._queuedRender && this._queuedRender.key === renderKey) this._queuedRender = null;
     }
 
     if (!(response.dataBytes instanceof Uint8Array) || response.dataBytes.length === 0) {
-      if (canUseMemoryCache) {
-        this.studyStore.markInstanceFrameFailed(selected, requestFrameIndex);
-      }
+      this.studyStore.markInstanceFrameFailed(selected, requestFrameIndex);
       throw new Error("Render response did not include binary frame data");
     }
     const imageSrc = URL.createObjectURL(new Blob([response.dataBytes], { type: response.mimeType }));
 
-    if (canUseMemoryCache) {
-      this.studyStore.markInstanceFrameCached(selected, requestFrameIndex);
-      this.studyStore.seriesImageCache[cacheKey] = {
-        imageSrc: imageSrc,
-        mimeType: response.mimeType,
-        windowCenter: response.windowCenter || null,
-        windowWidth: response.windowWidth || null,
-        overlays: response.overlays,
-        selectedOverlayIndex: response.selectedOverlayIndex,
-        passthrough: response.passthrough,
-      };
-    }
+    this.studyStore.markInstanceFrameCached(selected, requestFrameIndex);
+    this.studyStore.seriesImageCache[cacheKey] = {
+      imageSrc: imageSrc,
+      mimeType: response.mimeType,
+      windowCenter: response.windowCenter || null,
+      windowWidth: response.windowWidth || null,
+      passthrough: response.passthrough,
+    };
 
     // Persist without holding up the paint - the frame is already in the memory cache above.
     if (canUseOpfsCache && !this.studyStore.closed) {
@@ -5592,7 +5508,6 @@ class ViewportController {
     this.currentWindowWidth = response.windowWidth || null;
     this.setViewerImageSource(imageSrc, response.mimeType, { lossySourceSyntax, passthrough: response.passthrough, paintSource: "server" });
     this.applyPresentationStateVisualsForCurrentImage(selected);
-    this.updateOverlayToolbar(response.overlays, response.selectedOverlayIndex);
     finishRenderUi();
     if (gpuUpgradeEligible && !storedImageFailed) this._dispatchGpuUpgrade(selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, lossySourceSyntax);
   }
@@ -5767,7 +5682,6 @@ class ViewportController {
         this.applyPresentationStateVisualsForCurrentImage(currentSelected);
         this.currentWindowCenter = applied.windowCenter;
         this.currentWindowWidth = applied.windowWidth;
-        this.updateOverlayToolbar([], null);
         // Badge already updated by _applyGpuVolumeTexture itself (checks the whole series for
         // a lossy source transfer syntax, same as MPR) - no need to duplicate here.
       },
@@ -6349,7 +6263,6 @@ class ViewportController {
     this.applyPresentationStateVisualsForCurrentImage(currentSelected);
     this.currentWindowCenter = windowCenter != null ? windowCenter : null;
     this.currentWindowWidth = windowWidth != null ? windowWidth : null;
-    this.updateOverlayToolbar([], null);
     this.updateQualityHud(DV.classifyDisplayQuality({
       mode: "client",
       lossless: stackMeta.lossless,
@@ -6539,7 +6452,6 @@ class ViewportController {
     this.currentWindowWidth = windowWidth != null ? windowWidth : null;
     // The texture pipeline has no overlay compositing (see vcHasOverlayPlane's own guard at the
     // call site) - always "no overlay" here, never stale data from a previous JPEG render.
-    this.updateOverlayToolbar([], null);
     this.updateQualityHud(DV.classifyDisplayQuality({
       mode: "client",
       lossless: shownMeta.lossless,
@@ -7997,7 +7909,7 @@ class ViewportController {
   // windowed (rendered at the grid's window) unless it is colour; else { render: false } (studies.imageTexture) ...
   _tileSource(instance) {
     const metadata = this.findInstanceMetadataBySop(instance.seriesInstanceUID, instance.sopInstanceUID);
-    const render = !DV.resolveGpuRenderMode() || vcHasOverlayPlane(metadata) || vcColorPassthroughEligible(metadata, this.source);
+    const render = !DV.resolveGpuRenderMode() || vcHasOverlayPlane(metadata, this.source) || vcColorPassthroughEligible(metadata, this.source);
     return { render, windowed: render && !vcIsColorImage(metadata) };
   }
 
@@ -8641,6 +8553,6 @@ if (DV.studyViews) {
 }
 
 // What other files use.
-Object.assign(DV, { closeMetadataDialog, vcRenderSrDocument, vcHasOverlayPlane, vcNotAboutAFrame, vcIsColorImage, vcColorPassthroughEligible, vcOnPlayback, VC_WINDOW_LEVEL_DEFAULT_INDEX,
+Object.assign(DV, { closeMetadataDialog, vcRenderSrDocument, vcHasOverlayPlane, vcWithoutPlanes, vcNotAboutAFrame, vcIsColorImage, vcColorPassthroughEligible, vcOnPlayback, VC_WINDOW_LEVEL_DEFAULT_INDEX,
   VC_WINDOW_LEVEL_AUTO_INDEX, vcOrientationLabelForVector, ViewportController, copyInstanceMetadataJson });
 })((globalThis.DV = globalThis.DV || {}), globalThis.DV.$);

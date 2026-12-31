@@ -222,6 +222,7 @@ session.features             // FEATURES of the package: see Versions
   | `measurement-reports` | measurements for reports: `annotations.toDicom()` and `trackingUid` of an annotation (§9.3), and a measurement report (SR, TID 1500) that is saved with them, unless the host has `reporting`; `config.measurementReport` decides otherwise (§9.1) |
   | `colour-states` | a pane's colour map and a fusion are saved, and shown again: `kind: "gsps"`, SOP classes `1.2.840.10008.5.1.4.1.1.11.3` (Pseudo-Color Softcopy Presentation State) and `1.2.840.10008.5.1.4.1.1.11.4` (Blending Softcopy Presentation State) ([docs/viewer.md](viewer.md#colour-states)) |
   | `cad-marks` | what Mammography CAD SRs of the study marked is shown over the images ([docs/viewer.md](viewer.md#cad-marks)); `config.cadMarks` has it on from the start (§9.1), `tools.hide: ["cad"]` leaves its line without a menu, and takes it from the icons |
+  | `overlay-planes` | the overlay planes of an image (groups 6000 to 601E) are drawn over it, each with a switch ([docs/viewer.md](viewer.md#overlay-planes)); `config.overlayPlanes: false` has them off from the start (§9.1), `tools.hide: ["overlay"]` leaves their icon and menu out |
   | `study-objects` | icons at the images that a presentation state, segmentation, parametric map, CAD report or key image note is of, with a menu that turns it on ([docs/viewer.md](viewer.md#on-this-image)); `ctx.session.objects` and `session.objects`, and the event `objects-changed` (§8, §9.3); `segmentations` in a kept view; segmentations are off until the reader or the host turns them on, or `config.segmentation.shown` is `true` (§9.1). A viewer without it has them on from the start |
   | `findings-documents` | what a study has that is no image is in a list with its series ([docs/viewer.md](viewer.md#findings-documents)), with the measurements and key images; there is no Findings tab, and `findings` in `panels` is that list; series badges are on its rows; `screen.sidebarWidth`, and in later versions `screen.sidebarHidden`, in `stores.preferences` |
   | `mpr-volumes` | the preparer's `plan(..., { volumes })` and `planOpen`'s `volumes` (§5.1, §6): the volume of a series that will be opened in MPR or 3D is prepared also where it is its frames in order, and the viewer opens MPR on it. A viewer without it builds such a volume from the frames; a preparer without it ignores the option |
@@ -891,6 +892,7 @@ interface ViewerConfig {
   messages?:  Record<string, string | { one?: string; other: string }>;  // English text -> the host's translation
   theme?:     Record<ThemeToken, string>;                     // published tokens (colours, font), not selectors
   measurementReport?: boolean;                                // an SR of the measurements beside the presentation states (§10.1)
+  overlayPlanes?: boolean;                                    // false: overlay planes off until the reader turns them on (feature overlay-planes)
   cadMarks?:  boolean;                                        // marks of CAD reports on from the start; else the reader turns them on
   segmentation?: { labels?: SegmentLabel[]; overlap?: "replace" | "allow"; encoding?: string; shown?: boolean };   // shown: the study's are on from the start
   notice?:    string | null;                                  // e.g. "Not for diagnostic use"
@@ -950,7 +952,7 @@ stores: {
 - The headless module `dcmnorm-viewer/hanging` has the same rules without a viewer: `validate`, `describe`, `selectProtocol`,
   `selectPrior`, `planOpen` (§6). A server MAY accept or refuse protocols by `validate`; it calls members that it doesn't know wrong, so
   it has to be at least of the viewer's version. It comes with its test vectors, since a host's server picks priors by the same rules.
-- `preferences` holds the reader's own settings: `sidebarTab`, `readerName`, and since 1.4 `segmentLook` and `brush`, which are objects.
+- `preferences` holds the reader's own settings: `sidebarTab`, `readerName`, since 1.4 `segmentLook` and `brush`, and with the feature `overlay-planes` `overlayPlanes`, which are objects.
   Without it they're kept in the browser. Never patient data. A host MUST keep members that it doesn't know and give all of them back. `save(partial)`
   merges the top level only: a member replaces the stored one whole, also an object, and the viewer always sends it whole. The viewer
   calls `save` again only after the last call was answered, however late; after 10 s the reader is told that the settings are not saved yet. `save` SHOULD reject when the settings could not be

@@ -422,11 +422,13 @@ function followConfig(mine, changed) {
   if (sidebarWidth) sidebarWidth.follow();
   if (DV.KeyImages) DV.KeyImages.refresh();
   if (DV.segmentations) DV.segmentations.settingsChanged();
+  if (DV.overlayPlanes) DV.overlayPlanes.settingsChanged();
   if (DV.segmentationEditor) DV.segmentationEditor.settingsChanged();
   // What is open and no longer offered ends. A menu shows what there was.
   if (changed) {
     if (DV.ViewportContextMenu) DV.ViewportContextMenu.close();
     $(".kis-menu").remove();
+    if (DV.studyObjects) DV.studyObjects.changed(); // the icons of a tool that is hidden or back
   }
   if (window.DVStudySave) DVStudySave.refresh();
   const movie = $("#movie-save-modal").data("bs.modal"); // not shown: it is closing, with the movie saved or given up
@@ -521,6 +523,8 @@ function startViewer(source, studyUid, { station = null, events = null, askedAt 
       storage: () => (DV.viewerConfig ? DV.viewerConfig.storage() : window.localStorage),
     });
     DV.parametricMaps = new DV.ParametricMapStore({ source: studySource, studyStore, grid: viewportGrid, setStatus: (text) => mine.say(text) });
+    DV.overlayPlanes = new DV.OverlayPlanes({ source: studySource, storage: () => (DV.viewerConfig ? DV.viewerConfig.storage() : window.localStorage) });
+    DV.overlayPlanes.on(() => DV.studyObjects.changed());
     const source = studySource;
     const ask = (action, payload) => source.wsRequest(action, payload);
     DV.segmentationEditor = new DV.SegmentationEditor({
@@ -726,6 +730,7 @@ function startViewer(source, studyUid, { station = null, events = null, askedAt 
       () => DV.segmentations && DV.segmentations.close(),
       () => DV.parametricMapPanel && DV.parametricMapPanel.close(),
       () => DV.parametricMaps && DV.parametricMaps.close(),
+      () => DV.overlayPlanes && DV.overlayPlanes.close(),
       () => DV.plainSegmentations && DV.plainSegmentations.clear(),
       () => DV.studyObjects && DV.studyObjects.close(),
       () => DV.KeyImages && DV.KeyImages.close(),
@@ -761,7 +766,7 @@ function startViewer(source, studyUid, { station = null, events = null, askedAt 
     openStudyUid = "";
     DV.sidebar = studySource = studyStore = seriesPanel = sidebarWidth = viewportGrid = surfaceManager = hangingController = layoutState = studyArrival = null;
     loadEvents = revealGate = null;
-    DV.toolbarOverflow = DV.diagnostics = DV.segmentations = DV.segmentationEditor = DV.parametricMaps = null;
+    DV.toolbarOverflow = DV.diagnostics = DV.segmentations = DV.segmentationEditor = DV.parametricMaps = DV.overlayPlanes = null;
     return windows;
   }
 }

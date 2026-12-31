@@ -2874,41 +2874,140 @@ fn composite_overlay(
         return Ok(());
     }
 
-    let overlay_bits_allocated = object
-        .get(Tag(overlay.group, OVERLAY_BITS_ALLOCATED_OFFSET))
-        .and_then(|element| element.uint16().ok())
-        .unwrap_or(1);
-
-    let bitmap = if overlay_bits_allocated > 1 && overlay_bits_allocated == metadata.bits_allocated
-    {
-        let bit_position = object
-            .get(Tag(overlay.group, OVERLAY_BIT_POSITION_OFFSET))
-            .and_then(|element| element.uint16().ok())
-            .unwrap_or(0);
-        decode_embedded_overlay_bits(
-            object,
-            metadata,
-            local_frame_index,
-            rows,
-            columns,
-            bit_position,
-        )?
-    } else {
-        match decode_overlay_data_bits(object, overlay, rows, columns, original_frame_index)? {
-            Some(bitmap) => bitmap,
-            None => return Ok(()),
-        }
+    let Some(bitmap) = overlay_bitmap(
+        object,
+        metadata,
+        local_frame_index,
+        original_frame_index,
+        overlay,
+    )?
+    else {
+        return Ok(());
     };
-
-    let origin = object
-        .get(Tag(overlay.group, OVERLAY_ORIGIN_OFFSET))
-        .and_then(|element| element.to_multi_int::<i32>().ok())
-        .filter(|values| values.len() == 2)
-        .map(|values| (values[0], values[1]))
-        .unwrap_or((1, 1));
+    let origin = overlay_origin(object, overlay.group);
 
     paint_overlay_bitmap(frame, &bitmap, rows, columns, origin, color);
     Ok(())
+}
+
+/// Where the overlay's first pixel lies on the image: `(row, column)`, from 1.
+fn overlay_origin(object: &DefaultDicomObject, group: u16) -> (i32, i32) {
+    object
+        .get(Tag(group, OVERLAY_ORIGIN_OFFSET))
+        .and_then(|element| element.to_multi_int::<i32>().ok())
+        .filter(|values| values.len() == 2)
+        .map_or((1, 1), |values| (values[0], values[1]))
+}
+
+/// The bit of each raw Pixel Data sample that is the overlay, of one that has no Overlay Data of its own
+/// (retired in 2004, still found in older CR and DX files). `None` when it isn't stored that way, or
+/// names a bit that belongs to the image.
+fn embedded_overlay_bit(object: &DefaultDicomObject, group: u16) -> Option<u16> {
+    let number = |tag| object.get(tag).and_then(|element| element.uint16().ok());
+    let bits_allocated = number(tags::BITS_ALLOCATED)?;
+    if object.get(Tag(group, OVERLAY_DATA_OFFSET)).is_some()
+        || !matches!(bits_allocated, 8 | 16)
+        || number(Tag(group, OVERLAY_BITS_ALLOCATED_OFFSET))? != bits_allocated
+    {
+        return None;
+    }
+    let bit = number(Tag(group, OVERLAY_BIT_POSITION_OFFSET)).unwrap_or(0);
+    let stored = number(tags::BITS_STORED).unwrap_or(bits_allocated);
+    let high = number(tags::HIGH_BIT).unwrap_or(stored.saturating_sub(1));
+    let is_image = bit <= high && bit + stored > high;
+    (bit < bits_allocated && !is_image).then_some(bit)
+}
+
+/// The overlay's pixels on one frame, row by row; `None` when the file has none for it. The two frame
+/// indices are `composite_overlay`'s.
+fn overlay_bitmap(
+    object: &DefaultDicomObject,
+    metadata: &RenderMetadata,
+    local_frame_index: usize,
+    original_frame_index: usize,
+    overlay: &OverlaySummary,
+) -> Result<Option<Vec<bool>>, RenderError> {
+    let rows = usize::from(overlay.rows);
+    let columns = usize::from(overlay.columns);
+    let Some(bit) = embedded_overlay_bit(object, overlay.group) else {
+        return decode_overlay_data_bits(object, overlay, rows, columns, original_frame_index);
+    };
+    // One bit of each pixel: it is as large as the image, or it can't be said where it lies.
+    if (overlay.rows, overlay.columns, 1)
+        != (metadata.rows, metadata.cols, metadata.samples_per_pixel)
+        || object.get(tags::PIXEL_DATA).is_none()
+    {
+        return Ok(None);
+    }
+    decode_embedded_overlay_bits(object, metadata, local_frame_index, rows, columns, bit).map(Some)
+}
+
+/// An overlay plane (PS3.3 C.9.2) with its pixels: see [`overlay_planes`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct OverlayPlane {
+    pub summary: OverlaySummary,
+    /// Where its first pixel lies on the image: `(row, column)`, from 1; it can begin outside of it.
+    pub origin: (i32, i32),
+    /// It is kept in unused bits of Pixel Data, as older files do.
+    pub embedded: bool,
+    /// For each frame that was asked for: a bit a pixel, row by row without padding, the first in the
+    /// lowest bit of the first byte. `None` when the file has nothing for that frame.
+    pub frames: Vec<Option<Vec<u8>>>,
+}
+
+/// Every overlay plane of `object` with its pixels on `frames` (from 0). An object read without its
+/// Pixel Data is enough, except for the planes that are `embedded` in it. One plane that can't be read
+/// has no pixels, and doesn't keep the others from being read.
+pub fn overlay_planes(object: &DefaultDicomObject, frames: &[usize]) -> Vec<OverlayPlane> {
+    let summaries = discover_overlays(object);
+    let is_embedded =
+        |overlay: &OverlaySummary| embedded_overlay_bit(object, overlay.group).is_some();
+    let has_pixels = object.get(tags::PIXEL_DATA).is_some() && summaries.iter().any(is_embedded);
+    let mut planes: Vec<OverlayPlane> = summaries
+        .iter()
+        .map(|overlay| OverlayPlane {
+            origin: overlay_origin(object, overlay.group),
+            embedded: is_embedded(overlay),
+            frames: Vec::with_capacity(frames.len()),
+            summary: overlay.clone(),
+        })
+        .collect();
+    for &frame in frames {
+        // Compressed pixels are decoded once a frame, for all planes that are in them.
+        let decoded = has_pixels
+            .then(|| try_decode_single_frame_object(object, frame).ok().flatten())
+            .flatten();
+        let (of, local) = decoded.as_ref().map_or((object, frame), |one| (one, 0));
+        let metadata = has_pixels
+            .then(|| read_render_metadata(of).ok())
+            .flatten()
+            .filter(|_| frame < number_of_frames(object));
+        for plane in &mut planes {
+            let overlay = &plane.summary;
+            let bits = if plane.embedded {
+                metadata.as_ref().and_then(|metadata| {
+                    overlay_bitmap(of, metadata, local, frame, overlay)
+                        .ok()
+                        .flatten()
+                })
+            } else {
+                let (rows, columns) = (usize::from(overlay.rows), usize::from(overlay.columns));
+                decode_overlay_data_bits(object, overlay, rows, columns, frame)
+                    .ok()
+                    .flatten()
+            };
+            plane.frames.push(bits.map(|bits| packed(&bits)));
+        }
+    }
+    planes
+}
+
+fn packed(bits: &[bool]) -> Vec<u8> {
+    let mut bytes = vec![0u8; bits.len().div_ceil(8)];
+    for (i, _) in bits.iter().enumerate().filter(|(_, bit)| **bit) {
+        bytes[i / 8] |= 1 << (i % 8);
+    }
+    bytes
 }
 
 fn paint_overlay_bitmap(
@@ -2969,8 +3068,8 @@ fn decode_embedded_overlay_bits(
     bit_position: u16,
 ) -> Result<Vec<bool>, RenderError> {
     let frame_bytes = get_frame_bytes(object, metadata, frame_index)?;
-    let pixel_count = rows * columns;
-    let expected = pixel_count * 2;
+    let width = usize::from(metadata.bits_allocated / 8);
+    let expected = rows * columns * width;
     if frame_bytes.len() < expected {
         return Err(RenderError::InvalidPixelDataLength {
             expected,
@@ -2978,11 +3077,11 @@ fn decode_embedded_overlay_bits(
         });
     }
 
-    let mut bits = Vec::with_capacity(pixel_count);
-    for chunk in frame_bytes[..expected].chunks_exact(2) {
-        let raw = u16::from_le_bytes([chunk[0], chunk[1]]);
-        bits.push(((raw >> bit_position) & 1) != 0);
-    }
+    let (byte, bit) = (usize::from(bit_position / 8), bit_position % 8);
+    let bits = frame_bytes[..expected]
+        .chunks_exact(width)
+        .map(|sample| (sample[byte] >> bit) & 1 != 0)
+        .collect();
     Ok(bits)
 }
 

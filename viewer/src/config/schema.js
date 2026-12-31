@@ -483,6 +483,10 @@ const READERS = {
     if (typeof value === "boolean") return value;
     return void say(`cadMarks: must be true or false, not ${shown(value)}`);
   },
+  overlayPlanes: (value, say) => {
+    if (typeof value === "boolean") return value;
+    return void say(`overlayPlanes: must be true or false, not ${shown(value)}`);
+  },
   notice: (value, say) => {
     if (typeof value === "string") return value;
     return void say(`notice: must be text or null, not ${shown(value)}`);

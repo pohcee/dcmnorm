@@ -6,7 +6,6 @@
 // - frames that take no longer to decode than a stored copy takes to read (DECODE_MS_PER_MB): uncompressed ones above
 //   all, in a deflated file too, and RLE and 8-bit JPEG, but for a colour JPEG cine (frameDecodeMsPerMb: it and 12-bit
 //   grey JPEG extended are stored);
-// - frames the viewer doesn't draw from a texture: an image with an overlay plane;
 // - the tiles of a whole slide image: the viewer reads the few it shows;
 // - videos, whole: their decoder's place in a stream is a state of one build of dcmnorm-wasm, and nothing says its size
 //   before the file is read;
@@ -58,7 +57,6 @@ const FACTS = Object.freeze({
   SamplesPerPixel: "00280002",
   PhotometricInterpretation: "00280004",
   BitsAllocated: "00280100",
-  OverlayRows: "60000010",
   ImageLaterality: "00200062",
   Laterality: "00200060",
   ViewPosition: "00185101",

@@ -57,7 +57,7 @@
 // Loaded as a module script; registers globalThis.DVStorageStudySource, which DVStudySource.create("storage", opts) uses.
 
 import { ACCESS_DENIED, CODEC_UNSUPPORTED, DATA_DAMAGED, DATA_PENDING, STORAGE_FAILED, STUDY_NOT_FOUND, UNSUPPORTED, WORKERS_UNAVAILABLE } from "../../errors.js";
-import { bySopFile, coded, fitDimensionsToViewport, frameCountOf, renderOptions } from "../decode/frame-jobs.js";
+import { bySopFile, coded, fitDimensionsToViewport, frameCountOf, hasEmbeddedOverlay, renderOptions } from "../decode/frame-jobs.js";
 import { withAskedWindow } from "../decode/frame-texture.js";
 import { registrationSeries } from "../decode/registration-jobs.js";
 import { isVideo } from "../decode/video-source.js";
@@ -77,7 +77,7 @@ const VC = viewerCore;
 
 // No `render`: a pane draws the stored image or nothing. (studies.render still answers: the series list's small pictures and
 // the colour images that the browser draws itself come from it.)
-export const STORAGE_CAPABILITIES = Object.freeze(["textureFirst", "metadata", "imageTexture", "imageStackTexture", "mprVolumeTexture", "mprVolumeSlices", "pdf", "histogram", "addObjects", "wsi", "register", "segmentations", "parametricMaps", "palettes"]);
+export const STORAGE_CAPABILITIES = Object.freeze(["textureFirst", "metadata", "imageTexture", "imageStackTexture", "mprVolumeTexture", "mprVolumeSlices", "pdf", "histogram", "addObjects", "wsi", "register", "segmentations", "parametricMaps", "palettes", "overlays"]);
 
 // How long what the host failed for good is asked for once more after the reader's "Try again" (contract section 4):
 // with no answer by then, it is failed again as the host last said.
@@ -1611,7 +1611,11 @@ export class StorageStudySource extends WasmStudySource {
     if (action === "studies.render" || action === "studies.imageTexture" || action === "studies.wsiTile") entries = of(sopOf(payload), one(payload.frameIndex));
     else if (action === "studies.histogram") entries = of(sopOf(payload), payload.frameIndex == null ? null : one(payload.frameIndex));
     else if (action === "studies.pdf" || action === "studies.videoInfo" || action === "studies.palette" || action === "studies.segmentation" || action === "studies.segmentationFrames" || action === "studies.parametricMap" || action === "studies.parametricMapFrames" || action === "studies.structureSet" || action === "studies.annotations" || action === "studies.surfaces") entries = of(sopOf(payload), null);
-    else if (action === "studies.imageStackTexture") {
+    else if (action === "studies.overlays") {
+      const entry = catalog.entries.get(sopOf(payload));
+      const frames = Array.isArray(payload.frames) ? payload.frames : [0];
+      entries = of(sopOf(payload), entry && entry.record && hasEmbeddedOverlay(entry.record.metadata) ? frames.map((k) => frameOf(entry, k)) : []);
+    } else if (action === "studies.imageStackTexture") {
       const start = Number(payload.frameStart);
       const size = Number(payload.frameCount);
       const slab = payload.frameStart != null && Number.isInteger(start) && size > 0 ? [start, start + size] : [0, Infinity];
@@ -2513,6 +2517,11 @@ export class StorageStudySource extends WasmStudySource {
   async _palette(entry, payload) {
     await this._openAsked(payload);
     return super._palette(entry, payload);
+  }
+
+  async _overlays(entry, payload) {
+    await this._openAsked(payload);
+    return super._overlays(entry, payload);
   }
 
   // The whole object: its header says where its frames are, and they are read from the file (segmentation-ops.js).

@@ -285,14 +285,6 @@ export const MARKUP = `
               <span class="glyphicon glyphicon-chevron-down"></span>
             </button>
           </div>
-          <div class="btn-group" id="btn-overlay-select" style="display:none;">
-            <button type="button" class="btn btn-default btn-sm dropdown-toggle" data-dv-toggle="dropdown"
-              title="Overlay">
-              <span class="glyphicon glyphicon-adjust"></span>
-              <span class="btn-label">Overlay</span> <span class="caret"></span>
-            </button>
-            <ul class="dropdown-menu dropdown-menu-right" role="menu" id="overlay-select-menu"></ul>
-          </div>
           <div class="viewer-toolbar-actions-right">
             <!-- Metadata + Histogram merged into one Info menu (toolbar redesign, 2026-08) - both
                  are "inspect, don't modify" actions on the current image, used less often than

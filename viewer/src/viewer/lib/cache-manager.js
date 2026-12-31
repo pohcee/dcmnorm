@@ -82,8 +82,6 @@ class MemoryCacheManager {
         mimeType: imageData.mimeType,
         windowCenter: imageData.windowCenter || null,
         windowWidth: imageData.windowWidth || null,
-        overlays: imageData.overlays || [],
-        selectedOverlayIndex: imageData.selectedOverlayIndex ?? null,
         passthrough: !!imageData.passthrough,
       }, dataBytes.length, false);
     }

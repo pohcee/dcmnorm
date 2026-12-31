@@ -544,7 +544,7 @@ async function openOwn(page, testInfo, opts = {}) {
 test.describe("Save Movie of frames that have a window and a rescale of their own", () => {
   const MPEG2 = "1.2.840.10008.1.2.4.100";
   // [name, file, how far a pixel may be off: MPEG-2 is lossy, and the window makes three times as much of it]
-  for (const [name, opts, off] of [["native", {}, 2], ["a video", { ts: MPEG2 }, 8], ["native with an overlay plane, rendered by the source", { extra: OVERLAY }, 2], ["a video with an overlay plane", { ts: MPEG2, extra: OVERLAY }, 8]]) {
+  for (const [name, opts, off] of [["native", {}, 2], ["a video", { ts: MPEG2 }, 8], ["native with an overlay plane", { extra: OVERLAY }, 2], ["a video with an overlay plane", { ts: MPEG2, extra: OVERLAY }, 8]]) {
     test(`${name}: each frame in its own, whichever is shown; the reader's window is for all`, async ({ page, context }, testInfo) => {
       test.setTimeout(60000);
       await withEncoder(context);
@@ -584,7 +584,7 @@ test.describe("Save Movie of frames that have a window and a rescale of their ow
     for (const [n, window] of windows) expect(furthest(movie.frames[n], ownPoints(n, window)), `frame ${n + 1}`).toBeLessThanOrEqual(2);
   });
 
-  for (const [name, opts, off] of [["native", {}, 2], ["a video", { ts: MPEG2 }, 8], ["native with an overlay plane, rendered by the source", { extra: OVERLAY }, 2], ["a video with an overlay plane", { ts: MPEG2, extra: OVERLAY }, 8]]) {
+  for (const [name, opts, off] of [["native", {}, 2], ["a video", { ts: MPEG2 }, 8], ["native with an overlay plane", { extra: OVERLAY }, 2], ["a video with an overlay plane", { ts: MPEG2, extra: OVERLAY }, 8]]) {
     test(`${name}, without a window: each frame in its own range of values, whichever is shown`, async ({ page, context }, testInfo) => {
       test.setTimeout(60000);
       await withEncoder(context);
@@ -701,8 +701,8 @@ test.describe("Save Movie with dcmnorm-wasm's own encoder: the file plays in a <
       for (let r = 0; r < GRID.rows; r++) for (let c = 0; c < GRID.columns; c++) {
         const value = movie.frames[i][(r * GRID.columns + c) * 3];
         const plain = expected[(r * GRID.columns + c) * 3];
-        // The overlay is drawn over the top left quarter, half transparent.
-        if (r < GRID.rows / 2 && c < GRID.columns / 2) expect(value, `frame ${k + 1} at ${r},${c}`).toBeGreaterThan(plain + 40);
+        // The overlay is white over the top left quarter.
+        if (r < GRID.rows / 2 && c < GRID.columns / 2) expect(value, `frame ${k + 1} at ${r},${c}`).toBeGreaterThan(243);
         else expect(Math.abs(value - plain), `frame ${k + 1} at ${r},${c}`).toBeLessThanOrEqual(12);
       }
     });
