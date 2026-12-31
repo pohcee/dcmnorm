@@ -196,9 +196,12 @@ test("key images are in one place, and the star says the same as the icon", asyn
   await expect(strip).toBeHidden();
   await expect(rows(page, { kind: "key-images" })).toHaveCount(0);
   await expect(list(page).locator(".ol-count")).toHaveText("3");
-  await page.evaluate(() => DV.KeyImages.setStored({}, { isAnew: true })); // eslint-disable-line no-undef
+  const reader = (to, previous) => page.evaluate(([to, previous]) => DV.KeyImages.setStored({}, { reader: to, previous }), [to, previous]); // eslint-disable-line no-undef
+  await reader("b", "a");
   await expect(rows(page, { kind: "key-images" })).toHaveCount(1);
   await expect(list(page).locator(".ol-count")).toHaveText("4");
+  await reader("a", "b"); // back again: their own
+  await expect(rows(page, { kind: "key-images" })).toHaveCount(0);
 });
 
 test("the thumbnails are as large as a wide sidebar has room for, and are made anew for it", async ({ page }) => {

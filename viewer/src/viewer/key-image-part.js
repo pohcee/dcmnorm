@@ -499,7 +499,7 @@
           ledger.clear();
           titleHist = [];
           KI().setItems([]);
-          KI().setStored({}, { isAnew: true });
+          KI().setStored({}, { reader: key, previous });
           settle();
           draftPending = false;
           asSent = null;

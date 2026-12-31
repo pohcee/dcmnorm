@@ -594,20 +594,21 @@ class SeriesPanel {
   // The item's picture, or the icon of what it is. Of two that were asked for, the later one counts.
   _loadPicture(entry, seriesInfo, item) {
     const kind = seriesInfo.representative ? seriesInfo.representative.kind : null;
+    const of = seriesInfo.representative ? seriesInfo.representative.sopInstanceUID : null; // a list that was read again has other objects
     const mediaElem = $(item).find(".series-thumb-media");
     const asked = (item.dvPicture = (item.dvPicture || 0) + 1);
     if (this._sizePictures(mediaElem[0])) queueMicrotask(() => this._loadAgain()); // those of the other studies too
     const show = (src) => {
       if (item.dvPicture !== asked) return;
       const $img = mediaElem.find("img");
-      if (!src && $img.length && item.dvPictureOf === seriesInfo.representative) return; // a larger one failed: the one there is stays
+      if (!src && $img.length && item.dvPictureOf === of) return; // a larger one failed: the one there is stays
       if (src && $img.attr("src") === src) return;
       $img.remove();
       if (!src) {
         this._setThumbIcon(mediaElem, kind);
         return;
       }
-      item.dvPictureOf = seriesInfo.representative;
+      item.dvPictureOf = of;
       mediaElem.find("span.series-thumb-icon").remove();
       $("<img />").attr("alt", t("Series thumbnail")).attr("src", src).prependTo(mediaElem);
     };
