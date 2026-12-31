@@ -297,8 +297,7 @@ async function lookForRelated({ live, entry, take }) {
       if (!live()) return;
       clearStatusTextOf(lookForRelated);
       const own = { ...DV.studySummary(entry), accessionNumber: entry.metadata.AccessionNumber || "" };
-      const key = (s) => `${s.studyDate || ""}${s.studyTime || ""}`;
-      take([own, ...found].sort((a, b) => key(b).localeCompare(key(a))));
+      take(seriesPanel.inOrder([own, ...found]));
       return;
     } catch (error) {
       if (!live()) return;
