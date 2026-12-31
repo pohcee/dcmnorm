@@ -1461,21 +1461,31 @@ class MprController {
   // normal 2D render of the selected instance - visually indistinguishable from MPR having
   // snapped back to its default view. Re-fits spacing to the new viewport size and re-requests
   // the SAME plane (rowDir/colDir/origin untouched) rather than resetting to any default.
-  handleResize() {
+  handleResize({ settled = true } = {}) {
     if (!this.active || this.buildingVolume) return;
     if (this.isVolumeRendering()) {
       // The camera keeps its zoom (mm per pixel): a bigger pane shows more around the volume.
       if (this.gpuMode && this.gpuRenderer) {
         this.gpuRenderer.resize();
-        this._drawGpuVolume("full");
+        this._drawGpuVolume(settled ? "full" : "interactive");
       }
       this.controller.updateViewerToolControls();
       return;
     }
     this.spacingMm = this._computeFitSpacingMm(this.rowDir, this.colDir) || this.spacingMm;
     this.controller.updateViewerToolControls();
-    if (this.gpuMode && this.gpuRenderer) this.gpuRenderer.resize();
-    this._redrawOrRequest({ interpolation: "trilinear", settled: true });
+    if (this._drawsOnGpu()) this.gpuRenderer.resize();
+    this._redrawOrRequest({ interpolation: "trilinear", settled });
+  }
+
+  // handleResize in the frame of the change, where the volume is here to be drawn from (a plane that the source makes is
+  // an <img>, which keeps its shape until the next one is asked for).
+  drawAtNewSize({ settled }) {
+    if (this._drawsOnGpu()) this.handleResize({ settled });
+  }
+
+  _drawsOnGpu() {
+    return !!this.gpuRenderer && (this.gpuMode || this._fillsSelectedVolume());
   }
 
   setWindowLevel(center, width) {

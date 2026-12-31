@@ -45,6 +45,7 @@
  *   screenToBase([sx, sy]) / baseToScreen([x, y])   CSS px of the canvas <-> base-level pixels
  *   render()                         one draw on the next animation frame
  *   relayout()                       the pane changed size: the tiles the new view needs are requested, then a draw
+ *   drawNow()                        the same, drawn at once: the canvas is not stretched to the new size for a frame
  *   onChange(callback) -> unsubscribe   after every draw (HUD, measurement overlay)
  *   linkInfo                         { sop, columns, rows, pixelSpacingMm } of the base level (slide-link.js), or null
  *   applyLinkedCamera(camera)        another slide's view applied here (PaneLinkController, two slides in step): centre,
@@ -574,6 +575,15 @@
     // The pane was resized: the camera keeps its centre and scale, and the view rect it now covers is requested.
     relayout() {
       this._viewChanged();
+    }
+
+    // relayout(), drawn in this frame and not in the next one.
+    drawNow() {
+      this.relayout();
+      if (!this._raf) return;
+      this.win.cancelAnimationFrame(this._raf);
+      this._raf = 0;
+      this._draw();
     }
 
     _viewChanged() {
