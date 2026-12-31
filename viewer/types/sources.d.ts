@@ -15,6 +15,8 @@ export interface IdcOptions {
   api?: string;
   /** Another address of IDC's DICOMweb service, up to "/studies": single tiles of slides come from there. null: slides are read from the buckets only, slowly. */
   dicomweb?: string | null;
+  /** A study of the panel is open: for a page that gives it an address. `series`: the one it was asked for by, if any. */
+  onOpened?(study: { studyUid: string; series: string | null }): void;
   /** The pauses, in ms, before a request that failed is sent again. */
   retryMs?: readonly number[];
 }

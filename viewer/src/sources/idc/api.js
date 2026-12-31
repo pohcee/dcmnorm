@@ -79,10 +79,42 @@ export async function choices(api, only, options) {
   };
 }
 
-/** A study's series, and what is to be said of where it is from -> null: there is no such study. */
+const isDoi = (text) => /^10\.\d+\/\S+$/.test(text || "");
+
+// What a study is made of: its series by the publication and license that they come under. A collection's own come before results of an analysis of it.
+function sourcesOf(rows) {
+  const all = new Map();
+  for (const row of rows) {
+    const { collection_id: collection, analysis_result_id: analysis, license_short_name: license } = row;
+    const doi = isDoi(row.source_DOI) ? row.source_DOI : null;
+    const key = JSON.stringify([collection, analysis, license, doi]);
+    if (!all.has(key)) all.set(key, { collection: collection || "", analysis: analysis || null, license: license || "", doi, series: [] });
+    all.get(key).series.push({ uid: row.SeriesInstanceUID, modality: row.Modality || "", name: row.SeriesDescription || "" });
+  }
+  return [...all.values()].sort((a, b) => !!a.analysis - !!b.analysis || b.series.length - a.series.length);
+}
+
+/** The titles of studyOf()'s `sources` -> Map of the id of a collection or of an analysis -> its title. */
+export async function titlesOf(api, sources, options) {
+  const namesIn = async (table, name, title, ids) => {
+    if (!ids.length) return [];
+    return (await ask(api, `SELECT ${name}, ${title} FROM ${table} WHERE ${name} IN (${marks(ids)})`, ids, options)).filter((row) => row[title]).map((row) => [row[name], row[title]]);
+  };
+  const idsOf = (list, name) => [...new Set(list.map((source) => source[name]).filter(Boolean))];
+  const found = await Promise.all([
+    namesIn("collections_index", "collection_id", "collection_name", idsOf(sources.filter(({ analysis }) => !analysis), "collection")),
+    namesIn("analysis_results_index", "analysis_result_id", "analysis_result_title", idsOf(sources, "analysis")),
+  ]);
+  return new Map(found.flat());
+}
+
+/**
+ * A study's series, and what is to be said of where it is from -> null: there is no such study.
+ * about.sources: [{collection, analysis: the id of the result it is (null: images of the collection), license, doi (or null), series: [{uid, modality, name}]}]
+ */
 export async function studyOf(api, study, options) {
   const rows = await ask(api, `SELECT SeriesInstanceUID, Modality, SeriesDescription, instanceCount, series_size_MB, aws_bucket, crdc_series_uuid, collection_id,
-    license_short_name, source_DOI, StudyDate, StudyDescription, PatientID, PatientSex FROM index WHERE StudyInstanceUID = ?`.replace(/\s+/g, " "), [study], { ...options, rows: 10000 });
+    license_short_name, source_DOI, analysis_result_id, StudyDate, StudyDescription, PatientID, PatientSex FROM index WHERE StudyInstanceUID = ?`.replace(/\s+/g, " "), [study], { ...options, rows: 10000 });
   if (!rows.length) return null;
   const [first] = rows;
   return {
@@ -90,7 +122,7 @@ export async function studyOf(api, study, options) {
       studyDate: String(first.StudyDate || "").replaceAll("-", "") || undefined, studyDescription: first.StudyDescription || undefined,
       patientId: first.PatientID || undefined, patientSex: first.PatientSex || undefined,
     },
-    about: { collections: each(rows, "collection_id"), licenses: each(rows, "license_short_name"), dois: each(rows, "source_DOI").filter((doi) => /^10\.\d+\/\S+$/.test(doi)) },
+    about: { collections: each(rows, "collection_id"), licenses: each(rows, "license_short_name"), dois: each(rows, "source_DOI").filter(isDoi), sources: sourcesOf(rows) },
     series: rows.map((row) => ({
       uid: row.SeriesInstanceUID, modality: row.Modality || "", name: row.SeriesDescription || "", objects: Number(row.instanceCount) || 0,
       bytes: (Number(row.series_size_MB) || 0) * 1e6, bucket: GOOGLE[row.aws_bucket] || row.aws_bucket, prefix: `${row.crdc_series_uuid}/`,

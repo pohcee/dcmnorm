@@ -314,6 +314,7 @@ globalThis.DVI18n.add("fr-CA", {
   "The {archive} has no such study": "{archive} n'a pas cet examen",
   "The {archive} doesn't have this file": "{archive} n'a pas ce fichier",
   "The {archive} didn't answer": "{archive} n'a pas répondu",
+  "Sources: {count}": "Sources : {count}",
   "The daily limit of the {archive} for slides is reached. Details load slowly.": "La limite quotidienne de {archive} pour les lames est atteinte. Les détails se chargent lentement.",
   "The study is incomplete: not all of its images could be listed.": "L'examen est incomplet\u00a0: ses images n'ont pas toutes pu être répertoriées.",
   "(no description)": "(sans description)",

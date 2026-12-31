@@ -244,7 +244,8 @@ The feature is `start-sources`; a viewer without it ignores the option.
 
 **The Imaging Data Commons** (IDC) is a public archive of cancer images. `idc()` searches it, by words, collection, modality and body part, or takes a Study
 Instance UID or a link to a study in one of IDC's viewers. No account is needed. Options: `collections` and `modalities` keep it to those, `label` is the
-button's text, `api` another address of IDC's API, `dicomweb` one of its DICOMweb service (`null`: it is not asked). The page's policy needs its servers in `connect-src`: `idc.connect` lists them.
+button's text, `api` another address of IDC's API, `dicomweb` one of its DICOMweb service (`null`: it is not asked), and `onOpened({ studyUid, series })`
+is called when a study of the panel is open, for a page that gives it an address. The page's policy needs its servers in `connect-src`: `idc.connect` lists them.
 
 - What is searched for is sent to [IDC's API](https://api.imaging.datacommons.cancer.gov/v3/docs), which is a beta. The files come from IDC's public buckets in
   Google Cloud Storage, which have no limit on how much is read.
@@ -255,7 +256,9 @@ button's text, `api` another address of IDC's API, `dicomweb` one of its DICOMwe
   [byte ranges](viewer-host-contract.md#35-byte-ranges-on-demand-12) of what is on the screen; the browser keeps those in its private storage until the study is
   closed.
 - A segmentation or another derived object over 50 MB (or past 100 MB of them together), and an image over 300 MB, wait for a "Load" button in the status
-  bar, which also names the collection, the license and the publication.
+  bar.
+- The status bar also says where the study is from: a link to the study in IDC's viewer, or to the page of its collection for a slide, then the licenses and the
+  publication. A study with images of one source and annotations of others has a list of them: title, DOI, license and the series of each.
 - The browser keeps the files while the study is open. A private window has less room for them (Chromium's about 2 GB): images past that are marked as failed,
   with that reason and "Try again".
 - `idcStudy({ studyUid, series })` gives one study without the start screen: `mount(element, { storage, studyUid })` with its `storage`, and
@@ -528,7 +531,8 @@ when the page is started by `DcmnormViewer.start(options)`, and aren't a part of
 
 **The Imaging Data Commons**, public buckets and open DICOMweb servers are on that page's start screen in a build with `node scripts/build-site.mjs --idc`,
 which adds `https:` to the page's `connect-src`, as the reader types a server's address; any other page asks no server but its own.
-`?idc=<StudyInstanceUID>` opens a study of IDC by its address, with `&series=<SeriesInstanceUID>` for one series on the whole screen. They are the
+`?idc=<StudyInstanceUID>` opens a study of IDC by its address, with `&series=<SeriesInstanceUID>` for one series on the whole screen. A
+study of IDC that is opened from the start screen gets that address, so that it can be passed on. They are the
 [sources](#the-start-screens-sources) that any page can have.
 
 **What to open.** Pass at most one of these:
