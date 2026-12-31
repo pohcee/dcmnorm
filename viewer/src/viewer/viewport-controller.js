@@ -1032,9 +1032,35 @@ class ViewportController {
     const selected = nothing || isOther(this.mprController) || isOther(this.tileMode) ? null : this.getSelectedImageInstance();
     this._drawnKey = selected ? this._frameKey(selected, this.selectedFrameIndex) : "";
     this._drawnFrame = selected ? this.selectedFrameIndex : null;
+    this._drawnHeader = selected ? this._headerOf(selected) : null;
+    this._holdPictureFor("");
     if (this.$root.hasClass("nothing-shown") === nothing) return;
     this.$root.toggleClass("nothing-shown", nothing);
     if (this.onPainted) this.onPainted(); // another state (pictureShown)
+  }
+
+  // The metadata of an image as the study has it now, to tell whether it is still what a picture was drawn with.
+  _headerOf(image) {
+    return this.findInstanceMetadataBySop(image.seriesInstanceUID, image.sopInstanceUID) || null;
+  }
+
+  // The pane shows the image as drawing it again would: the same frame, with the same header. For a source whose pictures don't
+  // get better as more of the series comes (drawsStoredImageDirectly). A fused picture is made of whole series: never.
+  _isDrawnAsItIs(selected) {
+    if (this._fusion && this._fusion.active) return false;
+    if (!this._drawnKey || this._drawnKey !== this._frameKey(selected, this.selectedFrameIndex) || !this.drawsStoredImageDirectly()) return false;
+    const now = this._headerOf(selected);
+    if (now !== this._drawnHeader && JSON.stringify(now) !== JSON.stringify(this._drawnHeader)) return false;
+    this._drawnHeader = now;
+    return true;
+  }
+
+  // The picture on the screen stays until the image `key` (_frameKey) is drawn, "": none is awaited so. What belongs to an
+  // image (measurements and the like) is hidden meanwhile: it is already the next one's.
+  _holdPictureFor(key) {
+    if ((this._heldFor || "") === key) return;
+    this._heldFor = key;
+    this.$root.toggleClass("picture-held", !!key);
   }
 
   // Which of the series' images is shown. Set, the pane is there; the image that was removed under the reader (below) has none.
@@ -1275,7 +1301,13 @@ class ViewportController {
     const selected = this.getSelectedImageInstance();
     if (this._shownWasRemoved) this.renderCurrentSeriesImage();
     if (!selected || this._slideOwnsPane()) return;
-    const draw = !changed || isStateChanged || changed.has(selected.sopInstanceUID) || this.waitsForImage || this.shownSopInstanceUID !== selected.sopInstanceUID;
+    const isAnother = !changed && !this._isDrawnAsItIs(selected);
+    const draw = isAnother || isStateChanged || (changed && changed.has(selected.sopInstanceUID)) || this.waitsForImage || this.shownSopInstanceUID !== selected.sopInstanceUID;
+    // Drawn already: only what is said of it may be another (how many images the series has).
+    if (!draw) {
+      this._sayImage();
+      this._renderMeasurements();
+    }
     const drawn = draw ? this.renderCurrentSeriesImage() : Promise.resolve();
     drawn.catch((error) => {
       if (this._loadAbandoned(error)) return;
@@ -1436,6 +1468,11 @@ class ViewportController {
     this._opening = null;
   }
 
+  // The image that the pane goes to by itself once it is here (settleOnFirstImage), "" for none: it is needed first.
+  get awaitedImage() {
+    return (this._opening && Date.now() <= this._opening.until && this._opening.next) || "";
+  }
+
   // isListed: all images of the series are known. The first one also is once an image numbered 1 is there.
   settleOnFirstImage(isListed) {
     const opening = this._opening;
@@ -1453,11 +1490,20 @@ class ViewportController {
     const first = images[at];
     const isFirstKnown = isListed || (isNumbered(first) && Number(first.InstanceNumber) <= 1);
     if (!isFirstKnown) return;
-    opening.isSettled = true;
     // One that is made of sets since it was opened: of its first set.
     const { seriesList } = this.studyEntry;
     const index = seriesList.findIndex((one) => one.seriesInstanceUID === this.selectedSeries.seriesInstanceUID);
-    if (isListed && !opening.isSet && this.selectedSeries.virtual && this.selectedSeries.virtual.set && seriesList[index] !== this.selectedSeries) {
+    const isOtherSet = isListed && !opening.isSet && !!this.selectedSeries.virtual && !!this.selectedSeries.virtual.set && seriesList[index] !== this.selectedSeries;
+    // Known, but not here yet: what the pane shows stays until it is, and the pane changes once, from picture to picture.
+    const next = isOtherSet ? DV.getSeriesImageInstances(seriesList[index])[0] : first;
+    const isShown = this.studyStore.imageArrived(this.getSelectedImageInstance(), this.selectedFrameIndex || 0);
+    opening.next = "";
+    if (next && next.sopInstanceUID !== opening.sop && isShown && !this.studyStore.imageArrived(next, 0)) {
+      opening.next = next.sopInstanceUID;
+      return;
+    }
+    opening.isSettled = true;
+    if (isOtherSet) {
       this._pendingDisplayRule = this.displayRule;
       this._selectSeriesIndex(index).catch((error) => console.error(error));
       return;
@@ -1467,6 +1513,7 @@ class ViewportController {
     this.selectedSeriesImageIndex = at;
     this.selectedFrameIndex = 0;
     this.applyDefaultFrameRateForSelection();
+    if (this._drawnKey) this._holdPictureFor(this._frameKey(first, 0));
     this.renderCurrentSeriesImage().catch((error) => {
       if (this._loadAbandoned(error)) return;
       console.error(error);
@@ -5053,6 +5100,39 @@ class ViewportController {
     return null;
   }
 
+  // What the pane and the toolbar say of the image that is selected.
+  _sayImage() {
+    const images = DV.getSeriesImageInstances(this.selectedSeries);
+    const frameCount = DV.getFrameCountForInstance(images[this.selectedSeriesImageIndex]);
+    const seriesLabel = DV.getSeriesDisplayLabel(this.selectedSeries);
+    const inTime = this.time ? this.time.imageLine() : null;
+    const subtitleParts = [
+      this.getSeriesSubtitleKindLabel() || t("Series {number}", { number: this.selectedSeries.seriesNumber || this.seriesIndex + 1 }),
+      inTime || this.getSeriesSubtitleImageLabel(this.selectedSeriesImageIndex + 1, images.length),
+    ];
+    if (frameCount > 1 && !inTime) {
+      subtitleParts.push(t("Frame {index}/{count}", { index: this.selectedFrameIndex + 1, count: frameCount }));
+    }
+    this._setHud(seriesLabel, subtitleParts.join(" · "));
+    if (this.viewerToolMode === "browse") {
+      this.setViewerToolMode(this.getDefaultToolMode());
+    } else if (this.viewerToolMode === "window" && !this.isWindowLevelToolAvailable()) {
+      // Landed on a color image (e.g. scrolled from a grayscale image into a color one within
+      // the same series) while Window/Level was active - that tool no longer applies, so fall
+      // back the same way exiting MPR/losing any other tool's applicability would.
+      this.setViewerToolMode(this.getDefaultToolMode());
+    }
+    // Unconditional, not just on the mode-transition branches above: a series can mix color
+    // and grayscale instances (or - for a single multiframe instance - simply wasn't
+    // re-evaluated since the series was first selected), so the Window/Level button's
+    // availability can change on every image/frame navigation even while viewerToolMode itself
+    // stays "scroll"/"zoom"/"pan" the whole time. setViewerToolMode() above already repaints
+    // this when it fires; this covers every OTHER case.
+    this._syncToolbarForToolMode();
+    this.updateMultiframeControls();
+    this.updateViewerToolControls();
+  }
+
   async _renderCurrentSeriesImage(overrideWindowCenter, overrideWindowWidth) {
     if (!this.selectedSeries) return;
     // Measures this call's own start-to-paint time (cache hit or cold WS round trip alike),
@@ -5111,37 +5191,12 @@ class ViewportController {
 
     const shownKey = this._frameKey(selected, requestFrameIndex);
     this.shownSopInstanceUID = selected.sopInstanceUID;
+    if (this._heldFor !== shownKey) this._holdPictureFor("");
     if (this._opening && (this._opening.sop !== selected.sopInstanceUID || requestFrameIndex > 0)) this._endOpening();
     if (DV.studyArrival) DV.studyArrival.viewChanged();
 
     const finishRenderUi = ({ drawn = true } = {}) => {
-      const seriesLabel = DV.getSeriesDisplayLabel(this.selectedSeries);
-      const inTime = this.time ? this.time.imageLine() : null;
-      const subtitleParts = [
-        this.getSeriesSubtitleKindLabel() || t("Series {number}", { number: this.selectedSeries.seriesNumber || this.seriesIndex + 1 }),
-        inTime || this.getSeriesSubtitleImageLabel(this.selectedSeriesImageIndex + 1, images.length),
-      ];
-      if (frameCount > 1 && !inTime) {
-        subtitleParts.push(t("Frame {index}/{count}", { index: this.selectedFrameIndex + 1, count: frameCount }));
-      }
-      this._setHud(seriesLabel, subtitleParts.join(" · "));
-      if (this.viewerToolMode === "browse") {
-        this.setViewerToolMode(this.getDefaultToolMode());
-      } else if (this.viewerToolMode === "window" && !this.isWindowLevelToolAvailable()) {
-        // Landed on a color image (e.g. scrolled from a grayscale image into a color one within
-        // the same series) while Window/Level was active - that tool no longer applies, so fall
-        // back the same way exiting MPR/losing any other tool's applicability would.
-        this.setViewerToolMode(this.getDefaultToolMode());
-      }
-      // Unconditional, not just on the mode-transition branches above: a series can mix color
-      // and grayscale instances (or - for a single multiframe instance - simply wasn't
-      // re-evaluated since the series was first selected), so the Window/Level button's
-      // availability can change on every image/frame navigation even while viewerToolMode itself
-      // stays "scroll"/"zoom"/"pan" the whole time. setViewerToolMode() above already repaints
-      // this when it fires; this covers every OTHER case.
-      this._syncToolbarForToolMode();
-      this.updateMultiframeControls();
-      this.updateViewerToolControls();
+      this._sayImage();
       if (drawn) this.studyStore.recordImageRenderTiming(this.studyEntry.studyInstanceUID, Math.round(performance.now() - imageRenderStartedAt));
     };
 
@@ -5157,9 +5212,10 @@ class ViewportController {
     }
     this._hideNotHere();
     // Called before anything is waited for: the image shown until now goes first, and the pane names the one it waits for.
-    // Not between the frames of a loop, where each stays until the next is drawn.
+    // Not between the frames of a loop, where each stays until the next is drawn, nor where nobody asked for another image
+    // (settleOnFirstImage).
     const blankFirst = () => {
-      if (!ofChangingStudy || this._drawnKey === shownKey || this.playbackTimer) return;
+      if (!ofChangingStudy || this._drawnKey === shownKey || this.playbackTimer || this._heldFor === shownKey) return;
       this._blankPicture();
       finishRenderUi({ drawn: false });
     };

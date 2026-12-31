@@ -195,14 +195,14 @@ class StudyArrival {
     } catch (error) {
       console.error("[viewer] what came could not be hung", error); // what shows the study is told all the same
     }
-    if (reload) this._settlePanes(entry);
+    this._settlePanes(entry);
     if (reload && this.onReloaded) this.onReloaded(entry);
     this.studyStore.enqueueArrived(studyUid, sops);
     this._tell("reread", { studyUid, sops, entry, metadata: reload });
     this.refresh();
   }
 
-  // The panes that opened a series before all of its images were listed go to its first one, once that is known.
+  // The panes that opened a series before all of its images were listed go to its first one, once that is known and here.
   _settlePanes(entry) {
     const { source } = this;
     const state = this.stateOf(entry.studyInstanceUID);
@@ -377,7 +377,9 @@ class StudyArrival {
     const direction = went || (isSame ? before.direction : 1);
     this._positions.set(pane, { series: pane.selectedSeries, at, direction });
     const tiles = !isWhole && pane.tileMode && pane.tileMode.active ? pane.tileMode.shownPositions() : [];
-    const shown = isWhole ? [] : tiles.length ? tiles : [at];
+    // The image that the pane goes to by itself comes before those around the one that it shows until then.
+    const awaited = pane.awaitedImage ? images.findIndex(({ sop }) => sop === pane.awaitedImage) : -1;
+    const shown = isWhole ? [] : tiles.length ? tiles : [awaited >= 0 ? { image: awaited, frame: 0 } : at];
     // Nothing is fused over single images: both series, whole.
     const overlay = pane._fusion && pane._fusion.overlay;
     const fused = overlay ? [{ studyUid: studyInstanceUID, series }, { studyUid: overlay.studyEntry.studyInstanceUID, series: overlay.seriesInfo.seriesInstanceUID }] : [];

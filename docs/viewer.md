@@ -844,6 +844,8 @@ What a reader sees while a study is arriving:
 - A series that is opened while its images are still being listed starts at one of them. It goes to its first image once that is known (an image numbered 1, or the
   whole series is listed), within two minutes, and only while the reader has done nothing in the pane and gone to no other image. An image that was asked for
   (a link in a report, a saved view, a layout that names it) stays, also while the pane still waits for it.
+  The picture that is shown stays until that image is here, which is asked for before the others, and the pane changes once, with no
+  black picture or message between. An image that is on the screen is not drawn again because more of its series came.
 - A slide opens once the study's list is complete and all of its files are here. Until then its pane waits, and what it says
   after 10 seconds is "Images of this slide are still arriving"; "No slide image in this series" is only said once nothing
   more of it is to come.

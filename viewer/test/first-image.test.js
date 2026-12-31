@@ -22,16 +22,18 @@ const press = (type) => new Event(type);
 async function opened(...numbers) {
   const root = new EventTarget();
   const drawn = [];
+  const toCome = new Set(); // SOPs that are listed and not here yet
   const pane = Object.create(VC.prototype);
   Object.assign(pane, {
     $root: [root], source: { studyState: () => null }, studyEntry: { seriesList: [seriesOf(...numbers)] }, mprController: { active: false },
+    studyStore: { imageArrived: (one) => !toCome.has(one.sopInstanceUID) },
     _paneWindowGone: () => false, _clearLoadFailure() {}, applyDefaultFrameRateForSelection() {}, _setDisplayRuleNow() {}, clearViewport() {}, setViewerToolMode() {}, onSelectionChanged() {}, paintToolbar() {},
     isImageSelectionActive: () => true, renderCurrentSeriesImage: async () => { drawn.push(pane.shownSopInstanceUID); },
   });
   Object.defineProperty(pane, "shownSopInstanceUID", { get: () => pane.selectedSeries.instances[pane.selectedSeriesImageIndex].sopInstanceUID });
   await pane._selectSeriesIndex(0);
   return {
-    pane, drawn, root,
+    pane, drawn, root, toCome,
     // More of the series is listed: the image that is shown stays (followShownImage).
     list(...now) {
       const sop = pane.shownSopInstanceUID;
@@ -51,6 +53,27 @@ test("goes to image 1 as soon as it is listed, once", async () => {
   assert.deepEqual(drawn, ["i7", "i1"]);
   list(0, 1, 3, 7);
   pane.settleOnFirstImage(true);
+  assert.deepEqual(drawn, ["i7", "i1"]);
+});
+
+test("the picture that is shown stays until the first image is here, which is asked for meanwhile", async () => {
+  const { pane, drawn, list, toCome } = await opened(7);
+  toCome.add("i1");
+  list(1, 3, 7);
+  pane.settleOnFirstImage(false);
+  assert.deepEqual(drawn, ["i7"]);
+  assert.equal(pane.awaitedImage, "i1");
+  toCome.clear();
+  pane.settleOnFirstImage(false);
+  assert.deepEqual(drawn, ["i7", "i1"]);
+  assert.equal(pane.awaitedImage, "");
+});
+
+test("a pane that has no picture yet goes to the first image at once", async () => {
+  const { pane, drawn, list, toCome } = await opened(7);
+  toCome.add("i1").add("i7");
+  list(1, 3, 7);
+  pane.settleOnFirstImage(false);
   assert.deepEqual(drawn, ["i7", "i1"]);
 });
 
