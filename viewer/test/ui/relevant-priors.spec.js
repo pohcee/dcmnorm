@@ -143,6 +143,7 @@ test("of two priors, one that nobody can tell of goes when the other turns out t
 });
 
 test("the reader's protocol says which priors count: saved, changed in the list, and hung by", async ({ page }) => {
+  test.slow(); // three dialogs, one after the other
   await open(page, { protocols: [], accepts: ["emptyPanes", "priors"], priors: [{ date: "20260901", said: "XR KNEE", part: "KNEE" }, { date: "20240101", said: "XR CHEST", part: "CHEST" }] });
   await expect.poll(() => layout(page)).toBe("1x2 | S1 | S3");
   await pickProtocol(page, "Save current layout as my protocol");
@@ -157,8 +158,11 @@ test("the reader's protocol says which priors count: saved, changed in the list,
   expect((await page.evaluate(() => window.__s.kept()))[0]).toMatchObject({ name: "Mine", priors: { bodyPart: "any" } });
   await pickProtocol(page, "Mine");
   await expect.poll(() => layout(page)).toBe("1x2 | S1 | S2");
+  // Until then the dialog itself takes the keyboard once more.
+  await page.evaluate(() => { window.__s.isShown = false; window.DV.$(document).one("shown.bs.modal", () => { window.__s.isShown = true; }); });
   await pickProtocol(page, "Manage my protocols");
   const manage = page.locator("#hp-manage-modal");
+  await expect.poll(() => page.evaluate(() => window.__s.isShown)).toBe(true);
   await expect(manage.locator(".hp-manage-priors summary")).toHaveText("Prior studies: Any body part");
   await manage.locator(".hp-manage-priors summary").click();
   const choice = manage.locator(".hp-priors-part");

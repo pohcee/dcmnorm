@@ -591,14 +591,6 @@
           redraw();
         });
       };
-      // The row is another after that: the keyboard stays at the choice it was at.
-      const redraw = () => {
-        // Looked up: the store may have told of the change, and the list be drawn again, before.
-        const choices = () => $list.find(".hp-manage-row").filter((k, el) => el.dataset.protocolId === protocol.id).find("input, select");
-        const at = choices().index(document.activeElement);
-        draw();
-        if (at >= 0) choices().eq(at).trigger("focus");
-      };
       $auto.find("input").on("change", (event) => change({ auto: event.currentTarget.checked }));
       if ($keep) $keep.find("input").on("change", (event) => change({ emptyPanes: event.currentTarget.checked ? "keep" : undefined }));
 
@@ -627,6 +619,18 @@
       return $row;
     };
 
+    // The rows are others after that: the keyboard stays at the choice it was at.
+    function redraw() {
+      const focused = document.activeElement && $list[0].contains(document.activeElement) ? document.activeElement : null;
+      const at = focused && focused.closest("[data-protocol-id]");
+      const CHOICES = "button, input, select, summary";
+      const n = at ? [...at.querySelectorAll(CHOICES)].indexOf(focused) : -1;
+      draw();
+      const again = at && [...$list[0].querySelectorAll("[data-protocol-id]")].find((el) => el.dataset.protocolId === at.dataset.protocolId);
+      const same = again && again.querySelectorAll(CHOICES)[n];
+      if (same) same.focus();
+    }
+
     draw();
     // What is changed elsewhere shows here too, but never over a name being typed or a question that is open: those draw
     // the list again when they are done.
@@ -635,16 +639,11 @@
       const now = JSON.stringify(store.list());
       if (now === drawn || $list.find(".hp-manage-name-input, .hp-manage-delete-ok").length) return;
       drawn = now;
-      const focused = document.activeElement && $list[0].contains(document.activeElement) ? document.activeElement : null;
-      const at = focused && focused.closest("[data-protocol-id]");
-      draw();
-      const again = at && [...$list[0].querySelectorAll("[data-protocol-id]")].find((el) => el.dataset.protocolId === at.dataset.protocolId);
-      const same = again && [...again.querySelectorAll("button, input, select")][[...at.querySelectorAll("button, input, select")].indexOf(focused)];
-      if (same) same.focus();
+      redraw();
     });
     $m.on("hidden.bs.modal", () => typeof offStore === "function" && offStore());
     // Not just what this page loaded: another window may have changed them.
-    store.refresh().then((list) => { if (list) draw(); }).catch((error) => {
+    store.refresh().then((list) => { if (list) redraw(); }).catch((error) => {
       console.warn("[hanging] the protocols could not be read again:", error && error.message ? error.message : error);
     });
     if (id) $m.on("shown.bs.modal", () => {
