@@ -30,7 +30,7 @@ const PROJECTION_PRESETS = { mip: "MIP" };
 // What an image set is for when the protocol names no modality: a selector is required, and this one leaves none out.
 const ANY_MODALITY = ["CR", "CT", "DX", "ES", "GM", "IO", "IVUS", "MG", "MR", "NM", "OCT", "OP", "OT", "PT", "PX", "RF", "SC", "SM", "US", "XA", "XC"];
 const OVERLAID = ["PT", "NM"]; // of a blended display, what goes over the other
-const CONTENT = ["name", "auto", "match", "studies", "layout", "link", "panes", "screens", "fold", "emptyPanes"];
+const CONTENT = ["name", "auto", "match", "studies", "layout", "link", "panes", "screens", "fold", "emptyPanes", "priors"];
 const GROUPS = ["A", "B", "C"];
 const SCREEN_PX = { rows: 1920, columns: 1200 };
 

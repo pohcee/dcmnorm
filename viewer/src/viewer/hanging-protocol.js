@@ -1,7 +1,7 @@
 /**
  * Hanging protocols - which protocol, which prior and which series go in which pane.
  *
- * Pure: no DOM, no globals read, nothing kept between calls. A script in the browser (names on DV, like
+ * Pure: no DOM, no globals read, nothing kept between calls but what a study's words were read as. A script in the browser (names on DV, like
  * study-store.js), a module in node, and loaded as a module by the headless hanging module (src/hanging/rules.js).
  *
  * Series are StudyStore seriesList entries (buildSeriesEntry, src/viewer/study-store.js). The tags this
@@ -19,12 +19,18 @@
  * Any study that a rule of the first sort is for may be the open one: bindProtocol turns the protocol round for it (the open
  * study's panes are then "current") and finds the others. A protocol without a second rule has { prior: 1 } for its "prior"
  * panes, and hangs without one too.
+ *
+ * `priors` says which earlier studies count as priors, for { prior } rules and "prior" panes (priorRelevance). Without it: the same
+ * modality and the same body part or one next to it, not of the other side.
  */
 (function (DV, isModule) {
 // As a module of the headless hanging entry (src/hanging/rules.js), without the viewer: English.
 const { t } = typeof DVI18n !== "undefined" ? DVI18n : typeof require === "function" ? require("./i18n.js") : {
   t: (text, p) => text.replace(/\{(\w+)\}/g, (all, k) => (p && Object.hasOwn(p, k) ? String(p[k]) : all)),
 };
+
+// Body parts by their words and tags. As a module: src/hanging/rules.js loads it first.
+const { english, partsOfText, partsOfCode, sidesOfText, sideOfText, isSided, isLimb, areNear } = typeof DVBodyParts !== "undefined" ? DVBodyParts : require("./body-parts.js");
 
 // ---- Modality families and prior-matching helpers ----
 
@@ -40,26 +46,6 @@ const MODALITY_FAMILIES = {
 };
 // DICOM Modality codes -> family (CR/DX/DR all read as plain radiography).
 const MODALITY_CODE_FAMILY = { CT: "CT", MR: "MR", CR: "XR", DX: "XR", DR: "XR", XR: "XR", US: "US", MG: "MG", NM: "NM", PT: "PT", RF: "RF", XA: "RF" };
-
-const REGION_KEYWORDS = {
-  head: /\b(HEAD|BRAIN|SKULL|CRANIAL|CRANIUM|ORBITS?|SINUS(ES)?|FACIAL|FACE|NEURO|CEREBRAL|PITUITARY|IAC)\b/,
-  neck: /\b(NECK|THYROID|CAROTIDS?|CERVICAL SOFT)\b/,
-  chest: /\b(CHEST|THORAX|LUNGS?|PULMONARY|RIBS?|CXR|PE|MEDIASTINUM)\b/,
-  cardiac: /\b(CARDIAC|HEART|CORONARY|ECHO|MYOCARDIAL)\b/,
-  abdomen: /\b(ABD|ABDOMEN|ABDOMINAL|LIVER|HEPATIC|KIDNEYS?|RENAL|PANCREAS|GALLBLADDER|BILIARY|SPLEEN|BOWEL|KUB)\b/,
-  pelvis: /\b(PELVIS|PELVIC|PROSTATE|UTERUS|UTERINE|OVARIAN|BLADDER|TRANSVAGINAL|TV)\b/,
-  spine: /\b(SPINE|SPINAL|LUMBAR|THORACIC|CERVICAL|SACRUM|SACRAL|COCCYX|SCOLIOSIS|C-?SPINE|L-?SPINE|T-?SPINE)\b/,
-  breast: /\b(BREAST|BREASTS|MAMMO|MAMMOGRAM|MAMMOGRAPHY)\b/,
-  extremity: /\b(KNEE|SHOULDER|HIP|ANKLE|FOOT|FEET|HAND|WRIST|ELBOW|FEMUR|TIBIA|FIBULA|HUMERUS|FOREARM|EXTREMITY|ARM|LEG|CLAVICLE|SCAPULA)\b/,
-};
-// BodyPartExamined (CS) values that differ from the keywords above.
-const BODYPART_CODE_REGION = {
-  HEAD: "head", BRAIN: "head", SKULL: "head", ORBIT: "head", FACE: "head", NECK: "neck", CHEST: "chest", HEART: "cardiac",
-  ABDOMEN: "abdomen", PELVIS: "pelvis", ABDOMENPELVIS: "abdomen", CSPINE: "spine", TSPINE: "spine", LSPINE: "spine", SPINE: "spine",
-  SSPINE: "spine", CTSPINE: "spine", TLSPINE: "spine", LSSPINE: "spine", WHOLESPINE: "spine",
-  BREAST: "breast", KNEE: "extremity", SHOULDER: "extremity", HIP: "extremity", ANKLE: "extremity", FOOT: "extremity",
-  HAND: "extremity", WRIST: "extremity", ELBOW: "extremity", EXTREMITY: "extremity", LEG: "extremity", ARM: "extremity",
-};
 
 // ---- Spine levels: cervical, thoracic, lumbar (with the sacrum and coccyx). A whole spine is all three. ----
 
@@ -388,6 +374,8 @@ const hpIsMatch = (match) => ["modalities", "bodyParts", "descriptions"].every((
 const HP_ROLES = Object.freeze(["current", "prior", "third", "fourth"]); // which rule of `studies` a pane goes by
 const HP_MAX_STUDIES = HP_ROLES.length;
 const HP_MAX_PRIOR = 9; // of { prior: n }
+const HP_RELEVANCE = Object.freeze(["same", "near", "unknown", "other"]); // of a prior, the best first
+const HP_PRIORS = Object.freeze({ bodyPart: ["near", "same", "any"], laterality: ["same", "any"], modality: ["same", "any"], unknown: ["show", "hide"] }); // a protocol's `priors`: what each may be, the default first
 const hpHangable = (protocol) => hpIsObject(protocol) && Array.isArray(protocol.panes) && protocol.panes.length > 0
   && protocol.panes.every((pane) => hpIsObject(pane) && hpIsWordList(pane.descriptions) && hpIsWordList(pane.words) && hpIsWordList(pane.imageTypes))
   && hpIsMatch(protocol.match)
@@ -487,7 +475,7 @@ function companionsOf(protocol, study, related) {
   if (!priors.length) return out;
   const { of = 0 } = priors[0].rule;
   const anchor = of ? out[of] : open;
-  const earlier = anchor ? selectPriors(anchor, left()) : [];
+  const earlier = anchor ? selectPriors(anchor, left(), protocol && protocol.priors) : [];
   for (const { rule, i } of priors) if (rule.prior !== "oldest") take(i, earlier[rule.prior - 1]);
   for (const { rule, i } of priors) {
     if (rule.prior === "oldest") take(i, earlier.findLast((row) => !taken.has(row.studyInstanceUID)));
@@ -632,6 +620,8 @@ function studySummary(entry) {
     description: metadata.StudyDescription || "",
     modalities: distinct(list.map((series) => series.modality)),
     bodyParts: distinct(list.map((series) => series.bodyPart)),
+    anatomy: distinct(list.map((series) => series.anatomicRegion)),
+    sides: distinct(list.map((series) => series.laterality)),
   };
 }
 
@@ -892,21 +882,10 @@ function hpStudyFamilies(study) {
   return new Set(fromCodes.length ? fromCodes : hpKeywordHits(MODALITY_FAMILIES, study.studyDescription));
 }
 
-function hpStudyRegions(study) {
-  const regions = new Set(hpKeywordHits(REGION_KEYWORDS, study.studyDescription));
-  for (const part of hpValues(study.bodyParts)) {
-    const region = BODYPART_CODE_REGION[part.toUpperCase().replace(/[^A-Z]/g, "")];
-    if (region) regions.add(region);
-    hpKeywordHits(REGION_KEYWORDS, part).forEach((r) => regions.add(r));
-  }
-  // "SACROCOCCYGEAL", "C/D SPINES" and "L5-S1" are the spine where nothing else says what the study is of.
-  if (!regions.size) {
-    const named = hpSpineTexts(study);
-    const isOther = [study.studyDescription, ...hpValues(study.bodyParts)]
-      .some((text) => OTHER_BODY_PARTS.test(hpNormText(text)));
-    if (named.some(({ isSpine, hasVertebra }) => isSpine || (hasVertebra && !isOther))) regions.add("spine");
-  }
-  return regions;
+// Whether texts that name no part are of the spine: "SACROCOCCYGEAL", "C/D SPINES" and "L5-S1", but not "PICC LINE T4".
+function hpIsSpineByLevel(named, texts) {
+  const isOther = texts.some((text) => OTHER_BODY_PARTS.test(hpNormText(text)));
+  return named.some(({ isSpine, hasVertebra }) => isSpine || (hasVertebra && !isOther));
 }
 
 const hpIsSubsequence = (word, name) => {
@@ -959,7 +938,7 @@ const HP_DT_AFTER_COMMA = "(?<=\\w\\s*,\\s*)D/T\\b"
 function hpDtInList(dt, at, text) {
   const [before, after] = [text.slice(0, at), text.slice(at + dt.length)].map((part) => hpTextSpineLevels(part, false));
   const isOther = OTHER_BODY_PARTS.test(hpNormText(text.slice(0, at)))
-    || hpKeywordHits(REGION_KEYWORDS, text.slice(0, at)).some((region) => region !== "spine");
+    || partsOfText(hpNormText(text.slice(0, at))).some((part) => part !== "spine");
   const isList = before.levels.length && !isOther && !after.levels.some((level) => before.levels.includes(level));
   return isList ? "THORACIC" : dt;
 }
@@ -1069,9 +1048,9 @@ function hpTextSpineLevels(value, isMr) {
 function hpSpineTexts(study) {
   const parts = hpValues(study.bodyParts).map((part) => {
     const levels = BODYPART_CODE_SPINE_LEVELS[part.toUpperCase().replace(/[^A-Z]/g, "")];
-    return levels ? { levels, certain: true, isSpine: true } : hpTextSpineLevels(part, false);
+    return levels ? { levels, certain: true, isSpine: true } : hpTextSpineLevels(english(part), false);
   });
-  return [hpTextSpineLevels(study.studyDescription, hpStudyFamilies(study).has("MR")), ...parts];
+  return [hpTextSpineLevels(english(study.studyDescription), hpStudyFamilies(study).has("MR")), ...parts];
 }
 
 // The spine levels a study names in its description and BodyPartExamined, as a Set; empty when it names none, or when a
@@ -1081,7 +1060,7 @@ function spineLevels(study) {
   const [described, ...parts] = hpSpineTexts(study);
   if (![described, ...parts].every((named) => named.certain)) return new Set();
   const levels = new Set([described, ...parts].flatMap((named) => named.levels));
-  const [description, ...partTexts] = [study.studyDescription, ...hpValues(study.bodyParts)].map(hpNormText);
+  const [description, ...partTexts] = [study.studyDescription, ...hpValues(study.bodyParts)].map((text) => hpNormText(english(text)));
   if ([description, ...partTexts].some((text) => SPINE_WHOLE.test(text))) return new Set(SPINE_LEVELS);
   if (!described.levels.length && SPINE_WHOLE_IF_UNNAMED.test(description)) {
     // "SPINE COMPLETE" with a level in BodyPartExamined: every view of it on radiographs, the whole spine in an MR or
@@ -1094,46 +1073,140 @@ function spineLevels(study) {
 
 const hpIntersects = (a, b) => [...a].some((value) => b.has(value));
 
+// ---- Relevance of a prior ----
+
+// A study's row with what its headers added (`fromHeaders`, a studySummary: the row of a study list often names no body part).
+function hpKnown(row) {
+  const { fromHeaders, ...own } = row || {};
+  if (!fromHeaders) return own;
+  const both = (key) => [...new Set([...hpValues(own[key]), ...hpValues(fromHeaders[key])])];
+  return {
+    ...own, studyDescription: own.studyDescription || fromHeaders.studyDescription || "", modalities: both("modalities"), bodyParts: both("bodyParts"),
+    anatomy: both("anatomy"), sides: both("sides"),
+  };
+}
+
+// What a study is of -> { parts: Set, levels: Set of spine levels, sides: Map (sidesOfText), families }. The description says it
+// before the tags do, which are often a default of the machine: they count where it names no part, and to say which part of a
+// limb "UPPER EXTREMITY" is. No parts: it can't be told.
+// Read once for the same words: every protocol tried asks for it of every study of the patient.
+const hpAnatomies = new Map();
+const HP_MOST_ANATOMIES = 1000;
+function hpStudyAnatomy(row) {
+  const study = hpKnown(row);
+  const key = JSON.stringify([study.studyDescription, study.modalities, study.bodyParts, study.anatomy, study.sides]);
+  if (!hpAnatomies.has(key)) {
+    if (hpAnatomies.size >= HP_MOST_ANATOMIES) hpAnatomies.clear();
+    hpAnatomies.set(key, hpReadAnatomy(study));
+  }
+  return hpAnatomies.get(key);
+}
+
+function hpReadAnatomy(study) {
+  const families = hpStudyFamilies(study);
+  const description = english(study.studyDescription);
+  const [described, ...tagged] = hpSpineTexts(study);
+  let parts = partsOfText(hpNormText(description));
+  if (!parts.length && hpIsSpineByLevel([described], [description])) parts = ["spine"];
+  const isGeneric = parts.length > 0 && parts.every((part) => part === "limb" || part === "upperlimb" || part === "lowerlimb");
+  if (!parts.length || isGeneric) {
+    const codes = hpValues(study.bodyParts);
+    const byTags = [...codes.flatMap(partsOfCode), ...hpValues(study.anatomy).flatMap((text) => partsOfText(hpNormText(english(text))))];
+    if (!byTags.length && hpIsSpineByLevel(tagged, [description, ...codes])) byTags.push("spine");
+    const finer = isGeneric ? byTags.filter((part) => isLimb(part) && parts.some((whole) => areNear(whole, part))) : byTags;
+    if (finer.length) parts = finer;
+  }
+  if (!parts.length && families.has("MG")) parts = ["breast"];
+  if (!parts.length && families.has("PT")) parts = ["whole"];
+  const sides = sidesOfText(description);
+  // "DIAGNOSTIC RIGHT", "RIGHT LOWER EXTREMITY" of a knee by its tag: the side of what the study turned out to be of.
+  const side = parts.some((part) => sides.has(part)) ? "" : sideOfText(description);
+  if (side) for (const part of parts.filter(isSided)) sides.set(part, side);
+  // The side of a limb's images is not reliably that of the study; a mammogram's is.
+  if (parts.includes("breast") && !sides.has("breast")) {
+    const seen = new Set(hpValues(study.sides).map((side) => side.toUpperCase()));
+    if (seen.size) sides.set("breast", seen.size === 1 && (seen.has("R") || seen.has("L")) ? [...seen][0] : "B");
+  }
+  return { parts: new Set(parts), levels: parts.includes("spine") ? spineLevels(study) : new Set(), sides, families };
+}
+
+// How two studies' parts compare -> "same" | "near" | "other", for the pair of parts that fits best.
+function hpCompareParts(current, prior, isSideFree) {
+  const sideOf = ({ sides }, part) => sides.get(part) || (part === "breast" ? "B" : "");
+  const isOpposite = (a, b) => (a === "R" && b === "L") || (a === "L" && b === "R");
+  let best = "other";
+  for (const a of current.parts) {
+    for (const b of prior.parts) {
+      const [mine, theirs] = [sideOf(current, a), sideOf(prior, b)];
+      if (!isSideFree && isSided(a) && isSided(b) && isOpposite(mine, theirs)) continue;
+      if (a !== b) {
+        if (areNear(a, b)) best = "near";
+        continue;
+      }
+      // Half of what the open study shows.
+      const isOneOfTwo = !isSideFree && mine === "B" && (theirs === "R" || theirs === "L");
+      if (a === "spine" && current.levels.size) {
+        if (hpIntersects(current.levels, prior.levels)) return "same";
+        if (!prior.levels.size) best = "near"; // which level isn't said
+      } else if (isOneOfTwo) best = "near";
+      else return "same";
+    }
+  }
+  return best;
+}
+
+// A protocol's `priors`, what it leaves out as the default. A value that isn't one is the default too.
+function hpPriorsRule(priors) {
+  const given = hpIsObject(priors) ? priors : {};
+  const oneOf = (key, values) => (values.includes(given[key]) ? given[key] : values[0]);
+  return {
+    bodyPart: oneOf("bodyPart", HP_PRIORS.bodyPart), laterality: oneOf("laterality", HP_PRIORS.laterality), modality: oneOf("modality", HP_PRIORS.modality),
+    unknown: oneOf("unknown", HP_PRIORS.unknown), maxYears: typeof given.maxYears === "number" && given.maxYears > 0 ? given.maxYears : Infinity,
+  };
+}
+
+function hpRelevance(current, prior, study, row, rule) {
+  if (rule.modality === "same" && !hpIntersects(current.families, prior.families)) return "other"; // also when one can't be told
+  const [day, before] = [hpDay(study), hpDay(row)];
+  if (day != null && before != null && day - before > Math.ceil(rule.maxYears * 365.25)) return "other";
+  if (rule.bodyPart === "any") return "same";
+  if (!current.parts.size || !prior.parts.size) return rule.unknown === "show" ? "unknown" : "other";
+  const grade = hpCompareParts(current, prior, rule.laterality === "any");
+  return grade === "near" && rule.bodyPart === "same" ? "other" : grade;
+}
+
+// How relevant a prior is to `current` by a protocol's `priors` -> one of HP_RELEVANCE:
+//   "same"     the same body part (a joint or a bone of a limb, a level of the spine), not of the other side
+//   "near"     a part next to it or one that holds it, a spine without its level, a whole-body study, one side of two
+//   "unknown"  what one of the two is of can't be told
+//   "other"    not to be hung by itself: another part, the other side, another modality, or left out by `priors`
+// Which of the two is the earlier isn't looked at. Rows: as selectPriors takes them.
+function priorRelevance(current, prior, priors) {
+  return hpRelevance(hpStudyAnatomy(current), hpStudyAnatomy(prior), current || {}, prior || {}, hpPriorsRule(priors));
+}
+
 // The priors to hang next to `current`, the most recent first; [] for none. Rows: { studyInstanceUID, studyDate, studyTime, studyDescription,
-// modalities, accessionNumber } (optionally bodyParts). A prior is dated on or before the
-// current study (one without a date is none); the most recent comes first.
-// An unknown modality family on either side is no match: a knee hung beside a chest misleads.
-// Two studies that share only the spine have to share a level of it when both name theirs and no word could be one
-// more (a lumbar spine says nothing about a cervical one). With a level known for the current study, a spine prior
-// naming none counts only where none matches, and so does one that doesn't say what it is of.
-function selectPriors(current, related) {
+// modalities, accessionNumber } (optionally bodyParts, anatomy, sides, fromHeaders). A prior is dated on or before the current study
+// (one without a date is none). Only those of the best relevance there is: with one of the same part, none of a part next to it.
+// priors: the protocol's own.
+function selectPriors(current, related, priors) {
   const study = current || {};
   const currentKey = `${study.studyDate || ""}${study.studyTime || ""}`;
-  const priors = (related || [])
+  const rows = (related || [])
     .filter((row) => row && row.studyInstanceUID && row.studyInstanceUID !== study.studyInstanceUID)
     .filter((row) => /^\d{8}$/.test(String(row.studyDate || "")))
     .filter((row) => !study.studyDate || `${row.studyDate}${row.studyTime || ""}` <= currentKey)
     .sort((a, b) => `${b.studyDate}${b.studyTime || ""}`.localeCompare(`${a.studyDate}${a.studyTime || ""}`));
-  const families = hpStudyFamilies(study);
-  if (families.size === 0) return [];
-  const regions = hpStudyRegions(study);
-  const levels = spineLevels(study);
-  const matches = [];
-  const noLevelMatches = [];
-  const noRegionMatches = [];
-  for (const row of priors) {
-    if (!hpIntersects(families, hpStudyFamilies(row))) continue;
-    const rowRegions = hpStudyRegions(row);
-    if (regions.size && rowRegions.size) {
-      const shared = [...regions].filter((region) => rowRegions.has(region));
-      if (!shared.length) continue; // a knee beside a chest
-      const rowLevels = shared.length > 1 || shared[0] !== "spine" || !levels.size ? null : spineLevels(row);
-      if (!rowLevels || hpIntersects(levels, rowLevels)) matches.push(row);
-      else if (!rowLevels.size) noLevelMatches.push(row);
-      continue;
-    }
-    noRegionMatches.push(row);
-  }
-  return [matches, noLevelMatches, noRegionMatches].find((rows) => rows.length) || [];
+  if (!rows.length) return [];
+  const rule = hpPriorsRule(priors);
+  const anatomy = hpStudyAnatomy(study);
+  const graded = rows.map((row) => ({ row, grade: hpRelevance(anatomy, hpStudyAnatomy(row), study, row, rule) }));
+  const best = HP_RELEVANCE.slice(0, -1).find((grade) => graded.some((one) => one.grade === grade));
+  return best ? graded.filter((one) => one.grade === best).map((one) => one.row) : [];
 }
 
 // The prior to hang next to `current`, or null.
-const selectPrior = (current, related) => selectPriors(current, related)[0] || null;
+const selectPrior = (current, related, priors) => selectPriors(current, related, priors)[0] || null;
 
 // ---- planHanging ----
 
@@ -1792,7 +1865,7 @@ function hpSavedDisplay(display) {
 // loads this file as an ES module. A viewer on the same page keeps its own on DV then.
 const rules = {
   classifySeries, isForProcessing: hpIsForProcessing, hpPlaneFromOrientation, rankDiagnosticSeries, selectProtocol, chooseProtocol, hangingFill, dropEmptyPanes,
-  protocolCandidates, bindProtocol, companionsOf, isPaired, isPriorRule, studyRules, rolesHung, HP_ROLES, studySummary, spineLevels, selectPrior, selectPriors, planHanging,
+  protocolCandidates, bindProtocol, companionsOf, isPaired, isPriorRule, studyRules, rolesHung, HP_ROLES, studySummary, spineLevels, selectPrior, selectPriors, priorRelevance, hpPriorsRule, HP_RELEVANCE, HP_PRIORS, planHanging,
   protocolScreens, paneScreen, paneDisplay, fitToStation, sectionAssignments, planSections, protocolHangsPrior,
   fillEmptySections, isSamePatient, patientProblem, refusedText, studyRefusal, otherDetails, detailLines,
   BUILTIN_PROTOCOLS, protocolLabel, hpStationPaneLimit, hpDirections, hpLayoutCells, HP_LAYOUT_SHAPES,
@@ -1804,7 +1877,7 @@ if (typeof module !== "undefined" && module.exports) module.exports = rules;
 if (isModule) globalThis.DVHangingRules = rules;
 // What other files use.
 else Object.assign(DV, { BUILTIN_PROTOCOLS, hpStationPaneLimit, classifySeries, hpIsForProcessing, selectProtocol, chooseProtocol, dropEmptyPanes,
-  protocolCandidates, bindProtocol, companionsOf, isPaired, studyRules, rolesHung, HP_ROLES, hangingRules: rules, studySummary, planSections, fillEmptySections, protocolHangsPrior, selectPrior, hpHangable,
+  protocolCandidates, bindProtocol, companionsOf, isPaired, studyRules, rolesHung, HP_ROLES, hangingRules: rules, studySummary, planSections, fillEmptySections, protocolHangsPrior, selectPrior, priorRelevance, hpHangable,
   isSamePatient, patientProblem, refusedText, studyRefusal, otherDetails, detailLines, hpPlaneFromOrientation, protocolLabel });
 // At a file's top level `this` is undefined only in an ES module (a bundler keeps to that too). That one leaves no DV.
 })(this === undefined ? {} : (globalThis.DV = globalThis.DV || {}), this === undefined);

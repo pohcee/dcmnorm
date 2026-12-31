@@ -925,9 +925,10 @@ test("vectors.json: planOpen", () => {
 test("the module's selectProtocol and selectPrior are the viewer's own", () => {
   assert.equal(H.selectProtocol, HP.selectProtocol);
   assert.equal(H.selectPrior, HP.selectPrior);
-  for (const { name, current, related, prior } of vectors.priors)
-    assert.equal(H.selectPrior(current, related)?.studyInstanceUID ?? null, prior, name);
-  assert.deepEqual(Object.keys(H).sort(), ["FEATURES", "describe", "planOpen", "selectPrior", "selectProtocol", "validate"]);
+  assert.equal(H.priorRelevance, HP.priorRelevance);
+  for (const { name, current, related, priors, prior } of vectors.priors)
+    assert.equal(H.selectPrior(current, related, priors)?.studyInstanceUID ?? null, prior, name);
+  assert.deepEqual(Object.keys(H).sort(), ["FEATURES", "describe", "planOpen", "priorRelevance", "selectPrior", "selectProtocol", "validate"]);
 });
 
 test("while not every series of the open study is known a pane for a prior is still one to come", () => {

@@ -31,6 +31,8 @@ const TAGS = [
   ["00480006", "TotalPixelMatrixColumns"],
   ["00480007", "TotalPixelMatrixRows"],
 ];
+const ANATOMIC_REGION = "00082218";
+const CODE_MEANING = "00080104";
 const SHARED_GROUPS = "52009229";
 const PER_FRAME_GROUPS = "52009230";
 const PLANE_ORIENTATION = "00209116";
@@ -59,6 +61,9 @@ export function flatHeader(dicom) {
     const values = valuesOf(dicom, tag);
     if (values.length) flat[keyword] = values.length === 1 ? values[0] : values;
   }
+  const region = valuesOf(dicom, ANATOMIC_REGION)[0];
+  const meaning = region && valuesOf(region, CODE_MEANING)[0];
+  if (meaning) flat.AnatomicRegionSequence = [{ CodeMeaning: meaning }];
   const shared = planeOrientation(dicom, SHARED_GROUPS);
   const perFrame = shared ? null : planeOrientation(dicom, PER_FRAME_GROUPS);
   if (shared) flat.SharedFunctionalGroupsSequence = shared;

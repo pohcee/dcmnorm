@@ -842,6 +842,13 @@ function firstRecordValue(records, keyword) {
   return null;
 }
 
+// What the Anatomic Region Sequence calls the body part, or null.
+function recordAnatomicRegion(record) {
+  const items = record ? record.AnatomicRegionSequence : null;
+  const meaning = Array.isArray(items) && items[0] ? items[0].CodeMeaning : null;
+  return meaning ? String(meaning) : null;
+}
+
 // ImageOrientationPatient as numbers, or null. Enhanced multi-frame files carry it in the functional
 // groups instead of at the top level (shared, or per frame: the first frame's stands for the series).
 function recordImageOrientation(records) {
@@ -908,6 +915,7 @@ function buildSeriesEntry(metadata, series, sIndex, partInstances, allImageCount
     seriesInstanceUID: series.SeriesInstanceUID,
     seriesDescription: series.SeriesDescription || "",
     bodyPart: firstRecordValue(tagRecords, "BodyPartExamined"),
+    anatomicRegion: tagRecords.map(recordAnatomicRegion).find(Boolean) || null,
     imageType: firstRecordValue(ownRecords("ImageType"), "ImageType"),
     protocolName: firstRecordValue(tagRecords, "ProtocolName"),
     laterality: firstRecordValue(lateralityRecords, "ImageLaterality") || firstRecordValue(lateralityRecords, "Laterality"),

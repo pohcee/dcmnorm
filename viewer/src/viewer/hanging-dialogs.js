@@ -11,7 +11,7 @@
  *   openSaveState({ states, setStatus })   the state of this patient's screens (states: src/extensions/saved-state.js)
  *   configChanged()   what canOrg() says may have changed: the open dialog follows, and tells the reader
  *   saveAs({ store, controller, given }) -> Promise of the saved protocol: what is on screen, without a dialog; given is
- *     { name, scope?, auto?, match?, studies?, emptyPanes? }, as the dialog asks for them; what can't be stored as given is an error
+ *     { name, scope?, auto?, match?, studies?, emptyPanes?, priors? }, as the dialog asks for them; what can't be stored as given is an error
  *   splitWords(text), defaultName(modalities, layout)
  */
 (function (root, factory) {
@@ -73,9 +73,61 @@
   ];
   // Everything of a stored protocol that an update replaces: what the new one hasn't goes.
   const CONTENT = { fold: undefined, screens: undefined, studies: undefined };
-  // Whether the store keeps `emptyPanes` (its `accepts`): a host's server may refuse a protocol with a member that it doesn't know.
-  const canKeepEmpty = (store) => Array.isArray(store.accepts) && store.accepts.includes("emptyPanes");
+  // Whether the store keeps a newer member (its `accepts`): a host's server may refuse a protocol with one that it doesn't know.
+  const takes = (store, member) => Array.isArray(store.accepts) && store.accepts.includes(member);
+  const canKeepEmpty = (store) => takes(store, "emptyPanes");
   const KEEP_EMPTY = () => t("Panes that a study has nothing for stay on the screen, empty. Without this they go, and the images get the room.");
+
+  // Which earlier studies a protocol takes for its priors: every member of `priors`. onChange(): one was changed.
+  // -> { $part, value() -> `priors` without what is the default, undefined for none, words() -> what is chosen, in short }
+  const BODY_PARTS = {
+    near: () => t("The same body part, or one next to it"),
+    same: () => t("The same body part only"),
+    any: () => t("Any body part"),
+  };
+  const isYears = (value) => Number.isFinite(value) && value > 0;
+  function priorsPart(given, onChange) {
+    const { hpPriorsRule, HP_PRIORS } = DV.hangingRules;
+    const chosen = hpPriorsRule(given);
+    const $part = $("<div class='hp-priors'></div>");
+    const $select = $("<select class='form-control input-sm hp-priors-part'></select>").attr("aria-label", t("Prior studies"))
+      .append(HP_PRIORS.bodyPart.map((value) => $("<option></option>").val(value).text(BODY_PARTS[value]()))).val(chosen.bodyPart);
+    // key: a member of two values; on: the one that a tick stands for.
+    const tick = (key, on, text) => {
+      const off = HP_PRIORS[key].find((value) => value !== on);
+      const $input = $("<input type='checkbox'>").addClass(`hp-priors-${key}`).prop("checked", chosen[key] === on).on("change", () => {
+        chosen[key] = $input.prop("checked") ? on : off;
+        onChange();
+      });
+      return $("<label></label>").append($input, document.createTextNode(` ${text}`));
+    };
+    const $side = tick("laterality", "any", t("Also of the other side"));
+    const $unknown = tick("unknown", "show", t("Also when the body part is not known, with a warning"));
+    const $modality = tick("modality", "any", t("Also of another modality"));
+    const $years = $("<input type='number' min='0' step='any' class='form-control input-sm hp-priors-maxYears'>").val(isYears(chosen.maxYears) ? chosen.maxYears : "");
+    $years.on("change", () => {
+      const years = Number($years.val());
+      chosen.maxYears = isYears(years) ? years : Infinity;
+      if (!isYears(years)) $years.val("");
+      onChange();
+    });
+    // Of any body part neither the side nor what isn't known counts.
+    const follow = () => $side.add($unknown).find("input").prop("disabled", chosen.bodyPart === "any");
+    $select.on("change", () => {
+      chosen.bodyPart = $select.val();
+      follow();
+      onChange();
+    });
+    follow();
+    $part.append($select, $side, $modality, $unknown, $("<label></label>").append(document.createTextNode(`${t("Not older than, in years")} `), $years));
+    $part.append($("<p class='help-block'></p>").text(t("Which earlier studies are hung as priors by themselves. Any other can still be opened by hand.")));
+    const value = () => {
+      const own = Object.keys(HP_PRIORS).filter((key) => chosen[key] !== HP_PRIORS[key][0]).map((key) => [key, chosen[key]]);
+      if (isYears(chosen.maxYears)) own.push(["maxYears", chosen.maxYears]);
+      return own.length ? Object.fromEntries(own) : undefined;
+    };
+    return { $part, value, words: () => `${BODY_PARTS[chosen.bodyPart]()}${Object.keys(value() || {}).some((key) => key !== "bodyPart") ? " *" : ""}` };
+  }
 
   // The studies that the protocol is for. onChange(): a rule was typed.
   function studiesPart(draft, onChange) {
@@ -202,10 +254,15 @@
       scope: $body.find("#hp-save-scope").val() || "personal",
       auto: $body.find("#hp-save-auto").prop("checked"),
       emptyPanes: $body.find("#hp-save-keep-empty").prop("checked") ? "keep" : undefined,
+      priors: priors ? priors.value() : undefined,
     });
+    const hasPrior = draft.roles.paired ? draft.rules.some(DV.hangingRules.isPriorRule) : draft.panes.some((pane) => pane.study === "prior");
+    const priors = hasPrior && takes(store, "priors") ? priorsPart(screen.priors, () => refresh()) : null;
     const refresh = () => panes.refresh(hangingSave.replay(draft, hangingSave.protocolOf(draft, given())));
     const panes = panesPart(draft, refresh);
-    $body.append(studiesPart(draft, refresh), panes.$part);
+    $body.append(studiesPart(draft, refresh));
+    if (priors) $body.append($("<h5 class='hp-save-panes-title'></h5>").text(t("Prior studies")), priors.$part.attr("id", "hp-save-priors"));
+    $body.append(panes.$part);
     for (const note of draft.notes) $body.append($("<p class='text-warning small hp-save-general'></p>").text(note));
     $body.append($("<p class='text-muted small'></p>").text(t("A protocol fits other patients: the slice, zoom, pan, crops and the place on a slide aren't part of it. \"Save the state for this patient\" keeps them.")));
     $body.append($("<div class='checkbox'></div>").append($("<label></label>")
@@ -260,7 +317,7 @@
     };
     $m.find(".hp-save-ok").on("click", () => keep((protocol) => store.save(protocol)));
     // As it is now, not as it was when it was hung: only what the dialog shows is replaced.
-    $m.find(".hp-save-update").on("click", () => keep((protocol) => store.update(source.id, { ...CONTENT, ...(canKeepEmpty(store) ? { emptyPanes: undefined } : {}), ...protocol, version: source.version })));
+    $m.find(".hp-save-update").on("click", () => keep((protocol) => store.update(source.id, { ...CONTENT, ...(canKeepEmpty(store) ? { emptyPanes: undefined } : {}), ...(takes(store, "priors") ? { priors: undefined } : {}), ...protocol, version: source.version })));
     $m.on("shown.bs.modal", () => DV.hasFocus($m) && $body.find("#hp-save-name").trigger("focus").trigger("select"));
     $m.modal("show");
   }
@@ -282,7 +339,19 @@
     }
   }
 
-  function checkGiven({ scope, match, studies, emptyPanes }, store) {
+  function checkPriors(priors, store) {
+    if (typeof priors !== "object" || !priors || Array.isArray(priors)) throw new Error("saveCurrentAs: priors must be an object");
+    if (!takes(store, "priors")) throw new Error("saveCurrentAs: the protocol store doesn't say that it accepts priors");
+    const { HP_PRIORS } = DV.hangingRules;
+    for (const [key, value] of Object.entries(priors)) {
+      if (key === "maxYears" ? !(Number.isFinite(value) && value > 0) : !(Object.hasOwn(HP_PRIORS, key) && HP_PRIORS[key].includes(value))) {
+        throw new Error(`saveCurrentAs: priors.${key} can't be ${JSON.stringify(value)}`);
+      }
+    }
+  }
+
+  function checkGiven({ scope, match, studies, emptyPanes, priors }, store) {
+    if (priors !== undefined) checkPriors(priors, store);
     if (emptyPanes !== undefined && !["drop", "keep"].includes(emptyPanes)) throw new Error(`saveCurrentAs: emptyPanes ${JSON.stringify(emptyPanes)} is neither "drop" nor "keep"`);
     if (emptyPanes === "keep" && !canKeepEmpty(store)) throw new Error("saveCurrentAs: the protocol store doesn't say that it accepts emptyPanes");
     if (scope !== undefined && scope !== "personal" && scope !== "org") {
@@ -302,6 +371,7 @@
     const screen = controller.screenForSave();
     if (!screen.panes.length) throw new Error("there is no series on screen to save");
     const { hangingSave } = DV;
+    if (given.priors) screen.priors = given.priors;
     const draft = hangingSave.draftOf(screen);
     if (given.studies) {
       if (given.studies.length !== draft.rules.length) throw new Error(`saveCurrentAs: studies must have ${draft.rules.length} (one for each study on screen)`);
@@ -314,7 +384,7 @@
     }
     const isPair = draft.rules.length > 1;
     if (given.match && isPair) throw new Error("saveCurrentAs: several studies are on screen, which studies says, not match");
-    const protocol = hangingSave.protocolOf(draft, { name, scope: given.scope, auto: given.auto, emptyPanes: given.emptyPanes });
+    const protocol = hangingSave.protocolOf(draft, { name, scope: given.scope, auto: given.auto, emptyPanes: given.emptyPanes, priors: takes(store, "priors") ? screen.priors : undefined });
     if (given.match) {
       // The rule as a host has always given it: any one of its modalities will do.
       const match = { ...draft.rules[0], ...given.match };
@@ -406,6 +476,7 @@
       $import.prop("disabled", false);
     });
 
+    const unfolded = new Set(); // the protocols whose choice of priors is open, which a change leaves so
     let withOrg = canOrg();
     open = {
       $m,
@@ -496,6 +567,10 @@
       const $keep = canKeepEmpty(store) ? $("<label class='hp-manage-keep-empty'></label>").attr("title", KEEP_EMPTY())
         .append($("<input type='checkbox'>").prop("checked", protocol.emptyPanes === "keep"))
         .append(document.createTextNode(` ${t("Keep empty panes")}`)) : null;
+      const priors = takes(store, "priors") && DV.hpHangable(protocol) && DV.protocolHangsPrior(protocol) ? priorsPart(protocol.priors, () => change({ priors: priors.value() })) : null;
+      const $priors = priors && $("<details class='hp-manage-priors'></details>").prop("open", unfolded.has(protocol.id))
+        .append($("<summary></summary>").text(t("Prior studies: {which}", { which: priors.words() })), priors.$part)
+        .on("toggle", (event) => (event.currentTarget.open ? unfolded.add(protocol.id) : unfolded.delete(protocol.id)));
       const $rename = $("<button type='button' class='btn btn-default btn-xs hp-manage-rename'></button>").text(t("Rename"));
       const $delete = $("<button type='button' class='btn btn-default btn-xs hp-manage-delete'></button>").text(t("Delete"));
       const $export = $("<button type='button' class='btn btn-default btn-xs hp-manage-export'></button>").text(t("Export"))
@@ -505,16 +580,22 @@
       const $down = $("<button type='button' class='btn btn-default btn-xs hp-manage-down'><i class='fas fa-arrow-down' aria-hidden='true'></i></button>")
         .attr({ "aria-label": t("Move {name} down", { name: protocol.name }), title: t("Move down") }).prop("disabled", i === mine.length - 1);
       const $actions = $("<div class='hp-manage-actions'></div>").append($up, " ", $down, " ", $auto, " ", $keep, $keep ? " " : null, $rename, " ", $export, " ", $delete);
-      $row.append($name, $detail, $actions);
+      $row.append($name, $detail, $priors, $actions);
       $up.on("click", () => move(mine, i, -1, "hp-manage-up"));
       $down.on("click", () => move(mine, i, 1, "hp-manage-down"));
 
       const change = (changes) => {
         $error.prop("hidden", true);
-        store.update(protocol.id, { version: protocol.version, ...changes }).then(draw).catch((error) => {
+        store.update(protocol.id, { version: protocol.version, ...changes }).then(redraw).catch((error) => {
           fail(error);
-          draw();
+          redraw();
         });
+      };
+      // The row is another after that: the keyboard stays at the choice it was at.
+      const redraw = () => {
+        const at = $row.find("input, select").index(document.activeElement);
+        draw();
+        if (at >= 0) $list.find(".hp-manage-row").filter((k, el) => el.dataset.protocolId === protocol.id).find("input, select").eq(at).trigger("focus");
       };
       $auto.find("input").on("change", (event) => change({ auto: event.currentTarget.checked }));
       if ($keep) $keep.find("input").on("change", (event) => change({ emptyPanes: event.currentTarget.checked ? "keep" : undefined }));

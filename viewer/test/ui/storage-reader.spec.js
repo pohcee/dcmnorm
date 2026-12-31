@@ -541,7 +541,7 @@ test("a prior that the host refuses: the next older one is hung, and its pane sa
   await near(page, 40, 1);
   const label = pane(page, 1).locator(".hud-prior");
   await expect(label).toHaveText(/^PRIOR \S*2023\S* \(a newer one can't be shown\)$/);
-  await expect(label).toHaveAttribute("title", /^The prior study of \S*2024\S* can't be shown: not for you$/);
+  await expect(label).toHaveAttribute("title", /^The body part of this study .*\nThe prior study of \S*2024\S* can't be shown: not for you$/);
   expect(await page.evaluate(() => window.__s.prior.opens)).toBe(1);
   // Hung anew it is the same.
   await page.evaluate(() => window.__s.session.layout.applyProtocol("builtin:compare"));

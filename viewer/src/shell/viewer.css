@@ -2741,7 +2741,12 @@
 .dv-viewer:not(#_) #protocol-select-menu .hp-menu-check { margin-right: 6px; font-size: 11px; }
 .dv-viewer:not(#_) .hp-manage-row.hp-manage-current { border-left: 3px solid var(--primary-color); }
 .dv-viewer:not(#_) .hp-manage-row .hp-manage-actions { margin-top: 4px; }
-.dv-viewer:not(#_) .hp-manage-row .hp-manage-auto { margin: 0 8px 0 0; font-weight: normal; }
+.dv-viewer:not(#_) .hp-manage-row .hp-manage-priors { margin: 4px 0; font-size: 12px; }
+.dv-viewer:not(#_) .hp-manage-row .hp-manage-priors > summary { display: list-item; cursor: pointer; }
+.dv-viewer:not(#_) .hp-priors { max-width: 460px; }
+.dv-viewer:not(#_) .hp-priors > label { display: block; margin: 6px 0 0; font-weight: normal; }
+.dv-viewer:not(#_) .hp-priors > label > .hp-priors-maxYears { display: inline-block; width: 80px; }
+.dv-viewer:not(#_) .hp-manage-row .hp-manage-auto, .dv-viewer:not(#_) .hp-manage-row .hp-manage-keep-empty { margin: 0 8px 0 0; font-weight: normal; }
 .dv-viewer:not(#_) #overlay-editor .modal-dialog { width: min(1240px, 96cqw); margin: 2cqh auto; }
 .dv-viewer:not(#_) #overlay-editor .modal-content { display: flex; flex-direction: column; max-height: 96cqh; }
 .dv-viewer:not(#_) #overlay-editor .modal-body { display: grid; grid-template-columns: 230px minmax(0, 1fr) 250px; gap: 16px; min-height: 0; flex: 1; overflow: hidden; }
@@ -3098,6 +3103,7 @@
 .dv-viewer:not(#_) .viewport-hud .hud-study-date { color: #cfd8e6; }
 .dv-viewer:not(#_) .viewport-area:has(.hud-field[data-field="studyDate"]) .hud-study-date { display: none; }
 .dv-viewer:not(#_) .viewport-hud .hud-prior { color: #ffb547; font-weight: 600; letter-spacing: 0.02em; }
+.dv-viewer:not(#_) .viewport-hud .hud-prior-unsure { margin-left: 5px; }
 .dv-viewer:not(#_) .viewport-hud .hud-prior[title] { pointer-events: auto; }
 .dv-viewer:not(#_) .viewport-hud .hud-patient { color: #ffb547; font-weight: 600; white-space: pre-wrap; overflow-wrap: anywhere; }
 .dv-viewer:not(#_) .pane-low .viewport-hud-top-left:has(.hud-patient:not(.hidden)) { display: flex; flex-direction: column; max-width: calc(100% - 12px); }

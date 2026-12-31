@@ -1069,7 +1069,33 @@ body:is(.dv-phone, .dv-touch) .sidebar-fold {
   margin-top: 4px;
 }
 
-.hp-manage-row .hp-manage-auto {
+.hp-manage-row .hp-manage-priors {
+  margin: 4px 0;
+  font-size: 12px;
+}
+
+.hp-manage-row .hp-manage-priors > summary {
+  display: list-item;
+  cursor: pointer;
+}
+
+.hp-priors {
+  max-width: 460px;
+}
+
+.hp-priors > label {
+  display: block;
+  margin: 6px 0 0;
+  font-weight: normal;
+}
+
+.hp-priors > label > .hp-priors-maxYears {
+  display: inline-block;
+  width: 80px;
+}
+
+.hp-manage-row .hp-manage-auto,
+.hp-manage-row .hp-manage-keep-empty {
   margin: 0 8px 0 0;
   font-weight: normal;
 }
@@ -2828,6 +2854,10 @@ body.dv-opening .thumb-progress {
 }
 
 /* It has a title where a better prior was refused. */
+.viewport-hud .hud-prior-unsure {
+  margin-left: 5px;
+}
+
 .viewport-hud .hud-prior[title] {
   pointer-events: auto;
 }

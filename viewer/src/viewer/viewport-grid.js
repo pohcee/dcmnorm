@@ -1273,11 +1273,14 @@ class ViewportGrid {
     DV.eachPane(this.controllers, "which study it shows", (controller) => {
       const entry = controller.studyEntry;
       const isOther = !!(entry && this.currentStudyUid && entry.studyInstanceUID !== this.currentStudyUid);
-      const note = (isOther && this.priorNote && this.priorNote(entry)) || { text: "", title: "" };
+      const note = (isOther && this.priorNote && this.priorNote(entry)) || { text: "", title: "", isUnsure: false };
       const date = isOther ? ViewportGrid.priorLabel(entry.metadata && entry.metadata.StudyDate, currentDate) : "";
       const label = note.text ? `${date} ${note.text}` : date;
       const $label = controller.$root.find(".hud-prior");
-      if ($label.text() !== label) $label.text(label);
+      if ($label.text() !== label || !!$label.data("isUnsure") !== !!note.isUnsure) {
+        $label.text(label).data("isUnsure", !!note.isUnsure);
+        if (note.isUnsure) $label.append(ViewportGrid.unsureIcon());
+      }
       if (($label.attr("title") || "") !== note.title) $label.attr("title", note.title || null);
       $label.toggleClass("hidden", !label);
       const own = entry && !isOther ? ViewportGrid.studyDateText(entry.metadata) : "";
@@ -1289,6 +1292,13 @@ class ViewportGrid {
     this._updatePatientLines();
     // The documents window and its button follow the study of the active pane (src/viewer/documents-window.js).
     if (this.onStudyContext) this.onStudyContext();
+  }
+
+  // Beside the date of a prior that may not be a relevant one (HangingController.priorNote): the label's title says why, on a
+  // touch screen the status bar.
+  static unsureIcon() {
+    return $("<i class='fas fa-exclamation-triangle hud-prior-unsure' role='img'></i>").attr("aria-label", t("May not be a relevant prior"))
+      .on("click", (event) => DV.setStatusText($(event.currentTarget).parent().attr("title")));
   }
 
   // The open study and the patient's others, for what a pane says of its own (src/overlay-rules/roles.js). settled: the others are all known.
