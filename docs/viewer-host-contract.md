@@ -1,10 +1,11 @@
 # Viewer host contract: storage, loading and windows
 
-Status: **contract 1.4, as built.** `dcmnorm-viewer` implements it from its first published version; how to use it is in
+Status: **contract 1.5, as built.** `dcmnorm-viewer` implements it from its first published version; how to use it is in
 [viewer.md](viewer.md). Contract 1.0 was never published: 1.1 is the first published version. 1.2 adds byte ranges on demand
 (§3.5), which a host may offer or not: a 1.1 host works with a 1.2 viewer unchanged. 1.3 adds protocols for a pair of studies,
 saved states and protocol files (§9.2); a 1.2 host works with a 1.3 viewer, but see there what a store has to keep. 1.4 adds segmentations and
-parametric maps (§9.3, §10); a 1.3 host works with a 1.4 viewer unchanged.
+parametric maps (§9.3, §10); a 1.3 host works with a 1.4 viewer unchanged. 1.5 adds single frames
+of a slide (§3.5); a 1.4 host works with a 1.5 viewer unchanged.
 
 This is what dcmnorm's viewer offers, and what it relies on, when a web application (**the host**) embeds it as its main
 viewer and supplies studies from its own storage, not from files the user opens.
@@ -68,7 +69,7 @@ const session = await mount(document.querySelector("#viewer"), {
   persistence,               // "browser" (default) or "none": nothing of a study in the browser's own storage, optional
   chrome,                    // "full" (default) or "compact": no top bar, optional
 });
-session.contract             // "1.4"
+session.contract             // "1.5"
 session.statusSlot()         // the host's element in the status bar's row
 session.features             // FEATURES of the package: see Versions
 ```
@@ -129,6 +130,8 @@ session.features             // FEATURES of the package: see Versions
 
 ### Versions
 
+- 1.5: single frames of a slide (§3.5). A handle may say `onDemand: { bytes: true, frames: true }` and have `frames()`: the viewer then asks for a
+  tile by its number where the file has no offset table to find it with. A host without it is asked as before. Feature `frame-reads`.
 - 1.4: segmentations are drawn and saved (feature `segmentations`). A sink (§10.1) may take objects of the kinds `seg`, `rtstruct`, `surface` and `ann`, and keep the bytes
   that drafts name with `saveDraftData` and `loadDraftData` (§10.2). A sink without any of it works as before: segments can be drawn, and
   the reader is told that they aren't saved there. Parametric maps are shown over their images, and code can make them (feature `parametric-maps`);
@@ -211,6 +214,7 @@ session.features             // FEATURES of the package: see Versions
   | `slide-levels` | `level` in `view.state()`: which level of a slide is drawn, with its instance (§9.3) |
   | `colour-marks` | marks on colour images are saved: `kind: "gsps"`, SOP class `1.2.840.10008.5.1.4.1.1.11.2` (Color Softcopy Presentation State) |
   | `all-frame-marks` | `allFrames: true`, without `frame`, in `annotations.list()`: a mark on every frame of its image |
+  | `frame-reads` | single frames of a slide by their number (§3.5): `onDemand.frames` and `frames()` of a handle; a viewer without it never calls it |
   | `start-sources` | `mount`'s `startScreen.sources` ([docs/viewer.md](viewer.md#the-start-screens-sources)), `sources.js`, and `rest: false` of a handle's `onDemand` (§3.5) |
   | `settings-file` | `session.settings.export()` and `import(file)`: the reader's settings and own protocols as one JSON object ([docs/viewer.md](viewer.md#settings-that-travel)), the tool ID `settings`; `segmentLook` and `brush` in `stores.preferences` and its `onChange` (§9.2) |
   | `overlay-rules` | the text on the images by rules: `config.overlay` as `{ version, rules }`, `allow.editOverlays` and `editOrgOverlays` (§9.1), `stores.overlays` (§9.2), `studyRoles` of `mount` and `openStudy`, `session.overlayRules`, `session.setStudyRoles`, the event `overlay-rules-changed` (§8), `dcmnorm-viewer/overlay-rules` ([docs/viewer.md](viewer.md#text-on-the-images)); a viewer without it takes only the list form of `config.overlay` and names the rest on the console as unknown |
@@ -242,7 +246,7 @@ interface StudyHandle {
   readable(sop: string): Promise<WorkerReadable>;
   prepared: PreparedStore;                                    // §5
   demand(items: DemandItem[]): void;                          // §4
-  onDemand?: { bytes?: boolean; rest?: boolean };             // §3.5 (1.2): any byte range of an instance, when asked
+  onDemand?: { bytes?: boolean; rest?: boolean; frames?: boolean };             // §3.5 (1.2): any byte range of an instance, when asked
   close(): void;
 }
 ```
@@ -434,8 +438,19 @@ What the viewer needs of a host for this:
 - A host that never brings the rest of a slide by itself says `onDemand: { bytes: true, rest: false }` (feature
   `start-sources`). Its slides stay `partial` for good, so the viewer counts one as here once it has its header; each tile
   still says that it is loading. Without `rest: false` the study is incomplete until every slide is `complete`.
-- Not in 1.2: frames by number (a server that answers DICOMweb frame requests but not byte ranges). Such a host reads the
-  frames itself and gives the viewer ranges of a file it builds, or brings the objects whole.
+- 1.5: a file without an offset table has to be walked from its beginning up to the frame that is wanted, and for a large level that is thousands of
+  small reads. A host that can also bring frames by their number (a DICOMweb server beside the object store) says
+  `onDemand: { bytes: true, frames: true }` and has
+
+  ```ts
+  handle.frames(sop, [k, ...], { priority, signal }): Promise<{ transferSyntax, frames: Uint8Array[] }>
+  ```
+
+  with the frames numbered from 0, each as it is stored without its fragments' item headers, in the file's own transfer syntax. The viewer still reads the header and
+  looks for a table by ranges, and asks this way only where there is none. `signal` aborts when nothing waits for the frame any more. Any other rejection, or an answer in
+  another transfer syntax, is taken for a refusal: this instance's frames are looked for in the file from then on. So a host tries a failure that may pass again
+  before it rejects.
+- Not in 1.5: a host with frames by number but without byte ranges. It gives the viewer ranges of a file it builds, or brings the objects whole.
 
 Local files (`provider`) need none of this: a `File` is read where it lies, a slice at a time, by the same frame index.
 

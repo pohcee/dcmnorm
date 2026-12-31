@@ -186,6 +186,10 @@ export interface FakeStudy {
   latency: number;
   /** Of a storage with `onDemand`: what it does with each demand; by default it brings the ranges, highest priority first. null: nothing. */
   serve: ((items: DemandItem[]) => unknown) | null;
+  /** Of a storage with `onDemand.frames` (1.5): the single frames that were asked for. */
+  framed: { sop: string; indexes: number[]; priority: string; signal: AbortSignal }[];
+  /** Of a storage with `onDemand.frames`: what it answers. By default it refuses. */
+  serveFrames: (asked: { sop: string; indexes: number[]; priority: string; signal: AbortSignal }) => Promise<{ transferSyntax: string; frames: Uint8Array[] }>;
   /** Bytes [offset, offset + length) of the object are there, as a part (with holes before it where they are). Resolves to how many were new. */
   arriveRange(sop: string, offset: number, length: number): Promise<number>;
   /** Its prepared assets: none, and none is taken, unless the test says so. */
@@ -209,7 +213,7 @@ export interface FakePrepared {
 }
 
 /** `onDemand`: its handles have it (contract 1.2, 3.5), and it answers `ranges` in a demand by itself (`serve`). */
-export function createFakeStorage(options?: { disk?: TestDisk; contract?: string; onDemand?: { bytes?: boolean; rest?: boolean } }): FakeStorage;
+export function createFakeStorage(options?: { disk?: TestDisk; contract?: string; onDemand?: { bytes?: boolean; rest?: boolean; frames?: boolean } }): FakeStorage;
 
 // ---- synthetic studies ----------------------------------------------------------------------------------------------
 

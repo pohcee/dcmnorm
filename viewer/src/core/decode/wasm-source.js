@@ -703,7 +703,7 @@ export class WasmStudySource {
       // A vendor slide file's tile: read from the file and decoded in the worker as a frame of its transfer syntax.
       const run = record.slide
         ? this._pool.run("slideFrame", this._slideMessage(record, k, opts), { priority: entry.priority })
-        : this._pool.run("frame", frameMessage(record, k, { ...opts, wholeReadMaxBytes: this.wholeReadMaxBytes }), { priority: entry.priority });
+        : this._pool.run("frame", frameMessage(this._frameRecord(record, k), k, { ...opts, wholeReadMaxBytes: this.wholeReadMaxBytes }), { priority: entry.priority });
       job = { key, id: run.jobId, index: record.frameIndex, holders: new Set(), promise: null };
       const forget = () => {
         if (this._inflight.get(key) === job) this._inflight.delete(key);
@@ -733,6 +733,11 @@ export class WasmStudySource {
     job.holders.add(entry);
     entry.jobs.push(job.id);
     return job;
+  }
+
+  // The record that frame k is read from: another one where a frame lies outside its file (storage-source.js).
+  _frameRecord(record) {
+    return record;
   }
 
   // The slideFrame / slideRender message of frame k of a vendor slide file's instance; a frame it hasn't is refused.
@@ -1043,7 +1048,7 @@ export class WasmStudySource {
     if (record.slide) return this._job(entry, "slideRender", this._slideMessage(record, k, { options }));
     return this._withReindex(record, () => {
       const index = record.frameIndex;
-      return { promise: this._job(entry, "render", renderMessage(record, k, options, this.wholeReadMaxBytes)), index };
+      return { promise: this._job(entry, "render", renderMessage(this._frameRecord(record, k), k, options, this.wholeReadMaxBytes)), index };
     });
   }
 

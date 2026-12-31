@@ -15,7 +15,7 @@ import { WHOLE_MOST } from "../core/providers/worker-readable.js";
 import { uncovered } from "../core/storage/ranged-index.js";
 import { rangeFiles } from "./range-files.js";
 
-const CONTRACT = "1.4";
+const CONTRACT = "1.5";
 const HEAD = 65536; // bytes read of each file to list it
 const SLIDE_HEAD = 4 * HEAD; // of a slide's: its colour profile is in the header
 const LONG_HEAD = 256 * HEAD; // at most, of an image whose header goes on: four times as much each time

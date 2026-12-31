@@ -948,7 +948,8 @@ tiles it loads ahead, around the view and of the next slide in the tray (`next`)
 list. The host writes what it brings as parts of the object with holes between them, sends `changed`, and may raise the
 instance's `received` so that the viewer sees the new bytes. In the viewer's tests a 16384 x 12288 px slide in 256 px JPEG
 tiles (4 levels, 5.5 MB) drew its first view after 155 KB, 2.8 % of it. With `rest: false` beside `bytes: true` the host says
-that it brings no more of a slide than is asked for, so the study counts as loaded once the slides' headers are there (feature `start-sources`). Other objects, and every object of a host without
+that it brings no more of a slide than is asked for, so the study counts as loaded once the slides' headers are there (feature `start-sources`). With `frames: true` and `frames()` (contract 1.5, feature `frame-reads`) it also brings
+single frames by their number, which the viewer asks for where a file has no offset table: such a file would have to be walked from its beginning. Other objects, and every object of a host without
 `onDemand`, are demanded as before. `createFakeStorage({ onDemand: { bytes: true } })` (`dcmnorm-viewer/testing`) is such a
 host, with the bytes it brought in `study.fetched`.
 

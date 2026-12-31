@@ -168,6 +168,12 @@ function rangedSlide({ columns = 2048, rows = 1536, tile = 128, levels = [1, 4, 
   const storage = K.createFakeStorage({ onDemand });
   const study = storage.study(objects[0].study);
   study.list(objects, { listing: "complete", summary: K.summaryOf(objects[0].study, objects) });
+  // Of a host that brings single frames: each as it is in the file, without the fragment's item header.
+  study.serveFrames = async ({ sop, indexes }) => {
+    const { bytes } = objects.find((o) => o.sop === sop);
+    const spans = wholeSpans(bytes);
+    return { transferSyntax: ts, frames: indexes.map((k) => bytes.slice(spans[2 * k] + 8, spans[2 * k] + spans[2 * k + 1])) };
+  };
   const source = K.openSource(storage, objects[0].study);
   const fetched = () => [...study.fetched.values()].reduce((a, b) => a + b, 0);
   const total = objects.reduce((n, o) => n + o.size, 0);
@@ -308,6 +314,109 @@ test("a slide pane of a host that brings ranges: its series' headers are demande
     const items = study.demands.at(-1);
     assert.deepEqual(items.map((i) => i.sop).sort(), objects.map((o) => o.sop).sort());
     for (const item of items) assert.deepEqual(item, { sop: item.sop, ranges: [[0, 65536]], priority: "interactive" });
+  } finally {
+    source.close();
+  }
+});
+
+// ---- single frames (contract 1.5) ----------------------------------------------------------------------------------------
+
+// Larger than what is read for the headers: the tiles that are asked for lie beyond.
+const LARGE = { columns: 8192, rows: 6144, levels: [1] };
+const FRAMED = { bytes: true, rest: false, frames: true };
+const texels = ({ texture, dataBytes }) => ({ ...texture, dataBytes: Buffer.from(dataBytes).toString("base64") });
+
+for (const [name, ts] of [["JPEG", JPEG], ["JPEG 2000", J2K]]) {
+  test(`a tile of a ${name} file without an offset table comes by its number: nothing is walked, and it is the same picture`, async () => {
+    const given = { ts, table: "none", ...LARGE };
+    const framed = rangedSlide({ ...given, onDemand: FRAMED });
+    const walked = rangedSlide(given);
+    try {
+      const [base] = framed.objects;
+      const [one, other] = await Promise.all([tileOf(framed.source, base, 2000), tileOf(walked.source, walked.objects[0], 2000)]);
+      assert.deepEqual(texels(one), texels(other));
+      assert.deepEqual(framed.study.framed.map(({ sop, indexes, priority }) => ({ sop, indexes, priority })), [{ sop: base.sop, indexes: [2000], priority: "interactive" }]);
+      assert.ok(framed.fetched() <= 65536, `${framed.fetched()} bytes of the file read`);
+      assert.ok(walked.fetched() > framed.fetched());
+    } finally {
+      framed.source.close();
+      walked.source.close();
+    }
+  });
+}
+
+test("a picture that is rendered (a thumbnail) comes by its number too", async () => {
+  const { source, objects: [base], study } = rangedSlide({ ts: JPEG, table: "none", ...LARGE, onDemand: FRAMED });
+  try {
+    const picture = await source.wsRequest("studies.render", { studyInstanceUID: base.study, sopInstanceUID: base.sop, frameIndex: 2000 });
+    assert.ok(picture.dataBytes.length > 100);
+    assert.equal(study.framed.length, 1);
+  } finally {
+    source.close();
+  }
+});
+
+for (const [name, ts, table] of [["Basic", JPEG, "bot"], ["Extended", J2K, "eot"], ["no need of an", null, null]]) {
+  test(`a file with ${name} Offset Table is read by ranges, although its host brings single frames`, async () => {
+    const { source, objects: [base], study } = rangedSlide({ ts, table, ...LARGE, onDemand: FRAMED });
+    try {
+      assert.ok(F.tileColour(await tileOf(source, base, 2000)));
+      assert.equal(study.framed.length, 0);
+    } finally {
+      source.close();
+    }
+  });
+}
+
+test("a tile that several wait for is asked for once, and its request ends with the last of them; that isn't taken for a refusal", async () => {
+  const { source, objects: [base], study } = rangedSlide({ ts: JPEG, table: "none", ...LARGE, onDemand: FRAMED });
+  try {
+    const serve = study.serveFrames;
+    study.serveFrames = () => new Promise(() => {});
+    const both = [tileOf(source, base, 2000), tileOf(source, base, 2000)];
+    for (const p of both) p.catch(() => {});
+    await K.until(() => study.framed.length, "the frame is asked for");
+    source.cancel([both[0].requestId]);
+    assert.equal(study.framed[0].signal.aborted, false);
+    source.cancel([both[1].requestId]);
+    assert.equal(study.framed[0].signal.aborted, true);
+    assert.equal(study.framed.length, 1);
+    study.serveFrames = serve;
+    assert.ok(F.tileColour(await tileOf(source, base, 2000)));
+    assert.equal(study.framed.length, 2);
+  } finally {
+    source.close();
+  }
+});
+
+for (const [name, serve] of [
+  ["refuses", async () => { throw new Error("HTTP 429"); }],
+  ["answers in another transfer syntax", async () => ({ transferSyntax: "1.2.840.10008.1.2.1", frames: [new Uint8Array(100)] })],
+  ["answers with nothing", async () => ({ transferSyntax: JPEG, frames: [] })],
+]) {
+  test(`a host that ${name}: the tile is looked for in the file, and no other frame is asked for`, async () => {
+    const { source, objects: [base], study, columns, tile } = rangedSlide({ ts: JPEG, table: "none", ...LARGE, onDemand: FRAMED });
+    study.serveFrames = serve;
+    try {
+      const across = columns / tile;
+      assert.ok(near(F.tileColour(await tileOf(source, base, 2000)), F.slideTileColour(0, 2000 % across, Math.floor(2000 / across)), 6));
+      assert.ok(F.tileColour(await tileOf(source, base, 2010)));
+      assert.equal(study.framed.length, 1);
+    } finally {
+      source.close();
+    }
+  });
+}
+
+test("a frame that came damaged fails alone, and is asked for anew the next time", async () => {
+  const { source, objects: [base], study } = rangedSlide({ ts: JPEG, table: "none", ...LARGE, onDemand: FRAMED });
+  const serve = study.serveFrames;
+  study.serveFrames = async () => ({ transferSyntax: JPEG, frames: [new Uint8Array(100)] });
+  try {
+    await assert.rejects(tileOf(source, base, 2000), /decode/i);
+    study.serveFrames = serve;
+    assert.ok(F.tileColour(await tileOf(source, base, 2000)));
+    assert.deepEqual(study.framed.map(({ indexes }) => indexes), [[2000], [2000]]);
   } finally {
     source.close();
   }

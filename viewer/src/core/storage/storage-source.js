@@ -115,6 +115,18 @@ const RANGED_SOP_CLASSES = new Set(["1.2.840.10008.5.1.4.1.1.77.1.6"]);
 const DEMAND_PRIORITY = { interactive: "interactive", texture: "interactive", thumbnail: "thumbnail", prefetch: "next", background: "background" };
 const DEMAND_RANK = { interactive: 0, visible: 1, thumbnail: 2, next: 3, background: 4 };
 
+// Contract 1.5: bytes of single frames (handle.frames) that are kept.
+const BROUGHT_BYTES = 64 * 1048576;
+// A frame's bytes as the fragment they are in a file: an item's tag and length before them, an even number of them.
+function itemOf(bytes) {
+  const length = bytes.length + (bytes.length % 2);
+  const out = new Uint8Array(8 + length);
+  out.set([0xfe, 0xff, 0x00, 0xe0]);
+  new DataView(out.buffer).setUint32(4, length, true);
+  out.set(bytes, 8);
+  return out;
+}
+
 const closedError = () => coded("LOCAL_SOURCE_CLOSED", "the study is closed");
 const cancelledError = () => coded("CANCELLED", "Request cancelled by the client before it finished");
 const sopOf = (payload) => String((payload && payload.sopInstanceUID) || "").trim();
@@ -222,6 +234,7 @@ class StudyLink {
     this.counts = { prepared: 0, source: 0, waited: 0 };
     this.awaited = new Set(); // "sop" or "sop:frame": was to be on the screen, and wasn't here
     this.ranged = false; // the host brings byte ranges on demand (1.2: handle.onDemand.bytes)
+    this.framed = false; // ...and single frames (1.5: handle.onDemand.frames)
   }
 
   // The host's readable of the instance. One of a host that brings ranges may have holes (worker-readable.js `sparse`).
@@ -262,6 +275,7 @@ class StudyLink {
     this.prepared = new PreparedAssets({ store: this.handle.prepared, timing: this.source.timing, isBusy: () => this.source.hasPendingInteractive() });
     const { onDemand } = this.handle;
     this.ranged = !!onDemand && typeof onDemand === "object" && onDemand.bytes === true;
+    this.framed = this.ranged && onDemand.frames === true && typeof this.handle.frames === "function";
     if (this.ranged && onDemand.rest === false) this.catalog.onlyAsked = RANGED_SOP_CLASSES;
     // Listened to before the snapshot is asked for: nothing can change between the two unheard.
     this._unsubscribe = this.handle.subscribe((event) => this._heard(event));
@@ -1120,6 +1134,9 @@ export class StorageStudySource extends WasmStudySource {
       order: (uid, items) => this._order(uid, items),
       send: (uid, items) => this._sayDemand(uid, items),
     });
+    this._bringing = new Map(); // `${record id}:${frame}` -> {holders: the requests that wait for it, stop}: single frames on their way
+    this._brought = new Map(); // the same -> {header, item}: the file's bytes before Pixel Data, and the frame as a fragment; the last ones
+    this._broughtBytes = 0; // of their frames
     this._reading = new Map(); // name -> a read of the store that runs (_shared)
     this._turns = new ReadTurns(() => this._isImageAhead());
     this._index = { patients: [{ patientKey: PATIENT, studies: [] }], studies: new Map(), files: new Map(), unreadable: [], skipped: { byKind: {} }, warnings: [], dicomdir: null };
@@ -1641,10 +1658,10 @@ export class StorageStudySource extends WasmStudySource {
     if (!record || record.standIn || !(record.readable || entry.indexed)) return false;
     if (read === "complete") return true;
     if (!frames || read !== "partial") return false;
-    const spans = record.frameIndex && record.frameIndex.spans;
-    if (!spans || !frames.every((k) => 2 * k + 1 < spans.length)) return false;
+    const spans = (record.frameIndex && record.frameIndex.spans) || [];
     const readable = record.readable;
-    return !(readable && readable.sparse) || frames.every((k) => partsCover(readable.parts, spans[2 * k], spans[2 * k] + spans[2 * k + 1]));
+    const isThere = (k) => 2 * k + 1 < spans.length && (!(readable && readable.sparse) || partsCover(readable.parts, spans[2 * k], spans[2 * k] + spans[2 * k + 1]));
+    return frames.every((k) => isThere(k) || !!this._broughtFrame(record, k));
   }
 
   async _run(entry, action, payload) {
@@ -1656,6 +1673,7 @@ export class StorageStudySource extends WasmStudySource {
     try {
       return await this._runIn(link, entry, action, payload);
     } finally {
+      this._letGo(entry);
       if (entry.ranged) {
         entry.ranged = null;
         this._wantDemand();
@@ -1709,6 +1727,8 @@ export class StorageStudySource extends WasmStudySource {
         await this._wait(link, entry, need, true);
         continue;
       }
+      // A frame that came by its number and doesn't decode is asked for anew by the next request for it.
+      for (const { entry: e, frames } of need.entries) for (const k of frames || []) if (this._broughtFrame(e.record, k)) this._dropFrame(`${e.record.id}:${k}`);
       if (code !== DATA_PENDING && code !== STORAGE_FAILED) throw failure;
       // The parts are not what they were: the stored state says what is there now, and the files are looked at again.
       failures += 1;
@@ -1747,7 +1767,11 @@ export class StorageStudySource extends WasmStudySource {
   cancel(ids) {
     const entries = (ids || []).map((id) => this._pending.get(id)).filter(Boolean);
     super.cancel(ids);
-    for (const entry of entries) if (entry.cancelled && entry.wake) entry.wake();
+    for (const entry of entries) {
+      if (!entry.cancelled) continue;
+      this._letGo(entry);
+      if (entry.wake) entry.wake();
+    }
   }
 
   // The texture cache has the content's version in every key.
@@ -1859,7 +1883,13 @@ export class StorageStudySource extends WasmStudySource {
       for (const k of list) {
         const span = found && found.spanOf(k);
         if (span) ranges.push(span);
-        else if (found) {
+        else if (found && this._isFramed(link, entry)) {
+          if (entry.byNumber && entry.byNumber.version === entry.version) this._bringFrame(link, entry, k, request);
+          else {
+            finding = true;
+            this._lookForTable(link, entry, found);
+          }
+        } else if (found) {
           finding = true;
           this._findFrame(link, entry, found, k);
         }
@@ -1921,6 +1951,128 @@ export class StorageStudySource extends WasmStudySource {
     });
   }
 
+  // ---- single frames (contract 1.5) ------------------------------------------------------------------------------------------
+  //
+  // The frames of a file without an offset table are only found by a walk from its beginning, which for a level of a slide can
+  // be thousands of reads. A host that says onDemand.frames gives them by their number instead (handle.frames). Each is kept
+  // for a while as a file of its own: the instance's header and the frame. What the host refuses is walked for.
+
+  _isFramed(link, entry) {
+    return link.framed && (entry.byNumber === undefined || entry.byNumber.version !== entry.version || entry.byNumber.is);
+  }
+
+  _setFramed(entry, is) {
+    entry.byNumber = { version: entry.version, is };
+  }
+
+  // Whether the entry's frames are to be asked for by number: where a table finds them, ranges do.
+  _lookForTable(link, entry, found) {
+    if (entry.lookingForTable === found) return;
+    entry.lookingForTable = found;
+    found.hasTable().then(
+      (hasTable) => {
+        if (entry.rangedFrames && entry.rangedFrames.found === found) this._setFramed(entry, !hasTable);
+        const { record } = entry;
+        if (hasTable && record && record.frameIndex) record.frameIndex = { ...record.frameIndex, spans: found.spans, method: found.method, ranged: true };
+      },
+      () => {}
+    ).finally(() => {
+      if (entry.lookingForTable === found) entry.lookingForTable = null;
+      entry.indexWants = null;
+      if (this.closed || link.closed) return;
+      link.wake();
+      this._wantDemand();
+    });
+  }
+
+  // Asks the host for frame k, once for all the requests that wait for it: when the last of them is cancelled, so is that.
+  _bringFrame(link, entry, k, request) {
+    const key = `${entry.record.id}:${k}`;
+    const running = this._bringing.get(key);
+    if (running) {
+      running.holders.add(request);
+      return;
+    }
+    const { record, version } = entry;
+    const one = { holders: new Set([request]), stop: new AbortController() };
+    const { signal } = one.stop;
+    this._bringing.set(key, one);
+    const ask = async () => link.handle.frames(entry.sop, [k], { priority: DEMAND_PRIORITY[request.priority] || "interactive", signal });
+    const { pixel, pixelDataOffset } = record.frameIndex;
+    const bring = async () => {
+      const [answer, header] = await Promise.all([ask(), this._headerOf(link, entry, version, pixelDataOffset)]);
+      const bytes = answer && Array.isArray(answer.frames) ? answer.frames[0] : null;
+      if (!(bytes instanceof Uint8Array) || !bytes.length) throw new Error("no frame came");
+      if (answer.transferSyntax !== pixel.transferSyntaxUid) throw new Error(`the frame is in ${answer.transferSyntax}, its file in ${pixel.transferSyntaxUid}`);
+      return { header, item: itemOf(bytes) };
+    };
+    bring().then(
+      (brought) => {
+        if (signal.aborted || this.closed || link.closed || entry.version !== version) return;
+        this._keepFrame(key, brought);
+      },
+      (error) => {
+        if (signal.aborted || this.closed || link.closed || entry.version !== version) return;
+        this._setFramed(entry, false);
+        console.warn(`[storage-source] the frames of ${entry.sop} don't come one by one (${(error && error.message) || error}): they are looked for in its file`);
+      }
+    ).finally(() => {
+      if (this._bringing.get(key) === one) this._bringing.delete(key);
+      if (!this.closed && !link.closed) link.wake();
+    });
+  }
+
+  // The bytes before Pixel Data, read once for all the frames.
+  _headerOf(link, entry, version, length) {
+    if (!entry.headerFile || entry.headerFile.version !== version) {
+      const promise = this._rangedRead(link, entry, version, [[0, length]]).then(([bytes]) => bytes);
+      entry.headerFile = { version, promise };
+      promise.catch(() => { entry.headerFile = null; });
+    }
+    return entry.headerFile.promise;
+  }
+
+  // The request waits no more: what nobody else waits for is no longer asked for.
+  _letGo(request) {
+    for (const [key, one] of this._bringing) {
+      if (!one.holders.delete(request) || one.holders.size) continue;
+      this._bringing.delete(key);
+      one.stop.abort(cancelledError());
+    }
+  }
+
+  // The last ones that came stay: a tile is asked for again when its texture had to go.
+  _keepFrame(key, brought) {
+    this._brought.set(key, brought);
+    this._broughtBytes += brought.item.length;
+    for (const old of this._brought.keys()) {
+      if (this._broughtBytes <= BROUGHT_BYTES || old === key) break;
+      this._dropFrame(old);
+    }
+  }
+
+  _dropFrame(key) {
+    this._broughtBytes -= this._brought.get(key).item.length;
+    this._brought.delete(key);
+  }
+
+  _broughtFrame(record, k) {
+    return this._brought.size && record ? this._brought.get(`${record.id}:${k}`) : undefined;
+  }
+
+  _frameRecord(record, k) {
+    const brought = this._broughtFrame(record, k);
+    if (!brought) return record;
+    const { header, item } = brought;
+    const bytes = new Uint8Array(header.length + item.length);
+    bytes.set(header);
+    bytes.set(item, header.length);
+    const spans = [];
+    spans[2 * k] = header.length;
+    spans[2 * k + 1] = item.length;
+    return { ...record, id: `${record.id}:${k}`, readable: { kind: "bytes", bytes }, size: bytes.length, frameIndex: { ...record.frameIndex, spans } };
+  }
+
   // `ranges` of the entry once the host has them (RangedFrames' read): what isn't there is demanded, with the priority of
   // the requests that wait for the entry's frames, and only while one does.
   async _rangedRead(link, entry, version, ranges) {
@@ -1961,8 +2113,15 @@ export class StorageStudySource extends WasmStudySource {
     });
   }
 
-  // A table's span turned out wrong: the frames are found by walking the fragments from now on.
+  // A table's span turned out wrong: the frames are asked for by number, or found by walking the fragments from now on. The
+  // same of a frame that came by number: they are looked for in the file.
   _rangedByScan(link, entry) {
+    if (link.framed && entry.record) {
+      const own = [...this._brought.keys()].filter((key) => key.startsWith(`${entry.record.id}:`));
+      if (own.length) this._setFramed(entry, false);
+      else if (!entry.rangedScan) entry.byNumber = undefined;
+      for (const key of own) this._dropFrame(key);
+    }
     if (entry.rangedScan) return;
     entry.rangedScan = true;
     entry.rangedFrames = null;
@@ -2660,7 +2819,8 @@ export class StorageStudySource extends WasmStudySource {
     if (this._seen) document.removeEventListener("visibilitychange", this._seen);
     for (const entry of this._pending.values()) if (entry.wake) entry.wake();
     for (const { link } of this._links.values()) link.close();
-    for (const map of [this._links, this._records, this._kept, this._index.studies, this._inflight, this._frameJobs, this._reindexing]) map.clear();
+    for (const { stop } of this._bringing.values()) stop.abort(closedError());
+    for (const map of [this._bringing, this._brought, this._links, this._records, this._kept, this._index.studies, this._inflight, this._frameJobs, this._reindexing]) map.clear();
   }
 }
 

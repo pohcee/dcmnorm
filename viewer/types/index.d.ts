@@ -144,7 +144,7 @@ export interface ProtocolsChange {
 }
 
 export interface ViewerSession {
-  /** "1.4". */
+  /** "1.5". */
   readonly contract: string;
   /** `FEATURES`. */
   readonly features: readonly Feature[];
