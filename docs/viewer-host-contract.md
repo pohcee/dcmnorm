@@ -225,6 +225,7 @@ session.features             // FEATURES of the package: see Versions
   | `study-objects` | icons at the images that a presentation state, segmentation, parametric map, CAD report or key image note is of, with a menu that turns it on ([docs/viewer.md](viewer.md#on-this-image)); `ctx.session.objects` and `session.objects`, and the event `objects-changed` (§8, §9.3); `segmentations` in a kept view; segmentations are off until the reader or the host turns them on, or `config.segmentation.shown` is `true` (§9.1). A viewer without it has them on from the start |
   | `findings-documents` | what a study has that is no image is in a list with its series ([docs/viewer.md](viewer.md#findings-documents)), with the measurements and key images; there is no Findings tab, and `findings` in `panels` is that list; series badges are on its rows; `screen.sidebarWidth`, and in later versions `screen.sidebarHidden`, in `stores.preferences` |
   | `mpr-volumes` | the preparer's `plan(..., { volumes })` and `planOpen`'s `volumes` (§5.1, §6): the volume of a series that will be opened in MPR or 3D is prepared also where it is its frames in order, and the viewer opens MPR on it. A viewer without it builds such a volume from the frames; a preparer without it ignores the option |
+  | `filled-panes` | the protocol whose panes a study fills best hangs, and panes that stay empty go ([docs/viewer.md](viewer.md#no-blank-panes)): `emptyPanes` of a protocol and `accepts` of `stores.protocols` (§9.2), `searching` and `incomplete` of `planOpen` (§6). Without it the closest rules alone decide, and every pane of the layout is there |
   | `series-counts` | `expected.series` of a snapshot (§3.1): what a study that is still being listed is laid out by |
 - 1.0: never published. Everything not listed under a later minor was already in it.
 
@@ -640,6 +641,8 @@ planOpen({
   priorHeaders?: Record<string, DicomJson[]>,
   protocols, station: StationSummary,
   complete?: string[];                           // studies whose every instance is in the headers given
+  searching?: boolean;                           // the other studies are still looked up (feature filled-panes)
+  incomplete?: string[];                         // studies with series that have no header here yet (feature filled-panes)
 }): {
   priors: string[];                              // the other studies that will be hung: what to download
   order: DemandItem[];                           // current study first image to last; same shape as §4
@@ -655,6 +658,11 @@ interface StationSummary {
 The list is in fetch order. A host follows the list, not `priority`, which only says how the viewer would ask for the item.
 `volumes` is what to pass the preparer's `plan` for each study (§5.1): with it, a protocol that opens a series in MPR or 3D
 opens on a prepared volume.
+
+Feature `filled-panes`: the viewer hangs the protocol whose panes the study fills best, and drops those of the main window that stay empty
+([docs/viewer.md](viewer.md#no-blank-panes)). So the answer depends on every series of the study, and on whether a prior may still be found. A
+host SHOULD give a header of every series, and otherwise name the study in `incomplete`; it SHOULD set `searching` until it
+knows all of the patient's studies. Absent, they mean that all is known. `selectProtocol` gives the first choice by the rules alone.
 
 `StudySummary` is the type of §3.1. Once there are headers of the current study, they decide, as they do in the viewer;
 its summary is used only while there are none.
@@ -904,7 +912,8 @@ interface ViewerConfig {
 
 ```ts
 stores: {
-  protocols?:     { list(): Promise<Protocol[]>; create(p); update(id, p, version); remove(id); reorder(scope, ids);
+  protocols?:     { accepts?: string[];                                                                   // feature filled-panes
+                    list(): Promise<Protocol[]>; create(p); update(id, p, version); remove(id); reorder(scope, ids);
                     onChange?(listener: () => void): () => void },                                        // onChange: 1.3
   states?:        { list(studyUids: string[]): Promise<SavedState[]>; save(state); remove(id) },          // 1.3
   registrations?: { list(studyUids: string[]); put(r); remove(id, version?); storeToStudy?(id) },
@@ -919,6 +928,9 @@ stores: {
 - Protocols carry a scope (`builtin`, `org`, `personal`) and a schema version. The editor for them can be opened from the host too:
   `session.hanging.edit(id)`, `session.hanging.saveCurrentAs(...)`.
 - A store MUST give a protocol back with all its members, also those it doesn't know.
+- Feature `filled-panes`: a protocol may have `emptyPanes`, `"drop"` (as when it is absent) or `"keep"`: whether the panes of the main window
+  that a study has nothing for go or stay. The viewer writes it only to a store whose `accepts` has `"emptyPanes"`, so a server
+  that validates protocols by an older module is never sent one that it refuses. It hangs one that comes from the store either way.
 - 1.3: a store that others change too SHOULD have `onChange`: the host calls its listener after any change, and the viewer reads
   `list` again. `session.hanging.refresh()` does the same once, and rejects when the list can't be read. The viewer tells of every difference with `protocols-changed` (§8),
   and with `source` whether it was made here. It never hangs a study again because of one.

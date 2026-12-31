@@ -78,6 +78,7 @@
     return {
       store: {
         get hasOrg() { return store.hasOrg; },
+        get accepts() { return store.accepts; },
         load: () => start(() => store.load()),
         refresh: () => start(() => store.refresh()),
         list: () => store.list(),

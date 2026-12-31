@@ -812,10 +812,10 @@ class ViewportGrid {
 
   // The main (this page's) grid layout - the toolbar's Layout menu. { autoFill: false } is for a hanging protocol
   //, which assigns the new panes itself: they start empty instead of loading series it would then replace.
-  setLayout(layout, { autoFill = true } = {}) {
+  setLayout(layout, { autoFill = true, drop = [] } = {}) {
     if (!ViewportGrid.PANE_COUNT_BY_LAYOUT[layout]) return;
     this.layout = layout;
-    this.setSurfaceLayout(ViewportGrid.MAIN_SURFACE, layout, { autoFill });
+    this.setSurfaceLayout(ViewportGrid.MAIN_SURFACE, layout, { autoFill, drop });
   }
 
   // Adds a pane container in another window with its own layout. Its panes start empty -
@@ -981,7 +981,8 @@ class ViewportGrid {
     }
   }
 
-  setSurfaceLayout(id, layout, { autoFill = true } = {}) {
+  // drop: the places of the panes that go; without any (or beyond them) the last ones go.
+  setSurfaceLayout(id, layout, { autoFill = true, drop = [] } = {}) {
     const surface = this.surfaces.get(id);
     const targetCount = ViewportGrid.PANE_COUNT_BY_LAYOUT[layout];
     if (!surface || !targetCount) return;
@@ -994,6 +995,7 @@ class ViewportGrid {
     surface.layout = layout;
     surface.container.addClass(`viewport-grid-${layout}`);
 
+    for (const place of [...drop].sort((a, b) => b - a)) for (const gone of surface.controllers.splice(place, 1)) this._destroyController(gone);
     while (surface.controllers.length < targetCount) {
       surface.controllers.push(this._createController(surface, surface.controllers.length, { autoFill }));
     }

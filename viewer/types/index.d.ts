@@ -249,6 +249,8 @@ export interface ViewerSession {
       match?: Protocol["match"];
       /** 1.3: over what is derived from the screens, a rule for each kind of study there. Not with `match`. */
       studies?: (StudyRule | PriorRule)[];
+      /** "keep" rejects when the store doesn't say that it `accepts` "emptyPanes". */
+      emptyPanes?: "drop" | "keep";
     }): Promise<Protocol>;
     /** 1.3: the reader's and the organisation's protocols as the viewer knows them now. */
     list(): Protocol[];
@@ -578,6 +580,8 @@ export interface IdentityPlugin {
 
 /** `save`, `update` and `remove` reject with an Error that has `status` and `code` ("name_taken", "stale", ...). */
 export interface ProtocolStore {
+  /** As in `ViewerStores.protocols`. */
+  accepts?: string[];
   /** Never rejects. */
   load(): Promise<Protocol[]>;
   /** Rejects when they can't be read: `list` is then what was known before. */

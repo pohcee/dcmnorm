@@ -190,3 +190,16 @@ test("a damaged private block, or one with members we don't know, gives way to t
     assert.equal(protocol.panes.length, 4);
   }
 });
+
+test("what becomes of empty panes: kept only where the file says so, by its own words or, of another product, the standard's", () => {
+  const { id, scope, enabled, ...mr } = JSON.parse(JSON.stringify(rules.BUILTIN_PROTOCOLS.find((p) => p.id === "builtin:mr")));
+  const written = (protocol) => v(roundTrip(protocol).dataset, "00720208");
+  assert.deepEqual(written(mr), ["ADAPT_LAYOUT"]);
+  assert.deepEqual(written({ ...mr, emptyPanes: "keep" }), ["MAINTAIN_LAYOUT"]);
+  assert.equal(roundTrip({ ...mr, emptyPanes: "keep" }).protocol.emptyPanes, "keep");
+  assert.equal(roundTrip({ ...mr, emptyPanes: "keep" }, standardOnly).protocol.emptyPanes, "keep");
+  assert.equal("emptyPanes" in roundTrip(mr, standardOnly).protocol, false);
+  // A file of a version before there was a choice: every one says MAINTAIN_LAYOUT, and its protocol doesn't.
+  const before = (dataset) => ({ ...dataset, "00720208": { vr: "CS", Value: ["MAINTAIN_LAYOUT"] } });
+  assert.equal("emptyPanes" in roundTrip(mr, before).protocol, false);
+});

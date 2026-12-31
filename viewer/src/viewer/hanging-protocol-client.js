@@ -6,11 +6,12 @@
  * viewer. The built-ins come from hanging-protocol.js. Blocked or full storage keeps the list for this page only.
  *
  * Global `DVHangingProtocols` (classic script); module.exports for node tests.
- *   createStore({ storage?, keep? }) -> { load, refresh, list, save, update, remove, reorder, on, close }
+ *   createStore({ storage?, keep? }) -> { accepts, load, refresh, list, save, update, remove, reorder, on, close }
  *   keep: "page" reads the protocols stored before and keeps what changes only in this page's memory (mount's
  *   persistence "none": a saved protocol has words of the study's descriptions).
  *   Other windows of this browser: what one changes, the others have at once (the "storage" event), until close().
  *   load / refresh resolve the list and never reject.
+ *   accepts: the members of a protocol that not every store takes, and this one does.
  *   reorder(scope, ids): the whole group's ids in their new order; resolves the new list.
  *   save/update/remove reject with an Error { status, code, message, errors?, protocol? }. errorMessage(err) -> display text.
  */
@@ -110,9 +111,10 @@
     if (hears) window.addEventListener("storage", onStorage);
     const fail = (status, code, message) => Object.assign(new Error(message), { status, code, errors: null, protocol: null, protocols: null });
     const newId = () => `local-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-    const KEYS = ["name", "enabled", "auto", "match", "studies", "layout", "link", "panes", "screens", "fold"];
+    const KEYS = ["name", "enabled", "auto", "match", "studies", "layout", "link", "panes", "screens", "fold", "emptyPanes"];
     const content = (input) => KEYS.reduce((out, k) => (input[k] !== undefined ? { ...out, [k]: input[k] } : out), {});
     return {
+      accepts: ["emptyPanes"],
       load: () => Promise.resolve(list()),
       refresh: () => Promise.resolve(reread()),
       list,

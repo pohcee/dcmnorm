@@ -159,3 +159,16 @@ test("a sidebar's width that can't be is not taken, and none is in the file", as
   assert.equal(read({ sidebarHidden: "yes" }), null);
   assert.deepEqual(takeSettings(memory({ [key]: JSON.stringify({ sidebarWidth: 300 }) })), {}); // it suits these screens alone
 });
+
+test("a store that doesn't take a member gets the same protocol once, however often the file is read", async () => {
+  const one = await computer();
+  const file = { type: "dcmnorm-viewer-settings", version: 1, settings: {}, protocols: [P("Keeps", { emptyPanes: "keep" })] };
+  const had = one.store.accepts;
+  for (const accepts of [[], ["emptyPanes"]]) {
+    Object.defineProperty(one.store, "accepts", { value: accepts, configurable: true });
+    const counts = [];
+    for (let i = 0; i < 2; i++) counts.push((await one.take(structuredClone(file))).protocols.length);
+    assert.deepEqual(counts, [1, 0], accepts.join());
+  }
+  assert.ok(had === undefined || Array.isArray(had));
+});

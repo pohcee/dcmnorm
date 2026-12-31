@@ -1482,6 +1482,8 @@ stores: {
   list is read again, and the change has failed when the list doesn't show it. `update` gets the whole protocol and the version the reader changed. Reject with `status: 409` when
   the stored one is newer. Without this store the reader's protocols are kept in the browser. **Keep every member of a
   protocol, also ones you don't know:** a server that drops `studies`, `look` or a pane's `words` changes what is hung.
+  `accepts: ["emptyPanes"]` says that the store takes that member too ([No blank panes](#no-blank-panes)); without it the viewer doesn't
+  offer it and never writes it, so a server that refuses unknown members goes on working.
 - **`states`**: the screens of one patient as a reader left them ([Hanging protocols](#hanging-protocols-and-saved-states)). A
   state names its studies by their UIDs (`studies`), so it is patient data, unlike a protocol: keep it with the reader and
   the patient, not with the settings. `list` is asked for the open study and answers with the reader's states that have it in
@@ -1558,13 +1560,13 @@ session.on("protocols-changed", ({ source, protocols, added, updated, removed, r
 - The event has the protocols themselves, with the words their rules look for. They hold no UIDs, dates or patient's name.
 
 **From the host's own buttons.** `session.hanging.edit(id)` shows a protocol in "Manage my protocols" and returns whether
-there is one. `session.hanging.saveCurrentAs({ name, scope, auto, match, studies })` stores what is on the screens and resolves
+there is one. `session.hanging.saveCurrentAs({ name, scope, auto, match, studies, emptyPanes })` stores what is on the screens and resolves
 with the protocol; only `name` is needed. The studies it is for come from the screens: a rule for each study there,
 one to four; the latest prior alone needs none. `studies` replaces members of those rules (one object for each; `{ prior: 1 }`
 or `{ prior: "oldest" }` for an earlier study like the first), and `match` makes it a protocol for one kind of
 study with any one of its modalities. It rejects when there is nothing on the screen, when `scope` is neither `"personal"` nor
 `"org"`, when a member of a rule (`modalities`, `bodyParts`, `descriptions`) is no list of texts, when both `match` and
-`studies` are given, for `match` with more than one rule, and for `"org"` without `stores.protocols` or while
+`studies` are given, for `match` with more than one rule, for `emptyPanes: "keep"` with a store that doesn't accept it, and for `"org"` without `stores.protocols` or while
 `allow.editOrgProtocols` is false.
 
 `session.hanging.exportDicom(id)` resolves with the bytes of a DICOM Hanging Protocol file, and
@@ -2190,6 +2192,37 @@ there. Two studies are in two frames of reference, so the overlay needs a regist
 the screen the viewer makes one by itself, and the overlay follows; if there is none after 30 seconds, or Link is off, the
 viewer says what to do. One that the reader has to confirm keeps the overlay hidden until then, as always.
 
+### No blank panes
+
+A pane without images is room that the others could have, so the viewer looks at what a study fills before it hangs it.
+
+**Which protocol.** The reader's own go before the organisation's, and those before the built-in ones. Among those of one kind the first
+choice is the one with the closest rules (a protocol for several studies, then words of the study's description, body part, modality,
+then the order in "Manage my protocols"). It hangs when the study fills its panes as they ask. When a pane would stay empty, or
+would get another series than it asks for, the protocol with **the most panes that get what they ask for** hangs instead:
+
+- A pane counts when it names something of a series (a modality, side, view, plane, body part or word) and there is such a series. A
+  pane that follows another counts when it gets the series that belongs to that one. A pane for "the first series" doesn't
+  count: any study fills it.
+- Of two protocols with as many, the one that shows the most series; then the first choice.
+- Rules of one kind only: a protocol of the reader's gives way to the organisation's only when it would show no image at all.
+
+**Which panes.** Panes of the main window that the study has nothing for go, and the images get the room: an MR of three series without
+a prior is 1x3, a CT of one series 1x1, a mammogram without a prior its four views in one row. Whole rows and columns go
+first. Where empty panes are left between the others, these move together into the layout with the fewest left over; with a prior on
+the screen only into one row, so that a prior never stands above another view than its own. A pane stays when something is
+still to come for it, when it says why it is empty (a study that is missing, or that may not be shown), and when the protocol
+leaves it empty on purpose. Windows on other screens keep their layout.
+
+**When.** What isn't known yet counts as filled: while the patient's other studies are looked up, the pane for the prior is there. Once
+every series and the prior are known, or it is known that there is none, the viewer goes over both once more; the images on the
+screen stay as they are. It does so only within 15 seconds of the opening, and only while the reader hasn't clicked, scrolled or pressed
+a key. After that nothing moves until the reader picks a protocol, which is then laid out by what the study has.
+
+**To keep the empty panes** of a protocol, tick "Keep empty panes" in the Save dialog or in "Manage my protocols" (`emptyPanes: "keep"` in the
+protocol). A host's store has to say that it takes this: `accepts: ["emptyPanes"]` in [`stores.protocols`](#stores). A protocol saved
+from a screen whose pane for a prior was dropped still has that pane, for the next patient.
+
 ### Protocols as DICOM files
 
 "Manage my protocols" exports a protocol as a DICOM Hanging Protocol object (SOP class `1.2.840.10008.5.1.4.38.1`) and imports
@@ -2202,6 +2235,10 @@ that scroll together. The whole protocol goes along as JSON in a private element
 `DCMNORM VIEWER`, and this viewer reads that one back, so nothing is lost between two of them. Another product sees the
 standard part only: a series found by words of its description, "the second such series", opacity, a window other than those
 named, a PET's range and an overlay of another study aren't in it.
+
+Partial Data Display Handling (0072,0208) is `ADAPT_LAYOUT`, or `MAINTAIN_LAYOUT` for a protocol that keeps its empty panes. Read
+from another product's file, `MAINTAIN_LAYOUT` keeps them too. Files that this viewer wrote before it had the choice all say `MAINTAIN_LAYOUT`:
+there the protocol in the private element counts, which says nothing of it.
 
 A file of another product is read from its standard attributes. The dialog lists what it asks for that this viewer doesn't do:
 rules on other attributes, a fifth study, further presentation groups, tiled and cine boxes, other orders of the images,
@@ -2241,6 +2278,8 @@ const { priors, order, priorOrder, volumes } = planOpen({
   protocols,                               // the organisation's and the reader's; the built-in ones are always there
   station: { screens: [{ role: "primary" }, { role: "viewer" }] },
   complete: [studyUid],                    // studies whose every instance is among the headers given; may be left out
+  searching: false,                        // true while the patient's other studies are still looked up; may be left out
+  incomplete: [],                          // studies of which not every series is among the headers yet; may be left out
 });
 ```
 
@@ -2249,6 +2288,10 @@ const { priors, order, priorOrder, volumes } = planOpen({
   prior.
 - Once you give headers of the current study, they choose its protocol and prior, as in the viewer; its summary is used
   only while there are none. So keep the study-level attributes (Study Date, Study Description) in the headers.
+- Which protocol hangs depends on what the study fills ([No blank panes](#no-blank-panes)), so give a header of every series. While you don't
+  have them, name the study in `incomplete`: panes that name a series wait for it, and what is missing counts as still to
+  come. The same for `searching`: the pane for a prior is kept, where without it a series of the current study may take it. Ask again
+  when more is known. Before these two came (`FEATURES` without `filled-panes`) what you gave was always taken for all there is.
 - `volumes`: by study, the series that a pane will show in MPR or 3D, whose volume is worth preparing (the preparer's
   `volumes`, [Preparing without a viewer](#preparing-without-a-viewer)). Empty when no pane has a view.
 - `priors`: the studies that will be hung beside the current one, up to three: what to download. Which they are depends on
@@ -2276,7 +2319,8 @@ ones you gave no header for are listed together, as their `series`. With every h
 `complete` (or give the count in each header), and nothing is listed by `series`. The same input always gives the same
 output.
 
-`selectProtocol(study, protocols, related)` gives the protocol for `{ modalities, bodyParts, description }`. One for
+`selectProtocol(study, protocols, related)` gives the first choice for `{ modalities, bodyParts, description }`, by the protocols' rules
+alone. It knows no series: which one hangs in the end `planOpen` says. One for
 several studies is chosen only when `related`, the summaries of the patient's other studies, has all the others; give `study` its
 `studyInstanceUID` and `studyDate` then. `planOpen` does so with its `candidates`, and those studies are in `priors`.
 `selectPrior(current, related)` gives the latest prior's summary, or `null` (see [Prior studies](#prior-studies)).
