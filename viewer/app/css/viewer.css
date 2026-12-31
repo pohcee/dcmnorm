@@ -3314,6 +3314,13 @@ body.dv-opening .thumb-progress {
   overflow: visible;
 }
 
+/* While the view is given for a new size of the pane (ViewportController._drawAtNewSize): no way from one to the other. */
+.pane-resized .viewer-image,
+.pane-resized .viewer-pr-annotations,
+.pane-resized .viewport-crosshair-overlay {
+  transition: none;
+}
+
 /* Measurements (src/viewer/measurements.js): drawn in the pane's own CSS pixels (never CSS-transformed -
    ViewportController re-projects them on every view change, so text stays upright); colours are attributes set
    from DVMeasurements.STYLE, shared with the snapshot canvas. Below the HUD (z-index 6). */

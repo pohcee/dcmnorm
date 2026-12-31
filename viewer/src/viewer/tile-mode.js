@@ -353,6 +353,15 @@
       });
     }
 
+    // render(), drawn in this frame and not in the next one.
+    drawNow() {
+      this.render();
+      if (!this._raf) return;
+      this.win.cancelAnimationFrame(this._raf);
+      this._raf = 0;
+      this._draw();
+    }
+
     // A failed cell is tried again once it has left the screen and comes back (or the grid changes). Done on every
     // render request, not only in the frame's draw: a page away and back within one frame still leaves the screen.
     _forgetErrorsOffScreen() {

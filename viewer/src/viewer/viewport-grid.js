@@ -1085,6 +1085,8 @@ class ViewportGrid {
     controller.displayTissueBoxes = this._tissueBoxes;
     controller.getScreenCalibration = () => this.surfaceCalibration(controller.surfaceId);
     controller.onDisplayChanged = () => this._scheduleDisplayRefresh();
+    // A pane of another size may change the group's scale: known before that size is painted.
+    controller.onResized = () => this._runDisplayRefresh();
 
     // Any pane is a drop target regardless of selection - dragstart payload format (JSON
     // {studyUid, seriesIndex, sop?} under "application/json") comes from series-panel.js's thumbnails.
@@ -1592,14 +1594,17 @@ class ViewportGrid {
   _scheduleDisplayRefresh() {
     if (this._displayRefreshPending) return;
     this._displayRefreshPending = true;
-    const run = () => {
-      if (!this._displayRefreshPending) return;
-      this._displayRefreshPending = false;
-      this._refreshDisplay();
-    };
+    const run = () => this._runDisplayRefresh();
     const win = typeof window !== "undefined" ? window : null;
     if (win && typeof win.requestAnimationFrame === "function") win.requestAnimationFrame(run);
     if (typeof setTimeout === "function") setTimeout(run, 100);
+  }
+
+  // The refresh that is waiting, if any.
+  _runDisplayRefresh() {
+    if (!this._displayRefreshPending) return;
+    this._displayRefreshPending = false;
+    this._refreshDisplay();
   }
 
   // The group scale: the largest CSS px per mm at which every `size: "group"` pane's fit box fits its own pane

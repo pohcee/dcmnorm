@@ -3170,6 +3170,7 @@
 .dv-viewer:not(#_) .tile-label-error { color: #fff; background: rgba(160, 0, 0, 0.85); }
 .dv-viewer:not(#_) .viewer-pr-annotations { position: absolute; top: 0; left: 0; width: 100%; height: 100%; display: none; transform-origin: center center; transition: transform 90ms linear; pointer-events: none; overflow: visible; }
 .dv-viewer:not(#_) .viewport-crosshair-overlay { position: absolute; top: 0; left: 0; width: 100%; height: 100%; transform-origin: center center; transition: transform 90ms linear; pointer-events: none; overflow: visible; }
+.dv-viewer:not(#_) .pane-resized .viewer-image, .dv-viewer:not(#_) .pane-resized .viewer-pr-annotations, .dv-viewer:not(#_) .pane-resized .viewport-crosshair-overlay { transition: none; }
 .dv-viewer:not(#_) .viewer-measurements { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; z-index: 5; }
 .dv-viewer:not(#_) .viewer-cad-marks { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; z-index: 4; }
 .dv-viewer:not(#_) .viewer-cad-marks .measure-label, .dv-viewer:not(#_) .viewer-measurements .measure-label { font-family: -apple-system, "Segoe UI", Roboto, Arial, sans-serif; font-variant-numeric: tabular-nums; }

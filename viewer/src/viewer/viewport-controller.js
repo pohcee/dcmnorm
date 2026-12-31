@@ -692,6 +692,7 @@ class ViewportController {
     this.displayTissueBoxes = null;
     this.getScreenCalibration = null;
     this.onDisplayChanged = null;
+    this.onResized = null; // the pane was drawn at a new size, in the frame that shows it
     this.currentRenderedImageSrc = "";
     this.currentRenderedMimeType = "";
     this.dragState = null;
@@ -825,7 +826,9 @@ class ViewportController {
       if (rect) this.$root.toggleClass("pane-low", rect.height < VC_LOW_PANE_PX);
       if (rect && DV.viewerConfig && DV.viewerConfig.paneResized) DV.viewerConfig.paneResized(this, rect.height);
       if (this._isPdfShown()) this._pdfView.relayout();
+      const settled = !this._resizeTimer;
       this.scheduleViewportRender();
+      this._drawAtNewSize({ settled });
       this._renderMeasurements();
     });
     this._resizeObserver.observe(this.$root.find(".viewport-area")[0]);
@@ -5198,25 +5201,10 @@ class ViewportController {
     // doc (a Presentation State/KOS reference-list pseudo-series' own seriesInstanceUID is never
     // the real series a resident volume was actually uploaded under).
     const residentCheckSeriesInfo = this._resolveGpuTierSeriesInfo(selected);
-    if (gpuUpgradeEligible && this.mprController.isResidentVolumeFor(residentCheckSeriesInfo)) {
-      const applied = this.mprController.drawInstanceAsPlaneFromVolume(
-        residentCheckSeriesInfo, selected.sopInstanceUID, effectiveWindowCenter, effectiveWindowWidth,
-      );
-      if (applied) {
-        this.showGpuCanvas();
-        this.applyViewerImageState();
-        this.applyPresentationStateVisualsForCurrentImage(selected);
-        this.currentWindowCenter = applied.windowCenter;
-        this.currentWindowWidth = applied.windowWidth;
-        this.updateQualityHud(DV.classifyDisplayQuality({
-          mode: "client",
-          lossless: applied.lossless,
-          downsampled: applied.downsampled,
-          sourceIsLossy: !!lossySourceSyntax,
-        }));
-        finishRenderUi();
-        return;
-      }
+    const asWindowed = { windowCenter: effectiveWindowCenter, windowWidth: effectiveWindowWidth, lossySourceSyntax };
+    if (gpuUpgradeEligible && this._drawFromVolume(selected, residentCheckSeriesInfo, asWindowed)) {
+      finishRenderUi();
+      return;
     }
 
     // Same already-warm idea, for the frame-stack tier (see _performFrameStackUpgrade): a
@@ -5249,23 +5237,7 @@ class ViewportController {
         }
       }
       if (stackLayer != null && renderer && renderer.stackTexture) {
-        const stackMeta = renderer.stackMeta;
-        const layerDefaults = renderer.stackLayerDefaults(stackLayer);
-        const windowCenter = effectiveWindowCenter != null ? effectiveWindowCenter : layerDefaults.windowCenter;
-        const windowWidth = effectiveWindowWidth != null ? effectiveWindowWidth : layerDefaults.windowWidth;
-        renderer.resize();
-        renderer.drawStackFrame({ layer: stackLayer, zoom: this._gpuFrameFitZoom(renderer, stackMeta), centred: true, windowCenter, windowWidth });
-        this.showGpuCanvas();
-        this.applyViewerImageState();
-        this.applyPresentationStateVisualsForCurrentImage(selected);
-        this.currentWindowCenter = windowCenter != null ? windowCenter : null;
-        this.currentWindowWidth = windowWidth != null ? windowWidth : null;
-        this.updateQualityHud(DV.classifyDisplayQuality({
-          mode: "client",
-          lossless: stackMeta.lossless,
-          downsampled: stackMeta.downsampled,
-          sourceIsLossy: !!lossySourceSyntax,
-        }));
+        this._drawFromStack(selected, stackLayer, asWindowed);
         finishRenderUi();
         return;
       }
@@ -5285,31 +5257,10 @@ class ViewportController {
     // settle-debounced upgrade fires ~400ms later) - a lossy-then-lossless flash on every single
     // W/L adjustment, even though the texture that redraw needs was already sitting right there.
     //
-    // Deliberately inlined here (mirroring the volume/stack blocks above) rather than routed
-    // through _renderCurrentSeriesImageViaGpu: nothing has to be fetched or waited for.
-    if (gpuUpgradeEligible) {
-      const frameKey = this._frameKey(selected, requestFrameIndex);
-      const renderer = this.mprController.gpuRenderer;
-      if (this._gpuFrameTextureKey === frameKey && renderer && renderer.frameTexture) {
-        const frameMeta = renderer.frameMeta;
-        const windowCenter = effectiveWindowCenter != null ? effectiveWindowCenter : frameMeta.defaultWindowCenter;
-        const windowWidth = effectiveWindowWidth != null ? effectiveWindowWidth : frameMeta.defaultWindowWidth;
-        renderer.resize();
-        renderer.drawFrame({ zoom: this._gpuFrameFitZoom(renderer, frameMeta), centred: true, windowCenter, windowWidth });
-        this.showGpuCanvas();
-        this.applyViewerImageState();
-        this.applyPresentationStateVisualsForCurrentImage(selected);
-        this.currentWindowCenter = windowCenter != null ? windowCenter : null;
-        this.currentWindowWidth = windowWidth != null ? windowWidth : null;
-        this.updateQualityHud(DV.classifyDisplayQuality({
-          mode: "client",
-          lossless: frameMeta.lossless,
-          downsampled: frameMeta.downsampled,
-          sourceIsLossy: !!lossySourceSyntax,
-        }));
-        finishRenderUi();
-        return;
-      }
+    // Not routed through _renderCurrentSeriesImageViaGpu: nothing has to be fetched or waited for.
+    if (gpuUpgradeEligible && this._drawFromFrameTexture(selected, requestFrameIndex, asWindowed)) {
+      finishRenderUi();
+      return;
     }
 
     // Neither of the above matched (nothing uploaded to THIS pane's own GPU renderer yet for
@@ -5575,6 +5526,53 @@ class ViewportController {
   // same pixels, lossless where the file is - so nothing waits for the whole series. The pane keeps what it shows
   // (the placeholder, or the previous image) until the texture is drawn.
   // -> true: drawn; null: superseded (a newer selection's render draws); false: the texture failed (render instead).
+  // An image drawn from what the pane's renderer holds, with nothing to fetch or to wait for: from the series' volume, from
+  // its layer of the stack, or from its own texture. Each draws at the pane's size and says whether it did. The window
+  // (`windowCenter`, `windowWidth`) is the texture's own where none is given.
+  _drawFromVolume(selected, seriesInfo, { windowCenter, windowWidth, lossySourceSyntax }) {
+    if (!this.mprController.isResidentVolumeFor(seriesInfo)) return false;
+    const applied = this.mprController.drawInstanceAsPlaneFromVolume(seriesInfo, selected.sopInstanceUID, windowCenter, windowWidth);
+    if (!applied) return false;
+    this._showDrawn(selected, applied, applied, lossySourceSyntax);
+    return true;
+  }
+
+  _drawFromStack(selected, layer, { windowCenter, windowWidth, lossySourceSyntax }) {
+    const renderer = this.mprController.gpuRenderer;
+    const defaults = renderer.stackLayerDefaults(layer);
+    const drawWindow = {
+      windowCenter: windowCenter != null ? windowCenter : defaults.windowCenter,
+      windowWidth: windowWidth != null ? windowWidth : defaults.windowWidth,
+    };
+    renderer.resize();
+    renderer.drawStackFrame({ layer, zoom: this._gpuFrameFitZoom(renderer, renderer.stackMeta), centred: true, ...drawWindow });
+    this._showDrawn(selected, drawWindow, renderer.stackMeta, lossySourceSyntax);
+  }
+
+  _drawFromFrameTexture(selected, frameIndex, { windowCenter, windowWidth, lossySourceSyntax }) {
+    const renderer = this.mprController.gpuRenderer;
+    if (this._gpuFrameTextureKey !== this._frameKey(selected, frameIndex) || !renderer || !renderer.frameTexture) return false;
+    const { frameMeta } = renderer;
+    const drawWindow = {
+      windowCenter: windowCenter != null ? windowCenter : frameMeta.defaultWindowCenter,
+      windowWidth: windowWidth != null ? windowWidth : frameMeta.defaultWindowWidth,
+    };
+    renderer.resize();
+    renderer.drawFrame({ zoom: this._gpuFrameFitZoom(renderer, frameMeta), centred: true, ...drawWindow });
+    this._showDrawn(selected, drawWindow, frameMeta, lossySourceSyntax);
+    return true;
+  }
+
+  // What one of these drew is what the pane shows now.
+  _showDrawn(selected, { windowCenter, windowWidth }, { lossless, downsampled }, lossySourceSyntax) {
+    this.showGpuCanvas();
+    this.applyViewerImageState();
+    this.applyPresentationStateVisualsForCurrentImage(selected);
+    this.currentWindowCenter = windowCenter != null ? windowCenter : null;
+    this.currentWindowWidth = windowWidth != null ? windowWidth : null;
+    this.updateQualityHud(DV.classifyDisplayQuality({ mode: "client", lossless, downsampled, sourceIsLossy: !!lossySourceSyntax }));
+  }
+
   async _renderStoredImage(selected, requestFrameIndex, effectiveWindowCenter, effectiveWindowWidth, lossySourceSyntax) {
     const stillCurrent = () => this.isCurrentImageSelection(selected.seriesInstanceUID, selected.sopInstanceUID, requestFrameIndex);
     if (this._freshSeriesSelection) {
@@ -8070,6 +8068,59 @@ class ViewportController {
       this.studyStore.refreshCacheStateForWindowLevelChange(seriesId, plan.seriesWindowCenter, plan.seriesWindowWidth);
       this.studyStore.prefetchSeriesForWindowLevelChange(this.studyEntry, seriesId, plan.seriesWindowCenter, plan.seriesWindowWidth);
     });
+  }
+
+  // The pane has another size, and the frame that shows it isn't painted yet. The canvases have the pane's size by CSS: what
+  // was drawn for the old one would be stretched to the new shape. So what the pane holds is drawn again now, and only what
+  // must be asked for waits until the size has settled (scheduleViewportRender).
+  // `settled`: false while the size goes on changing, where 3D is drawn as while it is turned.
+  _drawAtNewSize({ settled }) {
+    if (this.destroyed || !this.selectedSeries) return;
+    const slide = this._openSlideViewport();
+    if (slide) {
+      slide.drawNow();
+      return;
+    }
+    if (this._slideOwnsPane()) return;
+    if (this.tileMode && this.tileMode.active) {
+      this.tileMode.drawNow();
+      return;
+    }
+    if (this.mprController.active) {
+      this.mprController.drawAtNewSize({ settled });
+      return;
+    }
+    // The transforms have a transition for the reader's steps. Here the view belongs to the size.
+    this.$root.addClass("pane-resized");
+    try {
+      this._drawShownImage();
+      if (this.onResized) this.onResized();
+      this.$root.find(".viewer-image, .viewer-pr-annotations, .viewport-crosshair-overlay").each((_, el) => void this.win.getComputedStyle(el).transform);
+    } finally {
+      this.$root.removeClass("pane-resized");
+    }
+  }
+
+  _drawShownImage() {
+    const selected = this.isImageSelectionActive() ? this.getSelectedImageInstance() : null;
+    const frameIndex = this.selectedFrameIndex;
+    if (!selected || this._drawnKey !== this._frameKey(selected, frameIndex)) return;
+    // An <img> keeps its shape by itself.
+    if (!this.getGpuCanvasElement().getClientRects().length) {
+      this._applyDisplayRule();
+      return;
+    }
+    const shown = {
+      windowCenter: this.currentWindowCenter,
+      windowWidth: this.currentWindowWidth,
+      lossySourceSyntax: DV.lossySourceSyntax(this.findInstanceMetadataBySop(selected.seriesInstanceUID, selected.sopInstanceUID)),
+    };
+    const seriesInfo = this._resolveGpuTierSeriesInfo(selected);
+    if (this._drawFromVolume(selected, seriesInfo, shown)) return;
+    const renderer = this.mprController.gpuRenderer;
+    const layer = renderer && renderer.stackTexture ? this._resolveStackLayerIfResident(selected, frameIndex, seriesInfo) : null;
+    if (layer != null) this._drawFromStack(selected, layer, shown);
+    else this._drawFromFrameTexture(selected, frameIndex, shown);
   }
 
   scheduleViewportRender() {

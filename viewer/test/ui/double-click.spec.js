@@ -179,3 +179,75 @@ test.describe("with a finger", () => {
     });
   }
 });
+
+// The picture is never stretched to the pane's new shape: what the pane holds is drawn at the new size in the frame that
+// shows that size. An observer made after the pane's own sees each change of size after the pane did, before it is painted.
+async function watchSizes(page) {
+  await page.evaluate(() => {
+    const el = DV.viewportGrid.controllers[0].$root.find(".viewport-area")[0];
+    window.__picture = () => {
+      const canvas = [...el.querySelectorAll(".viewer-gpu-canvas, .viewer-tile-canvas")].find((one) => one.getClientRects().length > 0 && getComputedStyle(one).visibility !== "hidden");
+      const copy = document.createElement("canvas");
+      [copy.width, copy.height] = [canvas.width, canvas.height];
+      const ctx = copy.getContext("2d");
+      ctx.drawImage(canvas, 0, 0);
+      const lit = ctx.getImageData(0, 0, copy.width, copy.height).data.some((value, i) => i % 4 < 3 && value > 60);
+      return { pane: `${el.clientWidth}x${el.clientHeight}`, canvas: `${canvas.width}x${canvas.height}`, lit, transform: canvas.style.transform, url: copy.toDataURL() };
+    };
+    window.__sizes = [];
+    new ResizeObserver(() => el.clientWidth && window.__sizes.push(window.__picture())).observe(el);
+  });
+  await expect.poll(() => page.evaluate(() => window.__sizes.length)).toBe(1); // the observer tells of the size it starts with
+}
+
+// `same`: the first picture at the new size is the one that stays (a slide's gets sharper tiles).
+async function isDrawnAtOnce(page, resize, { same = true } = {}) {
+  await page.evaluate(() => { window.__sizes = []; });
+  await resize();
+  await expect.poll(() => page.evaluate(() => window.__sizes.length)).toBeGreaterThan(0);
+  await page.waitForFunction(() => !DV.viewportGrid.controllers[0]._resizeTimer);
+  await page.waitForTimeout(300);
+  const { sizes, last } = await page.evaluate(() => ({ sizes: window.__sizes, last: window.__picture() }));
+  for (const one of sizes) {
+    expect(one.canvas).toBe(one.pane);
+    expect(one.lit).toBe(true);
+  }
+  const first = sizes[sizes.length - 1];
+  expect(first.pane).toBe(last.pane);
+  expect(first.transform).toBe(last.transform);
+  if (same) expect(first.url === last.url).toBe(true);
+}
+
+for (const kind of ["stack", "volume", "tiles", "mpr", "3d", "slide"]) {
+  test(`the picture is drawn at the pane's new size at once: ${kind}`, async ({ page }) => {
+    test.setTimeout(120000);
+    await openKind(page, kind === "volume" ? "tiles" : kind, { panes: 2 });
+    if (kind === "volume") {
+      await page.evaluate(() => DV.viewportGrid.controllers[0].setTileGrid("1x1"));
+      await expect.poll(() => page.evaluate(() => {
+        const c = DV.viewportGrid.controllers[0];
+        return c.mprController.isResidentVolumeFor(c.selectedSeries);
+      }), { timeout: 30000 }).toBe(true);
+    }
+    if (kind === "stack") await expect.poll(() => page.evaluate(() => DV.viewportGrid.controllers[0]._currentDisplayMode), { timeout: 30000 }).toBe("client");
+    await page.waitForTimeout(500);
+    await watchSizes(page);
+    // A double-click on a tile is the tile's.
+    const resize = kind === "tiles"
+      ? () => page.evaluate(() => DV.viewportGrid.toggleMaximize(DV.viewportGrid.controllers[0]))
+      : () => area(page).dblclick({ position: { x: 60, y: 200 } });
+    for (let i = 0; i < 2; i += 1) await isDrawnAtOnce(page, resize, { same: kind !== "slide" });
+  });
+}
+
+for (const size of ["fit", "group"]) {
+  test(`a display rule follows the pane's new size at once: ${size}`, async ({ page }) => {
+    test.setTimeout(120000);
+    await openKind(page, "stack", { panes: 2 });
+    await expect.poll(() => page.evaluate(() => DV.viewportGrid.controllers.map((c) => c._currentDisplayMode)), { timeout: 30000 }).toEqual(["client", "client"]);
+    await page.evaluate((how) => DV.viewportGrid.controllers.forEach((c) => c.applyDisplayRule({ align: "left", size: how })), size);
+    await page.waitForTimeout(500);
+    await watchSizes(page);
+    for (let i = 0; i < 2; i += 1) await isDrawnAtOnce(page, () => area(page).dblclick({ position: { x: 60, y: 200 } }));
+  });
+}
