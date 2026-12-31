@@ -785,6 +785,7 @@ class PaneFusion {
     const c = this.controller;
     const mpr = c.mprController;
     if (!mpr || !mpr.gpuRenderer || c.destroyed || c.waitsForImage) return;
+    if (c.objectIcons) c.objectIcons.render(); // those of the overlay come and go with it
     if (mpr.active) {
       if (!mpr.gpuMode) mpr.drawAgainWhileFilling();
       else if (!mpr.isVolumeRendering() && this._baseIsCurrent()) mpr._drawGpuPlane();

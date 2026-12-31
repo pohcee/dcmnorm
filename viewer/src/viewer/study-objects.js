@@ -271,12 +271,12 @@
     return [...others, mine];
   }
 
-  // Whether one that is read is drawn in a plane or a volume of these images: it lies on them, or in their space.
-  function isOfVolume({ state, slide, model, studyUid }, series) {
+  // Whether one that is read is drawn in a plane or a volume of these images of `entry`: it lies on them, or in their space.
+  function isOfVolume({ state, slide, model, studyUid, patientId }, { entry, sops: series }) {
     if (state !== "ready" || slide || !model) return false;
+    if (studyUid !== entry.studyInstanceUID && (!patientId || patientId !== textOf((entry.metadata || {}).PatientID))) return false;
     const { frameOfReference, planes = [] } = model.grid;
-    const entry = DV.studyStore && DV.studyStore.getEntry(studyUid);
-    const header = frameOfReference && entry ? headerOf(entry, series[0]) : null;
+    const header = frameOfReference ? headerOf(entry, series[0]) : null;
     if (header && textOf(header.FrameOfReferenceUID)) return textOf(header.FrameOfReferenceUID) === frameOfReference;
     const all = new Set(series);
     return planes.some((plane) => (plane.sources || []).some(({ sop }) => all.has(sop)));
@@ -315,15 +315,27 @@
         if (record.state === "listed") store.describe(record);
         return record.state === "ready" ? !!record.slide && !!store.placeOnSlide(record, slide.place) : slide.sops.some((sop) => object.images.has(sop));
       }
-      if (series) return isOfVolume(record, series) || series.some((sop) => object.images.has(sop));
+      if (series) return isOfVolume(record, series) || series.sops.some((sop) => object.images.has(sop));
       return store.isOf(record, study, image, named);
     });
   }
 
-  // The images that a pane shows: [{ sop, frame, image, metadata } | { slide: { place, sops } } | { series }].
+  // The series that is fused over a pane's planes, while it is drawn where it belongs: { studyEntry, seriesInfo }, or null. In 3D none is.
+  function overlayOn({ mprController: mpr, _fusion: fusion }) {
+    if (!mpr || !mpr.active || mpr.isVolumeRendering() || !fusion || !fusion.active || !fusion.overlay || fusion.overlay.hidden) return null;
+    return fusion.isOfShown() && fusion.isAligned() ? fusion.overlay : null;
+  }
+
+  // The images that a pane shows: [{ sop, frame, image, metadata } | { slide: { place, sops } } | { series: { entry, sops } }].
   function shownIn(controller) {
     const { measureOverlay: overlay, selectedSeries } = controller;
     if (!overlay || !controller.studyEntry || !selectedSeries) return [];
+    // Planes and 3D are of whole series. Nothing can be measured in 3D: the measurements know no image there.
+    if (controller.mprController && controller.mprController.active) {
+      const fused = overlayOn(controller);
+      return [[controller.studyEntry, selectedSeries], ...(fused ? [[fused.studyEntry, fused.seriesInfo]] : [])]
+        .map(([entry, series]) => ({ sop: null, frame: null, series: { entry, sops: DV.getSeriesImageInstances(series).map((inst) => inst.sopInstanceUID) } }));
+    }
     return overlay._shownContexts().map((ctx) => {
       if (ctx.mode === "slide") {
         const slide = DV.segmentationSlideOf ? DV.segmentationSlideOf(controller) : null;
@@ -331,7 +343,6 @@
         const sops = [...levels, ...members].map((inst) => inst && inst.sopInstanceUID).filter(Boolean);
         return { sop: ctx.sopUid, frame: null, slide: { place: slide, sops } };
       }
-      if (ctx.mode === "mpr") return { sop: null, frame: null, series: DV.getSeriesImageInstances(selectedSeries).map((inst) => inst.sopInstanceUID) };
       return { sop: ctx.sopUid, frame: ctx.frameIndex, metadata: ctx.metadata, image: DV.segmentationImageOf(ctx.sopUid, ctx.frameIndex, ctx.metadata) };
     });
   }
@@ -343,7 +354,9 @@
     const flat = shown.filter((one) => !one.series);
     const out = [];
     const seen = new Set(); // the files of one pyramid are one
-    for (const object of [...current(entry), ...unlisted(entry)]) {
+    // Of another study that is fused over this one, what is drawn with its series.
+    const others = shown.filter(({ series }) => series && series.entry !== entry).flatMap(({ series }) => list(series.entry).filter((object) => recordOf(object)));
+    for (const object of [...current(entry), ...others, ...unlisted(entry)]) {
       if (!isOnImages(object)) continue;
       const record = recordOf(object);
       if (record) {
@@ -557,9 +570,10 @@
       if (!this.el || this.c.destroyed) return;
       const { c } = this;
       const { mprController: mpr, tileMode: tiles } = c;
+      const fused = c.studyEntry && c.selectedSeries ? overlayOn(c) : null;
       const at = c.studyEntry && c.selectedSeries ? [
         revision, c.studyEntry.studyInstanceUID, c.selectedSeries.seriesInstanceUID, c.seriesIndex, !!c.selectedSeries.isKosReference, c.activeContainerInstanceIndex, c.selectedSeriesImageIndex,
-        c.selectedFrameIndex, !!(mpr && mpr.active), tiles && tiles.active ? tiles.grid : "", c.isImageSelectionActive(), !!(c.slideViewport && c.slideViewport.active), (c.activePresentationStateSops || []).join(),
+        c.selectedFrameIndex, !!(mpr && mpr.active), fused ? fused.seriesInfo.seriesInstanceUID : "", tiles && tiles.active ? tiles.grid : "", c.isImageSelectionActive(), !!(c.slideViewport && c.slideViewport.active), (c.activePresentationStateSops || []).join(),
       ].join("|") : "";
       const { seriesList = null, metadata = null } = c.studyEntry || {};
       if (this._key === at && this._list === seriesList && this._metadata === metadata) return;
