@@ -51,8 +51,30 @@ test("the source of the Imaging Data Commons is one that the start screen takes"
   assert.deepEqual(idc.connect, ["https://api.imaging.datacommons.cancer.gov", "https://storage.googleapis.com", "https://proxy.imaging.datacommons.cancer.gov"]);
   assert.throws(() => idc({ collections: "nlst" }), TypeError);
   assert.throws(() => idc({ modalities: [] }), TypeError);
+  assert.throws(() => idc({ onOpened: "yes" }), TypeError);
   assert.deepEqual(askedOf(new URLSearchParams("idc=1.2.3&series=1.2.4")), { study: "1.2.3", series: "1.2.4" });
   assert.equal(askedOf(new URLSearchParams("idc=hello")), null);
+});
+
+test("a study's sources: its series by publication and license, the collection's own images first; titles by their ids", async () => {
+  const { API, studyOf, titlesOf } = await import("../src/sources/idc/api.js");
+  const row = (uid, modality, analysis, doi, license = "CC BY 4.0") => ({ SeriesInstanceUID: uid, Modality: modality, SeriesDescription: `of ${uid}`, collection_id: "nlst", analysis_result_id: analysis, source_DOI: doi, license_short_name: license });
+  const asked = [];
+  globalThis.fetch = async (url, { body }) => {
+    const { sql, params } = JSON.parse(body);
+    asked.push({ sql, params });
+    if (sql.includes("FROM collections_index")) return Response.json({ rows: [{ collection_id: "nlst", collection_name: "National Lung" }] });
+    if (sql.includes("FROM analysis_results_index")) return Response.json({ rows: [{ analysis_result_id: "ts", analysis_result_title: null }] });
+    return Response.json({ rows: [row("1", "SEG", "ts", "10.1/ts"), row("2", "SEG", "ts", "10.1/ts"), row("3", "CT", null, "10.1/nlst"), row("4", "SR", "other", "javascript:alert(1)"), row("5", "CT", null, "10.1/nlst", "CC BY 3.0")] });
+  };
+  const { about } = await studyOf(API, "1.2");
+  assert.deepEqual(about.sources.map(({ analysis, license, doi, series }) => [analysis, license, doi, series.map(({ uid }) => uid)]), [
+    [null, "CC BY 4.0", "10.1/nlst", ["3"]], [null, "CC BY 3.0", "10.1/nlst", ["5"]], ["ts", "CC BY 4.0", "10.1/ts", ["1", "2"]], ["other", "CC BY 4.0", null, ["4"]],
+  ]);
+  assert.deepEqual(about.dois, ["10.1/ts", "10.1/nlst"]);
+  assert.deepEqual(about.sources[0].series[0], { uid: "3", modality: "CT", name: "of 3" });
+  assert.deepEqual([...(await titlesOf(API, about.sources))], [["nlst", "National Lung"]]);
+  assert.deepEqual(asked.slice(1).map(({ params }) => params), [["nlst"], ["ts", "other"]]);
 });
 
 test("what may be pasted: a UID, or a link of a viewer or a DICOMweb service", async () => {

@@ -54,6 +54,15 @@ let sample = null; // its bar and its provider, also for "Try again"
 // The Imaging Data Commons (src/sources/idc), on the start screen and by ?idc=<StudyInstanceUID>[&series=<SeriesInstanceUID>]: where this page is built with it.
 const hasIdc = isPublic && !!document.querySelector('meta[name="dv-idc"][content="on"]');
 const sources = () => import("../src/sources/index.js");
+// This page's address with a study of it, or with none. The other words of it (?lang=) stay.
+function addressOf(study, series) {
+  const url = new URL(location.href);
+  for (const [name, uid] of [["idc", study], ["series", series]]) {
+    if (uid) url.searchParams.set(name, uid);
+    else url.searchParams.delete(name);
+  }
+  return url.href;
+}
 async function openIdc({ study, series }) {
   const { idcStudy } = await sources();
   const { storage, studyUid, credit, showSeries } = idcStudy({ studyUid: study, series });
@@ -64,10 +73,7 @@ async function openIdc({ study, series }) {
     sink: new globalThis.DVSinks.DownloadSink({ doc: document }),
     branding: { links: true, subtitle: "Imaging Data Commons" },
     onOpen: async () => {
-      if (!(await session.close())) return;
-      const url = new URL(location.href);
-      for (const name of ["idc", "series"]) url.searchParams.delete(name);
-      location.assign(url.href);
+      if (await session.close()) location.assign(addressOf(null));
     },
   });
   session.statusSlot().append(credit);
@@ -78,7 +84,16 @@ async function openIdc({ study, series }) {
 async function startScreen() {
   if (!hasIdc) return start();
   const { dicomweb, gcs, idc } = await sources();
-  return start({ startScreen: { sources: ["folder", "files", idc(), gcs(), dicomweb(), "drop"] } });
+  // A study that is opened here has its address, so that it can be passed on. "Open..." leads back to the start screen, not to the study again.
+  const onOpened = ({ studyUid, series }) => history.replaceState(history.state, "", addressOf(studyUid, series));
+  const session = await start({
+    startScreen: { sources: ["folder", "files", idc({ onOpened }), gcs(), dicomweb(), "drop"] },
+    onOpen: async () => {
+      if (!new URLSearchParams(location.search).has("idc")) location.reload();
+      else if (await session.close()) location.assign(addressOf(null));
+    },
+  });
+  return session;
 }
 async function begin() {
   if (!isPublic) return start();
