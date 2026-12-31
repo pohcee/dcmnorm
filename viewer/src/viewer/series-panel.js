@@ -45,6 +45,8 @@ function slideBadge({ slide, slideChannels: channels }) {
   return `<div class='thumb-badge thumb-slide-icon' ${channels > 1 ? "data-channels " : ""}title='${DV.escapeHtml(title)}'><svg viewBox='0 0 12 12' width='12' height='12' aria-hidden='true'><path fill='${top}' d='M6 .5 8 3.5H4z'/><path fill='${middle}' d='M3.4 4.5h5.2l1.6 3H1.8z'/><path fill='${base}' d='M1.3 8.5h9.4l1.3 3H0z'/></svg></div>`;
 }
 
+const listedAt = ({ studyDate, studyTime }) => `${studyDate || ""}${studyTime || ""}`;
+
 class SeriesPanel {
   constructor(studyStore, containerEl) {
     this.studyStore = studyStore;
@@ -238,7 +240,33 @@ class SeriesPanel {
     const desc = StudyDescription || (known ? t("(No description)") : "");
     record.$panel.find(".study-panel-desc").text(desc).attr("title", desc);
     record.$panel.find(".study-panel-date").text(seriesPanelFormatStudyDate(StudyDate) || (known ? t("Unknown date") : ""));
+    if (known) {
+      const { studyDate, studyTime } = DV.studySummary(entry);
+      record.summary = { ...record.summary, studyDate, studyTime, studyDescription: StudyDescription || "" };
+      this._place(studyUid);
+    }
     this.refreshArrival();
+  }
+
+  // The studies as a list has them, the newest first. The open study is before others of the same time, and before all of
+  // them while its own is not known yet.
+  inOrder(studies) {
+    const isOpen = (summary) => summary.studyInstanceUID === this.currentStudyUid;
+    const at = (summary) => listedAt(summary) || (this._isKnown(summary, isOpen(summary)) ? "" : "\uffff");
+    const compare = (a, b) => (a === b ? 0 : a > b ? -1 : 1);
+    return [...studies].sort((a, b) => compare(at(a), at(b)) || isOpen(b) - isOpen(a));
+  }
+
+  // A study's date is known only now, or was corrected: the others go to their side of it. Its own panel isn't moved, which
+  // would take the focus and its pictures' place from the reader.
+  _place(studyUid) {
+    const { $panel } = this.panels.get(studyUid);
+    const order = this.inOrder([...this.panels.values()].map(({ summary }) => summary)).map((summary) => summary.studyInstanceUID);
+    const place = order.indexOf(studyUid);
+    const panelOf = (uid) => this.panels.get(uid).$panel[0];
+    const isAfter = (uid) => !!($panel[0].compareDocumentPosition(panelOf(uid)) & Node.DOCUMENT_POSITION_FOLLOWING);
+    for (const uid of order.slice(0, place)) if (isAfter(uid)) $panel[0].before(panelOf(uid));
+    for (const uid of order.slice(place + 1).reverse()) if (!isAfter(uid)) $panel[0].after(panelOf(uid));
   }
 
   // Once its series are known: those of its images. What a summary says may name what its reports and key image notes are too.
