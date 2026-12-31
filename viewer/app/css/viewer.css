@@ -3643,6 +3643,8 @@ body.dv-opening .thumb-progress {
   bottom: 0;
   display: none;
   overflow: auto;
+  /* No zoom of the browser's on a double tap: it expands the pane (touch-input.js). */
+  touch-action: manipulation;
   background: var(--card-bg);
   color: var(--text-light);
   padding: 16px 20px 24px;

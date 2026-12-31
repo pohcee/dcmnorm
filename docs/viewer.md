@@ -2861,12 +2861,24 @@ scan isn't blown up. Each page is fitted by itself. 100% is the size the PDF say
 - The pane's menu leaves out what is only an image's: window/level, flips, key image, fusion, saving the image.
 - Nothing can be measured on a PDF: a scan's page doesn't reliably say how large what is on it was.
 
+## One pane on its own
+
+With more than one pane, a double-click on a pane makes it fill its window, and another one brings the layout back (also "Maximize pane"
+and "Restore layout" in its menu). This is so for whatever the pane shows: images, video, a slide, an MPR plane or 3D, a PDF, a structured
+report, a message, or nothing. Each screen has its own. What a double-click means otherwise stays:
+
+- With a measuring or segmenting tool it is the tool's on an image, a slide or an MPR plane, where the tool draws (two points, or the end of a
+  polygon). On a PDF or a report next to it these tools draw nothing, and the double-click expands the pane.
+- On a tile it shows that image in 1x1 ("Tile mode").
+- On a button, a link or a field it does nothing more than two clicks.
+- A report's text is selected by dragging over it. In a layout of one pane, where there is nothing to expand, a double-click selects a word.
+
 ## Touch
 
 On a phone or a tablet the panes take fingers (`viewer/src/viewer/touch-input.js`, feature `touch-input`). A finger is the
 active tool, as the left mouse button is; two fingers zoom and pan whatever the tool is. The browser's own zoom, scrolling,
 text selection and callout never take a touch that starts on an image. A touch that starts on a control in a pane (a HUD
-value, a button, a field, a PDF's pages, a report's text) is the browser's: a tap there is a click, a PDF scrolls (two fingers zoom it, "PDFs" above). A pen that
+value, a button, a field, a PDF's pages, a report's text) is the browser's: a tap there is a click, a PDF scrolls (two fingers zoom it, "PDFs" above). A double tap on a PDF or a report expands the pane, as on an image. A pen that
 the browser gives as a mouse is a mouse. A mouse works as it always has.
 
 | Gesture | What it does |

@@ -947,16 +947,20 @@ class ViewportGrid {
     surface.container.toggleClass("viewport-grid-maximized", !!controller);
   }
 
-  // A double-click that is someone else's: a measuring tool's (it edits a text annotation, or two
-  // clicks place points), a HUD control's, a form field's, or a report's text (selects a word).
+  // A double-click that is not the pane's, whatever the pane shows (images, a slide, a volume, a PDF, a report, a message):
+  // one that something answered already (a polygon ends), one with a tool that draws here (two quick clicks are two points or
+  // dabs; the tool the reader has for the images next to a document draws nothing on the document), or one on a control. A
+  // report's text is no exception: a word there is selected by dragging over it, or by a double-click where there is only
+  // one pane.
   static isPaneDoubleClickIgnored(controller, event) {
     const original = (event && event.originalEvent) || event || {};
     if ((event && typeof event.isDefaultPrevented === "function" && event.isDefaultPrevented()) || original.defaultPrevented) return true;
-    if (controller.isMeasureToolMode && controller.isMeasureToolMode()) return true;
+    const mode = String(controller.viewerToolMode || "");
+    if (/^(measure|segment)-/.test(mode) && controller._canUseMode(mode)) return true;
     const overlay = controller.measureOverlay;
     if (overlay && (overlay.pending || overlay.textInput)) return true;
     const target = event && event.target;
-    return !!(target && target.closest && target.closest("button, input, select, textarea, a, [contenteditable], .viewport-hud-top-right, .viewer-sr"));
+    return !!(target && target.closest && target.closest("button, input, select, textarea, label, a, [contenteditable], [role=button], .viewport-hud-top-right"));
   }
 
   // Tile mode: the tile under the pointer's last position over the pane (_tilePointer), or -1 (off the pane, a gap, not

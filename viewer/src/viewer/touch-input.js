@@ -17,7 +17,8 @@
  * The browser's own handling of these touches (scrolling, page zoom, text selection, the callout, the mouse events
  * it makes of a tap) is prevented: touchstart and touchmove are listened to with passive: false and preventDefault()ed,
  * and Safari's gesture events too. A touch that starts on a control in the pane (a HUD value, a button, a field, a
- * PDF's pages, an SR's text) is left to the browser: a tap there is an ordinary click. A pen that the browser gives as
+ * PDF's pages, an SR's text) is left to the browser: a tap there is an ordinary click. Only a double tap on a PDF or an SR
+ * is a dblclick of this file's, as everywhere in the pane (_followDocument). A pen that the browser gives as
  * a mouse (pointer events) is a mouse, as before; the mouse is never listened to here.
  *
  * TouchGesture is the recogniser, without a DOM (module.exports under node for tests); TouchInput wires one to a pane
@@ -31,6 +32,9 @@ const TOUCH_DOUBLE_TAP_PX = 30; // between the two taps' places
 
 // What a touch put down on the pane leaves to the browser.
 const TOUCH_PASS_THROUGH = "button, a[href], input, select, textarea, label, [contenteditable], [role=button], [data-hud-menu], .hud-registration, .viewer-pdf, .viewer-sr, video";
+// Of these, the ones that are no control: the browser scrolls them and selects their text, and a double tap is the pane's.
+const TOUCH_DOCUMENT = ".viewer-pdf, .viewer-sr";
+const TOUCH_CONTROL = "button, a[href], input, select, textarea, label, [contenteditable], [role=button]";
 
 const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 const middleOf = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
@@ -185,6 +189,7 @@ class TouchInput {
     this.area = controller.$root.find(".viewport-area")[0];
     this.gesture = new TouchGesture();
     this.ids = new Set(); // the touches this pane follows
+    this.documentTaps = new TouchGesture(); // the browser's touches on a document, only to know a double tap
     this.target = null; // what the one finger was put down on
     this.own = null; // a one-finger drag of this file's own: {kind: "mpr-depth" | "slide-pan", last, rest}
     this.timer = null;
@@ -211,6 +216,7 @@ class TouchInput {
     for (const type of ["gesturestart", "gesturechange", "gestureend"]) this.area.removeEventListener(type, this._onGesture, opts);
     this._clearTimer();
     this.gesture = new TouchGesture();
+    this.documentTaps = new TouchGesture();
     this.ids.clear();
     this.own = null;
   }
@@ -220,7 +226,34 @@ class TouchInput {
     this.timer = null;
   }
 
+  // A touch on a document stays the browser's, but for the second tap of a double tap: it is a double click there too (not
+  // every browser makes one of it), and the browser doesn't select a word or make its own.
+  _followDocument(event) {
+    const taps = this.documentTaps;
+    // A touch that ended without an end (its element left the page).
+    const now = new Set(Array.from(event.touches, (t) => t.identifier));
+    if (event.type === "touchstart" && [...taps.touches.keys()].some((id) => !now.has(id))) taps.cancel();
+    for (const touch of Array.from(event.changedTouches)) {
+      const { identifier: id, clientX: x, clientY: y, target } = touch;
+      if (event.type === "touchstart") {
+        if (target && target.closest && target.closest(TOUCH_DOCUMENT) && !target.closest(TOUCH_CONTROL)) taps.down(id, x, y, event.timeStamp);
+      } else if (event.type === "touchmove") {
+        taps.move(id, x, y);
+      } else if (event.type === "touchend") {
+        // Held longer, it selects text.
+        if (taps.start && event.timeStamp - taps.start.t >= TOUCH_LONG_PRESS_MS) taps.longPressDue(taps.seq);
+        const tap = taps.up(id, x, y, event.timeStamp).find((one) => one.type === "tap" && one.count === 2);
+        if (!tap || !event.cancelable) continue;
+        event.preventDefault();
+        this._mouse("dblclick", target, tap.at, { detail: 2 });
+      } else {
+        taps.cancel();
+      }
+    }
+  }
+
   _start(event) {
+    this._followDocument(event);
     // A touch this pane followed that is gone without an end (its element left the page): what it did ends.
     const now = new Set(Array.from(event.touches, (t) => t.identifier));
     if ([...this.ids].some((id) => !now.has(id))) {
@@ -249,6 +282,7 @@ class TouchInput {
   }
 
   _move(event) {
+    this._followDocument(event);
     const moved = Array.from(event.changedTouches).filter((touch) => this.ids.has(touch.identifier));
     this._run(this.gesture.moveAll(moved.map((touch) => ({ id: touch.identifier, x: touch.clientX, y: touch.clientY }))));
     if (moved.length) event.preventDefault();
@@ -256,6 +290,7 @@ class TouchInput {
   }
 
   _end(event) {
+    this._followDocument(event);
     let mine = false;
     for (const touch of Array.from(event.changedTouches)) {
       if (!this.ids.delete(touch.identifier)) continue;
@@ -268,6 +303,7 @@ class TouchInput {
   }
 
   _cancel(event) {
+    this._followDocument(event);
     if (!Array.from(event.changedTouches).some((touch) => this.ids.has(touch.identifier))) return;
     this.ids.clear();
     this._clearTimer();
