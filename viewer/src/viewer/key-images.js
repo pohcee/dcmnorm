@@ -776,8 +776,10 @@
       refreshStars();
       return true;
     },
-    setStored(map) {
+    // isAnew: another reader's, so that the notes known until now are nobody's here.
+    setStored(map, { isAnew = false } = {}) {
       if (!ctx) return;
+      if (isAnew) ctx.notes = new Set();
       setStoredIn(map);
       renderStrip();
     },

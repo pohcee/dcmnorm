@@ -190,6 +190,15 @@ test("key images are in one place, and the star says the same as the icon", asyn
   await expect(star).not.toHaveClass(/is-key|is-noted/);
   await expect(icon).toHaveCount(0);
   await expect(strip.locator(".kis-tile")).toHaveCount(1);
+  // None left: the reader's own note doesn't come back for it. For another reader it is a note as any other.
+  await show(0);
+  await star.click();
+  await expect(strip).toBeHidden();
+  await expect(rows(page, { kind: "key-images" })).toHaveCount(0);
+  await expect(list(page).locator(".ol-count")).toHaveText("3");
+  await page.evaluate(() => DV.KeyImages.setStored({}, { isAnew: true })); // eslint-disable-line no-undef
+  await expect(rows(page, { kind: "key-images" })).toHaveCount(1);
+  await expect(list(page).locator(".ol-count")).toHaveText("4");
 });
 
 test("the thumbnails are as large as a wide sidebar has room for, and are made anew for it", async ({ page }) => {
@@ -206,6 +215,35 @@ test("the thumbnails are as large as a wide sidebar has room for, and are made a
   const [wideWidth, wideHeight] = await size();
   expect(wideWidth / wideHeight).toBeCloseTo(width / height, 1);
   await expect.poll(natural).toBeGreaterThan(was);
+});
+
+test("a thumbnail stays when a larger one can't be had", async ({ page }) => {
+  await open(page);
+  const images = page.locator("#viewer .series-thumb-media img");
+  await expect(images.first()).toBeVisible();
+  const count = await images.count();
+  await page.evaluate(() => {
+    window.__asked = 0;
+    DV.studyStore.loadThumbnail = async () => { window.__asked += 1; throw new Error("no"); }; // eslint-disable-line no-undef
+  });
+  await edge(page).focus();
+  await page.keyboard.press("End");
+  await expect.poll(() => page.evaluate(() => window.__asked)).toBeGreaterThan(0);
+  await page.evaluate(() => new Promise((done) => setTimeout(done, 100)));
+  await expect(images).toHaveCount(count);
+});
+
+test("on a tablet a sidebar that was hidden is there, without the button", async ({ page }) => {
+  await open(page);
+  const fold = page.locator("#viewer .sidebar-fold");
+  await fold.click();
+  await expect(card(page)).toBeHidden();
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+  await cdp.send("Emulation.setEmitTouchEventsForMouse", { enabled: true, configuration: "mobile" });
+  await expect.poll(() => page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(true);
+  await expect(card(page)).toBeVisible();
+  await expect(fold).toBeHidden();
 });
 
 test("the sidebar can be hidden, also after a reload, and what asks for it shows it", async ({ page }) => {

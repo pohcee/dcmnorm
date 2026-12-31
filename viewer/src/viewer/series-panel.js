@@ -596,16 +596,18 @@ class SeriesPanel {
     const kind = seriesInfo.representative ? seriesInfo.representative.kind : null;
     const mediaElem = $(item).find(".series-thumb-media");
     const asked = (item.dvPicture = (item.dvPicture || 0) + 1);
-    this._sizePictures(mediaElem[0]);
+    if (this._sizePictures(mediaElem[0])) queueMicrotask(() => this._loadAgain()); // those of the other studies too
     const show = (src) => {
       if (item.dvPicture !== asked) return;
       const $img = mediaElem.find("img");
+      if (!src && $img.length && item.dvPictureOf === seriesInfo.representative) return; // a larger one failed: the one there is stays
       if (src && $img.attr("src") === src) return;
       $img.remove();
       if (!src) {
         this._setThumbIcon(mediaElem, kind);
         return;
       }
+      item.dvPictureOf = seriesInfo.representative;
       mediaElem.find("span.series-thumb-icon").remove();
       $("<img />").attr("alt", t("Series thumbnail")).attr("src", src).prependTo(mediaElem);
     };
@@ -625,8 +627,11 @@ class SeriesPanel {
 
   /** The sidebar has another width. */
   resized() {
-    const media = this.$container.find(".series-thumb-media")[0];
-    if (!media || !this._sizePictures(media)) return;
+    const media = this.$container.find(".series-thumb-media").toArray().find((el) => el.clientWidth > 0); // one of a study that is open
+    if (media && this._sizePictures(media)) this._loadAgain();
+  }
+
+  _loadAgain() {
     this.panels.forEach((record, studyUid) => {
       const entry = record.built ? this.studyStore.getEntry(studyUid) : null;
       if (!entry) return;

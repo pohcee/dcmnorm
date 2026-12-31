@@ -2571,7 +2571,7 @@
 .dv-viewer:not(#_) .viewer-shell { display: grid; grid-template-columns: min(var(--dv-sidebar-w, 180px), 50%) minmax(0, 1fr); grid-template-rows: auto auto 1fr; gap: 0; height: calc(100% - var(--dv-top-h) - var(--dv-status-h)); margin-top: var(--dv-top-h); padding: 0; overflow-anchor: none; }
 .dv-viewer:not(#_) .viewer-turned { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 1036; max-width: 420px; padding: 10px 14px; border: 1px solid #f0ad4e; border-radius: 4px; background: #6b4510; color: #fff; font-size: 14px; }
 .dv-viewer:not(#_) .viewer-shell.sidebar-hidden:not(.no-sidebar) { grid-template-columns: 18px minmax(0, 1fr); }
-.dv-viewer:not(#_) .viewer-shell.sidebar-hidden > :is(.viewer-card-series, .sidebar-edge), .dv-viewer:not(#_) .viewer-shell.no-sidebar > .sidebar-fold, .dv-viewer:not(#_) :is(.dv-phone, .dv-touch) .sidebar-fold { display: none; }
+.dv-viewer:not(#_) .viewer-shell.sidebar-hidden > :is(.viewer-card-series, .sidebar-edge), .dv-viewer:not(#_) .viewer-shell.no-sidebar > .sidebar-fold, .dv-viewer:not(#_):is(.dv-phone, .dv-touch) .sidebar-fold { display: none; }
 .dv-viewer:not(#_) .sidebar-fold { grid-row: 3; grid-column: 1; align-self: start; justify-self: end; z-index: 3; width: 22px; height: 22px; margin: 7px 4px 0 0; padding: 0; border: 0; border-radius: 4px; background: none; color: var(--text-muted); font-size: 10px; line-height: 22px; }
 .dv-viewer:not(#_) .sidebar-fold:hover, .dv-viewer:not(#_) .sidebar-fold:focus-visible { background: color-mix(in srgb, var(--primary-color) 25%, transparent); color: #fff; outline: none; }
 .dv-viewer:not(#_) .viewer-shell:not(.dv-touch *, .dv-phone *) .sidebar-tabs { margin-right: 30px; }

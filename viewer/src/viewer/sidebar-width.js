@@ -5,7 +5,7 @@
  *
  *   new DV.SidebarWidth({ shell, handle, toggle, storage, onSized })   shell: .viewer-shell, whose --dv-sidebar-w it is; handle: .sidebar-edge; toggle: .sidebar-fold;
  *                                                                      storage() -> as a Storage; onSized() after it has another width
- *   isHidden, show()
+ *   isHidden, show(), repaint()   repaint: the layout is another (a phone's, a tablet's)
  *   follow()   the setting may be another    close()
  *   SidebarWidth.MIN, MAX, clamp(width)
  */
@@ -35,7 +35,7 @@
       this.follow();
       // The window or the page's layout makes it another width too.
       this._sizes = new ResizeObserver(() => {
-        this._paintHidden();
+        this.repaint();
         this._say();
         this.onSized();
       });
@@ -111,11 +111,11 @@
 
     _setHidden(hidden) {
       this.isHidden = hidden;
-      this._paintHidden();
+      this.repaint();
       this._keep();
     }
 
-    _paintHidden() {
+    repaint() {
       const isOwn = !!this.toggle && !this.shell.closest(".dv-phone, .dv-touch");
       this.shell.classList.toggle("sidebar-hidden", isOwn && this.isHidden);
       if (!this.toggle) return;
@@ -144,7 +144,7 @@
       const { sidebarWidth, sidebarHidden } = this._kept();
       this._set(Number.isFinite(sidebarWidth) ? sidebarWidth : null);
       this.isHidden = sidebarHidden === true;
-      this._paintHidden();
+      this.repaint();
     }
 
     close() {

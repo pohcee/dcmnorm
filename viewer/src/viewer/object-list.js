@@ -162,7 +162,7 @@
       const isPanel = !DV.viewerConfig || !DV.viewerConfig.panelOff("findings");
       const marked = isPanel ? this._marked() : null;
       const isMarked = !!marked && (marked.count > 0 || marked.isHeld);
-      const objects = this.objects().filter((object) => !(isMarked && !marked.isHeld && object.kind === "key-images" && marked.notes.has(object.sop)));
+      const objects = this.objects().filter((object) => !(marked && !marked.isHeld && object.kind === "key-images" && marked.notes.has(object.sop)));
       const { sops, unsaved } = this._measured();
       const isOfMeasurements = (object) => isPanel && object.sops.some((sop) => sops.has(sop));
       const count = objects.length + (isPanel && unsaved ? 1 : 0) + (isMarked ? 1 : 0);
