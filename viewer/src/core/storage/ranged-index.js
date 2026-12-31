@@ -24,6 +24,7 @@
 //       read       async ([[offset, length], ...]) -> [Uint8Array, ...]: those bytes, once the host has them
 //       tables     false: no offset table is trusted (the recovery path when a table's span turned out wrong)
 //   ensure(k) -> Promise<boolean>   frame k's span is known (false: it can't be: `unsupported`, or k is out of range)
+//   hasTable() -> Promise<boolean>  the frames are found without a walk: native, or a table that checks out. Nothing is walked
 //   spanOf(k) -> [offset, length] | null,  spans (flat: offset, length, ...; the frames known, from 0), method, unsupported,
 //   frames, complete (every frame's span is known)
 
@@ -138,11 +139,25 @@ export class RangedFrames {
     }
   }
 
+  /** Whether the frames are found without walking the fragments (their spans are then known). */
+  async hasTable() {
+    if (!this.pixel.encapsulated) return this.ensure(0);
+    while (this._tables === null) {
+      if (!this._running) this._running = this._lookAtTables().finally(() => { this._running = null; });
+      await this._running;
+    }
+    return this._tables && !this.unsupported;
+  }
+
+  async _lookAtTables() {
+    this._tables = this.tables ? await this._fromTables() : false;
+  }
+
   // One step towards the frames wanted: the native arithmetic, the tables, or a window more of the scan.
   async _step() {
     if (!this.pixel.encapsulated) return this._native();
     if (this._tables === null) {
-      this._tables = this.tables ? await this._fromTables() : false;
+      await this._lookAtTables();
       if (this._tables) return undefined;
     }
     return this._scanStep();

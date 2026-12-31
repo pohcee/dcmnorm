@@ -95,7 +95,7 @@
   const DV = (globalThis.DV = globalThis.DV || {});
   const { t } = typeof DVI18n !== "undefined" ? DVI18n : require("./i18n.js");
 
-  const MAX_IN_FLIGHT_TILES = 8;
+  const MAX_IN_FLIGHT_TILES = 16;
   // At most this many tiles of one level are listed, requested or drawn for a view (a 4K screen at 1:1 shows about 150
   // 256 px tiles): a fine level zoomed far out gives way to a coarser one, else only the part about the centre is drawn.
   const MAX_VIEW_TILES = 1024;

@@ -244,10 +244,13 @@ The feature is `start-sources`; a viewer without it ignores the option.
 
 **The Imaging Data Commons** (IDC) is a public archive of cancer images. `idc()` searches it, by words, collection, modality and body part, or takes a Study
 Instance UID or a link to a study in one of IDC's viewers. No account is needed. Options: `collections` and `modalities` keep it to those, `label` is the
-button's text, `api` another address of IDC's API. The page's policy needs its servers in `connect-src`: `idc.connect` lists them.
+button's text, `api` another address of IDC's API, `dicomweb` one of its DICOMweb service (`null`: it is not asked). The page's policy needs its servers in `connect-src`: `idc.connect` lists them.
 
 - What is searched for is sent to [IDC's API](https://api.imaging.datacommons.cancer.gov/v3/docs), which is a beta. The files come from IDC's public buckets in
-  Google Cloud Storage, which have no limit on how much is read, unlike its DICOMweb service.
+  Google Cloud Storage, which have no limit on how much is read.
+- The tiles of a slide come from IDC's DICOMweb service by their numbers, up to ten in a request, because its slides' files have no offset table to find a tile with. A file that has one is read from its
+  bucket. The service gives a user 15 GB a day. After that, or on a page whose policy doesn't have its address, a tile is looked for in the file, which can take
+  minutes for the finest level; the status bar says when the limit is reached.
 - A study opens with the first bytes of its files, those of the series on the screen before the others. What the reader looks at comes first, then the rest. Slides are read by the
   [byte ranges](viewer-host-contract.md#35-byte-ranges-on-demand-12) of what is on the screen; the browser keeps those in its private storage until the study is
   closed.
@@ -948,7 +951,8 @@ tiles it loads ahead, around the view and of the next slide in the tray (`next`)
 list. The host writes what it brings as parts of the object with holes between them, sends `changed`, and may raise the
 instance's `received` so that the viewer sees the new bytes. In the viewer's tests a 16384 x 12288 px slide in 256 px JPEG
 tiles (4 levels, 5.5 MB) drew its first view after 155 KB, 2.8 % of it. With `rest: false` beside `bytes: true` the host says
-that it brings no more of a slide than is asked for, so the study counts as loaded once the slides' headers are there (feature `start-sources`). Other objects, and every object of a host without
+that it brings no more of a slide than is asked for, so the study counts as loaded once the slides' headers are there (feature `start-sources`). With `frames: true` and `frames()` (contract 1.5, feature `frame-reads`) it also brings
+single frames by their number, which the viewer asks for where a file has no offset table: such a file would have to be walked from its beginning. Other objects, and every object of a host without
 `onDemand`, are demanded as before. `createFakeStorage({ onDemand: { bytes: true } })` (`dcmnorm-viewer/testing`) is such a
 host, with the bytes it brought in `study.fetched`.
 
@@ -3029,7 +3033,7 @@ images, those are shown and the slide opens from its own series; the status line
 - A TILED_FULL level is described compactly (its grid and its ordering rule), so 153,000 tiles in the base level cost
   nothing at open; a TILED_SPARSE level lists each tile's position.
 - At open, every tile of the coarsest level is requested when it has at most 64 tiles; otherwise only those in view.
-  At most 8 tile requests are in flight; a tile that leaves the view is cancelled.
+  At most 16 tile requests are in flight; a tile that leaves the view is cancelled.
 - A view never lists, requests or draws more than 1,024 tiles of one level. A pinned (or the only) level zoomed out so
   far that more would be in view gives way to the finest coarser level that fits; with none, only the part of the slide
   in view about its centre is drawn. On a sparse level a frame a later frame at the same position covers is not listed,

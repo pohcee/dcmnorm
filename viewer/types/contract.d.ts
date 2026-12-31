@@ -72,7 +72,7 @@ export interface DicomJsonElement {
 
 // ---- 3. Storage -----------------------------------------------------------------------------------------------------
 
-/** The host's studies (`mount`'s `storage`). `contract` is the version it was written for, "1.0", "1.1", "1.2", "1.3" or "1.4". */
+/** The host's studies (`mount`'s `storage`). `contract` is the version it was written for, "1.0", "1.1", "1.2", "1.3", "1.4" or "1.5". */
 export interface StudyStorage {
   contract: string;
   open(studyUid: string, opts?: { signal?: AbortSignal }): Promise<StudyHandle>;
@@ -99,7 +99,14 @@ export interface StudyHandle {
    * ranges of whole slide images (`ranges` of a DemandItem) and reads them from parts with holes. Read once, after `open`.
    */
   /** `rest: false`: the host brings no more of a slide than is asked for, and the viewer doesn't call one whose header is here incomplete. */
-  onDemand?: { bytes?: boolean; rest?: boolean };
+  /** `frames` (1.5), beside `bytes`: the host also brings single frames of a slide (`frames()`), for files whose frames can only be found by reading all that is before them. */
+  onDemand?: { bytes?: boolean; rest?: boolean; frames?: boolean };
+  /**
+   * 1.5 (3.5), of a handle with `onDemand.frames`: these frames of an instance (from 0), in the order they are asked for, each as it is stored but without
+   * the fragments' item headers. `transferSyntax` is the one they are in, which has to be the file's. Rejects when `signal` aborts. Any other rejection says that
+   * the instance's frames don't come this way: the viewer looks for them in the file.
+   */
+  frames?(sop: string, indexes: number[], options: { priority: DemandPriority; signal: AbortSignal }): Promise<{ transferSyntax: string; frames: Uint8Array[] }>;
   close(): void;
 }
 
@@ -1588,4 +1595,4 @@ export type Feature =
   | "save" | "document-titles" | "layout-4x4" | "persistence" | "playback" | "mpr-volumes"
   | "compact-chrome" | "status-slot" | "linked-windows" | "quiet-open" | "touch-input" | "phone-layout" | "tablet-layout"
   | "languages" | "ranged-reads" | "paired-protocols" | "saved-states" | "protocol-files" | "protocol-changes"
-  | "own-annotations" | "image-renders" | "labeling" | "model-runs" | "label-reviews" | "segmentations" | "slide-regions" | "parametric-maps" | "page-view" | "slide-levels" | "all-frame-marks" | "colour-marks" | "start-sources" | "time-points" | "series-sets" | "measurement-reports" | "colour-states" | "cad-marks" | "settings-file" | "study-objects" | "findings-documents" | "overlay-rules" | "series-counts";
+  | "own-annotations" | "image-renders" | "labeling" | "model-runs" | "label-reviews" | "segmentations" | "slide-regions" | "parametric-maps" | "page-view" | "slide-levels" | "all-frame-marks" | "colour-marks" | "start-sources" | "time-points" | "series-sets" | "measurement-reports" | "colour-states" | "cad-marks" | "settings-file" | "study-objects" | "findings-documents" | "overlay-rules" | "series-counts" | "frame-reads";

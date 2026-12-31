@@ -13,6 +13,8 @@ export interface IdcOptions {
   label?: string;
   /** Another address of IDC's API: a proxy of the page's own. */
   api?: string;
+  /** Another address of IDC's DICOMweb service, up to "/studies": single tiles of slides come from there. null: slides are read from the buckets only, slowly. */
+  dicomweb?: string | null;
   /** The pauses, in ms, before a request that failed is sent again. */
   retryMs?: readonly number[];
 }
@@ -34,7 +36,7 @@ export interface IdcStudy {
 }
 
 /** One study of the Imaging Data Commons, for `mount` without the start screen. */
-export function idcStudy(options: { studyUid: string; series?: string | null; api?: string; retryMs?: readonly number[] }): IdcStudy;
+export function idcStudy(options: { studyUid: string; series?: string | null; api?: string; dicomweb?: string | null; retryMs?: readonly number[] }): IdcStudy;
 
 /** The study that an address asks for by `?idc=<StudyInstanceUID>[&series=<SeriesInstanceUID>]`; null: none. */
 export function askedOf(query: URLSearchParams): { study: string; series: string | null } | null;

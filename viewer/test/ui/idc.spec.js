@@ -137,3 +137,62 @@ test("a study whose files are listed in any order opens with the largest series 
   expect(shown).toEqual([[2, 0], [4, 0], [3, 0], [1, 0]].slice(0, shown.length));
   await expect(page.locator("#btn-documents")).toBeHidden();
 });
+
+// A slide as the archive has them: JPEG tiles, and no table that says where in the file they are. 768 tiles at the base.
+async function slideStudy() {
+  const K = await module("../storage-kit.mjs");
+  const objects = K.F.syntheticSlide(K.wasm, { columns: 8192, rows: 6144, tile: 256, levels: [1, 4, 16] })
+    .map(({ bytes }) => K.objectOf(K.F.withOffsetTables(K.wasm, K.wasm.transcode(bytes, "1.2.840.10008.1.2.4.50"), { table: "none" })));
+  // The content of each tile's item.
+  const frames = ({ bytes }, k) => {
+    const { spans } = K.wasm.indexFrames({ size: bytes.length, read: (offset, length) => bytes.subarray(offset, offset + length) }, {});
+    return bytes.slice(Number(spans[2 * k]) + 8, Number(spans[2 * k]) + Number(spans[2 * k + 1]));
+  };
+  return { studies: [{ studyUid: objects[0].study, objects }], frames };
+}
+const isSharp = (page) => expect.poll(() => page.evaluate(() => window.DV?.viewportGrid?.controllers[0]?.slideViewport?.isDrawn === true), { timeout: 60000 }).toBe(true);
+const framesOf = (service) => service.asked.filter((asked) => asked.startsWith("frames "));
+
+test("a slide's tiles come by their number from the DICOMweb service, some in each request", async ({ page, consoleErrors }) => {
+  test.setTimeout(120000);
+  const slide = await slideStudy();
+  const service = await withArchive(page, consoleErrors, slide);
+  await page.goto(`${PAGE()}?idc=${slide.studies[0].studyUid}`);
+  await isSharp(page);
+  const [base] = slide.studies[0].objects;
+  // Nothing of the finest level while the whole slide is seen.
+  expect(framesOf(service).filter((asked) => asked.includes(` ${base.sop} `))).toEqual([]);
+  service.asked.length = 0;
+  await page.evaluate(() => window.DV.viewportGrid.activeController.setZoomToNativeMultiple(1));
+  await expect.poll(() => framesOf(service).some((asked) => asked.includes(` ${base.sop} `))).toBe(true);
+  await isSharp(page);
+  const tiles = framesOf(service).flatMap((asked) => asked.split(" ")[2].split(","));
+  expect(framesOf(service).length).toBeLessThan(tiles.length / 2);
+  expect(service.asked.length).toBeLessThan(100);
+  await expect(credit(page)).not.toContainText("limit");
+});
+
+test("the service's daily limit: said once, and the slide is read from the bucket", async ({ page, consoleErrors }) => {
+  test.setTimeout(120000);
+  const slide = await slideStudy();
+  const service = await withArchive(page, consoleErrors, slide);
+  consoleErrors.allow(/429/);
+  service.fail(/^frames/, 429);
+  await page.goto(`${PAGE()}?idc=${slide.studies[0].studyUid}`);
+  await isSharp(page);
+  await page.evaluate(() => window.DV.viewportGrid.activeController.setZoomToNativeMultiple(1));
+  await expect(credit(page).getByRole("status")).toHaveText("The daily limit of the Imaging Data Commons for slides is reached. Details load slowly.");
+  await isSharp(page);
+  // What was asked for before the first refusal came, and nothing after it.
+  expect(framesOf(service).length).toBeLessThan(5);
+  expect(service.asked.some((asked) => asked.startsWith("read "))).toBe(true);
+});
+
+test("images that aren't slides are never asked of the DICOMweb service", async ({ page, consoleErrors }) => {
+  const [study] = await synthetic();
+  const service = await withArchive(page, consoleErrors, { studies: [study] });
+  await page.goto(`${PAGE()}?idc=${study.studyUid}`);
+  await picture(page);
+  await expect(page.locator("#arrival-status")).toBeHidden({ timeout: 20000 });
+  expect(framesOf(service)).toEqual([]);
+});

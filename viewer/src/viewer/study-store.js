@@ -2473,7 +2473,7 @@ class StudyStore {
           // cached at all, since the two queues are entirely separate (see
           // enqueueSeriesForLosslessPrefetch).
           losslessCached: false,
-          losslessExempt: losslessExempt || this._isLocalVideo(entry.studyInstanceUID, instanceInfo.sopInstanceUID),
+          losslessExempt: losslessExempt || !!seriesInfo.slide || this._isLocalVideo(entry.studyInstanceUID, instanceInfo.sopInstanceUID),
           // FOR PROCESSING images and local videos are never prefetched: left out of the cache ring, or it never fills.
           notRead: forProcessing || this._isLocalVideo(entry.studyInstanceUID, instanceInfo.sopInstanceUID),
         };
@@ -2982,6 +2982,8 @@ class StudyStore {
   }
 
   enqueueSeriesForLosslessPrefetch(entry, seriesInfo, seriesIndex) {
+    // A slide's tiles are fetched by the slide viewport only: never all of a level as a stack.
+    if (seriesInfo.slide) return;
     if (typeof DV.resolveGpuRenderMode !== "function" || !DV.resolveGpuRenderMode()) return;
     const images = getSeriesImageInstances(seriesInfo);
     if (images.length === 0) return;

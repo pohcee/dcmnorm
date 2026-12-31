@@ -16,7 +16,7 @@
 
 import { memoryDisk } from "./disks.js";
 
-const CONTRACT = "1.4";
+const CONTRACT = "1.5";
 
 const coded = (code, message) => Object.assign(new Error(message), { code });
 const clone = (value) => JSON.parse(JSON.stringify(value));
@@ -108,6 +108,9 @@ class FakeStudy {
     /** serve(items): what the study does with a demand of a handle that brings ranges. null: nothing (a test brings them). */
     this.serve = (items) => this._serveRanges(items);
     this._serving = Promise.resolve();
+    this.framed = []; // {sop, indexes, priority, signal}: the single frames that were asked for (onDemand.frames)
+    /** serveFrames(asked) -> {transferSyntax, frames}: the test's, of a handle that brings single frames. */
+    this.serveFrames = async () => { throw coded("DV_STORAGE_FAILED", "no frames"); };
   }
 
   /** Bytes [offset, offset + length) of the object are there too (as parts of their own: holes stay holes). */
@@ -352,6 +355,7 @@ class FakeHandle {
     this.closed = false;
     this.prepared = study.prepared.store;
     if (storage.onDemand) this.onDemand = { ...storage.onDemand };
+    if (storage.onDemand && storage.onDemand.frames) this.frames = (sop, indexes, options) => this._frames(sop, indexes, options);
   }
 
   tell(event) {
@@ -380,6 +384,15 @@ class FakeHandle {
 
   async *headers(sops) {
     for (const sop of sops) yield await this._answer("headers", () => ({ sop, dicom: clone(this._study._item(sop).given) }));
+  }
+
+  // onDemand.frames: what the study's `serveFrames` gives, and what was asked in `framed`.
+  async _frames(sop, indexes, { priority, signal }) {
+    const asked = { sop, indexes: [...indexes], priority, signal };
+    this._study.framed.push(asked);
+    const answer = await this._study.serveFrames(asked);
+    signal.throwIfAborted();
+    return answer;
   }
 
   readable(sop) {

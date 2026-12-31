@@ -41,7 +41,7 @@ function memory() {
 }
 
 // Opens the archive's study as the viewer does: what each event tells is read, and held against the snapshot.
-async function opened(study, { archive = {}, prepare = () => {}, ...options } = {}) {
+async function opened(study, { archive = {}, more = {}, prepare = () => {}, ...options } = {}) {
   const service = Archive.archive([study], archive);
   prepare(service);
   let gate = null; // a promise that the rests of the files wait for
@@ -76,6 +76,7 @@ async function opened(study, { archive = {}, prepare = () => {}, ...options } = 
       },
       read: (file, from, to, signal) => Buckets.readFile(file, from, to, { ...given, signal }),
       head: (bytes, isWhole) => Head.readHead(wasm, bytes, isWhole),
+      ...more,
     },
     text: TEXT,
     onState: (state) => states.push(state),
@@ -228,7 +229,7 @@ test("a slide is read by the ranges that are asked for, never whole, and its fil
   assert.equal(s.of(object.sop).header, "ready");
   await quiet();
   assert.equal(s.of(object.sop).bytes, "none");
-  assert.deepEqual(s.handle.onDemand, { bytes: true, rest: false });
+  assert.deepEqual(s.handle.onDemand, { bytes: true, frames: false, rest: false });
   s.handle.demand([
     { sop: object.sop, ranges: [[1500000, 1000], [1501000, 500], [1900000, 10]], priority: "interactive" },
     { sop: object.sop, ranges: [[0, 65536], [1500500, 2000]], priority: "next" },
@@ -360,4 +361,21 @@ test("a request that fails because the browser is full isn't told as the network
   } finally {
     globalThis.Blob = RealBlob;
   }
+});
+
+test("single frames are asked of the archive that has them, with the object's series; the handle says so, and closing it ends them", async () => {
+  const study = Kit.syntheticStudy(1);
+  const [{ sop, series }] = study.objects;
+  assert.equal((await opened(study)).handle.onDemand.frames, false);
+  const asked = [];
+  const s = await opened(study, { more: { frames: async (...given) => (asked.push(given), given.at(-1).throwIfAborted(), "answer") } });
+  assert.equal(s.handle.onDemand.frames, true);
+  const signal = new AbortController().signal;
+  await s.isListed();
+  assert.equal(await s.handle.frames(sop, [4], { signal, priority: "next" }), "answer");
+  assert.deepEqual(asked[0].slice(0, 3), [series, sop, [4]]);
+  assert.equal(asked[0][3].aborted, false);
+  await assert.rejects(s.handle.frames("1.2.3", [4], { signal, priority: "next" }), /no such object/);
+  s.handle.close();
+  assert.equal(asked[0][3].aborted, true);
 });

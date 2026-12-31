@@ -11,7 +11,7 @@ const mounted = (page, sources, more = {}) => page.evaluate(async ({ sources: na
   if (host.session) await host.session.close();
   host.told = [];
   const studyUid = "1.2.826.0.1.3680043.10.1512.90.1";
-  const refusing = { contract: "1.4", related: async () => [], open: async () => { throw Object.assign(new Error("the archive is closed"), { code: "DV_STORAGE_FAILED" }); } };
+  const refusing = { contract: "1.5", related: async () => [], open: async () => { throw Object.assign(new Error("the archive is closed"), { code: "DV_STORAGE_FAILED" }); } };
   const worklist = {
     id: "worklist", label: "Open from the worklist...", icon: "list", title: "Worklist", about: "Who is next",
     render(panel, ctx) {
