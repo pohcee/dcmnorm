@@ -1839,8 +1839,7 @@ body:is(.dv-phone, .dv-touch) .sidebar-fold {
 
 /* As wide as the sidebar is made, and as high as that: at its own width 92 px. */
 .series-thumb-media {
-  aspect-ratio: 146 / 92;
-  min-height: 92px;
+  aspect-ratio: 136 / 92; /* 92 px high in a sidebar of its own width */
   border: 1px solid var(--border-color);
   border-radius: 4px;
   margin-bottom: 6px;
@@ -4532,6 +4531,12 @@ body.dv-chrome-compact > .navbar {
 
   .sidebar-edge {
     display: none;
+  }
+
+  /* As wide as the window here, in a low list. */
+  .series-thumb-media {
+    aspect-ratio: auto;
+    height: 92px;
   }
 }
 

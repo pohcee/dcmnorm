@@ -2924,7 +2924,7 @@
 .dv-viewer:not(#_) .thumb-item.active { border-color: var(--primary-color); box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary-color) 25%, transparent); }
 .dv-viewer:not(#_) .thumb-item .line-small { font-size: 11px; line-height: 1.1; color: var(--text-muted); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .dv-viewer:not(#_) .thumb-item .thumb-title { display: block; overflow-wrap: anywhere; margin-bottom: 2px; font-size: 13px; line-height: 1.2; }
-.dv-viewer:not(#_) .series-thumb-media { aspect-ratio: 146 / 92; min-height: 92px; border: 1px solid var(--border-color); border-radius: 4px; margin-bottom: 6px; background: var(--bg-darker); display: flex; align-items: center; justify-content: center; overflow: hidden; position: relative; }
+.dv-viewer:not(#_) .series-thumb-media { aspect-ratio: 136 / 92; border: 1px solid var(--border-color); border-radius: 4px; margin-bottom: 6px; background: var(--bg-darker); display: flex; align-items: center; justify-content: center; overflow: hidden; position: relative; }
 .dv-viewer:not(#_) .series-thumb-media img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; display: block; }
 .dv-viewer:not(#_) .series-thumb-icon { font-size: 30px; color: var(--text-muted); }
 .dv-viewer:not(#_) .thumb-overlay { position: absolute; top: 0; left: 0; right: 0; bottom: 0; display: flex; align-items: flex-start; justify-content: space-between; padding: 4px; pointer-events: none; background: linear-gradient(135deg, rgba(0, 0, 0, 0.3) 0%, transparent 60%); z-index: 2; }
@@ -3367,6 +3367,7 @@
   .dv-viewer:not(#_) .viewer-card-series { grid-row: 3; grid-column: 1; }
   .dv-viewer:not(#_) .viewer-card-viewport { grid-row: 4; grid-column: 1; }
   .dv-viewer:not(#_) .sidebar-edge { display: none; }
+  .dv-viewer:not(#_) .series-thumb-media { aspect-ratio: auto; height: 92px; }
 }
 .dv-viewer:not(#_) .slide-hud { position: absolute; inset: 0; z-index: 6; container-type: inline-size; pointer-events: none; font-size: 11px; line-height: 1.35; color: #fff; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9), 0 0 4px rgba(0, 0, 0, 0.9); }
 .dv-viewer:not(#_) .slide-hud.hidden { display: none; }

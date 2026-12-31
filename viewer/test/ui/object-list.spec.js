@@ -220,6 +220,27 @@ test("the thumbnails are as large as a wide sidebar has room for, and are made a
   await expect.poll(natural).toBeGreaterThan(was);
 });
 
+test("a thumbnail is within its card at every width of the sidebar, and low where the list is above the images", async ({ page }) => {
+  await open(page);
+  const media = page.locator("#viewer .series-thumb-media").first();
+  const measured = () => media.evaluate((el) => {
+    const [own, card] = [el, el.closest(".thumb-item")].map((one) => one.getBoundingClientRect());
+    return { left: Math.round(own.left - card.left), right: Math.round(card.right - own.right), height: Math.round(own.height), sidebar: Math.round(el.closest(".viewer-card-series").getBoundingClientRect().width) };
+  });
+  const own = await measured();
+  expect(Math.abs(own.height - 92)).toBeLessThanOrEqual(1);
+  expect(own.right).toBe(own.left);
+  await edge(page).focus();
+  for (const [key, width] of [["Home", 140], ["End", 600]]) {
+    await page.keyboard.press(key);
+    await expect.poll(async () => (await measured()).sidebar).toBe(width);
+    const { left, right } = await measured();
+    expect(right, key).toBe(left);
+  }
+  await page.setViewportSize({ width: 800, height: 900 });
+  await expect.poll(async () => (await measured()).height).toBe(92);
+});
+
 test("a thumbnail stays when a larger one can't be had", async ({ page }) => {
   await open(page);
   const images = page.locator("#viewer .series-thumb-media img");
