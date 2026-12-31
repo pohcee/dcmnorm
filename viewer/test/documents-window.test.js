@@ -32,6 +32,7 @@ function twoDocsStudy(study = "1.1", patient = patientA) {
 function fakeNode(tag) {
   const n = { tag, attrs: {}, children: [], handlers: {}, _text: "" };
   n.setAttribute = (k, v) => { n.attrs[k] = String(v); };
+  n.querySelectorAll = () => [];
   n.appendChild = (c) => { n.children.push(c); return c; };
   n.addEventListener = (t, f) => { n.handlers[t] = f; };
   Object.defineProperty(n, "textContent", { get: () => n._text, set: (v) => { n._text = String(v); n.children = []; } });
@@ -117,7 +118,7 @@ test("a Secondary Capture is a document when its file or the host says so", () =
   assert.equal(isDocument({ conversionType: "SD" }), true);
   assert.equal(isDocument({ conversionType: ["SD"] }), true);
   assert.equal(isDocument({ modality: "DOC" }), true);
-  for (const name of ["Dose Report", "DOSE_INFO", "Patient Protocol", "Scanned page", "Consent form", "ORDER-FORM", "Worksheet", "Referral", "Clinical history", "Questionnaire", "Informe de dosis", "Relatório de dose", "Compte rendu"]) assert.equal(isDocument({ conversionType: "WSD" }, name), true, name);
+  for (const name of ["Dose Report", "DOSE_INFO", "Patient Protocol", "Scanned page", "Consent form", "ORDER-FORM", "Worksheet", "Referral", "Clinical history", "Questionnaire", "Informe de dosis", "Relatório de dose", "Relato\u0301rio de dose", "Compte rendu"]) assert.equal(isDocument({ conversionType: "WSD" }, name), true, name);
   for (const name of ["3D MIP", "Report Figures", "Report", "Deformity", "Transform", "Low Dose Chest MIP", "Dose map", "History", "Form", "CT scan"]) assert.equal(isDocument({ conversionType: "WSD" }, name), false, name);
   const screen = ["DERIVED", "SECONDARY", "SCREEN SAVE"];
   assert.equal(isDocument({ imageType: screen }, "Dose Report"), true);
@@ -180,10 +181,32 @@ test("a report that was stored as a Secondary Capture is a report: listed, and n
   const series = kindOf(header);
   assert.deepEqual([series.imageCount, series.srCount], [0, 1]);
   assert.deepEqual(DVDocumentsWindow.listDocuments(entry("1.1", patientA, [series])).map((d) => [d.kind, d.title, d.isCapture]), [["sr", "Dose Report", undefined]]);
+  // The series has the attributes of its first object: a picture beside the report is one all the same.
+  const { ContentSequence, ValueType, ...picture } = { ...header, SOPInstanceUID: "1.1.6.2" };
+  const both = buildSeriesList({ StudyInstanceUID: "1.1", series: [{ ...header, SeriesInstanceUID: "1.1.6", Modality: "SR", instances: [header, picture] }] });
+  assert.deepEqual(both.flatMap((part) => part.instances.map((i) => i.kind)).sort(), ["image", "sr"]);
   // Without content it is the picture that it has; another report isn't in the window.
   assert.equal(kindOf({ ...header, ContentSequence: [] }).imageCount, 1);
   assert.equal(kindOf({ ...header, ValueType: "" }).imageCount, 1);
   assert.deepEqual(DVDocumentsWindow.listDocuments(entry("1.1", patientA, [kindOf({ ...header, SOPClassUID: "1.2.840.10008.5.1.4.1.1.88.67" })])), []);
+});
+
+test("a report whose header is corrected is drawn again in the open window", () => {
+  const study = entry("1.1", patientA, [{ seriesInstanceUID: "1.1.6", seriesDescription: "Dose Report", instances: [inst("1.1", "1.1.6", "1.1.6.1", "sr", { sopClassUID: SC_CLASS })] }]);
+  let words = "first";
+  const { findInstanceMetadataInStudy, vcRenderSrDocument } = globalThis.DV;
+  Object.assign(globalThis.DV, { findInstanceMetadataInStudy: () => ({}), vcRenderSrDocument: () => words });
+  try {
+    const h = harness({ studies: [study], active: "1.1", current: "1.1" });
+    h.api.open();
+    const shown = () => collect(h.popups[0].document.body).find((n) => n.attrs.class === "doc-report").innerHTML;
+    assert.equal(shown(), "first");
+    words = "corrected";
+    h.api.update();
+    assert.equal(shown(), "corrected");
+  } finally {
+    Object.assign(globalThis.DV, { findInstanceMetadataInStudy, vcRenderSrDocument });
+  }
 });
 
 test("the host's own titles and order: given ones first, in their order, the rest as they were", () => {

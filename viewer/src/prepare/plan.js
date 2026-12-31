@@ -65,7 +65,9 @@ const FACTS = Object.freeze({
   InstanceNumber: "00200013",
   TotalPixelMatrixColumns: "00480006",
   TotalPixelMatrixRows: "00480007",
+  ValueType: "0040A040",
 });
+const CONTENT_SEQUENCE = "0040A730";
 const IMAGE_TYPE = "00080008";
 // What tells the place of an image and its set (series-sets.js).
 const SET_FACTS = Object.freeze({
@@ -105,6 +107,7 @@ function metadataOf(state, dicom) {
     const tag = `${group.toString(16).toUpperCase()}0010`;
     if (valueOf(dicom, tag) !== null) out[tag] = valueOf(dicom, tag);
   }
+  if (dicom[CONTENT_SEQUENCE]) out.ContentSequence = dicom[CONTENT_SEQUENCE].Value;
   if (out.NumberOfFrames === undefined && state.frames > 1) out.NumberOfFrames = state.frames;
   return out;
 }

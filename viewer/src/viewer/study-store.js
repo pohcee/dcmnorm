@@ -953,8 +953,10 @@ function buildSeriesEntry(metadata, series, sIndex, partInstances, allImageCount
 function buildSeriesList(metadata, { isWhole = () => false, canSplit = true } = {}) {
   const out = [];
   const superseded = supersededSopUids(metadata);
+  // The series has the attributes of its first object: whether an object holds a report, only its own say.
+  const withSeries = (series, inst) => ({ ...series, ...inst, ValueType: inst.ValueType, ContentSequence: inst.ContentSequence });
   // Without an image to lie over, a map of whole numbers is shown as the images that it has.
-  const hasImages = (metadata.series || []).some((series) => (series.instances || []).some((inst) => classifyInstanceKind({ ...series, ...inst }) === "image"));
+  const hasImages = (metadata.series || []).some((series) => (series.instances || []).some((inst) => classifyInstanceKind(withSeries(series, inst)) === "image"));
   const kindOf = (instance) => {
     const kind = classifyInstanceKind(instance);
     return kind === "map" && !hasImages && Number(instance.BitsAllocated) > 0 && Number(instance.BitsAllocated) <= 16 ? "image" : kind;
@@ -970,7 +972,7 @@ function buildSeriesList(metadata, { isWhole = () => false, canSplit = true } = 
     if (!shown.length && (series.instances || []).length) return;
     const instances = shown
       .map((inst, iIndex) => {
-        const kind = kindOf({ ...series, ...inst });
+        const kind = kindOf(withSeries(series, inst));
         return {
           studyInstanceUID: metadata.StudyInstanceUID,
           seriesInstanceUID: series.SeriesInstanceUID,

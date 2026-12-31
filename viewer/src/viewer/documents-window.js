@@ -79,7 +79,7 @@
   function saysDocument(inst, names) {
     const conversion = text([].concat(inst.conversionType)[0]).toUpperCase();
     return conversion === "SD" || text(inst.modality).toUpperCase() === "DOC"
-      || (!RENDERED.test([].concat(inst.imageType || []).join("\\")) && names.some((name) => DOCUMENT_NAME.test(name)));
+      || (!RENDERED.test([].concat(inst.imageType || []).join("\\")) && names.some((name) => DOCUMENT_NAME.test(name.normalize("NFC"))));
   }
 
   // A slice of a stack that a workstation saved as Secondary Capture (a color map, a reformat): it has a place in the patient.
@@ -185,12 +185,15 @@
       return entry || (grid.currentStudyUid ? studyStore.getEntry(grid.currentStudyUid) : null) || null;
     }
 
-    // The documents, each with its content's version where it has one, and whose they are: both may change while the window
+    // A report's text, as a pane shows it.
+    const reportHtml = (entry, item) => DV.vcRenderSrDocument(DV.findInstanceMetadataInStudy(entry.metadata, item.seriesInstanceUID, item.sopInstanceUID) || {});
+
+    // The documents, each with its content's version where it has one (a report: its text, which a corrected header changes), and whose they are: both may change while the window
     // is open.
     const mark = (sop) => (root && root.DV && typeof root.DV.contentMark === "function" ? root.DV.contentMark("", "", sop) : "");
     const keyOf = (entry, list, captures) => {
       const m = entry.metadata || {};
-      const here = rowsOf(list, captures).map((d) => `${d.key}${mark(d.key)}${d.title}${missing(d)}`);
+      const here = rowsOf(list, captures).map((d) => `${d.key}${mark(d.key)}${d.title}${missing(d)}${d.kind === "sr" ? reportHtml(entry, d) : ""}`);
       return [...here, captures.length, isWithCaptures, incomplete(entry), windowTitle(m), text(m.PatientID), text(m.PatientBirthDate), ...detailsOf(entry).map((d) => d.text)].join("|");
     };
 
@@ -380,10 +383,9 @@
       doc.adoptedStyleSheets = [sheet];
     }
 
-    // A report's text, as a pane shows it. Its links to images would lead nowhere here.
+    // Its links to images would lead nowhere here.
     function fillReport(box, entry, item) {
-      const header = DV.findInstanceMetadataInStudy(entry.metadata, item.seriesInstanceUID, item.sopInstanceUID);
-      box.innerHTML = DV.vcRenderSrDocument(header || {});
+      box.innerHTML = reportHtml(entry, item);
       box.querySelectorAll("a").forEach((link) => link.replaceWith(link.textContent));
     }
 
