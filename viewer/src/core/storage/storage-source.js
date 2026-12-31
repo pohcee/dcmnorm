@@ -2013,6 +2013,7 @@ export class StorageStudySource extends WasmStudySource {
       },
       (error) => {
         if (signal.aborted || this.closed || link.closed || entry.version !== version) return;
+        if (entry.byNumber && entry.byNumber.version === version && !entry.byNumber.is) return; // said for another tile
         this._setFramed(entry, false);
         console.warn(`[storage-source] the frames of ${entry.sop} don't come one by one (${(error && error.message) || error}): they are looked for in its file`);
       }

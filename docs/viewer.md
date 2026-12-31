@@ -3033,7 +3033,7 @@ images, those are shown and the slide opens from its own series; the status line
 - A TILED_FULL level is described compactly (its grid and its ordering rule), so 153,000 tiles in the base level cost
   nothing at open; a TILED_SPARSE level lists each tile's position.
 - At open, every tile of the coarsest level is requested when it has at most 64 tiles; otherwise only those in view.
-  At most 8 tile requests are in flight; a tile that leaves the view is cancelled.
+  At most 16 tile requests are in flight; a tile that leaves the view is cancelled.
 - A view never lists, requests or draws more than 1,024 tiles of one level. A pinned (or the only) level zoomed out so
   far that more would be in view gives way to the finest coarser level that fits; with none, only the part of the slide
   in view about its centre is drawn. On a sparse level a frame a later frame at the same position covers is not listed,
