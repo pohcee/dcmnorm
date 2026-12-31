@@ -256,6 +256,19 @@ test("the lossless queue builds a colour JPEG cine's stack for a source that dra
   }
 });
 
+test("a slide's level is never a stack, although its tiles are frames: only the slide viewport asks for them", async () => {
+  const { DV } = viewerContext();
+  const level = colourJpeg("base", { SOPClassUID: "1.2.840.10008.5.1.4.1.1.77.1.6", TotalPixelMatrixColumns: 8000, TotalPixelMatrixRows: 6000 });
+  const { store, entry } = await storeWith(DV, textureFirst, [level]);
+  assert.ok(entry.seriesList[0].slide);
+  const pushed = [];
+  store._pushLosslessTask = (e, s, i, type) => pushed.push(type);
+  store._pushStackSlabLosslessTasks = () => pushed.push("stack-slabs");
+  store.enqueueSeriesForLosslessPrefetch(entry, entry.seriesList[0], 0);
+  assert.deepEqual(pushed, []);
+  assert.equal([...store.cacheStateByInstanceKey.values()][0].losslessExempt, true);
+});
+
 // A pane of the context's ViewportController over one instance, enough to start and stop its playback.
 function paneOf(DV, source, meta) {
   const pane = Object.create(DV.ViewportController.prototype);

@@ -15,9 +15,9 @@ function resultOf(found, names, press) {
   }, press);
 }
 
-/** given: {api, retryMs, collections, modalities}, idc()'s. ctx: the panel's (docs/viewer.md "The start screen's sources"). */
+/** given: {api, dicomweb, retryMs, collections, modalities}, idc()'s. ctx: the panel's (docs/viewer.md "The start screen's sources"). */
 export function renderSearch(panel, ctx, given) {
-  const { api, retryMs } = given;
+  const { api, dicomweb, retryMs } = given;
   const names = new Map(); // collection -> its name
   const root = element("div", "dv-search");
   const form = element("form", "dv-search-form");
@@ -45,7 +45,7 @@ export function renderSearch(panel, ctx, given) {
   };
 
   function open(studyUid, series) {
-    const { storage, credit, showSeries } = idcStudy({ studyUid, series, api, retryMs });
+    const { storage, credit, showSeries } = idcStudy({ studyUid, series, api, dicomweb, retryMs });
     // What goes wrong is said by the start screen, over this panel.
     ctx.open({ storage, studyUid, credit }).then((session) => showSeries(session)).catch(() => {});
   }

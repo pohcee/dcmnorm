@@ -314,6 +314,7 @@ globalThis.DVI18n.add("pt-BR", {
   "The {archive} has no such study": "O {archive} não tem esse estudo",
   "The {archive} doesn't have this file": "O {archive} não tem este arquivo",
   "The {archive} didn't answer": "O {archive} não respondeu",
+  "The daily limit of the {archive} for slides is reached. Details load slowly.": "O limite diário do {archive} para lâminas foi atingido. Os detalhes são carregados lentamente.",
   "The study is incomplete: not all of its images could be listed.": "O estudo está incompleto: nem todas as suas imagens puderam ser listadas.",
   "(no description)": "(sem descrição)",
   "Description, patient ID, Study Instance UID or link": "Descrição, ID do paciente, Study Instance UID ou link",

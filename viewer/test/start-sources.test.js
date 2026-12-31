@@ -48,7 +48,7 @@ test("the source of the Imaging Data Commons is one that the start screen takes"
   const { askedOf, idc } = await import("../src/sources/index.js");
   assert.equal(problem(["files", idc({ collections: ["nlst"] })]), "");
   assert.equal(idc({ label: "Cancer images" }).label, "Cancer images");
-  assert.deepEqual(idc.connect, ["https://api.imaging.datacommons.cancer.gov", "https://storage.googleapis.com"]);
+  assert.deepEqual(idc.connect, ["https://api.imaging.datacommons.cancer.gov", "https://storage.googleapis.com", "https://proxy.imaging.datacommons.cancer.gov"]);
   assert.throws(() => idc({ collections: "nlst" }), TypeError);
   assert.throws(() => idc({ modalities: [] }), TypeError);
   assert.deepEqual(askedOf(new URLSearchParams("idc=1.2.3&series=1.2.4")), { study: "1.2.3", series: "1.2.4" });

@@ -1,6 +1,7 @@
 // The Imaging Data Commons on the start screen: a public archive of cancer images. api.js: what it has; study.js: a study of it; panel.js: the search.
 import "../../viewer/i18n.js";
 import { API } from "./api.js";
+import { DICOMWEB } from "./frames.js";
 import { NAME, connect, idcStudy } from "./study.js";
 import { renderSearch } from "./panel.js";
 
@@ -15,10 +16,10 @@ const only = (name, given) => {
 
 /**
  * A source for `startScreen.sources`. collections, modalities: only those (IDC's ids: "nlst"; "CT"). label: the button's text. api: another address of its API
- * (a host's own proxy). retryMs: the pauses before a request that failed is sent again.
+ * (a host's own proxy). dicomweb: another address of its DICOMweb service, for the tiles of slides; null: they come from the buckets, slowly. retryMs: the pauses before a request that failed is sent again.
  */
-export function idc({ collections, modalities, label, api = API, retryMs } = {}) {
-  const given = { api, retryMs, collections: only("collections", collections), modalities: only("modalities", modalities) };
+export function idc({ collections, modalities, label, api = API, dicomweb = DICOMWEB, retryMs } = {}) {
+  const given = { api, dicomweb, retryMs, collections: only("collections", collections), modalities: only("modalities", modalities) };
   return {
     id: "idc",
     get label() {

@@ -54,6 +54,7 @@ function textOf(dicom, tag) {
  *     objects: how many, bytes: of all of them, files(signal) -> Promise<[{ name, size, content?, known?, estimate? }]> }] }>
  *     known: {sop, sopClass, transferSyntax, dicom}, as head() gives it, and `blob`: the first bytes, where they were read for it.
  *   read(file, from, to, signal) -> Promise<Blob>, head(bytes, isWhole) -> what file-head.js's readHead gives
+ *   frames?(series, sop, indexes, signal) -> Promise<{transferSyntax, frames}>, beside read: single frames of a slide (contract 1.5, 3.5)
  *   or, in the place of both, whole(file, signal) -> Promise<Blob>, with every file `known` }
  * text: {notFound, missing, failed, list, full, denied?}, for the reader. asked: a series that is never held back.
  * onState({found, held: [{series, name, modality, bytes}], problem}): each time what is to be said of the study changes. files(): range-files.js's.
@@ -110,7 +111,7 @@ class FileStudy {
     this.face = {
       studyUid: this.studyUid,
       prepared: null,
-      onDemand: this.archive.whole ? undefined : { bytes: true, rest: false },
+      onDemand: this.archive.whole ? undefined : { bytes: true, rest: false, frames: !!this.archive.frames },
       snapshot: async () => this.snapshot(),
       changes: async (since) => this.changes(since),
       subscribe: (listener) => {
@@ -120,6 +121,7 @@ class FileStudy {
       headers: (sops) => this.given(sops),
       readable: async (sop) => this.readable(sop),
       demand: (items) => this.demand(items),
+      ...(this.archive.frames ? { frames: (sop, indexes, { signal }) => this.framesOf(sop, indexes, signal) } : {}),
       close: () => this.close(),
     };
   }
@@ -264,6 +266,12 @@ class FileStudy {
     if (object && object.state.bytes === "complete") return { kind: "file", file: object.blob };
     if (object && object.parts.length) return { kind: "parts", size: object.file.size, parts: [...object.parts] };
     throw coded("DV_DATA_PENDING", "not here yet");
+  }
+
+  async framesOf(sop, indexes, signal) {
+    const object = this.objects.get(sop);
+    if (!object) throw coded("DV_STORAGE_FAILED", "there is no such object");
+    return this.archive.frames(object.series, sop, indexes, AbortSignal.any([signal, this.ended.signal]));
   }
 
   demand(items) {

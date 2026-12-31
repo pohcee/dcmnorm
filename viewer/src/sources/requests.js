@@ -26,7 +26,7 @@ const pause = (ms, signal) => new Promise((resolve, reject) => {
   if (signal) signal.addEventListener("abort", stop, { once: true });
 });
 
-async function once(url, { signal, read, ...init }) {
+async function once(url, { signal, read, final, ...init }) {
   const late = new AbortController();
   const timer = setTimeout(() => late.abort(new ServiceError("no answer")), ANSWER_MS);
   try {
@@ -39,9 +39,9 @@ async function once(url, { signal, read, ...init }) {
   }
 }
 
-/** fetch's options, and `read(response)`: what the answer is. `retryMs`: the pauses before it is tried again. */
+/** fetch's options, and `read(response)`: what the answer is. `retryMs`: the pauses before it is tried again. `final`: HTTP statuses that are not. */
 export async function request(url, { retryMs = RETRY_MS, ...given }) {
-  const { signal } = given;
+  const { signal, final = [] } = given;
   for (let n = 0; ; n += 1) {
     if (signal) signal.throwIfAborted();
     try {
@@ -49,7 +49,7 @@ export async function request(url, { retryMs = RETRY_MS, ...given }) {
     } catch (error) {
       if (signal && signal.aborted) throw signal.reason;
       const told = error instanceof ServiceError ? error : new ServiceError((error && error.message) || String(error));
-      if (!mayPass(told.status) || n >= retryMs.length) throw told;
+      if (!mayPass(told.status) || final.includes(told.status) || n >= retryMs.length) throw told;
     }
     await pause(retryMs[n], signal);
   }
