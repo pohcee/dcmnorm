@@ -10,7 +10,7 @@ const { createStore } = globalThis.DVHangingProtocols;
 
 const memory = (entries = {}) => {
   const kept = new Map(Object.entries(entries));
-  return { kept, getItem: (key) => kept.get(key) ?? null, setItem: (key, value) => void kept.set(key, String(value)) };
+  return { kept, getItem: (key) => kept.get(key) ?? null, setItem: (key, value) => void kept.set(key, String(value)), removeItem: (key) => void kept.delete(key) };
 };
 const P = (name, more = {}) => ({ name, layout: "1x1", match: { modalities: ["CT"] }, panes: [{ study: "current", descriptions: ["CHEST"] }], ...more });
 
@@ -45,14 +45,14 @@ test("from one computer to another: the settings and the protocols in their orde
   await one.store.save(P("Second"));
   await one.store.save(P("First", { match: { modalities: ["MR"] } }));
   const file = await one.make();
-  assert.deepEqual(file.settings, { sidebarTab: "findings", segmentLook: { mode: "outline", width: 3, opacity: 0.5 } });
+  assert.deepEqual(file.settings, { sidebarTab: "findings", segmentLook: { mode: "outline", width: 3, opacity: 0.5 }, screen: { sidebarHidden: false } });
   assert.equal(JSON.stringify(file).includes("Made Up"), false);
   assert.equal(JSON.stringify(file).includes("patient"), false);
   assert.deepEqual(Object.keys(file.protocols[0]).filter((key) => ["id", "version", "scope", "order"].includes(key)), []);
 
   const other = await computer({ "dv-identity-name": "Dr. Other" });
   const done = await other.take(JSON.stringify(file));
-  assert.deepEqual(done.settings, ["sidebarTab", "segmentLook"]);
+  assert.deepEqual(done.settings, ["sidebarTab", "segmentLook", "screen"]);
   assert.deepEqual(done.skipped, []);
   assert.deepEqual(other.store.list().map((p) => p.name), ["First", "Second"]);
   assert.deepEqual((await other.make()), file);
@@ -150,14 +150,40 @@ test("what of the text on the images changed is said, and what is wrong with it"
   assert.equal(storage.kept.get("dv-viewer-segments"), '{"width":2}');
 });
 
-test("a sidebar's width that can't be is not taken, and none is in the file", async () => {
-  const { SETTINGS, takeSettings } = await import("../src/config/settings.js");
-  const { read, key } = SETTINGS.screen;
+test("a sidebar's width that can't be is not taken", async () => {
+  const { SETTINGS } = await import("../src/config/settings.js");
+  const { read } = SETTINGS.screen;
   assert.deepEqual(read({ sidebarWidth: 300 }), { sidebarWidth: 300 });
   for (const sidebarWidth of [20, 5000, "300", null]) assert.equal(read({ sidebarWidth }), null, String(sidebarWidth));
   assert.deepEqual(read({ sidebarHidden: true }), { sidebarHidden: true });
   assert.equal(read({ sidebarHidden: "yes" }), null);
-  assert.deepEqual(takeSettings(memory({ [key]: JSON.stringify({ sidebarWidth: 300 }) })), {}); // it suits these screens alone
+});
+
+test("whether the sidebar is hidden goes along, its width doesn't", async () => {
+  const key = "dv-viewer-screen";
+  const kept = (value) => (value ? { [key]: JSON.stringify(value) } : {});
+  const file = (screen) => ({ type: "dcmnorm-viewer-settings", version: 1, settings: screen === undefined ? {} : { screen }, protocols: [] });
+  const [hidden, shown] = [{ sidebarHidden: true }, { sidebarHidden: false }];
+  for (const [there, inFile] of [[null, shown], [{ sidebarWidth: 300 }, shown], [{ sidebarWidth: 300, sidebarHidden: true }, hidden]]) {
+    assert.deepEqual((await (await computer(kept(there))).make()).settings, { screen: inFile });
+  }
+  for (const [there, given, now, skipped] of [
+    [null, hidden, hidden, []],
+    [{ sidebarWidth: 300 }, hidden, { sidebarWidth: 300, sidebarHidden: true }, []],
+    [{ sidebarWidth: 300, sidebarHidden: true }, shown, { sidebarWidth: 300 }, []], // kept as the viewer keeps it: nothing for one that is there
+    [hidden, shown, null, []],
+    [null, shown, null, []],
+    [hidden, undefined, hidden, []], // of an earlier version
+    [hidden, {}, hidden, ["screen"]],
+    [hidden, { sidebarHidden: "no" }, hidden, ["screen"]],
+    [{ sidebarWidth: 300 }, { sidebarWidth: 500, sidebarHidden: true }, { sidebarWidth: 300, sidebarHidden: true }, ["screen.sidebarWidth"]],
+  ]) {
+    const one = await computer(kept(there));
+    const done = await one.take(file(given));
+    const what = JSON.stringify([there, given]);
+    assert.deepEqual(JSON.parse(one.storage.kept.get(key) ?? "null"), now, what);
+    assert.deepEqual(done.skipped, skipped.map((name) => `The setting ${name} can't be used.`), what);
+  }
 });
 
 test("a store that doesn't take a member gets the same protocol once, however often the file is read", async () => {
