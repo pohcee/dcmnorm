@@ -12,6 +12,16 @@ export { setFields, setLabels } from "./series-sets.js";
 
 export const WSI_SOP_CLASS_UID = "1.2.840.10008.5.1.4.1.1.77.1.6";
 
+/**
+ * Whether flat metadata is of a structured report that a scanner stored as Secondary Capture: the report's whole content
+ * is in the header, and the picture is only a drawing of a page. It is read as a report, and is no image.
+ */
+export function isReportInCapture(metadata) {
+  return /^1\.2\.840\.10008\.5\.1\.4\.1\.1\.7(\.|$)/.test(dicomText(metadata.SOPClassUID))
+    && dicomText(metadata.ValueType).toUpperCase() === "CONTAINER"
+    && Array.isArray(metadata.ContentSequence) && metadata.ContentSequence.length > 0;
+}
+
 /** A record's place in its series: its InstanceNumber, or `fallback`. */
 export function instanceOrderValue(instance, fallback) {
   const numeric = Number(instance.InstanceNumber);
