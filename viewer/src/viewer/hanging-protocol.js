@@ -1086,8 +1086,10 @@ function hpKnown(row) {
   const both = (key) => [...new Set([...hpValues(own[key]), ...hpValues(fromHeaders[key])])];
   const isSaid = hpValues(fromHeaders.bodyParts).some((code) => partsOfCode(code).length) || hpRegionParts(fromHeaders).length > 0;
   const tags = (key) => (isSaid ? hpValues(fromHeaders[key]) : both(key));
+  const isNamed = (text) => !!text && (partsOfText(hpNormText(english(text))).length > 0 || hpIsSpineByLevel([hpTextSpineLevels(english(text), false)], [text]));
+  const [listed, given] = [own.studyDescription || "", fromHeaders.studyDescription || ""];
   return {
-    ...own, studyDescription: own.studyDescription || fromHeaders.studyDescription || "", modalities: both("modalities"), bodyParts: tags("bodyParts"),
+    ...own, studyDescription: !listed || (!isNamed(listed) && isNamed(given)) ? given : listed, modalities: both("modalities"), bodyParts: tags("bodyParts"),
     anatomy: tags("anatomy"), sides: both("sides"),
   };
 }

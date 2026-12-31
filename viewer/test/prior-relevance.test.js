@@ -77,6 +77,9 @@ test("what the headers of a prior say counts beside its row, and doesn't make it
   // The headers' body part takes the place of the list's; one that says nothing doesn't.
   assert.equal(HP.priorRelevance(open, { ...row, bodyParts: ["CHEST"], fromHeaders: { bodyParts: ["KNEE"] } }), "other");
   assert.equal(HP.priorRelevance(open, { ...row, bodyParts: ["CHEST"], fromHeaders: { bodyParts: ["JOINT"], anatomy: [] } }), "same");
+  // So does a description that names one, of a description that doesn't.
+  assert.equal(HP.priorRelevance(open, { ...row, fromHeaders: { studyDescription: "XR KNEE" } }), "other");
+  assert.equal(HP.priorRelevance(open, { ...row, studyDescription: "XR CHEST", fromHeaders: { studyDescription: "PORTABLE" } }), "same");
   const protocol = { studies: [{ modalities: ["DX"] }, { bodyParts: ["KNEE"] }], panes: [{ study: "current" }] };
   assert.deepEqual(uids(HP.companionsOf(protocol, open, [{ ...row, fromHeaders: { bodyParts: ["KNEE"] } }])), [null, null]);
 });

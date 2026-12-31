@@ -1050,7 +1050,7 @@ class HangingController {
   // no other for its place.
   _choosePriors() {
     const related = this._related || [];
-    const protocol = this._aim && this._aim !== "prior" ? this.protocol : null;
+    const protocol = this._aim && this._aim !== "prior" ? this._filling : null;
     const isRefused = (row) => !!row && this._hostRefused.has(row.studyInstanceUID);
     const chosen = DV.companionsOf(protocol, this.summary, related.filter((row) => !isRefused(row)));
     const best = DV.companionsOf(protocol, this.summary, related);
@@ -1092,7 +1092,7 @@ class HangingController {
     if (!rule || rule.prior == null || !this._related) return false;
     const of = rule.of ? this._slot(DV.HP_ROLES[rule.of]).row : this.summary;
     const row = this._related.find((one) => one.studyInstanceUID === slot.row.studyInstanceUID);
-    return !!of && !!row && DV.priorRelevance(of, row, this.protocol ? this.protocol.priors : undefined) === "unknown";
+    return !!of && !!row && DV.priorRelevance(of, row, this._filling ? this._filling.priors : undefined) === "unknown";
   }
 
   _refusedNote(slot) {
@@ -1298,10 +1298,10 @@ class HangingController {
   _hangOthers(roles) {
     if (!this._filling) return;
     this._plan();
-    // A pane that has nothing now, and still shows a study that is for no place any more.
+    // A pane that still shows a study that is for no place any more: it is emptied, or gets what the plan has instead.
     const isLeft = ({ studyEntry }) => !!studyEntry && studyEntry !== this.entry && ![...this._slots.values()].some(({ row }) => row && row.studyInstanceUID === studyEntry.studyInstanceUID);
     const only = (assignment, controller) => (roles.includes(roleOf(assignment)) && (assignment.pending || !!assignment.studyUid)) || !!assignment.refused
-      || (!!assignment.empty && isLeft(controller));
+      || isLeft(controller);
     this._mainPanes().forEach((controller, i) => {
       if (controller.userAssigned || !this.mainPlan[i] || !only(this.mainPlan[i], controller)) return;
       this._apply(controller, this.mainPlan[i], this.generation).catch((error) => {
