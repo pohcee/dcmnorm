@@ -352,4 +352,12 @@ async function openSecondaryScreen(page, context) {
   return popup;
 }
 
-module.exports = { repoFile, openPhantom, openPhantomInTwoLinkedPanes, openA1Series, openSecondaryScreen, openFolder, openFiles, openKind, writeSlideFolder, writeSlideFiles, initPage, opfsStudy, startOnOpfs, addLength, opfsFiles, readStored, openFindings };
+/** The page's next source is one that can't give overlay planes apart from the picture, like a server: it renders an image with the first in it. */
+const planesInPicture = (page) => page.evaluate(() => DVStudySource.register("wasm", (opts) => { // eslint-disable-line no-undef
+  const source = DVWasmStudySource.createWasmSource(opts); // eslint-disable-line no-undef
+  const can = source.can.bind(source);
+  source.can = (capability) => capability !== "overlays" && can(capability);
+  return source;
+}));
+
+module.exports = { repoFile, openPhantom, openPhantomInTwoLinkedPanes, openA1Series, openSecondaryScreen, openFolder, openFiles, openKind, writeSlideFolder, writeSlideFiles, initPage, opfsStudy, startOnOpfs, addLength, opfsFiles, readStored, openFindings, planesInPicture };

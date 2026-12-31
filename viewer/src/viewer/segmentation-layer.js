@@ -1,5 +1,5 @@
 /**
- * The segments over a pane's image: one canvas (.viewer-seg-canvas) above the picture and under the measurements, one per pane, made
+ * The segments over a pane's image, its parametric maps and its overlay planes: one canvas (.viewer-seg-canvas) above the picture and under the measurements, one per pane, made
  * when there is something to draw.
  *
  *   layer.render()               the image or the view changed. In 2D it is drawn in the same task as the picture, and only for the frame
@@ -530,6 +530,7 @@
         DV.redrawSegmentsInVolume(this.c);
       };
       const offs = [store, DV.parametricMaps].filter(Boolean).map((of) => of.on(changed));
+      if (DV.overlayPlanes) offs.push(DV.overlayPlanes.on(() => this.render()));
       this._off = () => offs.forEach((off) => off());
     }
 
@@ -551,8 +552,21 @@
       const contexts = tiles ? overlay._cellContexts(tiles).filter((ctx) => tiles.showsImage(ctx.sopUid, ctx.frameIndex)) : [this._context2d(overlay)];
       return contexts.filter(Boolean).map((ctx) => {
         const image = DV.segmentationImageOf(ctx.sopUid, ctx.frameIndex, ctx.metadata);
-        return { items: store.shownFor(ctx.studyUid, image), maps: DV.parametricMaps ? DV.parametricMaps.shownFor(ctx.studyUid, image) : [], image, clip: ctx.cell || null, toScreen: affineOf(ctx.projection.toScreen) };
+        return {
+          planes: DV.overlayPlanes ? DV.overlayPlanes.shownFor(ctx.studyUid, ctx.metadata, ctx.frameIndex) : [], isInverted: !!c.viewerImageState.invert,
+          items: store.shownFor(ctx.studyUid, image), maps: DV.parametricMaps ? DV.parametricMaps.shownFor(ctx.studyUid, image) : [], image, clip: ctx.cell || null, toScreen: affineOf(ctx.projection.toScreen),
+        };
       });
+    }
+
+    // The overlay planes of the images around the one that is shown, before the reader comes to them.
+    _readAhead() {
+      const { c } = this;
+      if (!DV.overlayPlanes || !c.studyEntry || !c.selectedSeries || !c.isImageSelectionActive() || (c.mprController && c.mprController.active)) return;
+      const images = DV.getSeriesImageInstances(c.selectedSeries);
+      const at = c.selectedSeriesImageIndex;
+      const near = [1, 2, 3, 4, -1, -2].map((by) => images[at + by]).filter(Boolean);
+      DV.overlayPlanes.ahead(c.studyEntry.studyInstanceUID, near.map((inst) => c.findInstanceMetadataBySop(inst.seriesInstanceUID, inst.sopInstanceUID)));
     }
 
     // Over a slide: the view as it was drawn, or null without one.
@@ -567,7 +581,7 @@
       const dpr = (c.win && c.win.devicePixelRatio) || 1;
       const [study, shown] = [c.studyEntry.studyInstanceUID, { view, scale: camera.scale * dpr }];
       return {
-        items: store.onSlide(study, slide, shown), maps: DV.parametricMaps ? DV.parametricMaps.onSlide(study, slide, shown) : [], size: slide.base, image: slide.base, area: size,
+        planes: [], items: store.onSlide(study, slide, shown), maps: DV.parametricMaps ? DV.parametricMaps.onSlide(study, slide, shown) : [], size: slide.base, image: slide.base, area: size,
         toScreen: affineOf((p) => DVSlideModel.baseToScreen(camera, p, size.width, size.height)), // eslint-disable-line no-undef
       };
     }
@@ -603,7 +617,8 @@
       if (c.destroyed || (typeof c._paneWindowGone === "function" && c._paneWindowGone())) return;
       if (fromView && c.tileMode && c.tileMode.active) return;
       const onSlide = this._onSlide();
-      const parts = (onSlide ? [onSlide] : this._parts()).filter((p) => p.items.length || p.maps.length);
+      const parts = (onSlide ? [onSlide] : this._parts()).filter((p) => p.items.length || p.maps.length || p.planes.length);
+      if (parts.some((p) => p.planes.length)) this._readAhead();
       const { mprController: mpr } = c;
       if (!(mpr && mpr.showsVolume())) this.maps.update(parts); // else tellMapsInVolume does
       const shapes = onSlide ? onSlide.items.filter((i) => i.shapes) : [];
@@ -630,6 +645,7 @@
       for (const part of parts) {
         any = DV.drawMaps(ctx, part.maps, part) || any;
         any = (part === onSlide ? drawOnSlide : drawSegments)(ctx, part.items, { ...part, style: this.store.style }) || any;
+        any = DV.drawOverlayPlanes(ctx, part.planes, part) || any;
       }
       this.isEmpty = !any;
       canvas.style.display = any ? "" : "none";
@@ -641,6 +657,7 @@
       for (const part of this._parts()) {
         DV.drawMaps(ctx, part.maps, part);
         if (part.items.length) drawSegments(ctx, part.items, { ...part, style: this.store.style });
+        DV.drawOverlayPlanes(ctx, part.planes, part);
       }
       const { clientWidth: width, clientHeight: height } = this._area();
       DV.drawMapScales(ctx, [...this.maps.shown().values()], { width, height });

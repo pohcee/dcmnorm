@@ -10,6 +10,7 @@
 //   studies.histogram          {histograms: [dcmnorm FrameHistogram]}
 //   studies.videoInfo          {frames, declaredFrames, frameRate, codec, incomplete, damagedFrames}  (this source's own)
 //   studies.palette            the Palette Color Lookup Table of a presentation state: {rgba}, 256 entries (palette-ops.js)
+//   studies.overlays           {frames, planes}: the overlay planes of an image with their pixels on the asked `frames` (overlay-ops.js)
 //   studies.segmentation       what a SEG or label map says of itself (dcmnorm-wasm's SegmentationDescription), from its header
 //   studies.segmentationFrames {frames: [{index, crop}]} of the asked `frames` (segmentation-ops.js)
 //   studies.parametricMap      what a parametric map says of itself (dcmnorm-wasm's ParametricMapDescription), from its header
@@ -78,7 +79,7 @@ import { createTextureLru } from "./texture-lru.js";
 import { chooseRoute } from "./frame-route.js";
 import { assembleInTurns, frameValuesAt, image2dMeta, stackMeta, withAskedWindow } from "./frame-texture.js";
 import { TwoValues } from "./two-values.js";
-import { asRgba, bySopFile, coded, fitDimensionsToViewport, frameCountOf, frameMessage, headerFiles, layerValues, renderMessage, renderOptions, sharedStored, storedLayerOf, storedLayers, wireFile } from "./frame-jobs.js";
+import { asRgba, bySopFile, coded, fitDimensionsToViewport, frameCountOf, frameMessage, headerFiles, layerValues, overlaysMessage, renderMessage, renderOptions, sharedStored, storedLayerOf, storedLayers, wireFile } from "./frame-jobs.js";
 import { DEFAULT_MAX_VOLUME_BYTES, checkVolumeBytes, checkVolumeImages, volumeTexture } from "./volume-texture.js";
 import { WORKERS_UNAVAILABLE } from "../../errors.js";
 import { readRange } from "../providers/worker-readable.js";
@@ -91,7 +92,7 @@ const VC = viewerCore;
 
 // textureFirst: the files are here, so the viewer draws each stored image from its texture first and only (no
 // lossy render before it, no lossy prefetch); a remote source never has it (study-source.js DV_LOCAL_ONLY_CAPABILITIES).
-export const LOCAL_CAPABILITIES = Object.freeze(["metadata", "render", "imageTexture", "imageStackTexture", "mprVolumeTexture", "mprVolumeSlices", "pdf", "histogram", "textureFirst", "addObjects", "wsi", "register", "segmentations", "parametricMaps", "palettes"]);
+export const LOCAL_CAPABILITIES = Object.freeze(["metadata", "render", "imageTexture", "imageStackTexture", "mprVolumeTexture", "mprVolumeSlices", "pdf", "histogram", "textureFirst", "addObjects", "wsi", "register", "segmentations", "parametricMaps", "palettes", "overlays"]);
 
 // The actions that a reader waits for, unless the request says another priority.
 const INTERACTIVE_ACTIONS = Object.freeze(["studies.render", "studies.pdf", "studies.histogram", "studies.mprReformat"]);
@@ -108,6 +109,7 @@ const DEFAULT_PRIORITY = Object.freeze({
   "studies.wsiLayout": "interactive",
   "studies.wsiTile": "texture",
   "studies.palette": "texture",
+  "studies.overlays": "texture",
   "studies.segmentation": "texture",
   "studies.segmentationFrames": "texture",
   "studies.parametricMap": "texture",
@@ -953,6 +955,7 @@ export class WasmStudySource {
       "studies.wsiLayout": this._wsiLayout,
       "studies.wsiTile": this._wsiTile,
       "studies.palette": this._palette,
+      "studies.overlays": this._overlays,
       "studies.segmentation": this._segmentation,
       "studies.segmentationFrames": this._segmentationFrames,
       "studies.parametricMap": this._parametricMap,
@@ -1018,7 +1021,8 @@ export class WasmStudySource {
       ({ windowCenter = null, windowWidth = null } = VC.resolveDefaultWindowOptions({}, instance.metadata));
     }
     const startedAt = Date.now();
-    const options = renderOptions({ format, width, height, windowCenter, windowWidth });
+    const { showOverlays, overlayIndex } = payload;
+    const options = renderOptions({ format, width, height, windowCenter, windowWidth, showOverlays, overlayIndex });
     // The one frame as its own object (only the header and its span read); no frame index: the file read whole.
     const record = this._recordOf(file.id);
     const rendered = video ? await this._renderVideoFrame(entry, record, frameIndex, options) : await this._renderFrame(entry, record, frameIndex, options);
@@ -1571,6 +1575,29 @@ export class WasmStudySource {
 
   async _palette(entry, payload) {
     return this._job(entry, "palette", { file: this._segmentationFile(payload) });
+  }
+
+  // The overlay planes of an image with their pixels on `frames` (default the first), apart from its picture (overlay-ops.js).
+  async _overlays(entry, payload) {
+    const { instance, file } = this._instance(payload);
+    const count = frameCountOf(instance.metadata);
+    const frames = (Array.isArray(payload.frames) ? payload.frames : [0]).map(Number).filter((k) => Number.isInteger(k) && k >= 0 && k < count);
+    const record = this._recordOf(file.id);
+    if (record.slide) return { frames, planes: [] };
+    // Frames whose bytes came by themselves (_frameRecord) are read each from its own.
+    const jobs = [];
+    for (const k of frames) {
+      const of = this._frameRecord(record, k);
+      const last = jobs.at(-1);
+      if (last && last.of === of) last.frames.push(k);
+      else jobs.push({ of, frames: [k] });
+    }
+    const answers = await Promise.all(jobs.map((job) => this._withReindex(record, () => {
+      const index = record.frameIndex;
+      return { promise: this._job(entry, "overlays", overlaysMessage(job.of === record ? record : this._frameRecord(record, job.frames[0]), job.frames, this.wholeReadMaxBytes)), index };
+    })));
+    const [first = { planes: [] }, ...rest] = answers;
+    return { frames, planes: first.planes.map((plane, i) => ({ ...plane, frames: [plane, ...rest.map((answer) => answer.planes[i])].flatMap((one) => one.frames) })) };
   }
 
   // A segmentation's header, and frames of it (segmentation-ops.js): read in the worker by ranges, whatever the file's size.

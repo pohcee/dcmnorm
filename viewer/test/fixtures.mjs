@@ -1151,7 +1151,7 @@ export const OVERLAY_SQUARE = Object.freeze({ from: 16, to: 48 });
 /**
  * A 2-image 64 x 64 CT series (study STUDY_OVERLAY, series 1, patient SYN-A) whose pixels ramp across the columns, 8 HU
  * per column from -256 HU at column 0 (rescale -1024, window 40/400), each with one graphic overlay plane (group 6000)
- * covering OVERLAY_SQUARE: an image the viewer keeps on the source's render, which burns the overlay in.
+ * covering OVERLAY_SQUARE: an image that a source without the capability `overlays` renders, with the plane in it.
  */
 export function overlayCtStack(wasm, { count = 2 } = {}) {
   const series = `${STUDY_OVERLAY}.1`;
@@ -1187,6 +1187,67 @@ export function overlayCtStack(wasm, { count = 2 } = {}) {
     out.push({ name: `OVL/I${i}`, bytes: wasm.datasetWrite(document, {}), sop, kind: "dicom" });
   }
   return out;
+}
+
+/** Where the planes of overlayVariations are set, as [from, to) in rows and in columns of the image; of the moving one on frame k. */
+export const PLANES = Object.freeze({ wide: { rows: [8, 12], cols: [4, 60] }, tall: { rows: [20, 60], cols: [30, 34] }, moving: (k) => ({ rows: [16, 24], cols: [8 + 12 * k, 16 + 12 * k] }) });
+/** The series of overlayVariations, by what they are, and the value of every pixel under the planes. */
+export const OVERLAY_SERIES = Object.freeze({ separate: 1, embedded: 2, frames: 3, colour: 4, area: 5, compressed: 6 });
+
+/**
+ * The ways a file can hold overlay planes, one series each of study STUDY_OVERLAY, 64 x 64, patient SYN-A, every pixel black:
+ *   separate    3 images, each with two planes of their own data: "Scale" (group 6000, `wide`) and an unnamed one (group 6002, `tall`)
+ *               that is smaller than the image and begins at row 21, column 31
+ *   embedded    2 images of 12 bits stored in 16, whose planes ("Outline", `wide`; "Text", `tall`) are bits 12 and 14 of Pixel Data
+ *   frames      an image of 4 frames with a plane of 4 frames (`moving`), which ends a frame early
+ *   colour      an RGB image with one plane (`wide`)
+ *   area        an image whose only plane says which area of the detector was active (all of it)
+ *   compressed  `embedded`'s first image as RLE
+ */
+export function overlayVariations(wasm) {
+  const size = 64;
+  const isIn = ({ rows, cols }, r, c) => r >= rows[0] && r < rows[1] && c >= cols[0] && c < cols[1];
+  const bitsOf = (test, rows = size, cols = size, frames = 1) => {
+    const bits = new Uint8Array(2 * Math.ceil((rows * cols * frames) / 16));
+    for (let k = 0, i = 0; k < frames; k += 1) for (let r = 0; r < rows; r += 1) for (let c = 0; c < cols; c += 1, i += 1) if (test(r, c, k)) bits[i >> 3] |= 1 << (i & 7);
+    return bits;
+  };
+  const plane = (group, { rows = size, cols = size, origin = [1, 1], type = "G", label = null, subtype = null, data = null, bit = null, frames = null }) => {
+    const at = (element) => group * 0x10000 + element;
+    return [
+      el(at(0x0010), "US", rows), el(at(0x0011), "US", cols), ...(frames ? [el(at(0x0015), "IS", String(frames))] : []), el(at(0x0040), "CS", type), ...(subtype ? [el(at(0x0045), "LO", subtype)] : []),
+      el(at(0x0050), "SS", origin), ...(frames ? [el(at(0x0051), "US", 1)] : []), el(at(0x0100), "US", data ? 1 : 16), el(at(0x0102), "US", data ? 0 : bit), ...(label ? [el(at(0x1500), "LO", label)] : []),
+      ...(data ? [el(at(0x3000), "OW", data)] : []),
+    ];
+  };
+  const { wide, tall, moving } = PLANES;
+  const image = (kind, number, own, planes) => {
+    const seriesNumber = OVERLAY_SERIES[kind];
+    const series = `${STUDY_OVERLAY}.${seriesNumber}`;
+    const document = ct({ ...ALPHA, study: STUDY_OVERLAY, series, sop: `${series}.${number}`, number, seriesNumber, size, date: "20261205", description: "OVERLAY SYNTHETIC", pixels: () => new Uint8Array(size * size * 2) });
+    for (const element of document.dataset) if (own[element.tag] !== undefined) element.value = own[element.tag];
+    const had = new Set(document.dataset.map(({ tag }) => tag));
+    for (const [tag, value] of Object.entries(own)) if (!had.has(Number(tag))) document.dataset.push(el(Number(tag), Number(tag) === 0x00280008 ? "IS" : "US", value));
+    document.dataset.push(...planes);
+    document.dataset.sort((a, b) => a.tag - b.tag);
+    return { name: `OVL-${kind}-${number}.dcm`, kind, bytes: wasm.datasetWrite(document, {}), sop: `${series}.${number}`, series };
+  };
+  const grey = { 0x00281052: "0", 0x00281050: "100", 0x00281051: "100" };
+  const scale = plane(0x6000, { label: "Scale", data: bitsOf((r, c) => isIn(wide, r, c)) });
+  const separate = [1, 2, 3].map((n) => image("separate", n, grey, [
+    ...scale, ...plane(0x6002, { rows: 40, cols: 4, origin: [tall.rows[0] + 1, tall.cols[0] + 1], data: bitsOf(() => true, 40, 4) }),
+  ]));
+  const inside = new Uint16Array(size * size);
+  for (let i = 0; i < inside.length; i += 1) inside[i] = (isIn(wide, Math.floor(i / size), i % size) ? 1 << 12 : 0) | (isIn(tall, Math.floor(i / size), i % size) ? 1 << 14 : 0);
+  const embedded = [1, 2].map((n) => image("embedded", n, { ...grey, 0x00280101: 12, 0x00280102: 11, 0x00280103: 0, 0x7fe00010: new Uint8Array(inside.buffer) }, [
+    ...plane(0x6000, { label: "Outline", bit: 12 }), ...plane(0x6002, { label: "Text", bit: 14 }),
+  ]));
+  const frames = image("frames", 1, { ...grey, 0x00280008: "4", 0x7fe00010: new Uint8Array(size * size * 2 * 4) }, plane(0x6000, { label: "Moving", frames: 3, data: bitsOf((r, c, k) => isIn(moving(k), r, c), size, size, 3) }));
+  const colour = image("colour", 1, { 0x00280002: 3, 0x00280004: "RGB", 0x00280006: 0, 0x00280100: 8, 0x00280101: 8, 0x00280102: 7, 0x00280103: 0, 0x7fe00010: new Uint8Array(size * size * 3) }, scale);
+  const area = image("area", 1, grey, plane(0x6000, { subtype: "ACTIVE IMAGE AREA", data: bitsOf(() => true) }));
+  const [{ sop, series }] = embedded;
+  const compressed = { name: "OVL-compressed-1.dcm", kind: "compressed", bytes: wasm.transcode(embedded[0].bytes, "1.2.840.10008.1.2.5"), sop, series };
+  return { separate, embedded, frames: [frames], colour: [colour], area: [area], compressed: [compressed] };
 }
 
 /**

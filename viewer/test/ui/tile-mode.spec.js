@@ -195,7 +195,7 @@ test("a colour map (fusion) turns tile mode off, and the pane menu then offers n
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { openA1Series, openFolder } = require("./write-helpers");
+const { openA1Series, openFolder, planesInPicture } = require("./write-helpers");
 const centres = (page) => page.evaluate(() => {
   const t = DV.viewportGrid.activeController.tileMode;
   return t._cellRectsForTest().map((r) => t._readPixelForTest([r.x + r.w / 2, r.y + r.h / 2]));
@@ -212,7 +212,7 @@ test("a colour image's tile inverts with the pane's Invert", async ({ page }) =>
   expect(after).toEqual(before.map((v) => 255 - v));
 });
 
-test("an image with an overlay plane shows its overlay in a tile, and is rendered again for a new window", async ({ page }) => {
+test("an image whose overlay plane the source draws into it shows it in a tile, and is rendered again for a new window", async ({ page }) => {
   const F = await import(path.join(__dirname, "../fixtures.mjs"));
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dv-tile-overlay-"));
   try {
@@ -221,6 +221,7 @@ test("an image with an overlay plane shows its overlay in a tile, and is rendere
       fs.writeFileSync(path.join(dir, f.name), f.bytes);
     }
     await page.goto(`${process.env.DV_UITEST_WEB}/${process.env.DV_UITEST_PAGE}`);
+    await planesInPicture(page);
     await openFolder(page, dir);
     await expect(page.locator("#local-start")).toBeHidden({ timeout: 30000 });
     await expect(page.locator(".viewport-pane.active")).toHaveAttribute("data-picture", /./, { timeout: 30000 });
@@ -297,6 +298,7 @@ test("a rendered cell's last render is forgotten once it is off screen and its t
       fs.writeFileSync(path.join(dir, f.name), f.bytes);
     }
     await page.goto(`${process.env.DV_UITEST_WEB}/${process.env.DV_UITEST_PAGE}`);
+    await planesInPicture(page);
     await openFolder(page, dir);
     await expect(page.locator("#local-start")).toBeHidden({ timeout: 30000 });
     await expect(page.locator(".viewport-pane.active")).toHaveAttribute("data-picture", /./, { timeout: 30000 });
@@ -911,6 +913,7 @@ test("a rendered tile keeps its image's own geometry when the render's bitmap ha
       fs.writeFileSync(path.join(dir, f.name), f.bytes);
     }
     await page.goto(`${process.env.DV_UITEST_WEB}/${process.env.DV_UITEST_PAGE}`);
+    await planesInPicture(page);
     await openFolder(page, dir);
     await expect(page.locator(".viewport-pane.active")).toHaveAttribute("data-picture", /./, { timeout: 30000 });
     // The source's render comes back 64 x 128 (as a 64 px floor can make it): the image is still 64 x 64.
@@ -953,6 +956,7 @@ test("tiles drawn from the source's JPEG render are told from tiles of the store
       fs.writeFileSync(path.join(dir, f.name), f.bytes);
     }
     await page.goto(`${process.env.DV_UITEST_WEB}/${process.env.DV_UITEST_PAGE}`);
+    await planesInPicture(page);
     await openFolder(page, dir);
     await expect(page.locator(".viewport-pane.active")).toHaveAttribute("data-picture", "rendered", { timeout: 30000 });
     expect(await page.evaluate(() => DV.viewportGrid.activeController.setTileGrid("1x2"))).toBe(true);

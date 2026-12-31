@@ -53,6 +53,7 @@
 //   parametricMap, parametricMapFrames                                   -> see parametric-map-ops.js
 //   palette                                                              -> see palette-ops.js
 //   shape                                                                -> see shape-ops.js
+//   overlays                                                             -> see overlay-ops.js
 // Every op's result may carry wholeRead: true (a file was read whole; volumePlan also says how many, wholeReads); the
 // page sums them into stats.wholeReads.
 //   dispose       {}  (no answer) frees what the handler holds in wasm memory (its FrameDecoders). Nothing sends it today:
@@ -74,6 +75,7 @@ import { readAtOf, slideFrameObject } from "../index/slide-file.js";
 import { createSegmentationOps } from "./segmentation-ops.js";
 import { createParametricMapOps } from "./parametric-map-ops.js";
 import { createPaletteOps } from "./palette-ops.js";
+import { createOverlayOps } from "./overlay-ops.js";
 import { createShapeOps } from "./shape-ops.js";
 import { createVideoOps } from "./video-ops.js";
 import { withFinishedSize } from "./volume-size.js";
@@ -399,6 +401,7 @@ export function createDecodeHandler(env) {
     ...parametricMaps.ops,
     ...createPaletteOps({ wasm, syncSource: env.syncSource }).ops,
     ...createShapeOps({ wasm }),
+    ...createOverlayOps({ wasm, syncSource: env.syncSource, readWhole: env.readWhole }),
     frame: frameOp,
     async header(msg, using) {
       const opts = { wholeReadMaxBytes: wholeReadLimit(msg), window: msg.window, useOffsetTables: msg.useOffsetTables !== false };

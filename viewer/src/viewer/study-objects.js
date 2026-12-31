@@ -22,6 +22,7 @@
  *   perform(id, controller) what was chosen in it
  *   PaneIcons               the icons over a pane's image: nothing longer goes there; namesOf(kind): what one of them stands for
  * The reader's own key images (key-images.js) are as they are marked now, whether they are stored yet or not: onPane and onSeries have them as one object.
+ * An overlay plane of the images (overlay-planes.js, kind "overlay-plane") is no object of the study: onPane and onSeries have it, list doesn't.
  *   follow(store)           a store of segmentations or maps: what is on in it
  *   changed()               what is on may be another: the thumbnails and the listeners are told, once
  *   on(fn) -> off           after changed()
@@ -31,7 +32,7 @@
 
   const { t } = typeof DVI18n !== "undefined" ? DVI18n : require("./i18n.js");
 
-  const ICONS = { "presentation-state": "adjust", segmentation: "clone", "parametric-map": "fire", cad: "bullseye", "key-images": "star" };
+  const ICONS = { "presentation-state": "adjust", segmentation: "clone", "parametric-map": "fire", cad: "bullseye", "key-images": "star", "overlay-plane": "object-group" };
   const ON_IMAGES = Object.keys(ICONS); // in this order
   const MAMMOGRAPHY_CAD = "1.2.840.10008.5.1.4.1.1.88.50";
   const OTHER_CAD = new Set(["1.2.840.10008.5.1.4.1.1.88.65", "1.2.840.10008.5.1.4.1.1.88.69"]); // chest, colon
@@ -221,6 +222,7 @@
 
   const isBadRecord = ({ state }) => state === "unshown" || state === "failed";
   function statusOf(object) {
+    if (object.kind === "overlay-plane") return { isOn: object.canShow ? DV.overlayPlanes.isOn(object) : object.isInPicture, canShow: object.canShow, reason: object.reason };
     const record = recordOf(object);
     if (record) {
       const canShow = !isBadRecord(record);
@@ -280,7 +282,29 @@
     return planes.some((plane) => (plane.sources || []).some(({ sop }) => all.has(sop)));
   }
 
-  const isOnImages = ({ kind }) => ON_IMAGES.includes(kind) && !(kind === "cad" && DV.viewerConfig && DV.viewerConfig.toolOff && DV.viewerConfig.toolOff("cad"));
+  const TOOL = { cad: "cad", "overlay-plane": "overlay" }; // hidden with it
+  const isOnImages = ({ kind }) => ON_IMAGES.includes(kind) && !(TOOL[kind] && DV.viewerConfig && DV.viewerConfig.toolOff && DV.viewerConfig.toolOff(TOOL[kind]));
+
+  // The overlay planes of images: [{ header, frame }], frame null when none in particular is asked about. One for each group of a series.
+  function planesOn(entry, images) {
+    const store = DV.overlayPlanes;
+    if (!store || !isOnImages({ kind: "overlay-plane" })) return [];
+    const { studyInstanceUID: study } = entry;
+    const found = new Map();
+    for (const { header, frame } of images) {
+      const planes = header ? DV.overlayPlanesOf(header) : [];
+      const series = textOf(header && header.SeriesInstanceUID);
+      planes.forEach(({ group, name, isActiveArea }, i) => {
+        const id = `overlay:${series}:${group}`;
+        const had = found.get(id);
+        const reason = !store.canRead ? (i ? t("The server doesn't give it") : t("The server draws it into the picture")) : frame === null ? "" : store.reasonOf(study, header, frame, group);
+        // Of several tiles one that has it is enough.
+        if (had && (had.canShow || reason)) return;
+        found.set(id, { kind: "overlay-plane", id, sop: "", sops: [], study, seriesUid: series, series, seriesIndex: -1, group, isActiveArea, isInPicture: !store.canRead && !i, name, date: "", images: new Map(), canShow: !reason, reason });
+      });
+    }
+    return [...found.values()].sort((a, b) => a.group - b.group).map((object) => ({ object, ...statusOf(object) }));
+  }
 
   // Whether a segmentation or a map has something at what the pane shows.
   function isRecordOf(object, record, study, shown) {
@@ -339,6 +363,7 @@
       const status = { ...statusOf(object), isOn: isOnIn(controller, object) };
       out.push({ object, ...(flat.some(({ slide }) => slide) ? ofSlide(object, status) : status) });
     }
+    out.push(...planesOn(entry, flat.filter(({ slide }) => !slide).map(({ metadata: header, frame }) => ({ header, frame }))));
     return out.sort((a, b) => ON_IMAGES.indexOf(a.object.kind) - ON_IMAGES.indexOf(b.object.kind));
   }
 
@@ -347,7 +372,8 @@
     if (!images.size && !series.slide) return [];
     const isIn = (sop) => images.has(sop) || (!!series.slide && DV.slideOwnsSop(series, sop));
     const seen = new Set();
-    return current(entry).flatMap((object) => {
+    const planes = series.slide ? [] : planesOn(entry, [...images].map((sop) => ({ header: headerOf(entry, sop), frame: null })));
+    const objects = current(entry).flatMap((object) => {
       if (!isOnImages(object)) return [];
       if (object.kind === "cad" && object.canShow) {
         const about = [...images].map((sop) => headerOf(entry, sop) || {}).filter((header) => DV.cadMarks.isAbout(entry, object.sop, header));
@@ -360,6 +386,7 @@
       seen.add(record);
       return [{ object, ...(series.slide ? ofSlide(object, statusOf(object)) : statusOf(object)) }];
     });
+    return [...objects, ...planes];
   }
 
   // ---- turning on and off ----
@@ -422,6 +449,10 @@
     }
     if (object.kind === "document" || (object.kind === "cad" && !object.canShow)) return on ? openDocument(object, controller) : false;
     if (!object.canShow) return false;
+    if (object.kind === "overlay-plane") {
+      DV.overlayPlanes.setOn(object, on);
+      return true;
+    }
     if (object.kind === "cad") {
       DV.cadMarks.show(cadOf(object), on);
       changed();
@@ -440,7 +471,7 @@
     return controller.showPresentationState(object.sop);
   }
 
-  const isTogether = (object) => ["segmentation", "parametric-map", "cad"].includes(object.kind) && object.canShow && statusOf(object).canShow;
+  const isTogether = (object) => ["segmentation", "parametric-map", "cad", "overlay-plane"].includes(object.kind) && object.canShow && statusOf(object).canShow;
   const isShownItself = ({ kind, canShow }) => canShow && ["presentation-state", "key-images", "document"].includes(kind);
   const setAllShown = (objects, on, controller) => Promise.all(objects.filter((object) => isShown(object) !== on).map((object) => setShown(object, on, controller)));
 
@@ -472,6 +503,7 @@
       const notes = !isOn ? [] : object.kind === "presentation-state" ? controller.presentationStateNotes().lines : object.kind === "key-images" ? controller.keyImageNotes : [];
       notes.forEach((line, i) => say(`${id}:${i}`, line));
     }
+    if (all.some(({ object, canShow }) => object.kind === "overlay-plane" && canShow)) items.push({ id: "overlays-at-first", label: t("Overlays on from the start"), checkable: true, checked: DV.overlayPlanes.isShownAtFirst });
     return { items, cad: all.some(({ object, isOn }) => object.kind === "cad" && isOn) };
   }
 
@@ -479,6 +511,10 @@
     if (id === "all") {
       const together = togetherOn(controller, onPane(controller));
       await setAllShown(together, !together.every(isShown), controller);
+      return true;
+    }
+    if (id === "overlays-at-first") {
+      DV.overlayPlanes.showAtFirst(!DV.overlayPlanes.isShownAtFirst);
       return true;
     }
     const found = id.startsWith("object:") && onPane(controller).find(({ object }) => idOf(object) === id.slice(7));

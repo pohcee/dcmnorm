@@ -551,9 +551,9 @@
       };
       let promise;
       if (bitmap) {
-        // As the 1x1 view asks for it (its overlays burned in), at the pane's size and the grid's window.
+        // As the 1x1 view asks for it, at the pane's size and the grid's window.
         const size = typeof c.getViewportSize === "function" ? c.getViewportSize() : { width: 512, height: 512 };
-        const payload = { ...base, viewportWidth: size.width, viewportHeight: size.height, format: "jpeg", priority: "interactive" };
+        const payload = { ...base, viewportWidth: size.width, viewportHeight: size.height, format: "jpeg", priority: "interactive", ...(DV.vcWithoutPlanes ? DV.vcWithoutPlanes(c.source) : {}) };
         const w = this.window;
         if (item.how.windowed && w) {
           payload.windowCenter = w.center;

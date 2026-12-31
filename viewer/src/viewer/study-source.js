@@ -127,6 +127,12 @@
  *   studies.palette { studyInstanceUID, seriesInstanceUID, sopInstanceUID }
  *       -> { rgba }: its Palette Color Lookup Table spread over 256 entries (Uint8Array of 256 x 4), or null. A state that this viewer
  *          saved names one of the viewer's own colour maps and needs none.
+ * `overlays`: the overlay planes of an image (groups 6000 to 601E) apart from its picture (overlay-planes.js):
+ *   studies.overlays { studyInstanceUID, seriesInstanceUID, sopInstanceUID, frames: [index from 0...] }
+ *       -> { frames, planes: [{ group, rows, columns, type, label, origin: [row, column] from 1, isEmbedded, frames: [Uint8Array | null...] }] }:
+ *          what dcmnorm-wasm's readOverlays gives, with a bit a pixel for each frame asked for, null where the plane has nothing.
+ *          The source then takes `showOverlays: false` in studies.render, too. Without the capability an image with a plane is drawn by
+ *          studies.render with one plane in it (`overlayIndex`), and never as a texture.
  * `wsi`: the slide viewport's two actions (the slide viewport and tile layer read them only when can("wsi")):
  *   studies.wsiLayout { studyInstanceUID, seriesInstanceUID }
  *       -> { layout, sopByInputIndex }: layout is dcmnorm-wasm's describeWsiLayout (levels with their tile layouts, LABEL/OVERVIEW
@@ -163,6 +169,7 @@ const DV_SOURCE_CAPABILITIES = Object.freeze([
   "segmentations",
   "parametricMaps",
   "palettes",
+  "overlays",
   "server",
 ]);
 

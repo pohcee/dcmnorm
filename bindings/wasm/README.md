@@ -122,6 +122,10 @@ All functions operate synchronously on in-memory `Uint8Array` buffers after `awa
 - `frameWarnings(bytes: Uint8Array): FrameWarning[]` — the frames whose stored bytes have something wrong with them, as
   `{ frameIndex, warning }`, `warning` as that of `FrameDecoder` (below). Only JPEG 2000 frames are checked, without
   decoding them; one that isn't listed has everything.
+- `readOverlays(bytes: Uint8Array, frames?: Uint32Array): OverlayPlane[]` — the overlay planes of an image (groups
+  6000 to 601E) with their pixels on `frames` (from 0, default the first), to be drawn over the picture instead of
+  into it (`renderFrame` with `showOverlays: false`). The bytes before Pixel Data are enough, except for a plane
+  that is `isEmbedded` in it.
 - `videoFrameCountNote(bytes: Uint8Array): string | undefined` — what to know before relying on the
   frames of a video: that NumberOfFrames is not the number the video stream holds (the one that
   counts when converting or rendering), that per-frame attributes are for another number, that only

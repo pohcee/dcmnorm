@@ -28,7 +28,6 @@ class ToolbarOverflow {
     // Has a key (B) and its own panel; the readers who don't draw segments keep the row they had.
     { selector: "#btn-tool-segment-group" },
     { selector: "#btn-nav-group" },
-    { selector: "#btn-overlay-select" },
     { selector: "#btn-save-movie" },
     { selector: "#btn-save-image-dicom" },
     { selector: "#btn-save-image" },

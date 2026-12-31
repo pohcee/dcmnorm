@@ -389,6 +389,11 @@ export interface ViewerConfig {
    * Feature "cad-marks".
    */
   cadMarks?: boolean | null;
+  /**
+   * `false` leaves the overlay planes of the images (groups 6000 to 601E) off until the reader turns them on. Without it they are on from the
+   * start. The reader's own setting wins. Feature "overlay-planes".
+   */
+  overlayPlanes?: boolean | null;
   notice?: string | null;
   /**
    * `false` hides the feature. It is no access control: that is the host's, behind its sink and stores. `editOrgOverlays` alone
@@ -474,6 +479,8 @@ export interface ReaderSettings {
   /** Only without `stores.identity`. `null`: taken back. */
   readerName?: string | null;
   /** How segments are drawn. */
+  /** Whether the overlay planes of the images are on from the start. */
+  overlayPlanes?: { shown?: boolean };
   segmentLook?: { mode?: "both" | "outline" | "fill"; width?: number; opacity?: number };
   /** The brush for segments: `size` and `spread` from 0 to 1. */
   brush?: { size?: number; ball?: boolean; spread?: number; through?: boolean };
@@ -1595,4 +1602,4 @@ export type Feature =
   | "save" | "document-titles" | "layout-4x4" | "persistence" | "playback" | "mpr-volumes"
   | "compact-chrome" | "status-slot" | "linked-windows" | "quiet-open" | "touch-input" | "phone-layout" | "tablet-layout"
   | "languages" | "ranged-reads" | "paired-protocols" | "saved-states" | "protocol-files" | "protocol-changes"
-  | "own-annotations" | "image-renders" | "labeling" | "model-runs" | "label-reviews" | "segmentations" | "slide-regions" | "parametric-maps" | "page-view" | "slide-levels" | "all-frame-marks" | "colour-marks" | "start-sources" | "time-points" | "series-sets" | "measurement-reports" | "colour-states" | "cad-marks" | "settings-file" | "study-objects" | "findings-documents" | "overlay-rules" | "series-counts" | "frame-reads";
+  | "own-annotations" | "image-renders" | "labeling" | "model-runs" | "label-reviews" | "segmentations" | "slide-regions" | "parametric-maps" | "page-view" | "slide-levels" | "all-frame-marks" | "colour-marks" | "start-sources" | "time-points" | "series-sets" | "measurement-reports" | "colour-states" | "cad-marks" | "settings-file" | "study-objects" | "findings-documents" | "overlay-rules" | "series-counts" | "frame-reads" | "overlay-planes";

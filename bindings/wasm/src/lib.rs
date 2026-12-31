@@ -222,6 +222,24 @@ export interface BoundingBoxOption {
  * and padding. A region partly outside the image is clamped to it; an empty or fully outside one
  * throws.
  */
+/** An overlay plane of an image: a bit for each of its pixels, over the picture. */
+export interface OverlayPlane {
+  /** 0x6000, 0x6002 ... 0x601E. */
+  group: number;
+  rows: number;
+  columns: number;
+  /** "G": graphics, "R": a region of interest. */
+  type: string | null;
+  /** Overlay Label, else Overlay Description. */
+  label: string | null;
+  /** Row and column of the image, from 1, of its first pixel; it can begin outside of the image. */
+  origin: [row: number, column: number];
+  /** It is kept in unused bits of Pixel Data, as older files do: a header alone has no pixels of it. */
+  isEmbedded: boolean;
+  /** For each frame asked for: its pixels row by row without padding, the first in the lowest bit; null: none. */
+  frames: (Uint8Array | null)[];
+}
+
 export interface RegionOption {
   /** Left edge (0-based column; may be negative). */
   x: number;
@@ -258,6 +276,12 @@ export interface RenderFrameOptions {
   applyModalityLut?: boolean;
   applyVoiLut?: boolean;
   applyIccProfile?: boolean;
+  /** Draw an overlay plane (groups 6000 to 601E) into the picture, but not into `raw` pixels. Default true. */
+  showOverlays?: boolean;
+  /** Which one, by its place among those the object has. Default: the first. */
+  overlayIndex?: number;
+  /** Its colour, by default green; in a gray picture the gray of the same brightness. */
+  overlayColor?: [number, number, number];
   pad?: boolean;
   padColor?: [number, number, number];
   /**
@@ -556,6 +580,9 @@ extern "C" {
     #[wasm_bindgen(typescript_type = "TransferSyntaxSupport[]")]
     pub type JsTransferSyntaxList;
 
+    #[wasm_bindgen(typescript_type = "OverlayPlane[]")]
+    pub type JsOverlayPlaneList;
+
     #[wasm_bindgen(typescript_type = "FrameWarning[]")]
     pub type JsFrameWarningList;
 
@@ -748,6 +775,9 @@ struct RenderFrameOptionsInput {
     apply_modality_lut: Option<bool>,
     apply_voi_lut: Option<bool>,
     apply_icc_profile: Option<bool>,
+    show_overlays: Option<bool>,
+    overlay_index: Option<u32>,
+    overlay_color: Option<[u8; 3]>,
     pad: Option<bool>,
     pad_color: Option<[u8; 3]>,
     bounding_boxes: Option<Vec<BoundingBoxInput>>,
@@ -770,6 +800,13 @@ impl RenderFrameOptionsInput {
         }
         if let Some(apply) = self.apply_icc_profile {
             pipeline_options.apply_icc_profile = apply;
+        }
+        if let Some(show) = self.show_overlays {
+            pipeline_options.show_overlays = show;
+        }
+        pipeline_options.overlay_index = self.overlay_index.map(|index| index as usize);
+        if let Some(color) = self.overlay_color {
+            pipeline_options.overlay_color = color;
         }
         pipeline_options.window_center = self.window_center;
         pipeline_options.window_width = self.window_width;
@@ -2161,6 +2198,52 @@ pub fn frame_warnings(bytes: &[u8]) -> Result<JsFrameWarningList, JsError> {
         ] {
             Reflect::set(&entry, &key.into(), &value)
                 .map_err(|_| JsError::new("failed to set a warning"))?;
+        }
+        list.push(&entry);
+    }
+    Ok(JsValue::from(list).unchecked_into())
+}
+
+/// The overlay planes of an image (groups 6000 to 601E) with their pixels on `frames` (from 0; default the
+/// first), apart from the picture. The bytes before Pixel Data are enough, except for a plane that is
+/// `isEmbedded` in it.
+#[wasm_bindgen(js_name = readOverlays)]
+pub fn read_overlays(
+    bytes: &[u8],
+    frames: Option<Vec<u32>>,
+) -> Result<JsOverlayPlaneList, JsError> {
+    let object = read_dicom_bytes(bytes).map_err(to_js_err)?;
+    let frames: Vec<usize> = frames
+        .unwrap_or_else(|| vec![0])
+        .into_iter()
+        .map(|frame| frame as usize)
+        .collect();
+    let list = js_sys::Array::new();
+    for plane in dcmnorm::dicom_io::overlay_planes(&object, &frames) {
+        let of = &plane.summary;
+        let text = |value: &Option<String>| value.as_deref().map_or(JsValue::NULL, JsValue::from);
+        let origin = js_sys::Array::of2(&plane.origin.0.into(), &plane.origin.1.into());
+        let bits: js_sys::Array = plane
+            .frames
+            .iter()
+            .map(|bits| {
+                bits.as_deref()
+                    .map_or(JsValue::NULL, |bits| Uint8Array::from(bits).into())
+            })
+            .collect();
+        let entry = Object::new();
+        for (key, value) in [
+            ("group", JsValue::from(of.group)),
+            ("rows", of.rows.into()),
+            ("columns", of.columns.into()),
+            ("type", text(&of.overlay_type)),
+            ("label", text(&of.label)),
+            ("origin", origin.into()),
+            ("isEmbedded", plane.embedded.into()),
+            ("frames", bits.into()),
+        ] {
+            Reflect::set(&entry, &key.into(), &value)
+                .map_err(|_| JsError::new("failed to set an overlay plane"))?;
         }
         list.push(&entry);
     }

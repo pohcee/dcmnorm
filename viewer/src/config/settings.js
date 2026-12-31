@@ -41,6 +41,8 @@ export const SETTINGS = Object.freeze({
       through: isFlag,
     }),
   },
+  // Whether the overlay planes of an image are on from the start (src/viewer/overlay-planes.js). Not `overlays`, which is the text on the images.
+  overlayPlanes: { key: "dv-viewer-overlay-planes", isObject: true, travels: true, read: members({ shown: isFlag }) },
   // The reader's rules of the text on the images, where the host has no store for them (overlay-store.js). A file's go beside those there are.
   overlays: {
     key: "dv-viewer-overlays",

@@ -235,12 +235,12 @@ pub use registration::{
     RegistrationResult, StartResult, StopReason, TranslationEstimate, TranslationOptions,
 };
 pub use render::{
-    frame_warning, frame_warnings, read_dicom_file_for_frame, read_dicom_reader_for_frame,
-    redact_dicom_pixels_to_transfer_syntax, render_all_dicom_frames, render_all_dicom_video_frames,
-    render_dicom_frame, render_dicom_frame_pixels, render_dicom_frames,
-    render_dicom_to_recompressed_object, try_extract_passthrough_jpeg_frame, BoundingBox,
-    BoxLength, FrameWarning, OverlaySummary, RenderFrameOutput, RenderOutputFormat,
-    RenderPipelineOptions,
+    frame_warning, frame_warnings, overlay_planes, read_dicom_file_for_frame,
+    read_dicom_reader_for_frame, redact_dicom_pixels_to_transfer_syntax, render_all_dicom_frames,
+    render_all_dicom_video_frames, render_dicom_frame, render_dicom_frame_pixels,
+    render_dicom_frames, render_dicom_to_recompressed_object, try_extract_passthrough_jpeg_frame,
+    BoundingBox, BoxLength, FrameWarning, OverlayPlane, OverlaySummary, RenderFrameOutput,
+    RenderOutputFormat, RenderPipelineOptions,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use scp::{

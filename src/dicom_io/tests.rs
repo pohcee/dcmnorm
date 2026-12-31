@@ -303,19 +303,20 @@ use super::scp::scp_safe_path_component;
 use super::{association_info_json, AssociationInfo, FindJsonNaming};
 use super::{
     build_volume, detect_jpeg2000_backend_from_search_path, dicom_file_to_json, echo_scu, find_scu,
-    kakadu_ffi_enabled, list_transfer_syntax_support, move_scu, pack_dicom_frame_stack_texture,
-    pack_dicom_frame_texture, parse_attribute_override, probe_dicom_file_for_sop_class_uid,
-    read_dicom_bytes, read_dicom_file, read_dicom_file_deferring_bulk_data,
-    read_dicom_file_for_frame, read_dicom_json, read_dicom_json_full,
-    read_dicom_json_full_with_source, read_dicom_json_with_options, read_dicom_json_with_source,
-    read_dicom_reader_for_frame, redact_dicom_pixels_to_transfer_syntax, remove_attribute,
-    render_all_dicom_video_frames, render_dicom_frame, set_attribute, start_scp, store_scu,
-    transcode_dcmnorm_object, transcode_dicom_bytes, write_dataset_as_dicom_file,
-    write_dicom_bytes, write_dicom_file, write_dicom_json, write_dicom_json_full,
-    write_dicom_json_full_with_source, write_dicom_json_with_options, write_dicom_json_with_source,
-    BoundingBox, BoxLength, CancelMode, CancelSignal, ContentKind, DicomJsonBulkDataMode,
-    DicomJsonFormat, DicomJsonKeyStyle, DicomJsonReadOptions, DicomJsonWriteOptions, DicomScp,
-    DimseError, DimseLogger, EchoScuOptions, FindScuOptions, Jpeg2000Backend, MoveScuOptions,
+    kakadu_ffi_enabled, list_transfer_syntax_support, move_scu, overlay_planes,
+    pack_dicom_frame_stack_texture, pack_dicom_frame_texture, parse_attribute_override,
+    probe_dicom_file_for_sop_class_uid, read_dicom_bytes, read_dicom_file,
+    read_dicom_file_deferring_bulk_data, read_dicom_file_for_frame, read_dicom_json,
+    read_dicom_json_full, read_dicom_json_full_with_source, read_dicom_json_with_options,
+    read_dicom_json_with_source, read_dicom_reader_for_frame,
+    redact_dicom_pixels_to_transfer_syntax, remove_attribute, render_all_dicom_video_frames,
+    render_dicom_frame, set_attribute, start_scp, store_scu, transcode_dcmnorm_object,
+    transcode_dicom_bytes, write_dataset_as_dicom_file, write_dicom_bytes, write_dicom_file,
+    write_dicom_json, write_dicom_json_full, write_dicom_json_full_with_source,
+    write_dicom_json_with_options, write_dicom_json_with_source, BoundingBox, BoxLength,
+    CancelMode, CancelSignal, ContentKind, DicomJsonBulkDataMode, DicomJsonFormat,
+    DicomJsonKeyStyle, DicomJsonReadOptions, DicomJsonWriteOptions, DicomScp, DimseError,
+    DimseLogger, EchoScuOptions, FindScuOptions, Jpeg2000Backend, MoveScuOptions,
     QueryRetrieveLevel, RenderError, RenderOutputFormat, RenderPipelineOptions, ScpHandlers,
     ScpOptions, StoreScuOptions, TextureCompression, TextureExportError, VolumeError,
 };
@@ -1763,6 +1764,86 @@ fn renders_overlay_embedded_in_pixel_data_high_bit() {
         without_overlay.get_pixel(0, 0).0[0],
         182,
         "baseline pixel should not already be overlay-colored"
+    );
+}
+
+// An 8 x 8 diagonal, a bit a pixel.
+#[cfg(feature = "render")]
+const DIAGONAL: [u8; 8] = [1, 2, 4, 8, 16, 32, 64, 128];
+
+#[cfg(feature = "render")]
+#[test]
+fn overlay_planes_have_the_pixels_that_are_drawn() {
+    let object = read_dicom_file(fixture_path("overlay_multi.dcm")).unwrap();
+    let planes = overlay_planes(&object, &[0]);
+    let labels: Vec<_> = planes.iter().map(|p| p.summary.label.as_deref()).collect();
+    assert_eq!(labels, [Some("Diagonal"), Some("Anti-diagonal")]);
+    assert_eq!(planes[0].frames, [Some(DIAGONAL.to_vec())]);
+    let mut other = DIAGONAL;
+    other.reverse();
+    assert_eq!(planes[1].frames, [Some(other.to_vec())]);
+    assert!(planes.iter().all(|p| p.origin == (1, 1) && !p.embedded));
+}
+
+#[cfg(feature = "render")]
+#[test]
+fn overlay_planes_inside_pixel_data() {
+    let mut object = read_dicom_file(fixture_path("overlay_embedded.dcm")).unwrap();
+    let planes = overlay_planes(&object, &[0, 1]);
+    assert!(planes[0].embedded);
+    assert_eq!(planes[0].frames, [Some(DIAGONAL.to_vec()), None]);
+
+    // A bit of the image is no overlay.
+    object.put(DataElement::new(
+        Tag(0x6000, 0x0102),
+        VR::US,
+        PrimitiveValue::from(3u16),
+    ));
+    let planes = overlay_planes(&object, &[0]);
+    assert_eq!(
+        (planes[0].embedded, &planes[0].frames),
+        (false, &vec![None])
+    );
+
+    object.put(DataElement::new(
+        Tag(0x6000, 0x0102),
+        VR::US,
+        PrimitiveValue::from(15u16),
+    ));
+    object.remove_element(tags::PIXEL_DATA);
+    let planes = overlay_planes(&object, &[0]);
+    assert_eq!((planes[0].embedded, &planes[0].frames), (true, &vec![None]));
+}
+
+// Three frames of 8 x 8 pixels for the frames 2 to 4 of an image, and an origin beside it.
+#[cfg(feature = "render")]
+#[test]
+fn overlay_planes_of_several_frames() {
+    let mut object = read_dicom_file(fixture_path("overlay.dcm")).unwrap();
+    let mut data = vec![0xff; 8];
+    data.extend(DIAGONAL);
+    data.extend([0; 8]);
+    let mut put = |tag, vr, value| object.put(DataElement::new(tag, vr, value));
+    put(Tag(0x6000, 0x3000), VR::OB, PrimitiveValue::U8(data.into()));
+    put(Tag(0x6000, 0x0015), VR::IS, PrimitiveValue::from("3"));
+    put(Tag(0x6000, 0x0051), VR::US, PrimitiveValue::from(2u16));
+    put(
+        Tag(0x6000, 0x0050),
+        VR::SS,
+        PrimitiveValue::I16(vec![-2, 5].into()),
+    );
+    object.remove_element(tags::PIXEL_DATA);
+    let planes = overlay_planes(&object, &[0, 1, 2, 3, 4]);
+    assert_eq!(planes[0].origin, (-2, 5));
+    assert_eq!(
+        planes[0].frames,
+        [
+            None,
+            Some(vec![0xff; 8]),
+            Some(DIAGONAL.to_vec()),
+            Some(vec![0; 8]),
+            None
+        ]
     );
 }
 
