@@ -2855,7 +2855,13 @@ body.dv-opening .thumb-progress {
 
 /* It has a title where a better prior was refused. */
 .viewport-hud .hud-prior-unsure {
-  margin-left: 5px;
+  margin: 0 0 0 5px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
 }
 
 .viewport-hud .hud-prior[title] {

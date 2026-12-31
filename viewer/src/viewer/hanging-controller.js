@@ -1138,12 +1138,23 @@ class HangingController {
     if (JSON.stringify(this._learned.get(uid)) === JSON.stringify(summary)) return false;
     this._learned.set(uid, summary);
     this._setRelated(this._related);
+    this.grid.refreshStudyText(); // whether a prior may not be a relevant one
     return true;
   }
 
   // Whether `entry` is still the study for the place of `role`, by what is known now.
   _isChosen(role, entry) {
     return this._choosePriors().some((c) => c.role === role && !!c.row && c.row.studyInstanceUID === entry.studyInstanceUID);
+  }
+
+  // More is known of `entry`, which is about to be hung for `role`. -> whether it still is the one for that place; if not, another
+  // is looked for. The studies for the other places may be others too: only the best relevance there is counts.
+  _staysChosen(role, entry) {
+    const stays = this._isChosen(role, entry);
+    if (!stays) this._dropSlot(role);
+    this._chooseAgain();
+    if (!stays) this._fillReserved();
+    return stays;
   }
 
   // What the open study is of, by all that its relevant priors depend on. Its date is no part of it: a prior that was chosen stays
@@ -1215,12 +1226,7 @@ class HangingController {
         return;
       }
       if (!slot.refused && entry.seriesList.length > 0) {
-        if (this._learn(entry) && !this._isChosen(role, entry)) {
-          this._dropSlot(role);
-          this._chooseAgain();
-          this._fillReserved();
-          return;
-        }
+        if (this._learn(entry) && !this._staysChosen(role, entry)) return;
         slot.entry = entry;
         prior = { studyUid: entry.studyInstanceUID, seriesList: entry.seriesList };
       }
@@ -1292,9 +1298,12 @@ class HangingController {
   _hangOthers(roles) {
     if (!this._filling) return;
     this._plan();
-    const only = (assignment) => (roles.includes(roleOf(assignment)) && (assignment.pending || !!assignment.studyUid)) || !!assignment.refused;
+    // A pane that has nothing now, and still shows a study that is for no place any more.
+    const isLeft = ({ studyEntry }) => !!studyEntry && studyEntry !== this.entry && ![...this._slots.values()].some(({ row }) => row && row.studyInstanceUID === studyEntry.studyInstanceUID);
+    const only = (assignment, controller) => (roles.includes(roleOf(assignment)) && (assignment.pending || !!assignment.studyUid)) || !!assignment.refused
+      || (!!assignment.empty && isLeft(controller));
     this._mainPanes().forEach((controller, i) => {
-      if (controller.userAssigned || !this.mainPlan[i] || !only(this.mainPlan[i])) return;
+      if (controller.userAssigned || !this.mainPlan[i] || !only(this.mainPlan[i], controller)) return;
       this._apply(controller, this.mainPlan[i], this.generation).catch((error) => {
         console.warn("[hanging] series failed to load in pane", i, error && error.message ? error.message : error);
       });
@@ -1347,18 +1356,19 @@ class HangingController {
         this._sayReserved(role, this.arriving(entry.studyInstanceUID) ? HangingController.PRIOR_TO_COME : HangingController.PRIOR_EMPTY);
         return;
       }
-      if (this._learn(entry) && !this._isChosen(role, entry)) {
-        this._dropSlot(role);
-        this._chooseAgain();
-        this._fillReserved();
-        return;
-      }
+      if (this._learn(entry) && !this._staysChosen(role, entry)) return;
       coming.toCome = null;
       coming.entry = entry;
       this._priorKnown(coming, { studyUid: entry.studyInstanceUID, seriesList: entry.seriesList });
       return;
     }
-    if (entry !== this.entry && !slots.some(([, slot]) => slot.entry === entry)) return;
+    if (entry !== this.entry && !slots.some(([, slot]) => slot.entry === entry)) {
+      // One that was passed over by what its headers said, and that has more of them now.
+      if (this.relatedState !== "settled" || !this._learn(entry) || !this._isUntouched()) return;
+      this._chooseAgain();
+      this._fillReserved();
+      return;
+    }
     this.summary = DV.studySummary(this.entry);
     if (this.relatedState === "settled" && this._related) {
       // More is known of what a study is of: until the reader has begun, that may be another prior.

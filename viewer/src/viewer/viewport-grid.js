@@ -1297,7 +1297,7 @@ class ViewportGrid {
   // Beside the date of a prior that may not be a relevant one (HangingController.priorNote): the label's title says why, on a
   // touch screen the status bar.
   static unsureIcon() {
-    return $("<i class='fas fa-exclamation-triangle hud-prior-unsure' role='img'></i>").attr("aria-label", t("May not be a relevant prior"))
+    return $("<button type='button' class='hud-prior-unsure'><i class='fas fa-exclamation-triangle' aria-hidden='true'></i></button>").attr("aria-label", t("May not be a relevant prior"))
       .on("click", (event) => DV.setStatusText($(event.currentTarget).parent().attr("title")));
   }
 

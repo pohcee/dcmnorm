@@ -4,14 +4,14 @@ const { storagePage } = require("./storage-page");
 // Only a relevant earlier study is hung as the prior by itself (src/viewer/hanging-controller.js _learn, _chooseAgain, priorNote): what
 // its headers say counts too, and one that the reader opened stays. Made-up studies.
 
-// priors: [{ date, said: what the list of studies says, part: Body Part Examined of its images }], study 2 and on.
+// priors: [{ date, said: what the list of studies says, part: Body Part Examined of its images, isPartial: more of it is to come }], study 2 and on.
 async function open(page, { said = "XR CHEST", part = "CHEST", priors, protocols = null, accepts, slow = false }) {
   await storagePage(page, { list: false });
   await page.evaluate(async ({ said, part, priors, protocols, accepts, slow }) => {
     const s = window.__s;
     const { synthetic } = s;
     const one = (vr, value) => ({ vr, Value: [value] });
-    const study = async (n, date, description, bodyPart, isLate) => {
+    const study = async (n, date, description, bodyPart, { isLate = false, isPartial = false } = {}) => {
       const studyUid = synthetic.uid(n);
       const image = synthetic.syntheticImage({ study: studyUid, series: synthetic.uid(n, 1), sop: synthetic.uid(n, 1, 1), seriesNumber: 1, seriesDescription: `S${n}`, levels: [30 * n], date, description });
       const objects = [s.variant(image, { "00080060": one("CS", "DX"), "00080020": one("DA", date), "00081030": one("LO", description), ...(bodyPart ? { "00180015": one("CS", bodyPart) } : {}) })];
@@ -19,8 +19,15 @@ async function open(page, { said = "XR CHEST", part = "CHEST", priors, protocols
       const handle = n === 1 ? s.study : s.storage.study(studyUid);
       handle.describe(summary);
       const arrive = async () => {
-        handle.list(objects, { listing: "complete", summary });
+        handle.list(objects, { listing: isPartial ? "partial" : "complete", summary });
         for (const object of objects) await handle.arrive(object.sop);
+      };
+      // One more series, of the given body part, and with it the study is whole.
+      (s.more ||= {})[n] = async (more) => {
+        const last = synthetic.syntheticImage({ study: studyUid, series: synthetic.uid(n, 2), sop: synthetic.uid(n, 2, 1), seriesNumber: 2, seriesDescription: `S${n}b`, levels: [30 * n + 10], date, description });
+        const object = s.variant(last, { "00080060": one("CS", "DX"), "00080020": one("DA", date), "00081030": one("LO", description), "00180015": one("CS", more) });
+        handle.list([object], { listing: "complete" });
+        await handle.arrive(object.sop);
       };
       if (isLate) s.arrive = arrive;
       else await arrive();
@@ -28,7 +35,7 @@ async function open(page, { said = "XR CHEST", part = "CHEST", priors, protocols
     };
     await study(1, "20261101", said, part);
     const rows = [];
-    for (const [i, prior] of priors.entries()) rows.push(await study(i + 2, prior.date, prior.said, prior.part, slow && i === 0));
+    for (const [i, prior] of priors.entries()) rows.push(await study(i + 2, prior.date, prior.said, prior.part, { isLate: slow && i === 0, isPartial: prior.isPartial }));
     s.storage.relate(synthetic.uid(1), Promise.resolve(rows));
     let kept = protocols;
     const stores = protocols && { protocols: {
@@ -84,7 +91,8 @@ test("one whose body part nobody can tell is hung with a warning sign that says 
   await expect(label.locator(".hud-prior-unsure")).toBeVisible();
   await expect(label).toHaveAttribute("title", /body part .* is not known/);
   await expect(label).not.toContainText("not known");
-  await label.locator(".hud-prior-unsure").click();
+  await label.getByRole("button", { name: "May not be a relevant prior" }).focus();
+  await page.keyboard.press("Enter");
   await expect(page.locator("#status-text")).toContainText("is not known");
 });
 
@@ -97,6 +105,41 @@ test("one that the reader opened by hand stays, whatever comes to be known", asy
   await expect.poll(() => page.evaluate(() => !!window.DV.viewportGrid.studyStore.getEntry(window.__s.synthetic.uid(2))?.loaded)).toBe(true);
   await page.waitForTimeout(500);
   expect(await layout(page)).toBe("1x2 | S1 | S3");
+});
+
+const more = (page, n, part) => page.evaluate(([n, part]) => window.__s.more[n](part), [n, part]);
+const KEEPS = { id: "keeps", name: "Keeps", match: { modalities: ["DX"] }, scope: "personal", enabled: true, auto: true, emptyPanes: "keep", layout: "1x2", panes: [{ study: "current" }, { study: "prior" }], version: 1 };
+
+test("a prior on the screen whose last images show that it is of something else goes, also where empty panes are kept", async ({ page }) => {
+  await open(page, { protocols: [KEEPS], accepts: ["emptyPanes", "priors"], priors: [{ date: "20260901", said: "PORTABLE", part: "", isPartial: true }] });
+  await expect.poll(() => layout(page)).toBe("1x2 | S1 | S2");
+  await expect(page.locator(".hud-prior-unsure")).toBeVisible();
+  await more(page, 2, "KNEE");
+  await expect.poll(() => layout(page)).toBe("1x2 | S1 | ");
+});
+
+test("the warning goes when the last images show that the prior is a relevant one", async ({ page }) => {
+  await open(page, { priors: [{ date: "20260901", said: "PORTABLE", part: "", isPartial: true }] });
+  await expect.poll(() => layout(page)).toBe("1x2 | S1 | S2");
+  await expect(page.locator(".hud-prior-unsure")).toBeVisible();
+  await more(page, 2, "CHEST");
+  await expect(page.locator(".hud-prior-unsure")).toHaveCount(0);
+  expect(await layout(page)).toBe("1x2 | S1 | S2");
+});
+
+test("one that was passed over is hung when more of it shows that it is a relevant one", async ({ page }) => {
+  await open(page, { priors: [{ date: "20260901", said: "PORTABLE", part: "KNEE" }] });
+  await expect.poll(() => layout(page)).toBe("1x1 | S1");
+  await more(page, 2, "CHEST");
+  await expect.poll(() => layout(page)).toMatch(/^1x2 \| S1 \| S2b?$/);
+});
+
+test("of two priors, one that nobody can tell of goes when the other turns out to be relevant", async ({ page }) => {
+  const two = { ...KEEPS, layout: "1x3", studies: [{ modalities: ["DX"] }, { prior: 1 }, { prior: 2 }], panes: [{ study: "current" }, { study: "prior" }, { study: "third" }] };
+  await open(page, { protocols: [two], accepts: ["emptyPanes", "priors"], slow: true, priors: [{ date: "20260901", said: "PORTABLE", part: "CHEST" }, { date: "20260801", said: "PORTABLE", part: "" }] });
+  await expect.poll(() => layout(page)).toBe("1x3 | S1 | ? | S3");
+  await page.evaluate(() => window.__s.arrive());
+  await expect.poll(() => layout(page)).toMatch(/^1x3 \| S1 \| S2 \| (?!S3)/);
 });
 
 test("the reader's protocol says which priors count: saved, changed in the list, and hung by", async ({ page }) => {
@@ -122,9 +165,11 @@ test("the reader's protocol says which priors count: saved, changed in the list,
   await expect(choice).toHaveValue("any");
   await expect(manage.locator(".hp-priors-laterality")).toBeDisabled();
   // Every member of `priors`.
+  await choice.focus();
   await choice.selectOption("same");
   const stored = () => page.evaluate(() => window.__s.kept()[0].priors);
   await expect.poll(stored).toEqual({ bodyPart: "same" });
+  await expect(choice).toBeFocused();
   await manage.locator(".hp-priors-laterality").check();
   await expect.poll(stored).toEqual({ bodyPart: "same", laterality: "any" });
   await manage.locator(".hp-priors-modality").check();

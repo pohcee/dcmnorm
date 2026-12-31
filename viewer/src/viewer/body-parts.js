@@ -213,6 +213,7 @@
   const SIDED_WORDS = [...LIMBS, "breast"].map((part) => PARTS[part]).filter(Boolean).join("|");
   const RIGHT = new RegExp(`\\b(?:RIGHT|RT)\\b|\\bR(?=[ -]+(?:${SIDED_WORDS})\\b)|(?<=\\b(?:${SIDED_WORDS})[ -]+)R\\b`);
   const LEFT = new RegExp(`\\b(?:LEFT|LT)\\b|\\bL(?=[ -]+(?:${SIDED_WORDS})\\b)|(?<=\\b(?:${SIDED_WORDS})[ -]+)L\\b(?![ -]*SPINE)`);
+  const EACH_SIDE = new RegExp(`${RIGHT.source}|${LEFT.source}`, "g");
   const BOTH = /\b(?:BILATERAL|BILAT|BIL|BOTH|B\/L)\b/;
   const both = (a, b) => (a && b && a !== b ? "B" : a || b || "");
 
@@ -222,6 +223,16 @@
     return BOTH.test(words) ? "B" : both(RIGHT.test(words) ? "R" : "", LEFT.test(words) ? "L" : "");
   }
 
+  // "LEFT KNEE/RIGHT ANKLE", "KNEE LEFT ANKLE RIGHT": a piece for each side, where each of them has a part of its own.
+  function piecesBySide(words) {
+    const sides = [...words.matchAll(EACH_SIDE)];
+    if (sides.length < 2) return [words];
+    const isBefore = !partsOfText(words.slice(0, sides[0].index)).some(isSided);
+    const cuts = isBefore ? sides.slice(1).map((m) => m.index) : sides.slice(0, -1).map((m) => m.index + m[0].length);
+    const pieces = [0, ...cuts].map((from, i) => words.slice(from, cuts[i]));
+    return pieces.every((piece) => partsOfText(piece).some(isSided)) ? pieces : [words];
+  }
+
   // "LEFT KNEE AND ANKLE, RIGHT HIP": a side holds for the parts it stands with and those after it, until the next one; one
   // without a part for the parts before it that have none ("KNEE, LEFT"), or else for the last ones too ("KNEE RT & LT").
   function sidesOfText(text) {
@@ -229,8 +240,7 @@
     let last = "";
     let open = [];
     let latest = [];
-    for (const piece of String(text || "").split(/[,;&+]|\bAND\b/)) {
-      const words = plain(piece);
+    for (const words of String(text || "").split(/[,;&+]|\bAND\b/).flatMap((piece) => piecesBySide(plain(piece)))) {
       const side = sideOfText(words);
       const parts = partsOfText(words).filter(isSided);
       if (side && !parts.length) for (const part of open.length ? open : latest) out.set(part, both(out.get(part), side));

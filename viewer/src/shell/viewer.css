@@ -3103,7 +3103,7 @@
 .dv-viewer:not(#_) .viewport-hud .hud-study-date { color: #cfd8e6; }
 .dv-viewer:not(#_) .viewport-area:has(.hud-field[data-field="studyDate"]) .hud-study-date { display: none; }
 .dv-viewer:not(#_) .viewport-hud .hud-prior { color: #ffb547; font-weight: 600; letter-spacing: 0.02em; }
-.dv-viewer:not(#_) .viewport-hud .hud-prior-unsure { margin-left: 5px; }
+.dv-viewer:not(#_) .viewport-hud .hud-prior-unsure { margin: 0 0 0 5px; padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
 .dv-viewer:not(#_) .viewport-hud .hud-prior[title] { pointer-events: auto; }
 .dv-viewer:not(#_) .viewport-hud .hud-patient { color: #ffb547; font-weight: 600; white-space: pre-wrap; overflow-wrap: anywhere; }
 .dv-viewer:not(#_) .pane-low .viewport-hud-top-left:has(.hud-patient:not(.hidden)) { display: flex; flex-direction: column; max-width: calc(100% - 12px); }

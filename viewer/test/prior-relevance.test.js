@@ -40,6 +40,14 @@ test("each part has its own side", () => {
   assert.deepEqual(sides("XR L KNEE"), { knee: "L" });
   assert.deepEqual(sides("MR L SPINE, R HIP"), { hip: "R" });
   assert.deepEqual(sides("XR HANDS BILAT"), { hand: "B" });
+  assert.deepEqual(sides("XR LEFT KNEE/RIGHT ANKLE"), { knee: "L", ankle: "R" });
+  assert.deepEqual(sides("XR KNEE LEFT ANKLE RIGHT"), { knee: "L", ankle: "R" });
+  assert.deepEqual(sides("XR L KNEE R ANKLE"), { knee: "L", ankle: "R" });
+  assert.deepEqual(sides("XR KNEE RT/LT"), { knee: "B" });
+  assert.deepEqual(sides("XR RT/LT KNEE"), { knee: "B" });
+  assert.deepEqual(sides("XR LEFT KNEE RIGHT KNEE"), { knee: "B" });
+  assert.deepEqual(sides("XR B/L KNEE"), { knee: "B" });
+  assert.deepEqual(sides("XR LEFT TIB/FIB"), { lowerleg: "L" });
   assert.deepEqual(sides("XR KNEE"), {});
 });
 
@@ -66,8 +74,18 @@ test("what the headers of a prior say counts beside its row, and doesn't make it
   assert.equal(HP.priorRelevance(open, row), "unknown");
   assert.equal(HP.priorRelevance(open, { ...row, fromHeaders: { bodyParts: ["KNEE"] } }), "other");
   assert.equal(HP.priorRelevance(open, { ...row, fromHeaders: { bodyParts: ["CHEST"] } }), "same");
+  // The headers' body part takes the place of the list's; one that says nothing doesn't.
+  assert.equal(HP.priorRelevance(open, { ...row, bodyParts: ["CHEST"], fromHeaders: { bodyParts: ["KNEE"] } }), "other");
+  assert.equal(HP.priorRelevance(open, { ...row, bodyParts: ["CHEST"], fromHeaders: { bodyParts: ["JOINT"], anatomy: [] } }), "same");
   const protocol = { studies: [{ modalities: ["DX"] }, { bodyParts: ["KNEE"] }], panes: [{ study: "current" }] };
   assert.deepEqual(uids(HP.companionsOf(protocol, open, [{ ...row, fromHeaders: { bodyParts: ["KNEE"] } }])), [null, null]);
+});
+
+test("the Anatomic Region Sequence names the level of a spine too", () => {
+  const mr = (n, date, text, more) => study(n, date, text, { modalities: ["MR"], ...more });
+  const open = mr(9, "20260601", "MR", { anatomy: ["Cervical spine"] });
+  assert.equal(HP.priorRelevance(open, mr(1, "20250101", "MR LUMBAR SPINE")), "other");
+  assert.equal(HP.priorRelevance(open, mr(1, "20250101", "MR CERVICAL SPINE")), "same");
 });
 
 test("a protocol's priors are checked and put into words", async () => {

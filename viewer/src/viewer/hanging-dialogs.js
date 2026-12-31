@@ -593,9 +593,11 @@
       };
       // The row is another after that: the keyboard stays at the choice it was at.
       const redraw = () => {
-        const at = $row.find("input, select").index(document.activeElement);
+        // Looked up: the store may have told of the change, and the list be drawn again, before.
+        const choices = () => $list.find(".hp-manage-row").filter((k, el) => el.dataset.protocolId === protocol.id).find("input, select");
+        const at = choices().index(document.activeElement);
         draw();
-        if (at >= 0) $list.find(".hp-manage-row").filter((k, el) => el.dataset.protocolId === protocol.id).find("input, select").eq(at).trigger("focus");
+        if (at >= 0) choices().eq(at).trigger("focus");
       };
       $auto.find("input").on("change", (event) => change({ auto: event.currentTarget.checked }));
       if ($keep) $keep.find("input").on("change", (event) => change({ emptyPanes: event.currentTarget.checked ? "keep" : undefined }));
@@ -637,7 +639,7 @@
       const at = focused && focused.closest("[data-protocol-id]");
       draw();
       const again = at && [...$list[0].querySelectorAll("[data-protocol-id]")].find((el) => el.dataset.protocolId === at.dataset.protocolId);
-      const same = again && [...again.querySelectorAll("button, input")][[...at.querySelectorAll("button, input")].indexOf(focused)];
+      const same = again && [...again.querySelectorAll("button, input, select")][[...at.querySelectorAll("button, input, select")].indexOf(focused)];
       if (same) same.focus();
     });
     $m.on("hidden.bs.modal", () => typeof offStore === "function" && offStore());

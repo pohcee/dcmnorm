@@ -1075,14 +1075,20 @@ const hpIntersects = (a, b) => [...a].some((value) => b.has(value));
 
 // ---- Relevance of a prior ----
 
-// A study's row with what its headers added (`fromHeaders`, a studySummary: the row of a study list often names no body part).
+// The body parts that the Anatomic Region Sequence of its images names.
+const hpRegionParts = (study) => hpValues(study.anatomy).flatMap((text) => partsOfText(hpNormText(english(text))));
+
+// A study's row with what its headers added (`fromHeaders`, a studySummary: the row of a study list often names no body part). The
+// body parts that the headers name take the place of the row's.
 function hpKnown(row) {
   const { fromHeaders, ...own } = row || {};
   if (!fromHeaders) return own;
   const both = (key) => [...new Set([...hpValues(own[key]), ...hpValues(fromHeaders[key])])];
+  const isSaid = hpValues(fromHeaders.bodyParts).some((code) => partsOfCode(code).length) || hpRegionParts(fromHeaders).length > 0;
+  const tags = (key) => (isSaid ? hpValues(fromHeaders[key]) : both(key));
   return {
-    ...own, studyDescription: own.studyDescription || fromHeaders.studyDescription || "", modalities: both("modalities"), bodyParts: both("bodyParts"),
-    anatomy: both("anatomy"), sides: both("sides"),
+    ...own, studyDescription: own.studyDescription || fromHeaders.studyDescription || "", modalities: both("modalities"), bodyParts: tags("bodyParts"),
+    anatomy: tags("anatomy"), sides: both("sides"),
   };
 }
 
@@ -1111,7 +1117,7 @@ function hpReadAnatomy(study) {
   const isGeneric = parts.length > 0 && parts.every((part) => part === "limb" || part === "upperlimb" || part === "lowerlimb");
   if (!parts.length || isGeneric) {
     const codes = hpValues(study.bodyParts);
-    const byTags = [...codes.flatMap(partsOfCode), ...hpValues(study.anatomy).flatMap((text) => partsOfText(hpNormText(english(text))))];
+    const byTags = [...codes.flatMap(partsOfCode), ...hpRegionParts(study)];
     if (!byTags.length && hpIsSpineByLevel(tagged, [description, ...codes])) byTags.push("spine");
     const finer = isGeneric ? byTags.filter((part) => isLimb(part) && parts.some((whole) => areNear(whole, part))) : byTags;
     if (finer.length) parts = finer;
@@ -1127,7 +1133,7 @@ function hpReadAnatomy(study) {
     const seen = new Set(hpValues(study.sides).map((side) => side.toUpperCase()));
     if (seen.size) sides.set("breast", seen.size === 1 && (seen.has("R") || seen.has("L")) ? [...seen][0] : "B");
   }
-  return { parts: new Set(parts), levels: parts.includes("spine") ? spineLevels(study) : new Set(), sides, families };
+  return { parts: new Set(parts), levels: parts.includes("spine") ? spineLevels({ ...study, bodyParts: [...hpValues(study.bodyParts), ...hpValues(study.anatomy)] }) : new Set(), sides, families };
 }
 
 // How two studies' parts compare -> "same" | "near" | "other", for the pair of parts that fits best.
