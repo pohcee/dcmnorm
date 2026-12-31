@@ -188,7 +188,8 @@ export function planOpen({ current, candidates, priorHeaders, protocols, station
     }
     const planned = (role) => {
       const { uid, study, awaited } = others.get(role);
-      return awaited || (searching && !uid) ? "pending" : study && studyOf(study);
+      // None found yet: more may be known of the open study than its series here say, and then there is one.
+      return awaited || (!uid && (searching || !isAllKnown(summary.studyInstanceUID))) ? "pending" : study && studyOf(study);
     };
     const known = Object.fromEntries([...others].map(([role, { uid }]) => [role, !uid || isAllKnown(uid)]));
     const { fit, plan, sections } = hanging.planSections({

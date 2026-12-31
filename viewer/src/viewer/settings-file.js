@@ -107,10 +107,11 @@
         skipped.push(t("The protocol {name} can't be used: {why}", { name, why: errors.slice(0, 3).join("; ") }));
         continue;
       }
-      if (there.has(rulesOf(protocol))) continue; // there already, perhaps under another name
+      const rulesHere = rulesOf(DVHangingFiles.takenBy(store, protocol)); // eslint-disable-line no-undef
+      if (there.has(rulesHere)) continue; // there already, perhaps under another name
       try {
         protocols.unshift((await DVHangingFiles.keep(store, { protocol, notes: [] })).protocol); // eslint-disable-line no-undef
-        there.add(rulesOf(protocol));
+        there.add(rulesHere);
       } catch (error) {
         skipped.push(t("The protocol {name} was not saved: {why}", { name, why: DVHangingProtocols.errorMessage(error) })); // eslint-disable-line no-undef
       }

@@ -9,9 +9,9 @@ const MG = [["R", "CC"], ["L", "CC"], ["R", "MLO"], ["L", "MLO"]].map(([side, vi
 
 // Study 1 of `series`, all of it there, and study 2 of `prior`, if any; the patient's other studies are known after `relatedAfter`
 // ms, or when __s.found() is called for null.
-async function open(page, series, { prior = null, relatedAfter = 0, protocols = null, accepts, options = {} } = {}) {
+async function open(page, series, { prior = null, priorListing = "complete", relatedAfter = 0, protocols = null, accepts, options = {} } = {}) {
   await storagePage(page, { list: false });
-  await page.evaluate(async ({ series, prior, relatedAfter, protocols, accepts, options }) => {
+  await page.evaluate(async ({ series, prior, priorListing, relatedAfter, protocols, accepts, options }) => {
     const s = window.__s;
     const { synthetic } = s;
     const one = (vr, value) => ({ vr, Value: [value] });
@@ -24,7 +24,7 @@ async function open(page, series, { prior = null, relatedAfter = 0, protocols = 
       const summary = { ...synthetic.summaryOf(studyUid, objects), modalities: [list[0].modality] };
       const handle = n === 1 ? s.study : s.storage.study(studyUid);
       handle.describe(summary);
-      handle.list(objects, { listing: "complete", summary });
+      handle.list(objects, { listing: n === 1 ? "complete" : priorListing, summary });
       for (const object of objects) await handle.arrive(object.sop);
       return summary;
     };
@@ -44,7 +44,7 @@ async function open(page, series, { prior = null, relatedAfter = 0, protocols = 
     } };
     s.kept = () => kept;
     await s.open({ ...options, ...(stores ? { stores } : {}) });
-  }, { series, prior, relatedAfter, protocols, accepts, options });
+  }, { series, prior, priorListing, relatedAfter, protocols, accepts, options });
 }
 const layout = (page) => page.evaluate(() => {
   const { viewportGrid } = window.DV;
@@ -136,4 +136,45 @@ test("a store that doesn't say that it takes the setting isn't sent it", async (
   await expect(page.locator("#hp-save-keep-empty")).toHaveCount(0);
   const refused = await page.evaluate(() => window.__s.session.hanging.saveCurrentAs({ name: "x", emptyPanes: "keep" }).catch((error) => error.message));
   expect(refused).toMatch(/emptyPanes/);
+});
+
+test("panes that move together into a layout with one left over keep their images", async ({ page }) => {
+  const words = ["AA", "BB", "CC", "DD", "EE"];
+  const panes = words.flatMap((word, i) => [{ study: "current", modality: "MR", descriptions: [word] }, ...(i < 4 ? [{ study: "prior", modality: "MR", descriptions: [word] }] : [])]);
+  await open(page, words.map((description) => ({ modality: "MR", description })), { relatedAfter: null, protocols: [own("Nine", [], { layout: "3x3", panes })] });
+  await expect.poll(() => layout(page)).toBe("3x3 | AA | ? | BB | ? | CC | ? | DD | ? | EE");
+  await page.evaluate(() => window.DV.viewportGrid.controllers.forEach((c, i) => (c.testMark = i)));
+  await page.evaluate(() => window.__s.found());
+  await expect.poll(() => layout(page)).toBe("2x3 | AA | BB | CC | DD | EE | ");
+  expect(await page.evaluate(() => window.DV.viewportGrid.controllers.slice(0, 5).map((c) => c.testMark))).toEqual([0, 2, 4, 6, 8]);
+});
+
+test("a prior's pane that was switched off as the protocol was saved doesn't come back with the next save", async ({ page }) => {
+  await open(page, MR.slice(0, 2), { protocols: [], accepts: ["emptyPanes"] });
+  await expect.poll(() => layout(page)).toBe("1x2 | T1 | T2");
+  const dialog = page.locator("#hp-save-modal");
+  await pickProtocol(page, "Save current layout as my protocol");
+  await dialog.locator("#hp-save-name").fill("Mine");
+  await dialog.locator(".hp-save-pane").nth(2).locator("input[type=checkbox]").first().uncheck();
+  await dialog.locator(".hp-save-ok").click();
+  await expect(dialog).toHaveCount(0);
+  expect((await page.evaluate(() => window.__s.kept()))[0].panes.filter((pane) => pane.study === "prior" && !pane.blank)).toEqual([]);
+  await pickProtocol(page, "Save current layout as my protocol");
+  await expect(dialog.locator("#hp-save-name")).toBeVisible();
+  await expect(dialog.locator(".hp-save-words", { hasText: "the prior's series" })).toHaveCount(0);
+});
+
+test("a prior of which more is to come keeps the panes that are for it", async ({ page }) => {
+  const three = own("Three", [], { layout: "1x3", auto: false, panes: [{ study: "current", modality: "MR" }, { study: "prior", modality: "MR" }, { study: "prior", modality: "MR", rank: 1 }] });
+  await open(page, MR.slice(0, 1), { prior: MR.slice(0, 1), priorListing: "partial", protocols: [three] });
+  await expect.poll(() => layout(page)).toMatch(/T1/);
+  await pickProtocol(page, "Three");
+  await expect.poll(() => layout(page)).toMatch(/^1x3 \| T1 \| T1 \| /);
+  // All of it known, hung anew: without the one that nothing came for.
+  await page.evaluate(() => {
+    const s = window.__s;
+    s.storage.study(s.synthetic.uid(2)).list([], { listing: "complete" });
+  });
+  await pickProtocol(page, "Three");
+  await expect.poll(() => layout(page)).toBe("1x2 | T1 | T1");
 });

@@ -314,8 +314,9 @@ class HangingController {
   _isSettled() {
     if (this.relatedState !== "settled" || !this._isAllKnown(this.entry.studyInstanceUID)) return false;
     return DV.rolesHung(this.fit ? this.fit.protocol : this._filling).every((role) => {
-      const { row, study, refused } = this._slot(role);
-      return !row || !!refused || (!!study && this._isAllKnown(study.studyUid));
+      const { row, study, refused, toCome } = this._slot(role);
+      const uid = study ? study.studyUid : toCome ? toCome.studyInstanceUID : null; // toCome: it has no series, and its pane says so
+      return !row || !!refused || (!!uid && this._isAllKnown(uid));
     });
   }
 
@@ -388,17 +389,24 @@ class HangingController {
     if (next.layout === before.layout && next.kept.join() === before.kept.join()) return false;
     this._kept = next;
     this.mainPlan = this._mainCells();
-    const isFewer = next.kept.every((cell) => cell != null && before.kept.includes(cell));
+    const isFewer = next.kept.every((cell) => cell == null || before.kept.includes(cell)); // null: a pane more at the end
     const drop = isFewer ? before.kept.map((cell, i) => (next.kept.includes(cell) ? -1 : i)).filter((i) => i >= 0) : [];
     this.grid.setLayout(this._mainLayout(), { autoFill: false, drop });
     return true;
   }
 
-  // Which cells of the main grid have a pane (DV.dropEmptyPanes). While series are still to come every one has.
+  // Which cells of the main grid have a pane (DV.dropEmptyPanes). While series of the open study are still to come every one
+  // has, and while those of another study are, the ones that are for it.
   _keptOf(cells) {
     const { layout } = this.fit.sections[0];
     if (typeof DV.dropEmptyPanes !== "function" || this.onePane || !this._isAllKnown(this.entry.studyInstanceUID)) return { layout, kept: cells.map((_, i) => i), of: layout };
-    return { ...DV.dropEmptyPanes(this.fit, cells), of: layout };
+    const { panes } = this.fit.sections[0];
+    const isToCome = (index) => {
+      const pane = index == null ? null : this.fit.protocol.panes[index];
+      const { study } = (pane && pane.study && pane.study !== "current" && this._slot(pane.study)) || {};
+      return !!study && !this._isAllKnown(study.studyUid);
+    };
+    return { ...DV.dropEmptyPanes(this.fit, cells.map((cell, i) => (cell && cell.empty && isToCome(panes[i]) ? { pending: true } : cell))), of: layout };
   }
 
   // The plan's cells as the main grid's panes have them.
@@ -1275,7 +1283,7 @@ class HangingController {
     if (entry !== this.entry && !slots.some(([, slot]) => slot.entry === entry)) return;
     this.summary = DV.studySummary(this.entry);
     if (entry === this.entry && this.relatedState === "settled") this._settleMissing();
-    if (entry === this.entry && this._hangBetter()) return;
+    if (this._hangBetter()) return;
     this._plan();
     const isOther = this._reshape();
     const shown = (assignment) => this.grid.controllers.some((c) => c.studyEntry && c.studyEntry.studyInstanceUID === assignment.studyUid && c.seriesIndex === assignment.seriesIndex);
@@ -1477,6 +1485,11 @@ class HangingController {
     this.finishing = null;
     this.automatic = false;
     this._aimPrior();
+    // Which panes were dropped is said by the protocol as it is now.
+    if (this.entry && this.fit) {
+      this._kept = null;
+      this._plan();
+    }
     this.renderMenu();
   }
 
@@ -1592,7 +1605,7 @@ class HangingController {
       if (controller.displayRule) pane.display = controller.displayRule;
       return pane;
     }));
-    const own = this._withDropped(panes.splice(0, windows[0].controllers.length), multi ? { screen: 0 } : {});
+    const own = this._withDropped(panes.splice(0, windows[0].controllers.length), multi ? { screen: 0 } : {}, windows);
     panes.unshift(...own.panes);
     return {
       open: this.entry.studyInstanceUID,
@@ -1607,7 +1620,7 @@ class HangingController {
 
   // The main window's panes for a protocol, with a pane that is there for a prior and was dropped because this patient has none:
   // the next patient may. absent: the pane as the protocol in force has it, what it follows being the index in `panes`.
-  _withDropped(panes, at) {
+  _withDropped(panes, at, windows) {
     const asShown = { layout: this.grid.layout, panes };
     if (!this.protocol || this.finishing || !this._full || !this._kept || DV.isPaired(this.protocol)) return asShown;
     const { layout, kept } = this._kept;
@@ -1617,7 +1630,11 @@ class HangingController {
     const isDropped = (cell) => !kept.includes(cell) && cells[cell] != null && protocol.panes[cells[cell]].study === "prior" && !protocol.panes[cells[cell]].blank;
     if (!this._full.some((_, cell) => isDropped(cell))) return asShown;
     const whole = DV.dropEmptyPanes(this.fit, this._full.map((cell, i) => (isDropped(i) ? { pending: true } : cell)));
-    const placeOf = (index) => whole.kept.findIndex((cell) => cell != null && cells[cell] === index);
+    // The panes of the other screens come after these.
+    const { sections } = this.fit;
+    const isAll = windows.length === sections.length && windows.every((window, i) => !i || window.layout === sections[i].layout);
+    const places = [...whole.kept.map((cell) => (cell == null ? null : cells[cell])), ...(isAll ? sections.slice(1).flatMap((section) => section.panes) : [])];
+    const placeOf = (index) => places.indexOf(index);
     return {
       layout: whole.layout,
       panes: whole.kept.map((cell) => {

@@ -575,7 +575,7 @@ function hangingFill({ fit, plan }, isCurrentComplete = true) {
     const isRight = isComing || (!!cell.matched && !cell.fallback);
     const isFor = hpNamesSeries(pane) || typeof pane.sameAsPane === "number" || hpSharesSeries(pane);
     if (isFor && isRight) out.matched += 1;
-    if (!isShown || (isFor ? !isRight : !!cell.fallback) || (!isComing && ((pane.view && !cell.view) || (pane.fuse && !cell.fuse)))) out.isAsAsked = false;
+    if (!isShown || (isFor ? !isRight : !!cell.fallback) || (!isComing && ((pane.view && !cell.view) || (pane.fuse && (!cell.fuse || cell.fuse.fallback))))) out.isAsAsked = false;
   });
   return out;
 }
@@ -1556,6 +1556,7 @@ function planHanging({ protocol, current, prior, others = null, paneCount, prior
     const index = matches[Number(slot.pane.fuse.rank) || 0] ?? matches[0] ?? stacks[0];
     if (index == null) continue;
     a.fuse = { seriesIndex: index, ...(isOther ? { study: role, studyUid: ctx.studyUid } : {}) };
+    if (!matches.length) a.fuse.fallback = true; // another one than it asks for
     if (slot.pane.fuse.look) a.fuse.look = slot.pane.fuse.look;
   }
 

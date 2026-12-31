@@ -144,3 +144,27 @@ test("a pane for a prior that this patient hasn't is saved with the protocol", (
   assert.deepEqual(HS.protocolOf(draft, {}).panes[2], { study: "prior" });
   assert.equal("emptyPanes" in HS.protocolOf(draft, { emptyPanes: "drop" }), false);
 });
+
+test("another overlay than the one that a pane asks for isn't what the protocol asks for", () => {
+  const pt = (description) => ({ ...mr(description), modality: "PT" });
+  const fused = own("fused", [{ study: "current", modality: "CT", fuse: { modality: "PT", descriptions: ["corrected"] } }], { match: { modalities: ["CT"] }, layout: "1x1", order: 1 });
+  const both = own("both", [{ study: "current", modality: "CT" }, { study: "current", modality: "PT" }], { match: { modalities: ["CT"] }, layout: "1x2", order: 2 });
+  assert.equal(choose([fused, both], [ct("CT"), pt("PET corrected")]), "fused");
+  assert.equal(choose([fused, both], [ct("CT"), pt("PET raw")]), "both");
+});
+
+test("the dropped pane of a prior still follows its pane, also one on another screen", () => {
+  require("../src/viewer/hanging-controller.js");
+  const { HangingController } = globalThis.DV;
+  Object.assign(globalThis.DV, HP);
+  const [t1, t2] = named("T1", "T2");
+  const protocol = own("two", [{ ...t1, screen: 0 }, { study: "prior", sameAsPane: 2, screen: 0 }, { ...t2, screen: 1 }], { layout: "1x2", screens: [{ layout: "1x2" }, { layout: "1x1" }] });
+  const { fit, sections } = hang([mr("T1"), mr("T2")], { sectionCount: 2 })(protocol);
+  assert.deepEqual(fit.sections.map((s) => s.layout), ["1x2", "1x1"]);
+  const kept = HP.dropEmptyPanes(fit, sections[0]);
+  assert.equal(kept.layout, "1x1");
+  const it = { protocol, fit, _full: sections[0], _kept: kept, grid: { layout: "1x1" } };
+  const { layout, panes } = HangingController.prototype._withDropped.call(it, [{ screen: 0, seriesIndex: 0 }], { screen: 0 }, [{ layout: "1x1" }, { layout: "1x1" }]);
+  assert.equal(layout, "1x2");
+  assert.deepEqual(panes[1].absent, { study: "prior", sameAsPane: 2 });
+});

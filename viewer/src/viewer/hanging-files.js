@@ -61,14 +61,17 @@
     return { protocol, notes: notes.map(noteText) };
   }
 
+  // As the store takes it: one that doesn't know a member (its `accepts`) would refuse the whole protocol.
+  function takenBy(store, { emptyPanes, ...rest }) {
+    const isTaken = emptyPanes !== undefined && Array.isArray(store.accepts) && store.accepts.includes("emptyPanes");
+    return isTaken ? { ...rest, emptyPanes } : rest;
+  }
+
   async function keep(store, { protocol, notes }, scope = "personal") {
     const taken = store.list().map((held) => held.name);
     let { name } = protocol;
     for (let n = 2; taken.includes(name); n++) name = `${protocol.name} (${n})`;
-    // A store that doesn't take it (its `accepts`) would refuse the whole protocol.
-    const { emptyPanes, ...rest } = protocol;
-    const isTaken = emptyPanes !== undefined && Array.isArray(store.accepts) && store.accepts.includes("emptyPanes");
-    return { protocol: await store.save({ ...rest, ...(isTaken ? { emptyPanes } : {}), name, scope }), notes };
+    return { protocol: await store.save({ ...takenBy(store, protocol), name, scope }), notes };
   }
 
   function download({ name, bytes, type = "application/dicom" }) {
@@ -85,5 +88,5 @@
     "no-panes": () => t("The protocol in this file shows no images."),
   }[error && error.code] || (() => null))();
 
-  return { toFile, fromFile, keep, download, noteText, errorText };
+  return { toFile, fromFile, takenBy, keep, download, noteText, errorText };
 });
