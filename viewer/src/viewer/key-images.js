@@ -637,7 +637,7 @@
     if (ctx || !studyUid || !grid || !studyStore) return !!ctx;
     const allowed = typeof DV.hasPerm === "function" && DV.hasPerm("study.key_images", config); // eslint-disable-line no-undef
     if (!allowed) return false;
-    ctx = { studyUid, grid, studyStore, store: createItemStore(), thumbs: new Map(), stored: {}, notes: new Set(), title: null, held: null, listeners: new Set(), missingThumbs: 0 };
+    ctx = { studyUid, grid, studyStore, store: createItemStore(), thumbs: new Map(), stored: {}, notes: new Set(), notesOf: new Map(), title: null, held: null, listeners: new Set(), missingThumbs: 0 };
     const $strip = $("#key-images-strip");
     $strip.addClass("key-images-strip");
     $strip.on("click", ".kis-discard-held", () => {
@@ -776,8 +776,13 @@
       refreshStars();
       return true;
     },
-    setStored(map) {
+    // reader, previous: another reader's from here on. The notes known until now are the previous one's, who has them again when they come back.
+    setStored(map, { reader = null, previous = null } = {}) {
       if (!ctx) return;
+      if (previous) {
+        ctx.notesOf.set(previous, ctx.notes);
+        ctx.notes = ctx.notesOf.get(reader) || new Set();
+      }
       setStoredIn(map);
       renderStrip();
     },

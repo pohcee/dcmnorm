@@ -58,7 +58,7 @@ body {
 
 .viewer-shell.sidebar-hidden > :is(.viewer-card-series, .sidebar-edge),
 .viewer-shell.no-sidebar > .sidebar-fold,
-:is(.dv-phone, .dv-touch) .sidebar-fold {
+body:is(.dv-phone, .dv-touch) .sidebar-fold {
   display: none;
 }
 

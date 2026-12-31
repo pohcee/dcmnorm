@@ -580,6 +580,7 @@ class PhoneLayout {
     this._place(phone && root.classList.contains("local-opened"));
     // An overlay is of the layout it was opened in.
     if (changed) this.close();
+    if (changed && DV.sidebar) DV.sidebar.repaint();
     this._side();
     if (changed && DV.toolbarOverflow) DV.toolbarOverflow.layout();
   }
