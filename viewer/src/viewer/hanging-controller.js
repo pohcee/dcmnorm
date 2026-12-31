@@ -506,7 +506,8 @@ class HangingController {
 
   // Fits the protocol to the sections and plans every cell of every section: mainPlan (section 0) and secondaryPlans.
   // An empty cell is { empty: true }. The fit never depends on the prior, so a re-plan once it is known keeps every layout.
-  _plan() {
+  // asks: false for a plan that hangs nothing: no other study is loaded for it.
+  _plan({ asks = true } = {}) {
     const { protocol, station } = this.finishing || this;
     const studyUid = this.entry.studyInstanceUID;
     const others = DV.HP_ROLES.slice(1);
@@ -550,7 +551,7 @@ class HangingController {
     if (this._full && (!this._kept || this._kept.of !== fit.sections[0].layout)) this._kept = this._keptOf(this._full);
     this.mainPlan = this._full ? this._mainCells() : [];
     this.secondaryPlans = station ? fit.sections.slice(1).map((section, i) => ({ layout: section.layout, assignments: sections[i + 1] })) : [];
-    this._startPriors();
+    if (asks) this._startPriors();
   }
 
   // Asks for the studies that the protocol hangs, as fitted: each once, when it is known which one it is.
@@ -1488,7 +1489,7 @@ class HangingController {
     // Which panes were dropped is said by the protocol as it is now.
     if (this.entry && this.fit) {
       this._kept = null;
-      this._plan();
+      this._plan({ asks: false });
     }
     this.renderMenu();
   }
