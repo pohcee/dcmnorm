@@ -23,7 +23,7 @@ const MADE_BY_SCRIPTS = {
   "measurements.js": [1, "the panes"],
   "key-images.js": [1, "the key images"],
   "movie-save.js": [3, "Save Movie"],
-  "overlay-planes.js": [1, "the pixels of a plane, drawn into the canvas of the segments"],
+  "overlay-planes.js": [1, "the overlay planes"],
   "parametric-map-layer.js": [1, "the parametric maps"],
   "parametric-map-store.js": [1, "the parametric maps"], // a slice's colours, which the panes' canvas has then
   "pdf-document.js": [1, "the panes"], // and the documents window, which draws itself again
