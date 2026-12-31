@@ -10,7 +10,7 @@ use dcmnorm::dicom_io::{
     move_scu, normalized_scu, normalized_scu_response_json, start_scp, store_scu, DimseLogger,
     EchoScuOptions, FindInformationModel, FindNegotiation, FindScuOptions, MoveScuOptions,
     MoveScuResult, NormalizedCommand, NormalizedScuOptions, NormalizedScuRequest,
-    QueryRetrieveLevel, ScpHandlers, ScpOptions, StoreScuOptions, StoreScuResult,
+    QueryRetrieveLevel, ScpHandlers, ScpOptions, StoreRefusal, StoreScuOptions, StoreScuResult,
 };
 use sha2::{Digest, Sha256};
 
@@ -229,6 +229,12 @@ struct StorescpArgs {
     /// directly to disk (e.g. 1.2.840.10008.1.2.4.201 for HTJ2K Lossless)
     #[arg(long = "transfer-syntax", value_name = "UID")]
     transfer_syntax: Option<String>,
+
+    /// Attributes that a received instance must have, by DICOM keyword, comma-separated; one that lacks any is refused
+    /// (status 0xC000). `none` stores whatever comes. Default: StudyInstanceUID,SeriesInstanceUID,SOPInstanceUID, but only
+    /// SOPInstanceUID for objects that belong to no patient (hanging protocols, color palettes, ...)
+    #[arg(long = "required-attributes", value_name = "KEYWORDS")]
+    required_attributes: Option<String>,
 
     /// Log association negotiation, presentation contexts, and each DIMSE command/response to stderr
     #[arg(long, short = 'v', action = ArgAction::SetTrue)]
@@ -629,6 +635,24 @@ impl ScpHandlers for StandaloneScpHandlers {
             }
         }
     }
+
+    fn on_store_refused(&self, refusal: &StoreRefusal<'_>) {
+        eprintln!(
+            "refused SOP instance {} from {} ({}): {}",
+            refusal.sop_instance_uid,
+            refusal.association.calling_ae_title,
+            refusal.association.peer,
+            refusal.error
+        );
+    }
+}
+
+/// `--required-attributes`: `none` is an empty list.
+fn required_attributes(list: &str) -> Vec<String> {
+    if list.trim().eq_ignore_ascii_case("none") {
+        return Vec::new();
+    }
+    list.split(',').map(|name| name.trim().to_owned()).collect()
 }
 
 fn run_storescp(args: StorescpArgs) -> Result<(), Box<dyn std::error::Error>> {
@@ -640,6 +664,7 @@ fn run_storescp(args: StorescpArgs) -> Result<(), Box<dyn std::error::Error>> {
         idle_timeout: Duration::from_secs(args.idle_timeout),
         on_log: logger_arc(args.verbose),
         storage_transfer_syntax: args.transfer_syntax.clone(),
+        required_store_attributes: args.required_attributes.as_deref().map(required_attributes),
         ..Default::default()
     };
 

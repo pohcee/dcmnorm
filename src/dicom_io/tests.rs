@@ -13989,3 +13989,416 @@ fn find_page_json_is_read_strictly() {
         assert!(error.starts_with("onFindPage"), "{error}");
     }
 }
+
+/// Refuses nothing itself; keeps what [`ScpHandlers::on_store_refused`] was told and the order of the events.
+#[derive(Default)]
+struct RefusalHandlers {
+    refusals: std::sync::Mutex<Vec<serde_json::Value>>,
+    stored: std::sync::Mutex<Vec<String>>,
+    events: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl ScpHandlers for RefusalHandlers {
+    fn on_find(
+        &self,
+        _filter: &std::collections::HashMap<String, String>,
+    ) -> Result<Vec<std::collections::HashMap<String, String>>, String> {
+        Ok(Vec::new())
+    }
+
+    fn on_move(&self, _study: &str, _destination: &str) -> Result<bool, String> {
+        Ok(false)
+    }
+
+    fn on_association_complete(&self, stored: &std::collections::HashMap<String, Vec<String>>) {
+        self.events.lock().unwrap().push("complete".to_owned());
+        self.stored
+            .lock()
+            .unwrap()
+            .extend(stored.values().flatten().cloned());
+    }
+
+    fn on_store_refused(&self, refusal: &super::StoreRefusal<'_>) {
+        // Slow, so that an order that isn't guaranteed shows.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        self.events.lock().unwrap().push("refused".to_owned());
+        let json = super::store_refusal_json(refusal, super::FindJsonNaming::CamelCase);
+        self.refusals
+            .lock()
+            .unwrap()
+            .push(serde_json::from_str(&json).unwrap());
+    }
+}
+
+struct EventLog(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+impl DimseLogger for EventLog {
+    fn log(&self, message: String) {
+        self.0.lock().unwrap().push(message);
+    }
+}
+
+struct StoreAnswer {
+    status: u16,
+    offending: Vec<dcmnorm_core::Tag>,
+    comment: Option<String>,
+}
+
+/// Sends the data sets on one association, each with the SOP Instance UID of its request, and returns the answers.
+fn raw_stores(
+    destination: &str,
+    sop_class: &str,
+    data_sets: &[(&str, InMemDicomObject)],
+) -> Vec<StoreAnswer> {
+    use dcmnorm_dimse::pdu::{PDataValue, PDataValueType, Pdu};
+    use dcmnorm_encoding::TransferSyntaxIndex;
+    let registry = dcmnorm_transcode::TransferSyntaxRegistry;
+    let implicit = registry.get(uids::IMPLICIT_VR_LITTLE_ENDIAN).unwrap();
+    let explicit = registry.get(uids::EXPLICIT_VR_LITTLE_ENDIAN).unwrap();
+    let mut assoc = dcmnorm_dimse::association::client::ClientAssociationOptions::new()
+        .calling_ae_title("RAW-SCU")
+        .called_ae_title("REFUSE-SCP")
+        .with_presentation_context(
+            sop_class.to_owned(),
+            vec![uids::EXPLICIT_VR_LITTLE_ENDIAN.to_owned()],
+        )
+        .establish_with(destination)
+        .unwrap();
+    let pc = assoc.presentation_contexts()[0].id;
+    let mut answers = Vec::new();
+    for (index, (sop_instance, data_set)) in data_sets.iter().enumerate() {
+        let command = InMemDicomObject::command_from_element_iter([
+            DataElement::new(
+                tags::AFFECTED_SOP_CLASS_UID,
+                VR::UI,
+                PrimitiveValue::from(sop_class),
+            ),
+            DataElement::new(tags::COMMAND_FIELD, VR::US, PrimitiveValue::from(1u16)),
+            DataElement::new(
+                tags::MESSAGE_ID,
+                VR::US,
+                PrimitiveValue::from(index as u16 + 1),
+            ),
+            DataElement::new(tags::PRIORITY, VR::US, PrimitiveValue::from(0u16)),
+            DataElement::new(
+                tags::COMMAND_DATA_SET_TYPE,
+                VR::US,
+                PrimitiveValue::from(0u16),
+            ),
+            DataElement::new(
+                tags::AFFECTED_SOP_INSTANCE_UID,
+                VR::UI,
+                PrimitiveValue::from(*sop_instance),
+            ),
+        ]);
+        let mut command_data = Vec::new();
+        command
+            .write_dataset_with_ts(&mut command_data, implicit)
+            .unwrap();
+        let mut data = Vec::new();
+        data_set.write_dataset_with_ts(&mut data, explicit).unwrap();
+        for (value_type, data) in [
+            (PDataValueType::Command, command_data),
+            (PDataValueType::Data, data),
+        ] {
+            assoc
+                .send(&Pdu::PData {
+                    data: vec![PDataValue {
+                        presentation_context_id: pc,
+                        value_type,
+                        is_last: true,
+                        data,
+                    }],
+                })
+                .unwrap();
+        }
+        let Pdu::PData { data } = assoc.receive().unwrap() else {
+            panic!("no C-STORE-RSP");
+        };
+        let response =
+            InMemDicomObject::read_dataset_with_ts(data[0].data.as_slice(), implicit).unwrap();
+        answers.push(StoreAnswer {
+            status: response
+                .element(tags::STATUS)
+                .unwrap()
+                .to_int::<u16>()
+                .unwrap(),
+            offending: response
+                .get(tags::OFFENDING_ELEMENT)
+                .map(|element| match element.value().primitive() {
+                    Some(PrimitiveValue::Tags(found)) => found.to_vec(),
+                    other => panic!("Offending Element {other:?}"),
+                })
+                .unwrap_or_default(),
+            comment: response
+                .get(tags::ERROR_COMMENT)
+                .map(|element| element.to_str().unwrap().trim().to_owned()),
+        });
+    }
+    assoc.release().unwrap();
+    answers
+}
+
+const REFUSE_STUDY: &str = "1.2.826.0.1.3680043.8.498.312";
+
+/// A small data set of `sop_class` with every UID but the ones in `without`, which are left out.
+fn data_set_without(
+    sop_class: &str,
+    sop_instance: &str,
+    without: &[dcmnorm_core::Tag],
+) -> InMemDicomObject {
+    let mut data_set = InMemDicomObject::from_element_iter(
+        [
+            (tags::SOP_CLASS_UID, VR::UI, sop_class),
+            (tags::SOP_INSTANCE_UID, VR::UI, sop_instance),
+            (tags::MODALITY, VR::CS, "OT"),
+            (tags::PATIENT_NAME, VR::PN, "SECRET^NAME"),
+            (tags::STUDY_INSTANCE_UID, VR::UI, REFUSE_STUDY),
+            (
+                tags::SERIES_INSTANCE_UID,
+                VR::UI,
+                "1.2.826.0.1.3680043.8.498.312.1",
+            ),
+        ]
+        .map(|(tag, vr, value)| DataElement::new(tag, vr, PrimitiveValue::from(value))),
+    );
+    for tag in without {
+        data_set.remove_element(*tag);
+    }
+    data_set
+}
+
+fn refusing_scp(
+    cache: &Path,
+    storage_transfer_syntax: Option<&str>,
+    required: Option<&[&str]>,
+) -> (std::sync::Arc<RefusalHandlers>, super::DicomScp, String) {
+    let handlers = std::sync::Arc::new(RefusalHandlers::default());
+    let scp = start_scp(
+        0,
+        cache.to_owned(),
+        handlers.clone(),
+        ScpOptions {
+            ae_title: "REFUSE-SCP".to_owned(),
+            storage_transfer_syntax: storage_transfer_syntax.map(str::to_owned),
+            required_store_attributes: required
+                .map(|names| names.iter().map(|name| (*name).to_owned()).collect()),
+            on_log: Some(std::sync::Arc::new(EventLog(handlers.events.clone()))),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let destination = format!("127.0.0.1:{}", scp.local_port());
+    (handlers, scp, destination)
+}
+
+/// Everything in the cache folder, by relative path.
+fn files_below(folder: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        if path.is_dir() {
+            found.extend(
+                files_below(&path)
+                    .iter()
+                    .map(|file| format!("{name}/{file}")),
+            );
+        } else {
+            found.push(name);
+        }
+    }
+    found.sort();
+    found
+}
+
+#[test]
+fn scp_refuses_a_data_set_without_its_uids_and_says_which() {
+    let sop_class = uids::SECONDARY_CAPTURE_IMAGE_STORAGE;
+    // As received, and with transcoding while receiving, which is code of its own.
+    for storage_transfer_syntax in [None, Some("1.2.840.10008.1.2.4.201")] {
+        let dir = unique_dimse_temp_dir("scp-missing-uids");
+        let (handlers, scp, destination) = refusing_scp(&dir, storage_transfer_syntax, None);
+        let study = tags::STUDY_INSTANCE_UID;
+        let series = tags::SERIES_INSTANCE_UID;
+        let instance = tags::SOP_INSTANCE_UID;
+        let mut empty = data_set_without(sop_class, "1.2.5", &[]);
+        empty.put(DataElement::new(study, VR::UI, PrimitiveValue::from("")));
+        let mut blank = data_set_without(sop_class, "1.2.6", &[]);
+        blank.put(DataElement::new(
+            series,
+            VR::UI,
+            PrimitiveValue::from(" \0"),
+        ));
+        let mut other = data_set_without(sop_class, "1.2.99", &[]);
+        other.put(DataElement::new(
+            series,
+            VR::UI,
+            PrimitiveValue::from("1.9"),
+        ));
+        let answers = raw_stores(
+            &destination,
+            sop_class,
+            &[
+                ("1.2.1", data_set_without(sop_class, "1.2.1", &[study])),
+                ("1.2.2", data_set_without(sop_class, "1.2.2", &[series])),
+                ("1.2.3", data_set_without(sop_class, "1.2.3", &[instance])),
+                (
+                    "1.2.4",
+                    data_set_without(sop_class, "1.2.4", &[study, series, instance]),
+                ),
+                ("1.2.5", empty),
+                ("1.2.6", blank),
+                // Refused for another reason: it isn't the instance that the request names.
+                ("1.2.7", other),
+                // No SOP Instance UID in the request.
+                ("", data_set_without(sop_class, "1.2.8", &[])),
+                // The association stays usable.
+                ("1.2.9", data_set_without(sop_class, "1.2.9", &[])),
+            ],
+        );
+        let expected: [(&[dcmnorm_core::Tag], Option<&str>); 9] = [
+            (&[study], Some("missing attribute: StudyInstanceUID")),
+            (&[series], Some("missing attribute: SeriesInstanceUID")),
+            (&[instance], Some("missing attribute: SOPInstanceUID")),
+            // At most 64 characters.
+            (
+                &[study, series, instance],
+                Some("missing StudyInstanceUID, SeriesInstanceUID, SOPInstanceUID"),
+            ),
+            (&[study], Some("missing attribute: StudyInstanceUID")),
+            (&[series], Some("missing attribute: SeriesInstanceUID")),
+            (&[], None),
+            (&[], None),
+            (&[], None),
+        ];
+        for (index, (answer, (offending, comment))) in answers.iter().zip(expected).enumerate() {
+            let status = if index == 8 { 0 } else { 0xC000 };
+            assert_eq!(answer.status, status, "#{index}");
+            assert_eq!(answer.offending, offending, "#{index}");
+            assert_eq!(answer.comment.as_deref(), comment, "#{index}");
+        }
+
+        wait_for(|| (!handlers.stored.lock().unwrap().is_empty()).then_some(()));
+        let kept = format!("S_{REFUSE_STUDY}/OT_1.2.9.dcm");
+        assert_eq!(files_below(&dir), [kept]);
+
+        let refusals = handlers.refusals.lock().unwrap().clone();
+        assert_eq!(refusals.len(), 8);
+        let peer = refusals[0]["peer"].as_str().unwrap().to_owned();
+        assert_eq!(
+            refusals[0],
+            serde_json::json!({
+                "status": 0xC000,
+                "error": "missing attribute: StudyInstanceUID",
+                "missingAttributes": ["StudyInstanceUID"],
+                "sopClassUid": sop_class,
+                "sopInstanceUid": "1.2.1",
+                "studyInstanceUid": null,
+                "seriesInstanceUid": "1.2.826.0.1.3680043.8.498.312.1",
+                "callingAeTitle": "RAW-SCU",
+                "calledAeTitle": "REFUSE-SCP",
+                "peer": peer,
+            })
+        );
+        assert_eq!(refusals[1]["studyInstanceUid"], REFUSE_STUDY);
+        assert_eq!(
+            refusals[3]["missingAttributes"],
+            serde_json::json!(["StudyInstanceUID", "SeriesInstanceUID", "SOPInstanceUID"])
+        );
+        assert_eq!(refusals[6]["missingAttributes"], serde_json::json!([]));
+        assert_eq!(
+            refusals[6]["error"],
+            "dataset SOPInstanceUID does not match C-STORE-RQ AffectedSOPInstanceUID"
+        );
+
+        // Every refusal comes before the end of its association, in the log and as an event.
+        let events = handlers.events.lock().unwrap().clone();
+        let at = |wanted: &str| events.iter().position(|event| event.contains(wanted));
+        let last = events.iter().rposition(|event| event == "refused").unwrap();
+        assert!(last < at(&format!("association with {peer} released")).unwrap());
+        assert!(last < at("complete").unwrap());
+        assert!(events
+            .iter()
+            .any(|event| event.ends_with("missing attribute: StudyInstanceUID")));
+        assert!(!events.iter().any(|event| event.contains("SECRET")));
+        scp.stop();
+        fs::remove_dir_all(&dir).ok();
+    }
+}
+
+#[test]
+fn scp_asks_no_study_of_objects_that_belong_to_no_patient() {
+    let sop_class = uids::HANGING_PROTOCOL_STORAGE;
+    let no_study = [tags::STUDY_INSTANCE_UID, tags::SERIES_INSTANCE_UID];
+    let all = [no_study[0], no_study[1], tags::SOP_INSTANCE_UID];
+    let data_sets = [
+        ("1.2.1", data_set_without(sop_class, "1.2.1", &no_study)),
+        ("1.2.2", data_set_without(sop_class, "1.2.2", &all)),
+    ];
+    let dir = unique_dimse_temp_dir("scp-non-patient");
+    let (_, scp, destination) = refusing_scp(&dir, None, None);
+    let answers = raw_stores(&destination, sop_class, &data_sets);
+    assert_eq!((answers[0].status, answers[1].status), (0, 0xC000));
+    assert_eq!(answers[1].offending, [tags::SOP_INSTANCE_UID]);
+    scp.stop();
+
+    // A list goes for these too.
+    let (_, scp, destination) = refusing_scp(&dir, None, Some(&["StudyInstanceUID"]));
+    let answers = raw_stores(&destination, sop_class, &data_sets);
+    assert_eq!((answers[0].status, answers[1].status), (0xC000, 0xC000));
+    scp.stop();
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn scp_requires_the_attributes_it_is_told_to() {
+    let sop_class = uids::SECONDARY_CAPTURE_IMAGE_STORAGE;
+    let bare = data_set_without(
+        sop_class,
+        "1.2.1",
+        &[
+            tags::STUDY_INSTANCE_UID,
+            tags::SERIES_INSTANCE_UID,
+            tags::SOP_INSTANCE_UID,
+        ],
+    );
+    for storage_transfer_syntax in [None, Some("1.2.840.10008.1.2.4.201")] {
+        // None: everything is kept.
+        let dir = unique_dimse_temp_dir("scp-required");
+        let (handlers, scp, destination) = refusing_scp(&dir, storage_transfer_syntax, Some(&[]));
+        let answers = raw_stores(&destination, sop_class, &[("1.2.1", bare.clone())]);
+        assert_eq!(answers[0].status, 0);
+        assert_eq!(files_below(&dir), ["S_/OT_1.2.1.dcm"]);
+        assert!(handlers.refusals.lock().unwrap().is_empty());
+        scp.stop();
+
+        // Others, by keyword or tag, a sequence among them.
+        let (_, scp, destination) = refusing_scp(
+            &dir,
+            storage_transfer_syntax,
+            Some(&["PatientName", "0010,0020", "ProcedureCodeSequence"]),
+        );
+        let answers = raw_stores(&destination, sop_class, &[("1.2.1", bare.clone())]);
+        assert_eq!(answers[0].status, 0xC000);
+        assert_eq!(
+            answers[0].comment.as_deref(),
+            Some("missing attribute: PatientID, ProcedureCodeSequence")
+        );
+        scp.stop();
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    for name in ["StudyUID", "PixelData", "TransferSyntaxUID", ""] {
+        let started = start_scp(
+            0,
+            std::env::temp_dir(),
+            empty_test_scp_handlers(),
+            ScpOptions {
+                required_store_attributes: Some(vec![name.to_owned()]),
+                ..Default::default()
+            },
+        );
+        let error = started.err().expect(name).to_string();
+        assert!(error.contains(&format!("{name:?}")), "{error}");
+    }
+}

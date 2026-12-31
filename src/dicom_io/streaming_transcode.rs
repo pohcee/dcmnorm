@@ -2301,6 +2301,7 @@ pub(crate) fn validate_storage_transfer_syntax(
 /// and write a complete Part 10 file to `output_file`, transcoding on the fly to `target_uid`
 /// whenever the incoming object is eligible (otherwise preserving `negotiated_ts` verbatim).
 ///
+/// `check` is given the data set up to its Pixel Data before anything is written; its error refuses the instance.
 /// Returns `(study_instance_uid, modality)` extracted from the dataset header.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn receive_and_transcode_stream_to_file<R: Read>(
@@ -2309,6 +2310,7 @@ pub(super) fn receive_and_transcode_stream_to_file<R: Read>(
     target_uid: &str,
     affected_sop_class_uid: &str,
     affected_sop_instance_uid: &str,
+    check: &mut dyn FnMut(&InMemDicomObject) -> Result<(), String>,
     output_file: &mut File,
     output_path: &Path,
 ) -> Result<(String, String), String> {
@@ -2322,33 +2324,7 @@ pub(super) fn receive_and_transcode_stream_to_file<R: Read>(
     let (dataset, stop) =
         InMemDicomObject::read_dataset_until_pixel_data(&mut *pdata, negotiated_ts)
             .map_err(|e| format!("failed to parse incoming C-STORE dataset header: {e}"))?;
-
-    // Reject datasets whose embedded SOP Class or SOP Instance UID disagrees with the
-    // C-STORE-RQ command so a mismatched payload cannot overwrite another stored instance.
-    if let Some(ds_sop_class) = dataset
-        .get(tags::SOP_CLASS_UID)
-        .and_then(|e| e.to_str().ok())
-        .map(|s| s.trim_end_matches(['\0', ' ']).to_owned())
-        .filter(|s| !s.is_empty())
-    {
-        if ds_sop_class != affected_sop_class_uid.trim_end_matches(['\0', ' ']) {
-            return Err(format!(
-                "dataset SOPClassUID ({ds_sop_class}) does not match C-STORE-RQ AffectedSOPClassUID ({affected_sop_class_uid})"
-            ));
-        }
-    }
-    if let Some(ds_sop_instance) = dataset
-        .get(tags::SOP_INSTANCE_UID)
-        .and_then(|e| e.to_str().ok())
-        .map(|s| s.trim_end_matches(['\0', ' ']).to_owned())
-        .filter(|s| !s.is_empty())
-    {
-        if ds_sop_instance != affected_sop_instance_uid.trim_end_matches(['\0', ' ']) {
-            return Err(format!(
-                "dataset SOPInstanceUID ({ds_sop_instance}) does not match C-STORE-RQ AffectedSOPInstanceUID ({affected_sop_instance_uid})"
-            ));
-        }
-    }
+    check(&dataset)?;
 
     let study_instance_uid = dataset
         .get(tags::STUDY_INSTANCE_UID)

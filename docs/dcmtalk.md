@@ -151,6 +151,17 @@ hash of the original) appended, e.g. Modality `CT\PT` -> `CT_PT`. C-FIND/C-MOVE 
 dcmtalk storescp 11112 --ae-title MY_STORE_AE --cache-path ./received
 ```
 
+An instance without a Study, Series or SOP Instance UID is refused with status 0xC000 (its Error
+Comment names what is missing), as it can't be filed under a study and a sender that hears success
+may delete its copy. Objects that belong to no patient, such as hanging protocols, only need the SOP
+Instance UID. `--required-attributes` takes another list of DICOM keywords, for every kind of object, or
+`none` to store whatever comes (without a Study Instance UID in `S_`). Each refused instance is
+reported on stderr:
+
+```bash
+dcmtalk storescp 11112 --cache-path ./received --required-attributes none
+```
+
 Use port `0` to bind an ephemeral port (useful for tests):
 
 ```bash

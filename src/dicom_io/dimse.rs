@@ -1576,7 +1576,10 @@ fn send_prepared(
     let response = poll_bounded(assoc, deadline, None, cancel, receive_command)?;
     let status = command_status(&response)?;
     log_event(logger, || {
-        format!("received C-STORE-RSP #{message_id}: status=0x{status:04X}")
+        let comment = command_str_value(&response, tags::ERROR_COMMENT)
+            .map(|comment| format!(" ({comment})"))
+            .unwrap_or_default();
+        format!("received C-STORE-RSP #{message_id}: status=0x{status:04X}{comment}")
     });
     Ok(Outcome::Status(status))
 }

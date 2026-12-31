@@ -45,8 +45,8 @@ use dcmnorm::dicom_io::{
     reformat_plane as dcm_reformat_plane, register_rigid as dcm_register_rigid,
     remove_attribute_path, remove_private_tags_inplace,
     render_dicom_frame as dcm_render_dicom_frame, render_wsi_files as dcm_render_wsi_files,
-    set_attributes_from_map, start_scp as dcm_start_scp, store_scu as dcm_store_scu,
-    transcode_dicom_file,
+    set_attributes_from_map, start_scp as dcm_start_scp,
+    store_refusal_json as dcm_store_refusal_json, store_scu as dcm_store_scu, transcode_dicom_file,
     try_extract_passthrough_jpeg_frame as dcm_try_extract_passthrough_jpeg_frame,
     video_conversion_note as dcm_video_conversion_note,
     video_frame_count_note as dcm_video_frame_count_note,
@@ -71,10 +71,10 @@ use dcmnorm::dicom_io::{
     Region as DcmRegion, RegistrationOptions as DcmRegistrationOptions,
     RenderOutputFormat as DcmRenderOutputFormat, RenderPipelineOptions as DcmRenderPipelineOptions,
     ScpHandlers as DcmScpHandlers, ScpOptions as DcmScpOptions,
-    SlabProjection as DcmSlabProjection, StoreScuOptions as DcmStoreScuOptions,
-    TextureCompression as DcmTextureCompression, TextureMeta as DcmTextureMeta,
-    TranslationOptions as DcmTranslationOptions, Volume as DcmVolume,
-    WsiLevelInfo as DcmWsiLevelInfo, WsiRenderOptions as DcmWsiRenderOptions,
+    SlabProjection as DcmSlabProjection, StoreRefusal as DcmStoreRefusal,
+    StoreScuOptions as DcmStoreScuOptions, TextureCompression as DcmTextureCompression,
+    TextureMeta as DcmTextureMeta, TranslationOptions as DcmTranslationOptions,
+    Volume as DcmVolume, WsiLevelInfo as DcmWsiLevelInfo, WsiRenderOptions as DcmWsiRenderOptions,
 };
 #[cfg(feature = "video-codec")]
 use dcmnorm::dicom_io::{
@@ -4603,6 +4603,24 @@ fn call_two_string_callback(
         .unwrap_or_else(|_| Err("DIMSE server callback was dropped before responding".to_owned()))
 }
 
+/// Calls `callback` with `payload` and blocks this thread until it has been called, not until its Promise settles: what
+/// this thread reports next, through whichever callback, then comes after it. A throw or rejection is ignored.
+fn call_json_callback_unsettled(callback: &JsonCallback, payload: String) {
+    let (called_tx, called_rx) = futures::channel::oneshot::channel::<()>();
+    callback.call_with_return_value(
+        Ok(payload),
+        ThreadsafeFunctionCallMode::NonBlocking,
+        move |result, _env| {
+            // Nobody waits for the settlement; this also keeps a rejection from going unhandled.
+            let (tx, _rx) = futures::channel::oneshot::channel();
+            bridge_promise_result(result, std::sync::Arc::new(std::sync::Mutex::new(Some(tx))));
+            let _ = called_tx.send(());
+            Ok(())
+        },
+    );
+    let _ = futures::executor::block_on(called_rx);
+}
+
 /// As [`call_two_string_callback`], for `onMove`.
 fn call_move_callback(
     callback: &MoveCallback,
@@ -4629,6 +4647,7 @@ struct NapiScpHandlers {
     on_find_dataset: Option<JsonCallback>,
     on_normalized_request: Option<JsonCallback>,
     on_find_page: Option<TwoStringCallback>,
+    on_store_refused: Option<JsonCallback>,
 }
 
 impl DcmScpHandlers for NapiScpHandlers {
@@ -4738,6 +4757,13 @@ impl DcmScpHandlers for NapiScpHandlers {
             stored_instances_by_study,
             dcm_association_info_json(association, DcmFindJsonNaming::CamelCase),
         );
+    }
+
+    fn on_store_refused(&self, refusal: &DcmStoreRefusal<'_>) {
+        if let Some(callback) = &self.on_store_refused {
+            let payload = dcm_store_refusal_json(refusal, DcmFindJsonNaming::CamelCase);
+            call_json_callback_unsettled(callback, payload);
+        }
     }
 }
 
@@ -4907,6 +4933,22 @@ impl DicomServerHandle {
 /// value) and `multipleValue` (each value of a list must match). `negotiated` in a request says which were agreed on.
 /// Default none, and a proposal is left unanswered.
 ///
+/// `requiredStoreAttributes` lists the attributes that a C-STORE's data set must have, by DICOM keyword (or tag). One that lacks
+/// any, or has it without a value, is not stored but answered 0xC000, the Error Comment and Offending Element naming what
+/// is missing. By default these are StudyInstanceUID, SeriesInstanceUID and SOPInstanceUID, but only SOPInstanceUID for
+/// the SOP classes of objects that belong to no patient (Non-Patient Object Storage, PS3.4 GG.3: hanging protocols,
+/// color palettes, implant templates, ...). A list goes for every SOP class; an empty one stores whatever comes. A sender
+/// that hears success may delete its copy, so list all that the application can't do without.
+///
+/// `onStoreRefused(refusalJson)`, if given, is told of every C-STORE that was answered with a failure, so an application
+/// can show it: `{"status":49152,"error":"missing attribute: StudyInstanceUID","missingAttributes":["StudyInstanceUID"],
+/// "sopClassUid","sopInstanceUid","studyInstanceUid","seriesInstanceUid","callingAeTitle","calledAeTitle","peer"}`.
+/// `missingAttributes` is empty if it failed for another reason (it disagrees with its request, can't be read or
+/// written), and the study and series UID are null if not known. `error` never has a value of the data set; `onLog` has
+/// more detail. The answer has gone out by then: what the callback does, how long it takes and whether it throws or
+/// rejects makes no difference to it. It is always called before the `onLog` line for the end of the association and
+/// before `onAssociationComplete`, but its Promise isn't waited for.
+///
 /// Accepts every proposed presentation context regardless of abstract syntax (but the MPPS and storage commitment SOP
 /// classes, unless listed in `normalizedSopClasses`) - this is a permissive "accept anything a real sender proposes" SCP, not a
 /// curated allow-list. A C-CANCEL-RQ during a C-FIND stops the matches and answers 0xFE00.
@@ -4928,6 +4970,8 @@ pub fn start_dicom_server(
     normalized_sop_classes: Option<Vec<String>>,
     on_find_page: Option<TwoStringCallback>,
     find_negotiation: Option<Vec<String>>,
+    on_store_refused: Option<JsonCallback>,
+    required_store_attributes: Option<Vec<String>>,
 ) -> Result<DicomServerHandle> {
     let find_negotiation = self::find_negotiation(find_negotiation.as_deref())?;
     let dataset_find_sop_classes = match (&on_find_dataset, dataset_find_sop_classes) {
@@ -4947,6 +4991,7 @@ pub fn start_dicom_server(
         on_find_dataset,
         on_normalized_request,
         on_find_page,
+        on_store_refused,
     });
     let options = DcmScpOptions {
         ae_title,
@@ -4960,6 +5005,7 @@ pub fn start_dicom_server(
         dataset_find_sop_classes,
         find_negotiation,
         normalized_sop_classes,
+        required_store_attributes,
         ..Default::default()
     };
 
@@ -4997,6 +5043,13 @@ pub fn supports_storage_commitment() -> bool {
 /// Always `true` here.
 #[napi]
 pub fn supports_find_pages() -> bool {
+    true
+}
+
+/// Whether this build's `startDicomServer` refuses a C-STORE without its UIDs and takes `onStoreRefused` and
+/// `requiredStoreAttributes`: lets a caller detect the feature before relying on it. Always `true` here.
+#[napi]
+pub fn supports_store_refusals() -> bool {
     true
 }
 

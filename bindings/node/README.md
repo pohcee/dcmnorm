@@ -303,6 +303,37 @@ const server = dcmnorm.startDicomServer(104, cacheDir, "MY-SCP", null, null,
   });
 ```
 
+### Refused images
+
+`startDicomServer` answers a C-STORE whose data set has no Study, Series or SOP Instance UID with
+0xC000 and stores nothing. The Error Comment (`missing attribute: StudyInstanceUID`) and the Offending
+Element name what is missing. A sender that hears success may delete its copy, so an image that can't
+be filed under a study must not get one. `onStoreRefused` (its 16th argument) is told of every C-STORE
+that was answered with a failure, for this or another reason:
+
+```js
+const server = dcmnorm.startDicomServer(104, cacheDir, "MY-SCP", null, null,
+  onFind, onMove, onAssociationComplete, onLog, null, null, null, null, null, null,
+  async (err, refusalJson) => {
+    const { error, missingAttributes, sopInstanceUid, callingAeTitle, peer } = JSON.parse(refusalJson);
+    activityLog.add(`refused ${sopInstanceUid} from ${callingAeTitle} (${peer}): ${error}`);
+  },
+  ["StudyInstanceUID", "SeriesInstanceUID", "SOPInstanceUID"]); // requiredStoreAttributes
+```
+
+The refusal also has `status`, `sopClassUid`, `studyInstanceUid` and `seriesInstanceUid` (null if not
+known) and `calledAeTitle`. `missingAttributes` is empty if the C-STORE failed for another reason.
+`error` names attributes and technical causes, never a value of the data set. `peer` is the same text
+as in `associationJson` and the `onLog` lines. The callback is called after the answer has gone out, so
+it can't delay or change it, also if it is slow or throws. It is always called before the `onLog` line
+for the end of the association and before `onAssociationComplete`, but its Promise isn't waited for.
+
+`requiredStoreAttributes` (the 17th argument) is a list of DICOM keywords. Without it, objects that
+belong to no patient (Non-Patient Object Storage, PS3.4 GG.3: hanging protocols, color palettes,
+implant templates and so on) need only a SOP Instance UID, as they have no study by design. A list goes
+for every SOP class, so give the three keywords if the application can't keep those objects either.
+`[]` stores whatever comes. `supportsStoreRefusals()` tells whether the installed version has this.
+
 ### Searches with a great many matches
 
 `onFind` resolves every match at once, so nothing is sent until the last one has been found, and a
