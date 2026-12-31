@@ -209,6 +209,19 @@ test("plan: what is left out and what is said of the rest", (t) => {
   assert.deepEqual(byKind(preparer.plan(unnamed, study.headers, LISTED), "index"), []);
 });
 
+test("plan: a structured report inside a Secondary Capture has no thumbnail, its picture alone has", (t) => {
+  const preparer = preparerOf(t);
+  const file = fileOf("1.1");
+  const study = studyOf([file]);
+  const [state] = study.instances;
+  const [{ dicom }] = study.headers;
+  const thumbs = (more) => byKind(preparer.plan([{ ...state, sopClass: "1.2.840.10008.5.1.4.1.1.7" }], { [state.sop]: { ...dicom, ...more } }, LISTED), "thumb").length;
+  const content = { "0040A730": { vr: "SQ", Value: [{ "0040A040": { vr: "CS", Value: ["TEXT"] } }] } };
+  assert.equal(thumbs({}), 1);
+  assert.equal(thumbs({ "0040A040": { vr: "CS", Value: ["CONTAINER"] }, ...content }), 0);
+  assert.equal(thumbs({ "0040A040": { vr: "CS", Value: ["CONTAINER"] } }), 1);
+});
+
 test("plan: the pictures of the series list are the ones its thumbnails are asked for", async (t) => {
   const S = require("../src/viewer/study-store.js");
   const preparer = preparerOf(t);

@@ -98,6 +98,40 @@
   color: #ff7b72;
 }
 
+.dv-credit-sources summary {
+  color: #79c0ff;
+}
+
+.dv-credit-sources .dv-credit-list {
+  gap: 12px;
+  width: min(460px, calc(100vw - 24px));
+  margin: 0;
+  list-style: none;
+  white-space: normal;
+}
+
+.dv-credit-title {
+  color: var(--text-light);
+  font-weight: 600;
+}
+
+.dv-credit-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+}
+
+.dv-credit-facts a {
+  color: #79c0ff;
+  overflow-wrap: anywhere;
+}
+
+.dv-credit-series {
+  margin: 2px 0 0;
+  padding: 0 0 0 18px;
+  overflow-wrap: anywhere;
+}
+
 /* ---- The searches ---- */
 
 .dv-search-line,
@@ -203,4 +237,29 @@
   .viewer-statusbar .dv-credit > :not(:first-child):not(details):not(.dv-credit-problem) {
     display: none;
   }
+
+  .viewer-statusbar .dv-credit-list {
+    position: fixed;
+    left: 12px;
+    right: 12px;
+    bottom: calc(var(--dv-status-h) + 8px);
+    width: auto;
+  }
+}
+
+/* A phone's status bar scrolls sideways, and would cut the list off. */
+body.dv-phone .viewer-statusbar .dv-credit-list {
+  position: fixed;
+  left: 12px;
+  right: 12px;
+  bottom: calc(var(--dv-status-h) + 8px);
+  width: auto;
+}
+
+body.dv-phone.dv-phone-land .viewer-statusbar .dv-credit-list {
+  right: calc(var(--dv-phone-col) + 12px);
+}
+
+body.dv-phone:not(.dv-phone-land) .viewer-statusbar .dv-credit-list {
+  bottom: calc(var(--dv-phone-bar-h) + var(--dv-status-h) + 8px);
 }

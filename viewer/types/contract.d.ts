@@ -165,7 +165,7 @@ export interface InstanceState {
   /** Fingerprint of the header as given. */
   headerContent?: string;
   error?: { code: string; message: string; retrying: boolean };
-  /** Of a document (an Encapsulated PDF, a Secondary Capture): what the documents window calls it, in place of what the object says. */
+  /** Of a document (an Encapsulated PDF, a Secondary Capture): what the documents window calls it, in place of what the object says. A Secondary Capture with a title or an order is a document. */
   title?: string;
   /** Of a document: its place in the documents window, lowest first. Those without one come after, in the study's order. */
   order?: number;
@@ -405,6 +405,11 @@ export interface ViewerConfig {
 /** Where the host keeps things (docs/viewer.md "Stores"). Each goes before the plugin of the same name. */
 export interface ViewerStores {
   protocols?: {
+    /**
+     * Members of a protocol that came after 1.3 and that this store takes and gives back: "emptyPanes" (feature `filled-panes`). The
+     * viewer writes such a member only when it is named here.
+     */
+    accepts?: string[];
     list(): Promise<Protocol[]>;
     /** `create` and `update` without an answer: the list is read again. */
     create(protocol: Protocol): Promise<Protocol | void>;
@@ -1433,6 +1438,11 @@ export interface Protocol {
    */
   studies?: [StudyRule, ...(StudyRule | PriorRule)[]];
   screens?: { layout: ProtocolLayout }[];
+  /**
+   * What becomes of the panes of the main window that a study has nothing for (feature `filled-panes`). "drop", as when it is
+   * absent: they go, and the layout is the one that is left. "keep": they stay, empty.
+   */
+  emptyPanes?: "drop" | "keep";
   panes: ProtocolPane[];
 }
 
@@ -1602,4 +1612,4 @@ export type Feature =
   | "save" | "document-titles" | "layout-4x4" | "persistence" | "playback" | "mpr-volumes"
   | "compact-chrome" | "status-slot" | "linked-windows" | "quiet-open" | "touch-input" | "phone-layout" | "tablet-layout"
   | "languages" | "ranged-reads" | "paired-protocols" | "saved-states" | "protocol-files" | "protocol-changes"
-  | "own-annotations" | "image-renders" | "labeling" | "model-runs" | "label-reviews" | "segmentations" | "slide-regions" | "parametric-maps" | "page-view" | "slide-levels" | "all-frame-marks" | "colour-marks" | "start-sources" | "time-points" | "series-sets" | "measurement-reports" | "colour-states" | "cad-marks" | "settings-file" | "study-objects" | "findings-documents" | "overlay-rules" | "series-counts" | "frame-reads" | "overlay-planes";
+  | "own-annotations" | "image-renders" | "labeling" | "model-runs" | "label-reviews" | "segmentations" | "slide-regions" | "parametric-maps" | "page-view" | "slide-levels" | "all-frame-marks" | "colour-marks" | "start-sources" | "time-points" | "series-sets" | "measurement-reports" | "colour-states" | "cad-marks" | "settings-file" | "study-objects" | "findings-documents" | "overlay-rules" | "series-counts" | "frame-reads" | "filled-panes" | "overlay-planes";

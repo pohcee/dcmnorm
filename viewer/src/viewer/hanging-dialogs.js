@@ -11,7 +11,7 @@
  *   openSaveState({ states, setStatus })   the state of this patient's screens (states: src/extensions/saved-state.js)
  *   configChanged()   what canOrg() says may have changed: the open dialog follows, and tells the reader
  *   saveAs({ store, controller, given }) -> Promise of the saved protocol: what is on screen, without a dialog; given is
- *     { name, scope?, auto?, match?, studies? }, as the dialog asks for them; what can't be stored as given is an error
+ *     { name, scope?, auto?, match?, studies?, emptyPanes? }, as the dialog asks for them; what can't be stored as given is an error
  *   splitWords(text), defaultName(modalities, layout)
  */
 (function (root, factory) {
@@ -73,6 +73,9 @@
   ];
   // Everything of a stored protocol that an update replaces: what the new one hasn't goes.
   const CONTENT = { fold: undefined, screens: undefined, studies: undefined };
+  // Whether the store keeps `emptyPanes` (its `accepts`): a host's server may refuse a protocol with a member that it doesn't know.
+  const canKeepEmpty = (store) => Array.isArray(store.accepts) && store.accepts.includes("emptyPanes");
+  const KEEP_EMPTY = () => t("Panes that a study has nothing for stay on the screen, empty. Without this they go, and the images get the room.");
 
   // The studies that the protocol is for. onChange(): a rule was typed.
   function studiesPart(draft, onChange) {
@@ -198,6 +201,7 @@
       name: $body.find("#hp-save-name").val(),
       scope: $body.find("#hp-save-scope").val() || "personal",
       auto: $body.find("#hp-save-auto").prop("checked"),
+      emptyPanes: $body.find("#hp-save-keep-empty").prop("checked") ? "keep" : undefined,
     });
     const refresh = () => panes.refresh(hangingSave.replay(draft, hangingSave.protocolOf(draft, given())));
     const panes = panesPart(draft, refresh);
@@ -208,6 +212,12 @@
       .append("<input type='checkbox' id='hp-save-auto'> ")
       .append(document.createTextNode(t("Apply automatically on open")))));
     $body.find("#hp-save-auto").prop("checked", source ? source.auto !== false : true);
+    if (canKeepEmpty(store)) {
+      $body.append($("<div class='checkbox'></div>").append($("<label></label>").attr("title", KEEP_EMPTY())
+        .append("<input type='checkbox' id='hp-save-keep-empty'> ")
+        .append(document.createTextNode(t("Keep empty panes")))));
+      $body.find("#hp-save-keep-empty").prop("checked", !!source && source.emptyPanes === "keep");
+    }
     if (canOrg()) {
       $body.append($("<div class='form-group hp-save-scope'></div>")
         .append($("<label for='hp-save-scope'></label>").text(t("Scope")))
@@ -250,7 +260,7 @@
     };
     $m.find(".hp-save-ok").on("click", () => keep((protocol) => store.save(protocol)));
     // As it is now, not as it was when it was hung: only what the dialog shows is replaced.
-    $m.find(".hp-save-update").on("click", () => keep((protocol) => store.update(source.id, { ...CONTENT, ...protocol, version: source.version })));
+    $m.find(".hp-save-update").on("click", () => keep((protocol) => store.update(source.id, { ...CONTENT, ...(canKeepEmpty(store) ? { emptyPanes: undefined } : {}), ...protocol, version: source.version })));
     $m.on("shown.bs.modal", () => DV.hasFocus($m) && $body.find("#hp-save-name").trigger("focus").trigger("select"));
     $m.modal("show");
   }
@@ -272,7 +282,9 @@
     }
   }
 
-  function checkGiven({ scope, match, studies }) {
+  function checkGiven({ scope, match, studies, emptyPanes }, store) {
+    if (emptyPanes !== undefined && !["drop", "keep"].includes(emptyPanes)) throw new Error(`saveCurrentAs: emptyPanes ${JSON.stringify(emptyPanes)} is neither "drop" nor "keep"`);
+    if (emptyPanes === "keep" && !canKeepEmpty(store)) throw new Error("saveCurrentAs: the protocol store doesn't say that it accepts emptyPanes");
     if (scope !== undefined && scope !== "personal" && scope !== "org") {
       throw new Error(`saveCurrentAs: scope ${JSON.stringify(scope)} is neither "personal" nor "org"`);
     }
@@ -286,7 +298,7 @@
   async function saveAs({ store, controller, given }) {
     const name = String(given.name == null ? "" : given.name).trim();
     if (!name) throw new Error("saveCurrentAs needs a name");
-    checkGiven(given);
+    checkGiven(given, store);
     const screen = controller.screenForSave();
     if (!screen.panes.length) throw new Error("there is no series on screen to save");
     const { hangingSave } = DV;
@@ -302,7 +314,7 @@
     }
     const isPair = draft.rules.length > 1;
     if (given.match && isPair) throw new Error("saveCurrentAs: several studies are on screen, which studies says, not match");
-    const protocol = hangingSave.protocolOf(draft, { name, scope: given.scope, auto: given.auto });
+    const protocol = hangingSave.protocolOf(draft, { name, scope: given.scope, auto: given.auto, emptyPanes: given.emptyPanes });
     if (given.match) {
       // The rule as a host has always given it: any one of its modalities will do.
       const match = { ...draft.rules[0], ...given.match };
@@ -481,6 +493,9 @@
       const $auto = $("<label class='hp-manage-auto'></label>")
         .append($("<input type='checkbox'>").prop("checked", protocol.auto !== false))
         .append(document.createTextNode(` ${t("Automatic")}`));
+      const $keep = canKeepEmpty(store) ? $("<label class='hp-manage-keep-empty'></label>").attr("title", KEEP_EMPTY())
+        .append($("<input type='checkbox'>").prop("checked", protocol.emptyPanes === "keep"))
+        .append(document.createTextNode(` ${t("Keep empty panes")}`)) : null;
       const $rename = $("<button type='button' class='btn btn-default btn-xs hp-manage-rename'></button>").text(t("Rename"));
       const $delete = $("<button type='button' class='btn btn-default btn-xs hp-manage-delete'></button>").text(t("Delete"));
       const $export = $("<button type='button' class='btn btn-default btn-xs hp-manage-export'></button>").text(t("Export"))
@@ -489,18 +504,20 @@
         .attr({ "aria-label": t("Move {name} up", { name: protocol.name }), title: t("Move up") }).prop("disabled", i === 0);
       const $down = $("<button type='button' class='btn btn-default btn-xs hp-manage-down'><i class='fas fa-arrow-down' aria-hidden='true'></i></button>")
         .attr({ "aria-label": t("Move {name} down", { name: protocol.name }), title: t("Move down") }).prop("disabled", i === mine.length - 1);
-      const $actions = $("<div class='hp-manage-actions'></div>").append($up, " ", $down, " ", $auto, " ", $rename, " ", $export, " ", $delete);
+      const $actions = $("<div class='hp-manage-actions'></div>").append($up, " ", $down, " ", $auto, " ", $keep, $keep ? " " : null, $rename, " ", $export, " ", $delete);
       $row.append($name, $detail, $actions);
       $up.on("click", () => move(mine, i, -1, "hp-manage-up"));
       $down.on("click", () => move(mine, i, 1, "hp-manage-down"));
 
-      $auto.find("input").on("change", (event) => {
+      const change = (changes) => {
         $error.prop("hidden", true);
-        store.update(protocol.id, { version: protocol.version, auto: event.currentTarget.checked }).then(draw).catch((error) => {
+        store.update(protocol.id, { version: protocol.version, ...changes }).then(draw).catch((error) => {
           fail(error);
           draw();
         });
-      });
+      };
+      $auto.find("input").on("change", (event) => change({ auto: event.currentTarget.checked }));
+      if ($keep) $keep.find("input").on("change", (event) => change({ emptyPanes: event.currentTarget.checked ? "keep" : undefined }));
 
       $export.on("click", () => {
         $error.prop("hidden", true);

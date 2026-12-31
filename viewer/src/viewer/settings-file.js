@@ -26,7 +26,7 @@
   const MOST_PROTOCOLS = 200; // each is checked, compared and stored by itself
   const MOST_SAID = 20;
   // Of a protocol: what the reader made of it. Its id, version and place are the store's.
-  const MEMBERS = ["name", "enabled", "auto", "match", "studies", "layout", "link", "panes", "screens", "fold"];
+  const MEMBERS = ["name", "enabled", "auto", "match", "studies", "layout", "link", "panes", "screens", "fold", "emptyPanes"];
 
   const isObject = (value) => !!value && typeof value === "object" && !Array.isArray(value);
   const contentOf = (protocol) => Object.fromEntries(MEMBERS.filter((key) => protocol[key] !== undefined).map((key) => [key, protocol[key]]));
@@ -107,10 +107,11 @@
         skipped.push(t("The protocol {name} can't be used: {why}", { name, why: errors.slice(0, 3).join("; ") }));
         continue;
       }
-      if (there.has(rulesOf(protocol))) continue; // there already, perhaps under another name
+      const rulesHere = rulesOf(DVHangingFiles.takenBy(store, protocol)); // eslint-disable-line no-undef
+      if (there.has(rulesHere)) continue; // there already, perhaps under another name
       try {
         protocols.unshift((await DVHangingFiles.keep(store, { protocol, notes: [] })).protocol); // eslint-disable-line no-undef
-        there.add(rulesOf(protocol));
+        there.add(rulesHere);
       } catch (error) {
         skipped.push(t("The protocol {name} was not saved: {why}", { name, why: DVHangingProtocols.errorMessage(error) })); // eslint-disable-line no-undef
       }

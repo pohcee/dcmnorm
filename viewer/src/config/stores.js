@@ -191,6 +191,7 @@ function protocolStore(host, deps, deadlines) {
   const usable = (value) => (deps.clean([value]) || [])[0];
   return {
     hasOrg: true, // "Organization" can be chosen for a protocol
+    accepts: Array.isArray(host.accepts) ? [...host.accepts] : [],
     load: ask,
     // As load, but what is wrong is told: a caller has to know that the list is still the old one.
     refresh: () => inTime().catch((error) => Promise.reject(asFailure(error))),

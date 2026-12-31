@@ -29,6 +29,16 @@ export interface PlanOpenInput {
   station?: StationSummary;
   /** Studies whose every instance is among the headers given. */
   complete?: string[];
+  /**
+   * Whether the patient's other studies are still looked up, so that `candidates` may not be all of them: the panes for a prior are
+   * kept for it. Absent: these are all.
+   */
+  searching?: boolean;
+  /**
+   * Studies of which not every series is among the headers given yet: a pane that names its series waits for it. Absent: of a
+   * study with headers all series are known.
+   */
+  incomplete?: string[];
 }
 
 export interface OpenPlan {
@@ -46,7 +56,8 @@ export interface OpenPlan {
 export function planOpen(input?: PlanOpenInput): OpenPlan;
 
 /**
- * The protocol the viewer hangs such a study by: there always is one. One that says which other studies it needs is
+ * The protocol that fits such a study best by its rules alone: there always is one. The viewer takes another one of the same
+ * scope when the study's series fill more of its panes: `planOpen` knows the series. One that says which other studies it needs is
  * taken only when `related`, the patient's other studies, has them all, and `study` its `studyInstanceUID` and `studyDate`.
  */
 export function selectProtocol(

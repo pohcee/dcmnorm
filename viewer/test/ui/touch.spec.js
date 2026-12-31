@@ -187,6 +187,7 @@ test.describe("touch on a stack", () => {
   });
 
   test("a length is drawn by a finger and its end moved by a finger; a second finger drops one being drawn", async ({ page }) => {
+    await page.evaluate(() => DV.viewportGrid.setLayout("1x2")); // a pane with room for all of it
     const f = await fingers(page);
     const box = await paneBox(page);
     await setTool(page, "measure-length");

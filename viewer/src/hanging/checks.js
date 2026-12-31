@@ -5,6 +5,7 @@
 export function protocolChecks(hanging) {
   const SCOPES = ["builtin", "org", "personal"];
   const FOLDS = ["rows", "columns"];
+  const EMPTY_PANES = ["drop", "keep"];
   const STUDIES = [...hanging.HP_ROLES];
   const PLANES = ["axial", "coronal", "sagittal"];
   const VIEWS = [...PLANES, "3d"];
@@ -128,6 +129,8 @@ export function protocolChecks(hanging) {
     if (scope !== undefined && !SCOPES.includes(scope)) errors.push(`scope must be one of ${SCOPES.join(", ")}`);
     if (!LAYOUTS.includes(layout)) errors.push(`layout must be one of ${LAYOUTS.join(", ")}`);
     if (fold !== undefined && !FOLDS.includes(fold)) errors.push(`fold must be one of ${FOLDS.join(", ")}`);
+    const { emptyPanes } = protocol;
+    if (emptyPanes !== undefined && !EMPTY_PANES.includes(emptyPanes)) errors.push(`emptyPanes must be one of ${EMPTY_PANES.join(", ")}`);
     for (const key of ["enabled", "auto", "link"])
       if (protocol[key] !== undefined && !isBoolean(protocol[key])) errors.push(`${key} must be true or false`);
     if (match !== undefined && !isObject(match)) errors.push("match must be an object");
@@ -231,7 +234,7 @@ export function protocolChecks(hanging) {
       .protocolScreens(protocol)
       .map((screen) => screen.layout)
       .join(" + ");
-    return `${studies}: ${layout}${link ? ", linked" : ""}; ${listOf(panes).map((pane) => describePane(pane, which)).join(", ")}`;
+    return `${studies}: ${layout}${link ? ", linked" : ""}${protocol.emptyPanes === "keep" ? ", empty panes kept" : ""}; ${listOf(panes).map((pane) => describePane(pane, which)).join(", ")}`;
   }
 
   return { validate, describe };

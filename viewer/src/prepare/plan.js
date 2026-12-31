@@ -13,7 +13,7 @@
 // - whatever dcmnorm-wasm has no decoder for, and instances that are removed or failed.
 
 import viewerCore from "../core/viewer-core/index.js";
-import { WSI_SOP_CLASS_UID, instanceOrderValue, seriesPictures, setFields, viewFields } from "../core/viewer-core/series-parts.js";
+import { WSI_SOP_CLASS_UID, instanceOrderValue, isReportInCapture, seriesPictures, setFields, viewFields } from "../core/viewer-core/series-parts.js";
 import { bySopFile, coded, fitDimensionsToViewport, frameCountOf } from "../core/decode/frame-jobs.js";
 import { checkVolumeBytes, checkVolumeImages } from "../core/decode/volume-texture.js";
 import { canDecodeWith, transferSyntaxOf, valueOf } from "./can-decode.js";
@@ -63,7 +63,9 @@ const FACTS = Object.freeze({
   InstanceNumber: "00200013",
   TotalPixelMatrixColumns: "00480006",
   TotalPixelMatrixRows: "00480007",
+  ValueType: "0040A040",
 });
+const CONTENT_SEQUENCE = "0040A730";
 const IMAGE_TYPE = "00080008";
 // What tells the place of an image and its set (series-sets.js).
 const SET_FACTS = Object.freeze({
@@ -103,6 +105,7 @@ function metadataOf(state, dicom) {
     const tag = `${group.toString(16).toUpperCase()}0010`;
     if (valueOf(dicom, tag) !== null) out[tag] = valueOf(dicom, tag);
   }
+  if (dicom[CONTENT_SEQUENCE]) out.ContentSequence = dicom[CONTENT_SEQUENCE].Value;
   if (out.NumberOfFrames === undefined && state.frames > 1) out.NumberOfFrames = state.frames;
   return out;
 }
@@ -138,7 +141,7 @@ export function headersBySop(headers) {
   return new Map(Object.entries(headers || {}));
 }
 
-const isImage = (image) => VC.isRenderableImageInstance(image) && !image.metadata.EncapsulatedDocument;
+const isImage = (image) => VC.isRenderableImageInstance(image) && !image.metadata.EncapsulatedDocument && !isReportInCapture(image.metadata);
 const isSlideImage = (image) => image.state.sopClass === WSI_SOP_CLASS_UID;
 
 /** `from` of what is made of these instances' pixels and image attributes: their files, whatever the header says. */

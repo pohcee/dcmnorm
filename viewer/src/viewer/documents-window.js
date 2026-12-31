@@ -1,6 +1,6 @@
 /**
  * DVDocumentsWindow - the "Documents (N)" button of the patient bar and the window it opens: the encapsulated PDFs and
- * Secondary Capture images of the study the active pane shows, listed with their titles and drawn one after the other.
+ * scanned documents of the study the active pane shows, listed with their titles and drawn one after the other.
  *
  * The window is an empty same-origin popup (window.open("", name)) that this page fills and drives: it has no page of its
  * own, so a viewer of local files has it as well. It
@@ -13,9 +13,14 @@
  *     patient, and in an object's place why it isn't shown. It draws again when that changes;
  *   - closes with the viewer (DVDocumentsWindow.close(), the page's pagehide) and releases what it drew;
  *   - when the browser blocks the popup, says so through setStatus and goes on.
- * The button is hidden while the study has no documents. N is the number of rows the window lists.
+ * The button is hidden while the study has no documents. N is their number.
  *
- *   listDocuments(entry) -> [{ key, kind: "pdf" | "sc", title, studyInstanceUID, seriesInstanceUID, sopInstanceUID, frames }]
+ * A Secondary Capture is a document when something says so: the host (a title or an order), its Conversion Type SD, its
+ * Modality DOC, or a name such as "Dose Report". Any other is a picture that somebody saved (3D, a reformat): it is not
+ * counted, and is listed after the documents only while the window's "Show captured images" is on. One that holds a
+ * structured report (series-parts.js isReportInCapture) is a document, and its text is shown.
+ *
+ *   listDocuments(entry) -> [{ key, kind: "pdf" | "sc" | "sr", title, studyInstanceUID, seriesInstanceUID, sopInstanceUID, frames, isSlice?, isCapture? }]
  *   windowTitle(metadata) -> "Documents - PATIENT - study description, date"
  *   windowName(studyUid) -> a window name (one window per study, re-used by a second click)
  *   create({ win, grid, studyStore, source, button, setStatus, events }) -> { update, open, close, destroy, isOpen, count, list }
@@ -45,11 +50,36 @@
 
   const text = (v) => String(v == null ? "" : v).trim();
 
-  function isScImage(inst) {
-    if (!inst || inst.kind !== "image") return false;
-    if (text(inst.modality).toUpperCase() === "SC") return true;
+  function isScClass(inst) {
     const cls = text(inst.sopClassUID);
     return cls === SC_CLASS_PREFIX || cls.startsWith(`${SC_CLASS_PREFIX}.`);
+  }
+
+  function kindOf(inst) {
+    if (inst.kind === "pdf") return "pdf";
+    if (inst.kind === "sr") return isScClass(inst) ? "sr" : null; // the other reports are in the list beside the images
+    return inst.kind === "image" && (isScClass(inst) || text(inst.modality).toUpperCase() === "SC") ? "sc" : null;
+  }
+
+  // Names of documents, in the viewer's languages: phrases of whole words, "_" and "-" as spaces. A word such as "report",
+  // "form" or "dose" alone is no sign: pictures of a report and low dose scans have it too.
+  const DOCUMENT_NAME = new RegExp(`(?<!\\p{L})(${[
+    "(dose|radiology|medical|clinical|diagnostic|laboratory|pathology) report", "dose (info|information|summary|sheet|record)",
+    "(patient|exam|scan) protocol", "scanned (documents?|forms?|pages?|papers?|reports?|letters?)", "(patient|clinical|medical) history",
+    "(order|request|consent|history|screening|registration|patient) forms?", "consent", "requisition", "referral", "questionnaire", "worksheet",
+    "informe (de dosis|m[ée]dico|radiol[óo]gico)", "protocolo del paciente", "documentos? escaneados?", "historia cl[íi]nica", "consentimiento", "cuestionario",
+    "relat[óo]rio (de dose|m[ée]dico|radiol[óo]gico)", "laudo", "protocolo do paciente", "documentos? digitalizados?", "hist[óo]ria cl[íi]nica", "consentimento", "question[áa]rio",
+    "rapport (de dose|m[ée]dical|radiologique)", "compte rendu", "protocole du patient", "documents? num[ée]ris[ée]s?", "consentement",
+  ].join("|").replace(/ /g, "[\\s_-]+")})(?!\\p{L})`, "iu");
+
+  // What Image Type calls a rendering or a reformat: such a picture is no document for a word in its series' name.
+  const RENDERED = /(^|[^A-Z])(VRT|VOLR|SSD|M(IN)?IP|MPR|3D|VOLUME|PROJECTION)([^A-Z]|$)/i;
+
+  // Whether a Secondary Capture says that it is a document. Many say nothing, or "workstation" for a scanned page too.
+  function saysDocument(inst, names) {
+    const conversion = text([].concat(inst.conversionType)[0]).toUpperCase();
+    return conversion === "SD" || text(inst.modality).toUpperCase() === "DOC"
+      || (!RENDERED.test([].concat(inst.imageType || []).join("\\")) && names.some((name) => DOCUMENT_NAME.test(name.normalize("NFC"))));
   }
 
   // A slice of a stack that a workstation saved as Secondary Capture (a color map, a reformat): it has a place in the patient.
@@ -57,8 +87,8 @@
   const has = (value) => value != null && text(value) !== "";
   const isSlice = (inst) => !!inst && !(Number(inst.NumberOfFrames) > 1) && has(inst.ImagePositionPatient) && has(inst.ImageOrientationPatient);
 
-  // The study's documents in series order: what the window lists and the button counts. `isSlice`: one that counts as a
-  // document only where the host says that it is one (its title or order).
+  // The study's documents and captured images in series order. `isSlice`, `isCapture`: one that is a document only where
+  // the host says so (its title or order); a capture can be listed all the same, a slice can't.
   function listDocuments(entry) {
     const out = [];
     if (!entry || !entry.metadata) return out;
@@ -71,11 +101,12 @@
     const seen = new Set();
     for (const part of entry.seriesList || []) {
       for (const inst of part.instances || []) {
-        const kind = inst.kind === "pdf" ? "pdf" : isScImage(inst) ? "sc" : null;
+        const kind = kindOf(inst);
         if (!kind || !inst.sopInstanceUID || seen.has(inst.sopInstanceUID)) continue;
         seen.add(inst.sopInstanceUID);
         const found = raw.get(inst.sopInstanceUID) || {};
-        const title = text(found.inst && found.inst.DocumentTitle) || text(part.seriesDescription)
+        const ownTitle = text(found.inst && found.inst.DocumentTitle);
+        const title = ownTitle || text(part.seriesDescription)
           || (kind === "pdf" ? "PDF" : t("Image"));
         out.push({
           key: inst.sopInstanceUID,
@@ -85,6 +116,7 @@
           seriesInstanceUID: inst.seriesInstanceUID,
           sopInstanceUID: inst.sopInstanceUID,
           ...(kind === "sc" && isSlice(found.inst) ? { isSlice: true } : {}),
+          ...(kind === "sc" && !saysDocument(inst, [ownTitle, text(part.seriesDescription)]) ? { isCapture: true } : {}),
           frames: kind === "sc" ? Math.max(1, Math.floor(Number(inst.numberOfFrames) || 1)) : 1,
         });
       }
@@ -126,6 +158,13 @@
     "header .doc-patient-differs { color: #8a4b00; font-weight: 600; }",
     "header .doc-incomplete { color: #a00; font-weight: 600; white-space: pre-line; }",
     ".doc-frame { min-height: 160px; margin-bottom: 8px; }",
+    "nav label { display: block; margin-top: 4px; }",
+    ".sr-report-title { font-size: 16px; font-weight: 600; }",
+    ".sr-report-meta { color: #555; margin-bottom: 8px; }",
+    ".sr-node { padding: 2px 0 2px 12px; border-left: 1px solid #ddd; }",
+    ".sr-node-title { font-weight: 600; margin-top: 6px; }",
+    ".sr-node-label, .sr-node-empty, .sr-empty { color: #555; }",
+    ".sr-node-value { white-space: pre-wrap; }",
   ].join("\n");
 
   function create({ win, grid, studyStore, source, button, setStatus, events }) {
@@ -134,6 +173,7 @@
     let token = 0;
     let cleanups = [];
     let last = [];
+    let isWithCaptures = false; // of the open window
     let popupOff = null; // removes the open window's own listener
     let destroyed = false; // after destroy() nothing here acts any more: no window, no read, no status
 
@@ -145,14 +185,19 @@
       return entry || (grid.currentStudyUid ? studyStore.getEntry(grid.currentStudyUid) : null) || null;
     }
 
-    // The documents, each with its content's version where it has one, and whose they are: both may change while the window
+    // A report's text, as a pane shows it.
+    const reportHtml = (entry, item) => DV.vcRenderSrDocument(DV.findInstanceMetadataInStudy(entry.metadata, item.seriesInstanceUID, item.sopInstanceUID) || {});
+
+    // The documents, each with its content's version where it has one (a report: its text, which a corrected header changes), and whose they are: both may change while the window
     // is open.
     const mark = (sop) => (root && root.DV && typeof root.DV.contentMark === "function" ? root.DV.contentMark("", "", sop) : "");
-    const keyOf = (entry, list) => {
+    const keyOf = (entry, list, captures) => {
       const m = entry.metadata || {};
-      const here = list.map((d) => `${d.key}${mark(d.key)}${d.title}${missing(d)}`);
-      return [...here, incomplete(entry), windowTitle(m), text(m.PatientID), text(m.PatientBirthDate), ...detailsOf(entry).map((d) => d.text)].join("|");
+      const here = rowsOf(list, captures).map((d) => `${d.key}${mark(d.key)}${d.title}${missing(d)}${d.kind === "sr" ? reportHtml(entry, d) : ""}`);
+      return [...here, captures.length, isWithCaptures, incomplete(entry), windowTitle(m), text(m.PatientID), text(m.PatientBirthDate), ...detailsOf(entry).map((d) => d.text)].join("|");
     };
+
+    const rowsOf = (list, captures) => (isWithCaptures ? [...list, ...captures] : list);
 
     // What of the patient isn't as in the open study, a line each.
     const detailsOf = (entry) => rules().detailLines(rules().otherDetails(source, currentEntry(), entry));
@@ -163,7 +208,7 @@
     function missing(item) {
       const state = stateOf(item);
       if (!state || state.state === "complete") return "";
-      return DV.missingText(item.kind === "pdf" ? t("This document") : t("This image"), state);
+      return DV.missingText(item.kind !== "sc" ? t("This document") : t("This image"), state);
     }
     function incomplete(entry) {
       const state = typeof source.studyState === "function" ? source.studyState(entry.studyInstanceUID) : undefined;
@@ -175,20 +220,24 @@
       return grid.currentStudyUid ? studyStore.getEntry(grid.currentStudyUid) : null;
     }
 
+    // -> { entry, list: the documents, captures: the captured images }.
     function compute() {
       const entry = effectiveEntry();
       const current = currentEntry();
-      if (!entry || !entry.metadata || !current || !current.metadata) return { entry: null, list: [] };
-      if (rules().studyRefusal(source, current, entry)) return { entry: null, list: [] };
+      if (!entry || !entry.metadata || !current || !current.metadata) return { entry: null, list: [], captures: [] };
+      if (rules().studyRefusal(source, current, entry)) return { entry: null, list: [], captures: [] };
       // The host's own titles, and its order: those that have one first (the sort keeps the study's order of equal ones).
       const list = [];
+      const captures = [];
       for (const item of listDocuments(entry)) {
         const { state, title, order = Infinity } = stateOf(item) || {};
-        if (item.isSlice && !title && order === Infinity) continue;
-        if (state !== "removed") list.push({ item: title ? { ...item, title } : item, order });
+        const isNamed = !!title || order !== Infinity;
+        if (state === "removed" || (item.isSlice && !isNamed)) continue;
+        if (item.isCapture && !isNamed) captures.push(item);
+        else list.push({ item: title ? { ...item, title } : item, order });
       }
       list.sort((a, b) => (a.order < b.order ? -1 : a.order > b.order ? 1 : 0));
-      return { entry, list: list.map(({ item }) => item) };
+      return { entry, list: list.map(({ item }) => item), captures };
     }
 
     function release() {
@@ -334,8 +383,15 @@
       doc.adoptedStyleSheets = [sheet];
     }
 
+    // Its links to images would lead nowhere here.
+    function fillReport(box, entry, item) {
+      box.innerHTML = reportHtml(entry, item);
+      box.querySelectorAll("a").forEach((link) => link.replaceWith(link.textContent));
+    }
+
     // Draws the list into the open window (all of it again: it is a handful of objects).
-    function render(entry, list) {
+    function render(entry, documents, captures) {
+      const list = rowsOf(documents, captures);
       release();
       const my = token;
       const doc = popup.document;
@@ -363,18 +419,31 @@
       ]));
       const nav = el(doc, "nav", { "aria-label": t("Documents") });
       list.forEach((item, i) => nav.appendChild(el(doc, "a", { href: `#doc-${i}`, text: `${i + 1}. ${item.title}` })));
+      if (captures.length) {
+        const box = el(doc, "input", { type: "checkbox", id: "doc-captures" });
+        box.checked = isWithCaptures;
+        box.addEventListener("change", () => {
+          isWithCaptures = box.checked;
+          const now = compute();
+          if (!now.entry || !isOpen()) return;
+          render(now.entry, now.list, now.captures);
+          popup.document.getElementById("doc-captures")?.focus();
+        });
+        nav.appendChild(el(doc, "label", null, [box, el(doc, "span", { text: ` ${t("Show captured images ({count})", { count: captures.length })}` })]));
+      }
       body.appendChild(nav);
       list.forEach((item, i) => {
-        const box = item.kind === "pdf" ? el(doc, "div", { class: "doc-pdf" }) : el(doc, "div", { class: "doc-image" });
+        const box = el(doc, "div", { class: { pdf: "doc-pdf", sc: "doc-image", sr: "doc-report" }[item.kind] });
         body.appendChild(el(doc, "section", { id: `doc-${i}`, "data-kind": item.kind }, [
           el(doc, "h2", { text: `${i + 1}. ${item.title}` }),
           box,
         ]));
         const why = missing(item);
         if (why) box.appendChild(el(doc, "p", { class: "doc-failed", text: why }));
+        else if (item.kind === "sr") fillReport(box, entry, item);
         else (item.kind === "pdf" ? fillPdf : fillImage)(doc, box, item, my);
       });
-      shown = { studyUid: entry.studyInstanceUID, current: grid.currentStudyUid, key: keyOf(entry, list) };
+      shown = { studyUid: entry.studyInstanceUID, current: grid.currentStudyUid, key: keyOf(entry, documents, captures) };
     }
 
     function open() {
@@ -387,7 +456,7 @@
         }
         return true;
       }
-      const { entry, list } = compute();
+      const { entry, list, captures } = compute();
       if (!entry || list.length === 0) return false;
       let p = null;
       // The button's copy on another screen was clicked (toolbar-mirror.js): that window may open one, this may not.
@@ -402,6 +471,7 @@
         return false;
       }
       popup = p;
+      isWithCaptures = false;
       if (typeof p.addEventListener === "function") {
         const onHide = () => {
           if (popup === p) {
@@ -425,14 +495,14 @@
           }
         };
       }
-      render(entry, list);
+      render(entry, list, captures);
       return true;
     }
 
     // Called whenever the study of a pane or the opened study may have changed.
     function update() {
       if (destroyed) return;
-      const { entry, list } = compute();
+      const { entry, list, captures } = compute();
       last = list;
       paintButton(list);
       if (!isOpen()) return;
@@ -442,7 +512,7 @@
         close();
         return;
       }
-      if (keyOf(entry, list) !== shown.key) render(entry, list);
+      if (keyOf(entry, list, captures) !== shown.key) render(entry, list, captures);
     }
 
     const onClick = () => open();
@@ -467,8 +537,8 @@
         close();
         say(t("The documents window was closed: documents were switched off"));
       } else if (isOpen()) {
-        const { entry, list } = compute();
-        if (entry && list.length) render(entry, list);
+        const { entry, list, captures } = compute();
+        if (entry && list.length) render(entry, list, captures);
       }
     }
 

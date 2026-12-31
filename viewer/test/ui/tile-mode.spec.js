@@ -69,6 +69,7 @@ test("tile mode turns off when MPR is turned on, and is not offered on a slide",
 
 test("each cell draws its own image, labelled with its number, on the tile canvas; the stack canvas is hidden", async ({ page }) => {
   await openPhantom(page);
+  await page.evaluate(() => DV.viewportGrid.setLayout("1x2")); // cells large enough to measure in
   await page.evaluate(() => DV.viewportGrid.activeController.setTileGrid("3x3"));
   const pane = page.locator(".viewport-pane.active");
   await expect(pane.locator(".tile-labels .tile-label")).toHaveText(["1", "2", "3", "4", "5", "6", "7", "8", "9"]);

@@ -244,7 +244,8 @@ The feature is `start-sources`; a viewer without it ignores the option.
 
 **The Imaging Data Commons** (IDC) is a public archive of cancer images. `idc()` searches it, by words, collection, modality and body part, or takes a Study
 Instance UID or a link to a study in one of IDC's viewers. No account is needed. Options: `collections` and `modalities` keep it to those, `label` is the
-button's text, `api` another address of IDC's API, `dicomweb` one of its DICOMweb service (`null`: it is not asked). The page's policy needs its servers in `connect-src`: `idc.connect` lists them.
+button's text, `api` another address of IDC's API, `dicomweb` one of its DICOMweb service (`null`: it is not asked), and `onOpened({ studyUid, series })`
+is called when a study of the panel is open, for a page that gives it an address. The page's policy needs its servers in `connect-src`: `idc.connect` lists them.
 
 - What is searched for is sent to [IDC's API](https://api.imaging.datacommons.cancer.gov/v3/docs), which is a beta. The files come from IDC's public buckets in
   Google Cloud Storage, which have no limit on how much is read.
@@ -255,7 +256,9 @@ button's text, `api` another address of IDC's API, `dicomweb` one of its DICOMwe
   [byte ranges](viewer-host-contract.md#35-byte-ranges-on-demand-12) of what is on the screen; the browser keeps those in its private storage until the study is
   closed.
 - A segmentation or another derived object over 50 MB (or past 100 MB of them together), and an image over 300 MB, wait for a "Load" button in the status
-  bar, which also names the collection, the license and the publication.
+  bar.
+- The status bar also says where the study is from: a link to the study in IDC's viewer, or to the page of its collection for a slide, then the licenses and the
+  publication. A study with images of one source and annotations of others has a list of them: title, DOI, license and the series of each.
 - The browser keeps the files while the study is open. A private window has less room for them (Chromium's about 2 GB): images past that are marked as failed,
   with that reason and "Try again".
 - `idcStudy({ studyUid, series })` gives one study without the start screen: `mount(element, { storage, studyUid })` with its `storage`, and
@@ -528,7 +531,8 @@ when the page is started by `DcmnormViewer.start(options)`, and aren't a part of
 
 **The Imaging Data Commons**, public buckets and open DICOMweb servers are on that page's start screen in a build with `node scripts/build-site.mjs --idc`,
 which adds `https:` to the page's `connect-src`, as the reader types a server's address; any other page asks no server but its own.
-`?idc=<StudyInstanceUID>` opens a study of IDC by its address, with `&series=<SeriesInstanceUID>` for one series on the whole screen. They are the
+`?idc=<StudyInstanceUID>` opens a study of IDC by its address, with `&series=<SeriesInstanceUID>` for one series on the whole screen. A
+study of IDC that is opened from the start screen gets that address, so that it can be passed on. They are the
 [sources](#the-start-screens-sources) that any page can have.
 
 **What to open.** Pass at most one of these:
@@ -1479,6 +1483,8 @@ stores: {
   list is read again, and the change has failed when the list doesn't show it. `update` gets the whole protocol and the version the reader changed. Reject with `status: 409` when
   the stored one is newer. Without this store the reader's protocols are kept in the browser. **Keep every member of a
   protocol, also ones you don't know:** a server that drops `studies`, `look` or a pane's `words` changes what is hung.
+  `accepts: ["emptyPanes"]` says that the store takes that member too ([No blank panes](#no-blank-panes)); without it the viewer doesn't
+  offer it and never writes it, so a server that refuses unknown members goes on working.
 - **`states`**: the screens of one patient as a reader left them ([Hanging protocols](#hanging-protocols-and-saved-states)). A
   state names its studies by their UIDs (`studies`), so it is patient data, unlike a protocol: keep it with the reader and
   the patient, not with the settings. `list` is asked for the open study and answers with the reader's states that have it in
@@ -1556,13 +1562,13 @@ session.on("protocols-changed", ({ source, protocols, added, updated, removed, r
 - The event has the protocols themselves, with the words their rules look for. They hold no UIDs, dates or patient's name.
 
 **From the host's own buttons.** `session.hanging.edit(id)` shows a protocol in "Manage my protocols" and returns whether
-there is one. `session.hanging.saveCurrentAs({ name, scope, auto, match, studies })` stores what is on the screens and resolves
+there is one. `session.hanging.saveCurrentAs({ name, scope, auto, match, studies, emptyPanes })` stores what is on the screens and resolves
 with the protocol; only `name` is needed. The studies it is for come from the screens: a rule for each study there,
 one to four; the latest prior alone needs none. `studies` replaces members of those rules (one object for each; `{ prior: 1 }`
 or `{ prior: "oldest" }` for an earlier study like the first), and `match` makes it a protocol for one kind of
 study with any one of its modalities. It rejects when there is nothing on the screen, when `scope` is neither `"personal"` nor
 `"org"`, when a member of a rule (`modalities`, `bodyParts`, `descriptions`) is no list of texts, when both `match` and
-`studies` are given, for `match` with more than one rule, and for `"org"` without `stores.protocols` or while
+`studies` are given, for `match` with more than one rule, for `emptyPanes: "keep"` with a store that doesn't accept it, and for `"org"` without `stores.protocols` or while
 `allow.editOrgProtocols` is false.
 
 `session.hanging.exportDicom(id)` resolves with the bytes of a DICOM Hanging Protocol file, and
@@ -2188,6 +2194,37 @@ there. Two studies are in two frames of reference, so the overlay needs a regist
 the screen the viewer makes one by itself, and the overlay follows; if there is none after 30 seconds, or Link is off, the
 viewer says what to do. One that the reader has to confirm keeps the overlay hidden until then, as always.
 
+### No blank panes
+
+A pane without images is room that the others could have, so the viewer looks at what a study fills before it hangs it.
+
+**Which protocol.** The reader's own go before the organisation's, and those before the built-in ones. Among those of one kind the first
+choice is the one with the closest rules (a protocol for several studies, then words of the study's description, body part, modality,
+then the order in "Manage my protocols"). It hangs when the study fills its panes as they ask. When a pane would stay empty, or
+would get another series than it asks for, the protocol with **the most panes that get what they ask for** hangs instead:
+
+- A pane counts when it names something of a series (a modality, side, view, plane, body part or word) and there is such a series. A
+  pane that follows another counts when it gets the series that belongs to that one. A pane for "the first series" doesn't
+  count: any study fills it.
+- Of two protocols with as many, the one that shows the most series; then the first choice.
+- Rules of one kind only: a protocol of the reader's gives way to the organisation's only when it would show no image at all.
+
+**Which panes.** Panes of the main window that the study has nothing for go, and the images get the room: an MR of three series without
+a prior is 1x3, a CT of one series 1x1, a mammogram without a prior its four views in one row. Whole rows and columns go
+first. Where empty panes are left between the others, these move together into the layout with the fewest left over; with a prior on
+the screen only into one row, so that a prior never stands above another view than its own. A pane stays when something is
+still to come for it, when it says why it is empty (a study that is missing, or that may not be shown), and when the protocol
+leaves it empty on purpose. Windows on other screens keep their layout.
+
+**When.** What isn't known yet counts as filled: while the patient's other studies are looked up, the pane for the prior is there. Once
+every series and the prior are known, or it is known that there is none, the viewer goes over both once more; the images on the
+screen stay as they are. It does so only within 15 seconds of the opening, and only while the reader hasn't clicked, scrolled or pressed
+a key. After that nothing moves until the reader picks a protocol, which is then laid out by what the study has.
+
+**To keep the empty panes** of a protocol, tick "Keep empty panes" in the Save dialog or in "Manage my protocols" (`emptyPanes: "keep"` in the
+protocol). A host's store has to say that it takes this: `accepts: ["emptyPanes"]` in [`stores.protocols`](#stores). A protocol saved
+from a screen whose pane for a prior was dropped still has that pane, for the next patient.
+
 ### Protocols as DICOM files
 
 "Manage my protocols" exports a protocol as a DICOM Hanging Protocol object (SOP class `1.2.840.10008.5.1.4.38.1`) and imports
@@ -2200,6 +2237,10 @@ that scroll together. The whole protocol goes along as JSON in a private element
 `DCMNORM VIEWER`, and this viewer reads that one back, so nothing is lost between two of them. Another product sees the
 standard part only: a series found by words of its description, "the second such series", opacity, a window other than those
 named, a PET's range and an overlay of another study aren't in it.
+
+Partial Data Display Handling (0072,0208) is `ADAPT_LAYOUT`, or `MAINTAIN_LAYOUT` for a protocol that keeps its empty panes. Read
+from another product's file, `MAINTAIN_LAYOUT` keeps them too. Files that this viewer wrote before it had the choice all say `MAINTAIN_LAYOUT`:
+there the protocol in the private element counts, which says nothing of it.
 
 A file of another product is read from its standard attributes. The dialog lists what it asks for that this viewer doesn't do:
 rules on other attributes, a fifth study, further presentation groups, tiled and cine boxes, other orders of the images,
@@ -2239,6 +2280,8 @@ const { priors, order, priorOrder, volumes } = planOpen({
   protocols,                               // the organisation's and the reader's; the built-in ones are always there
   station: { screens: [{ role: "primary" }, { role: "viewer" }] },
   complete: [studyUid],                    // studies whose every instance is among the headers given; may be left out
+  searching: false,                        // true while the patient's other studies are still looked up; may be left out
+  incomplete: [],                          // studies of which not every series is among the headers yet; may be left out
 });
 ```
 
@@ -2247,6 +2290,10 @@ const { priors, order, priorOrder, volumes } = planOpen({
   prior.
 - Once you give headers of the current study, they choose its protocol and prior, as in the viewer; its summary is used
   only while there are none. So keep the study-level attributes (Study Date, Study Description) in the headers.
+- Which protocol hangs depends on what the study fills ([No blank panes](#no-blank-panes)), so give a header of every series. While you don't
+  have them, name the study in `incomplete`: panes that name a series wait for it, and what is missing counts as still to
+  come. The same for `searching`: the pane for a prior is kept, where without it a series of the current study may take it. Ask again
+  when more is known. Before these two came (`FEATURES` without `filled-panes`) what you gave was always taken for all there is.
 - `volumes`: by study, the series that a pane will show in MPR or 3D, whose volume is worth preparing (the preparer's
   `volumes`, [Preparing without a viewer](#preparing-without-a-viewer)). Empty when no pane has a view.
 - `priors`: the studies that will be hung beside the current one, up to three: what to download. Which they are depends on
@@ -2274,7 +2321,8 @@ ones you gave no header for are listed together, as their `series`. With every h
 `complete` (or give the count in each header), and nothing is listed by `series`. The same input always gives the same
 output.
 
-`selectProtocol(study, protocols, related)` gives the protocol for `{ modalities, bodyParts, description }`. One for
+`selectProtocol(study, protocols, related)` gives the first choice for `{ modalities, bodyParts, description }`, by the protocols' rules
+alone. It knows no series: which one hangs in the end `planOpen` says. One for
 several studies is chosen only when `related`, the summaries of the patient's other studies, has all the others; give `study` its
 `studyInstanceUID` and `studyDate` then. `planOpen` does so with its `candidates`, and those studies are in `priors`.
 `selectPrior(current, related)` gives the latest prior's summary, or `null` (see [Prior studies](#prior-studies)).
@@ -3802,11 +3850,23 @@ the documents window, the study picker) goes through `DVDateFormat` (`src/viewer
 - `DVDateFormat.format(da)` writes a whole, real calendar date (eight digits, a month 1 to 12 and a day that month has, leap years included) in the format. Anything else
   is shown **as stored**: a year only, `2026.12.01`, month 13, text. A missing date is empty.
 
-**Documents.** The patient bar shows **Documents (N)** when the study of the active pane holds Encapsulated PDFs or Secondary Capture
-images (`src/viewer/documents-window.js`). The button opens a window of its own: an empty same-origin popup that the viewer fills and
-drives, so it also exists in a viewer of local files. N is the number of rows the window lists: one per PDF or SC image, in the series
-list's order (one image with a position and an orientation, a slice of a color map saved as Secondary Capture, say, is no document unless the host gives it a title or an order), titled by the document's own title, else its series description. A host's storage may give titles and an order of its own
-([viewer-host-contract.md](viewer-host-contract.md) section 3.1).
+<a id="documents-window"></a>**Documents.** The patient bar shows **Documents (N)** when the study of the active pane holds documents
+(`src/viewer/documents-window.js`). The button opens a window of its own: an empty same-origin popup that the viewer fills and
+drives, so it also exists in a viewer of local files. N is the number of documents, which the window lists in the series list's order,
+titled by the document's own title, else its series description. A host's storage may give titles and an order of its own
+([viewer-host-contract.md](viewer-host-contract.md) section 3.1). Documents are:
+
+- Encapsulated PDFs.
+- Secondary Capture images that something calls a document: the host (a title or an order), a Conversion Type of `SD` (scanned document), the Modality
+  `DOC`, or a Document Title or series description with a phrase such as "dose report", "patient protocol", "consent form" or "referral" (in English,
+  Spanish, Portuguese or French; "report" or "dose" alone doesn't count, nor does a name when the Image Type says that it is a rendering: `VRT`, `MIP`, `MPR`, `3D`).
+- Structured reports that a scanner stored as Secondary Capture (Value Type `CONTAINER` and a Content Sequence). They are shown as text: the picture in such a
+  file is only a drawing of a page. Everywhere else in the viewer they are reports too, not images. Other structured reports are only in
+  [the list below the series](#findings-documents).
+
+Every other Secondary Capture is a **captured image**, such as a picture of a 3D view that a workstation saved, whatever its Conversion Type and however many frames it has.
+It has its thumbnail beside the images and isn't counted here. The window's **Show captured images (n)** lists them after the documents; it is off each time the
+window opens. A single image with a position and an orientation (a slice of a color map, say) isn't among them. A study with captured images alone has no button.
 
 - Its title and name carry the patient and the study: `Documents - SYNTHETIC ALPHA - CT CHEST, 2026-11-01`. At its top
   are the study's own patient and, where a source names the patient's studies, what of that isn't as in the open study

@@ -929,3 +929,15 @@ test("the module's selectProtocol and selectPrior are the viewer's own", () => {
     assert.equal(H.selectPrior(current, related)?.studyInstanceUID ?? null, prior, name);
   assert.deepEqual(Object.keys(H).sort(), ["FEATURES", "describe", "planOpen", "selectPrior", "selectProtocol", "validate"]);
 });
+
+test("while not every series of the open study is known a pane for a prior is still one to come", () => {
+  const current = flatRows(CUR, "20260601", "CT CHEST", [{ ...ct(1, 2), description: "T1" }, { ...ct(2, 2), description: "T2" }]);
+  const [first, second] = [...new Set(current.map((r) => r.SeriesInstanceUID))];
+  const pane = (series) => ({ study: "current", descriptions: [current.find((r) => r.SeriesInstanceUID === series).SeriesDescription] });
+  const own = (id, order, panes) => ({ id: `personal:${id}`, name: id, scope: "personal", enabled: true, auto: true, order, match: { modalities: ["CT"] }, layout: "1x2", link: false, panes });
+  const protocols = [own("a", 1, [pane(first), { study: "prior" }]), own("b", 2, [pane(second), pane(first)])];
+  const plan = (more) => H.planOpen({ current: { summary: summaryOf(current), headers: current.map(dicomJson) }, candidates: [], protocols, complete: [CUR], ...more });
+  const firstOf = (given) => seriesOf(given.order, current)[0];
+  assert.equal(firstOf(plan({ incomplete: [CUR] })), first);
+  assert.equal(firstOf(plan({})), second);
+});
