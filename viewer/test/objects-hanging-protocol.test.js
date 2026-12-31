@@ -203,3 +203,12 @@ test("what becomes of empty panes: kept only where the file says so, by its own 
   const before = (dataset) => ({ ...dataset, "00720208": { vr: "CS", Value: ["MAINTAIN_LAYOUT"] } });
   assert.equal("emptyPanes" in roundTrip(mr, before).protocol, false);
 });
+
+test("which priors count comes back whole, for each of its options; the standard has no words for it", () => {
+  const { id, scope, enabled, ...xr } = JSON.parse(JSON.stringify(rules.BUILTIN_PROTOCOLS.find((p) => p.id === "builtin:xr")));
+  const each = Object.entries(rules.HP_PRIORS).flatMap(([key, values]) => values.map((value) => ({ [key]: value })));
+  const all = { bodyPart: "same", laterality: "any", modality: "any", unknown: "hide", maxYears: 2.5 };
+  for (const priors of [...each, { maxYears: 3 }, all]) assert.deepEqual(roundTrip({ ...xr, priors }).protocol.priors, priors);
+  assert.equal("priors" in roundTrip(xr).protocol, false);
+  assert.equal("priors" in roundTrip({ ...xr, priors: all }, standardOnly).protocol, false);
+});

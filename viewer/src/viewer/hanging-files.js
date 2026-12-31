@@ -5,6 +5,8 @@
  *   toFile(protocol)            -> Promise of { name, bytes }
  *   fromFile(bytes)             -> Promise of { protocol, notes }: notes, for the reader, of what the file asks for and
  *                                  isn't used. Rejects with an Error whose code is "not-a-protocol" or "no-panes"
+ *   forStore(store, protocol)   -> { protocol, notes }: without the members that the store doesn't take (its `accepts`), which would
+ *                                  refuse the whole protocol; a note says which are left out
  *   keep(store, read, scope)    -> Promise of { protocol, notes }: saved, under a name that is free
  *   download({ name, bytes, type? })
  *
@@ -61,17 +63,21 @@
     return { protocol, notes: notes.map(noteText) };
   }
 
-  // As the store takes it: one that doesn't know a member (its `accepts`) would refuse the whole protocol.
-  function takenBy(store, { emptyPanes, ...rest }) {
-    const isTaken = emptyPanes !== undefined && Array.isArray(store.accepts) && store.accepts.includes("emptyPanes");
-    return isTaken ? { ...rest, emptyPanes } : rest;
+  const NEWER = { emptyPanes: () => t("Keep empty panes"), priors: () => t("Prior studies") };
+  function forStore(store, protocol) {
+    const left = Object.keys(NEWER).filter((key) => protocol[key] !== undefined && !(Array.isArray(store.accepts) && store.accepts.includes(key)));
+    return {
+      protocol: Object.fromEntries(Object.entries(protocol).filter(([key]) => !left.includes(key))),
+      notes: left.map((key) => t("\"{what}\" is left out: it can't be stored where your protocols are kept.", { what: NEWER[key]() })),
+    };
   }
 
   async function keep(store, { protocol, notes }, scope = "personal") {
     const taken = store.list().map((held) => held.name);
     let { name } = protocol;
     for (let n = 2; taken.includes(name); n++) name = `${protocol.name} (${n})`;
-    return { protocol: await store.save({ ...takenBy(store, protocol), name, scope }), notes };
+    const fit = forStore(store, protocol);
+    return { protocol: await store.save({ ...fit.protocol, name, scope }), notes: [...notes, ...fit.notes] };
   }
 
   function download({ name, bytes, type = "application/dicom" }) {
@@ -88,5 +94,5 @@
     "no-panes": () => t("The protocol in this file shows no images."),
   }[error && error.code] || (() => null))();
 
-  return { toFile, fromFile, takenBy, keep, download, noteText, errorText };
+  return { toFile, fromFile, forStore, keep, download, noteText, errorText };
 });

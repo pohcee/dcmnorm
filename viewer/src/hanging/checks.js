@@ -7,6 +7,7 @@ export function protocolChecks(hanging) {
   const FOLDS = ["rows", "columns"];
   const EMPTY_PANES = ["drop", "keep"];
   const STUDIES = [...hanging.HP_ROLES];
+  const { HP_PRIORS } = hanging;
   const PLANES = ["axial", "coronal", "sagittal"];
   const VIEWS = [...PLANES, "3d"];
   const CAMERAS = ["anterior", "posterior", "left", "right", "superior", "inferior"];
@@ -34,6 +35,10 @@ export function protocolChecks(hanging) {
   };
   const isPriorPlace = (value) => value === "oldest" || (Number.isInteger(value) && value >= 1 && value <= hanging.HP_MAX_PRIOR);
   const PRIOR = { prior: [isPriorPlace, `1 to ${hanging.HP_MAX_PRIOR}, or "oldest"`] };
+  const PRIORS = {
+    ...Object.fromEntries(Object.entries(HP_PRIORS).map(([key, values]) => [key, oneOf(values)])),
+    maxYears: [(value) => typeof value === "number" && Number.isFinite(value) && value > 0, "a number of years above 0"],
+  };
   const DISPLAY = {
     orient: [
       (value) => !!hanging.hpDirections(value, 2, true),
@@ -131,6 +136,9 @@ export function protocolChecks(hanging) {
     if (fold !== undefined && !FOLDS.includes(fold)) errors.push(`fold must be one of ${FOLDS.join(", ")}`);
     const { emptyPanes } = protocol;
     if (emptyPanes !== undefined && !EMPTY_PANES.includes(emptyPanes)) errors.push(`emptyPanes must be one of ${EMPTY_PANES.join(", ")}`);
+    const { priors } = protocol;
+    if (priors !== undefined && !isObject(priors)) errors.push("priors must be an object");
+    else checkMembers(priors || {}, PRIORS, "priors", errors);
     for (const key of ["enabled", "auto", "link"])
       if (protocol[key] !== undefined && !isBoolean(protocol[key])) errors.push(`${key} must be true or false`);
     if (match !== undefined && !isObject(match)) errors.push("match must be an object");
@@ -216,6 +224,19 @@ export function protocolChecks(hanging) {
     return all.filter(Boolean).join(", ") || "Any study";
   }
 
+  // Which priors count, where that isn't the default.
+  function describePriors(priors) {
+    const { bodyPart, laterality, modality, unknown, maxYears } = hanging.hpPriorsRule(priors);
+    return [
+      bodyPart === "same" && "of the same body part only",
+      bodyPart === "any" && "of any body part",
+      laterality === "any" && bodyPart !== "any" && "of either side",
+      modality === "any" && "of any modality",
+      unknown === "hide" && bodyPart !== "any" && "none of an unknown body part",
+      Number.isFinite(maxYears) && `up to ${maxYears} ${maxYears === 1 ? "year" : "years"} old`,
+    ].filter(Boolean).join(", ");
+  }
+
   /** A protocol in one line: its studies, its layout (one per screen) and what each pane shows. No patient data. */
   function describe(protocol) {
     if (!isObject(protocol)) return "Not a protocol";
@@ -234,7 +255,8 @@ export function protocolChecks(hanging) {
       .protocolScreens(protocol)
       .map((screen) => screen.layout)
       .join(" + ");
-    return `${studies}: ${layout}${link ? ", linked" : ""}${protocol.emptyPanes === "keep" ? ", empty panes kept" : ""}; ${listOf(panes).map((pane) => describePane(pane, which)).join(", ")}`;
+    const said = describePriors(protocol.priors);
+    return `${studies}: ${layout}${said ? `, priors ${said}` : ""}${link ? ", linked" : ""}${protocol.emptyPanes === "keep" ? ", empty panes kept" : ""}; ${listOf(panes).map((pane) => describePane(pane, which)).join(", ")}`;
   }
 
   return { validate, describe };

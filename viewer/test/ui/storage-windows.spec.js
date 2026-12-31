@@ -419,6 +419,51 @@ test.describe("the layout is set for the main screen only", () => {
     });
   }
 
+  // The body part that all images of the open study, and of its prior, name.
+  const nameParts = (page, own, prior) => page.evaluate(([own, prior]) => {
+    const s = window.__s;
+    for (const [of, part] of [[s, own], [s.priors[0], prior]]) {
+      if (part) for (const o of of.made.objects) of.study.header(o.sop, { ...o.header, "00180015": { vr: "CS", Value: [part] } });
+    }
+  }, [own, prior]);
+  const beginBeside = (page, more = {}) => page.evaluate(async (more) => {
+    const s = window.__s;
+    await s.priors[0].study.arriveTogether(s.priors[0].made.objects.map((o) => o.sop));
+    const protocol = { id: "p1", name: "BESIDE", match: { modalities: ["CT"] }, scope: "personal", enabled: true, auto: true, layout: "1x1", screens: [{ layout: "1x1" }, { layout: "1x1" }], panes: [{ study: "current", screen: 0 }, { study: "prior", screen: 1 }], version: 1, ...more };
+    await s.begin({ plugins: { protocolStore: { load: async () => [protocol], list: () => [protocol], on: () => () => {}, refresh: async () => {} } } });
+  }, more);
+  const onTheOther = (page) => page.evaluate(() => {
+    const { studyEntry = null } = window.DV.viewportGrid.controllers[1] || {};
+    return !studyEntry ? "" : studyEntry.studyInstanceUID === window.__s.made.studyUid ? "open" : "prior";
+  });
+
+  test("the main screen is laid out by the host while the prior loads: the protocol's own rule for priors still counts for the other", async ({ page }) => {
+    await ready(page);
+    await addPrior(page);
+    await nameParts(page, "CHEST", "KNEE");
+    await page.evaluate(() => {
+      const { study } = window.__s.priors[0];
+      study.before = (call) => (call === "open" ? new Promise((resolve) => (window.__s.letIn = resolve)) : undefined);
+    });
+    await beginBeside(page, { priors: { bodyPart: "any" } });
+    await surfacePage(page.context(), "2");
+    await expect.poll(() => page.evaluate(() => !!window.__s.letIn)).toBe(true);
+    await set(page, "main");
+    await page.evaluate(() => window.__s.letIn());
+    await expect.poll(() => onTheOther(page)).toBe("prior");
+  });
+
+  test("a prior on the other screen that turns out to be of something else is off it, whatever takes its place", async ({ page }) => {
+    await ready(page);
+    await addPrior(page);
+    await nameParts(page, "CHEST", null);
+    await beginBeside(page);
+    await surfacePage(page.context(), "2");
+    await expect.poll(() => onTheOther(page)).toBe("prior");
+    await nameParts(page, null, "KNEE");
+    await expect.poll(() => onTheOther(page)).not.toBe("prior");
+  });
+
   test("the window that waited for the prior is closed while the priors are looked up: the host isn't asked to open it", async ({ page }) => {
     await lookingUp(page, 1);
     await set(page, "main");

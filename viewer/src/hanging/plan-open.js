@@ -161,7 +161,7 @@ export function planOpen({ current, candidates, priorHeaders, protocols, station
   const nothing = { priors: [], order: [], priorOrder: {}, volumes: {} };
   if (entry && entry.seriesList.length === 0) return nothing;
 
-  const related = listOf(candidates);
+  let related = listOf(candidates);
   const screens = listOf(station && station.screens).filter((screen) => screen && PANE_ROLES.has(screen.role)).length;
   const studyOf = (e) => ({ studyUid: e.studyInstanceUID, seriesList: e.seriesList });
   const read = new Map(); // study UID -> loadStudy's answer: several protocols are tried on the same ones
@@ -170,11 +170,26 @@ export function planOpen({ current, candidates, priorHeaders, protocols, station
     return read.get(uid);
   };
 
+  // The viewer looks at a prior's headers before it hangs it: one that they show to be of something else isn't, and the next one is
+  // looked at. -> the studies for the protocol's roles, by what the headers given say of them.
+  const learned = new Set();
+  const companionsOf = (protocol) => {
+    const companions = hanging.companionsOf(protocol, summary, related);
+    for (const { studyInstanceUID: uid } of companions.filter(Boolean)) {
+      const study = learned.has(uid) || !isAllKnown(uid) ? null : studyByUid(uid);
+      if (!study || !study.seriesList.length || (entry && !hanging.isSamePatient(entry.metadata, study.metadata))) continue;
+      learned.add(uid);
+      related = related.map((row) => (row && row.studyInstanceUID === uid ? { ...row, fromHeaders: hanging.studySummary(study) } : row));
+      return companionsOf(protocol);
+    }
+    return companions;
+  };
+
   // What a protocol hangs. Its other studies, by the role that its panes name them by: of one that says which studies it needs
   // they may be older or newer, and several.
   const hang = (chosen) => {
     const { protocol } = hanging.bindProtocol(chosen, summary, related);
-    const companions = hanging.companionsOf(protocol, summary, related);
+    const companions = companionsOf(protocol);
     const others = new Map();
     for (const role of hanging.HP_ROLES.slice(1)) {
       const row = companions[hanging.HP_ROLES.indexOf(role)];
@@ -204,10 +219,16 @@ export function planOpen({ current, candidates, priorHeaders, protocols, station
     return { others, fit, plan, sections };
   };
   // Without the study's series nothing says which panes they fill.
-  const chosen = entry
+  const choose = () => (entry
     ? hanging.chooseProtocol(summary, listOf(protocols), related, hang, isAllKnown(summary.studyInstanceUID))
-    : hanging.selectProtocol(summary, listOf(protocols), related);
-  const { others, fit, sections } = hang(chosen);
+    : hanging.selectProtocol(summary, listOf(protocols), related));
+  let hangs;
+  let known;
+  do {
+    known = learned.size;
+    hangs = hang(choose());
+  } while (learned.size > known); // a protocol for several studies may have lost one of them
+  const { others, fit, sections } = hangs;
   const isShown = (role) => sections.flat().some((a) => a.study === role || (a.fuse && a.fuse.study === role));
   const hung = hanging.rolesHung(fit.protocol).filter((role) => others.get(role).awaited || (others.get(role).study && isShown(role)));
   const priors = hung.map((role) => others.get(role).uid);

@@ -15,6 +15,7 @@ import type {
   SegmentationSummary,
   Segmentations,
   Protocol,
+  ProtocolPriors,
   ProtocolScope,
   NewSavedState,
   SavedState,
@@ -251,6 +252,8 @@ export interface ViewerSession {
       studies?: (StudyRule | PriorRule)[];
       /** "keep" rejects when the store doesn't say that it `accepts` "emptyPanes". */
       emptyPanes?: "drop" | "keep";
+      /** As the protocol that is hung has them when absent. Rejects when the store doesn't say that it `accepts` "priors". */
+      priors?: ProtocolPriors;
     }): Promise<Protocol>;
     /** 1.3: the reader's and the organisation's protocols as the viewer knows them now. */
     list(): Protocol[];

@@ -139,6 +139,10 @@ export interface StudySummary {
   modalities: string[];
   /** BodyPartExamined, one of each. */
   bodyParts?: string[];
+  /** What the Anatomic Region Sequence calls the body parts (its Code Meaning), one of each (feature `relevant-priors`). */
+  anatomy?: string[];
+  /** Laterality or Image Laterality, one of each: "R", "L". Read for mammograms alone (feature `relevant-priors`). */
+  sides?: string[];
   patientName?: string;
   patientId?: string;
   /** DICOM DA. */
@@ -406,8 +410,8 @@ export interface ViewerConfig {
 export interface ViewerStores {
   protocols?: {
     /**
-     * Members of a protocol that came after 1.3 and that this store takes and gives back: "emptyPanes" (feature `filled-panes`). The
-     * viewer writes such a member only when it is named here.
+     * Members of a protocol that came after 1.3 and that this store takes and gives back: "emptyPanes" (feature `filled-panes`) and
+     * "priors" (feature `relevant-priors`). The viewer writes such a member only when it is named here.
      */
     accepts?: string[];
     list(): Promise<Protocol[]>;
@@ -1443,7 +1447,25 @@ export interface Protocol {
    * absent: they go, and the layout is the one that is left. "keep": they stay, empty.
    */
   emptyPanes?: "drop" | "keep";
+  /** Which earlier studies count as priors for its `{ prior }` rules and "prior" panes (feature `relevant-priors`). */
+  priors?: ProtocolPriors;
   panes: ProtocolPane[];
+}
+
+/**
+ * Of the priors that count, those of the most relevant kind alone are taken, by date: the same body part before one next to it,
+ * and that before one that can't be told. Absent, and each member that is: the first value.
+ */
+export interface ProtocolPriors {
+  /** "near": also a part next to the study's, or one that holds it. "any": neither the body part nor the side counts. */
+  bodyPart?: "near" | "same" | "any";
+  /** "same": not one of the other side only. */
+  laterality?: "same" | "any";
+  modality?: "same" | "any";
+  /** Whether a prior is hung when what it or the study is of can't be told and there is no other; its pane has a warning. */
+  unknown?: "show" | "hide";
+  /** No older than this. */
+  maxYears?: number;
 }
 
 export interface StudyRule {
@@ -1612,4 +1634,4 @@ export type Feature =
   | "save" | "document-titles" | "layout-4x4" | "persistence" | "playback" | "mpr-volumes"
   | "compact-chrome" | "status-slot" | "linked-windows" | "quiet-open" | "touch-input" | "phone-layout" | "tablet-layout"
   | "languages" | "ranged-reads" | "paired-protocols" | "saved-states" | "protocol-files" | "protocol-changes"
-  | "own-annotations" | "image-renders" | "labeling" | "model-runs" | "label-reviews" | "segmentations" | "slide-regions" | "parametric-maps" | "page-view" | "slide-levels" | "all-frame-marks" | "colour-marks" | "start-sources" | "time-points" | "series-sets" | "measurement-reports" | "colour-states" | "cad-marks" | "settings-file" | "study-objects" | "findings-documents" | "overlay-rules" | "series-counts" | "frame-reads" | "filled-panes" | "overlay-planes";
+  | "own-annotations" | "image-renders" | "labeling" | "model-runs" | "label-reviews" | "segmentations" | "slide-regions" | "parametric-maps" | "page-view" | "slide-levels" | "all-frame-marks" | "colour-marks" | "start-sources" | "time-points" | "series-sets" | "measurement-reports" | "colour-states" | "cad-marks" | "settings-file" | "study-objects" | "findings-documents" | "overlay-rules" | "series-counts" | "frame-reads" | "filled-panes" | "overlay-planes" | "relevant-priors";

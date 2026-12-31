@@ -16,15 +16,18 @@ const inWorker = (page) =>
       for (const { name, input, output } of vectors.planOpen) {
         if (!same(hanging.planOpen(input), output)) wrong.push("planOpen: " + name);
       }
-      for (const { name, current, related, prior } of vectors.priors) {
-        const row = hanging.selectPrior(current, related);
+      for (const { name, current, related, priors, prior } of vectors.priors) {
+        const row = hanging.selectPrior(current, related, priors);
         if ((row ? row.studyInstanceUID : null) !== prior) wrong.push("priors: " + name);
+      }
+      for (const { name, current, prior, priors, relevance } of vectors.relevance) {
+        if (hanging.priorRelevance(current, prior, priors) !== relevance) wrong.push("relevance: " + name);
       }
       postMessage({
         exports: Object.keys(hanging).sort(),
         hasVolumes: hanging.FEATURES.includes("mpr-volumes"),
         dom: typeof document,
-        ran: vectors.planOpen.length + vectors.priors.length,
+        ran: vectors.planOpen.length + vectors.priors.length + vectors.relevance.length,
         wrong,
       });`;
     const url = URL.createObjectURL(new Blob([code], { type: "text/javascript" }));
@@ -44,7 +47,15 @@ test("the headless hanging module answers its vectors in a worker, without a DOM
   test.skip(!!process.env.DV_UITEST_SITE, "src/hanging is not a part of a built site");
   await page.goto(`${process.env.DV_UITEST_WEB}/src/hanging/vectors.json`);
   const result = await inWorker(page);
-  expect(result.exports).toEqual(["FEATURES", "describe", "planOpen", "selectPrior", "selectProtocol", "validate"]);
+  expect(result.exports).toEqual([
+    "FEATURES",
+    "describe",
+    "planOpen",
+    "priorRelevance",
+    "selectPrior",
+    "selectProtocol",
+    "validate",
+  ]);
   expect(result.hasVolumes).toBe(true); // a worker asks it, with no document to load the viewer in
   expect(result.dom).toBe("undefined");
   expect(result.ran).toBeGreaterThan(15);

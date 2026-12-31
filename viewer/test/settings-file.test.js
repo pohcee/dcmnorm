@@ -172,3 +172,21 @@ test("a store that doesn't take a member gets the same protocol once, however of
   }
   assert.ok(had === undefined || Array.isArray(had));
 });
+
+test("which priors a protocol counts goes along, and its other newer member; a store that doesn't take them gets the rest, once, and it is said", async () => {
+  const priors = { bodyPart: "same", laterality: "any", modality: "any", unknown: "hide", maxYears: 2.5 };
+  const one = await computer();
+  await one.store.save(P("Mine", { emptyPanes: "keep", priors }));
+  const file = JSON.stringify(await one.make());
+  const other = await computer();
+  assert.deepEqual((await other.take(file)).notes, []);
+  assert.deepEqual(other.store.list().map((p) => [p.emptyPanes, p.priors]), [["keep", priors]]);
+
+  const older = await computer();
+  older.store.accepts = undefined;
+  const { protocols, notes, skipped } = await older.take(file);
+  assert.deepEqual(protocols.map((p) => ["emptyPanes" in p, "priors" in p]), [[false, false]]);
+  assert.deepEqual(notes, ["Keep empty panes", "Prior studies"].map((what) => `Mine: "${what}" is left out: it can't be stored where your protocols are kept.`));
+  assert.deepEqual(skipped, []);
+  assert.deepEqual((await older.take(file)).protocols, [], "again: nothing twice");
+});
