@@ -27,11 +27,12 @@ const textOf = (object, tag) => String(object.header[tag]?.Value?.[0]?.Alphabeti
 
 /**
  * studies: [{studyUid, objects}]. sizes: {series UID: bytes of all of it}, as the API says them. pageSize: files in one answer of the bucket's list.
+ * sources: {series UID: {analysis_result_id, source_DOI, license_short_name}}, in the place of the others'. titles: {analysis_result_id: its title}.
  * frames(object, k): the bytes of its frame k, for the DICOMweb service.
  * -> {asked: [what was asked: "sql <statement> <params>", "list <series>", "read <sop> <from>-<to>", "frames <sop> <numbers>"], answer(url, {body, range}) -> {status, type, body},
  *     fail(test, status): what an `asked` that `test` matches is answered from now on (null: as it was)}
  */
-export function archive(studies = [syntheticStudy(1)], { sizes = {}, collection = "synthetic_collection", license = "CC BY 4.0", doi = "10.5072/synthetic", pageSize = 100, frames = null } = {}) {
+export function archive(studies = [syntheticStudy(1)], { sizes = {}, collection = "synthetic_collection", license = "CC BY 4.0", doi = "10.5072/synthetic", pageSize = 100, frames = null, sources = {}, titles = {} } = {}) {
   const asked = [];
   let failing = [];
   const objects = studies.flatMap((study) => study.objects);
@@ -40,13 +41,15 @@ export function archive(studies = [syntheticStudy(1)], { sizes = {}, collection 
   const seriesRow = ([series, own]) => ({
     StudyInstanceUID: own[0].study, SeriesInstanceUID: series, Modality: textOf(own[0], "00080060"), SeriesDescription: textOf(own[0], "0008103E"), instanceCount: own.length,
     series_size_MB: (sizes[series] || own.reduce((n, o) => n + o.bytes.length, 0)) / 1e6, aws_bucket: "idc-open-data-two", crdc_series_uuid: `folder-of-${series}`,
-    collection_id: collection, license_short_name: license, source_DOI: doi, StudyDate: "2026-11-01", StudyDescription: textOf(own[0], "00081030"), PatientID: textOf(own[0], "00100020"),
+    collection_id: collection, license_short_name: license, source_DOI: doi, StudyDate: "2026-11-01", StudyDescription: textOf(own[0], "00081030"), PatientID: textOf(own[0], "00100020"), analysis_result_id: null,
+    ...sources[series],
   });
 
   function sql({ sql: statement, params }) {
     asked.push(`sql ${statement} ${JSON.stringify(params)}`);
     const rows = [...bySeries].map(seriesRow);
     if (statement.includes("collections_index")) return [{ collection_id: collection, collection_name: "Synthetic Collection" }];
+    if (statement.includes("analysis_results_index")) return params.filter((id) => titles[id]).map((id) => ({ analysis_result_id: id, analysis_result_title: titles[id] }));
     if (statement.startsWith("SELECT DISTINCT Modality")) return [...new Set(rows.map((r) => r.Modality))].map((Modality) => ({ Modality }));
     if (statement.startsWith("SELECT DISTINCT BodyPart")) return [{ BodyPartExamined: "CHEST" }, { BodyPartExamined: null }];
     if (!statement.includes("GROUP BY")) return rows.filter((row) => row.StudyInstanceUID === params[0]);

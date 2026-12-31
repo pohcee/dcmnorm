@@ -196,3 +196,73 @@ test("images that aren't slides are never asked of the DICOMweb service", async 
   await expect(page.locator("#arrival-status")).toBeHidden({ timeout: 20000 });
   expect(framesOf(service)).toEqual([]);
 });
+
+test("a study that is opened from the search has its address: it opens it again, and Open... leads to the start screen", async ({ page, consoleErrors }) => {
+  const [study] = await synthetic();
+  await withArchive(page, consoleErrors, { studies: [study] });
+  await page.goto(`${PAGE()}?lang=es`);
+  await search(page, "Abrir desde la web");
+  const field = page.getByRole("searchbox", { name: "Buscar" });
+  await field.fill("1.2.3.4");
+  await field.press("Enter");
+  await expect(page.locator("#local-start-message")).toContainText("no tiene ese estudio");
+  await expect(page).toHaveURL(`${PAGE()}?lang=es`);
+  await field.fill(`https://x.org/?idc=${study.studyUid}&series=${study.single.series}`);
+  await field.press("Enter");
+  const address = `${PAGE()}?lang=es&idc=${study.studyUid}&series=${study.single.series}`;
+  await expect(page).toHaveURL(address, { timeout: 20000 });
+  await page.reload();
+  await expect.poll(() => panes(page).allInnerTexts(), { timeout: 20000 }).toEqual([expect.stringContaining("SERIES 3")]);
+  await expect(page).toHaveURL(address);
+  await page.locator("#local-btn-open").click();
+  await expect(page).toHaveURL(`${PAGE()}?lang=es`);
+  await search(page, "Abrir desde la web");
+  await page.locator("#viewer [data-study]").click();
+  await expect(page).toHaveURL(`${PAGE()}?lang=es&idc=${study.studyUid}`, { timeout: 20000 });
+  await picture(page);
+  await page.locator("#local-btn-open").click();
+  await expect(page).toHaveURL(`${PAGE()}?lang=es`);
+  await expect(web(page, "Abrir desde la web")).toBeVisible();
+});
+
+test("a study of several sources lists them with their series; a slide's link leads to its collection's page", async ({ page, consoleErrors }) => {
+  const kit = await module("../idc-archive.mjs");
+  const [ct, seg, other, sm] = [kit.image(1, 1, 1), kit.asModality(kit.image(1, 2, 1), "SEG"), kit.asModality(kit.image(1, 3, 1), "SEG"), kit.image(2, 1, 1)];
+  const slide = { ...sm, ...kit.asModality(sm, "SM") };
+  const service = await withArchive(page, consoleErrors, {
+    studies: [{ studyUid: ct.study, objects: [ct, seg, other] }, { studyUid: slide.study, objects: [slide] }],
+    sources: { [seg.series]: { analysis_result_id: "organs", source_DOI: "10.5072/organs" }, [other.series]: { analysis_result_id: "lesions", source_DOI: "no doi", license_short_name: "CC BY-NC 4.0" } },
+    titles: { organs: "Organs of the synthetic collection" },
+  });
+  await page.goto(`${PAGE()}?idc=${ct.study}`, { waitUntil: "load" });
+  await picture(page);
+  await expect(credit(page).getByRole("link").first()).toHaveAttribute("href", `https://viewer.imaging.datacommons.cancer.gov/v3/viewer/?StudyInstanceUIDs=${ct.study}`);
+  const summary = credit(page).getByText("Sources: 3");
+  await summary.focus();
+  await page.keyboard.press("Enter");
+  const items = credit(page).locator(".dv-credit-sources .dv-credit-list > li");
+  await expect(items).toHaveCount(3);
+  await expect(items.nth(0)).toHaveText(/^Synthetic Collection.*10\.5072\/synthetic.*CC BY 4\.0.*SERIES 1$/);
+  await expect(items.nth(1)).toHaveText(/^Organs of the synthetic collection.*SEG SERIES 2$/);
+  await expect(items.nth(1).getByRole("link")).toHaveAttribute("href", "https://doi.org/10.5072/organs");
+  await expect(items.nth(2)).toHaveText(/^lesions.*CC BY-NC 4\.0.*SEG SERIES 3$/);
+  await expect(items.nth(2).getByRole("link")).toHaveCount(0);
+  for (const size of [{ width: 1280, height: 720 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(size);
+    const list = credit(page).locator(".dv-credit-sources .dv-credit-list");
+    await expect.poll(() => list.evaluate((el) => {
+      const { left, right, top, bottom, width, height } = el.getBoundingClientRect();
+      const at = document.elementFromPoint(left + width / 2, top + height / 2);
+      return left >= 0 && right <= innerWidth && top >= 0 && bottom <= innerHeight && el.contains(at);
+    }), `the list at ${size.width}`).toBe(true);
+  }
+  // The study is there without the titles, by the ids.
+  service.fail(/^sql SELECT (collection_id|analysis_result_id),/, 403);
+  consoleErrors.allow(/status of 403/);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.reload();
+  await credit(page).getByText("Sources: 3").click();
+  await expect(items.nth(0)).toContainText("synthetic_collection");
+  await page.goto(`${PAGE()}?idc=${slide.study}`);
+  await expect(credit(page).getByRole("link", { name: /synthetic_collection/ })).toHaveAttribute("href", "https://portal.imaging.datacommons.cancer.gov/collections/synthetic_collection/", { timeout: 20000 });
+});
