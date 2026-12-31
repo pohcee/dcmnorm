@@ -427,8 +427,8 @@ What the viewer needs of a host for this:
 
 - `demand` items (§4) with `ranges`. Each call replaces the last, as before: a tile that is no longer in view, and a request
   that was cancelled, is left out of the next list, and that is its cancellation. Priorities: what a pane draws is
-  `interactive`, what is loaded ahead of a slide (the next one in the tray, the ring around the view) is `next`, the rest
-  `background`. Ranges of one priority come in order of need; adjacent ones are merged.
+  `interactive`, the pictures of the series list are `thumbnail` (also those of slides that no pane shows), what is loaded
+  ahead of a slide (the next one in the tray, the ring around the view) is `next`, the rest `background`. Ranges of one priority come in order of need; adjacent ones are merged.
 - The ranges arrive as parts (§3.4) with holes, and a `changed` event (§3.2). The instance stays `partial`; `available` is still
   the prefix from 0 with no hole, and `received` (any number that grows) tells the viewer that more has come beyond it. Once
   the host has the whole file it may say `complete`, as it always could.
@@ -465,12 +465,18 @@ interface DemandItem {
   sop?: string; series?: string;    // one of them
   frames?: [first: number, count: number];
   ranges?: [offset: number, length: number][];               // 1.2, with `sop`: these bytes of it (§3.5)
-  priority: "interactive" | "visible" | "thumbnail" | "next" | "background";
+  priority: "interactive" | "thumbnail" | "visible" | "next" | "background";   // in this order
 }
 ```
 
 - Each call **replaces** the handle's previous demand. There is no cancel: what isn't in the latest list is no longer wanted.
-- Order within a priority is order of need. `interactive` is what a person is looking at an empty pane for. Panes in
+- The list is in order of need, and so are the priorities: `interactive`, the first image of every pane; `thumbnail`, the pictures
+  of the series list, which are small; `visible`, the rest of what the panes show (all of the series of a volume, a fusion or a slide,
+  then what the reader scrolls to next); `next`, the series that is likely opened next; `background`. It is the order of `planOpen`
+  (§6). (Up to 0.61 `visible` came before `thumbnail`, and a series that a pane needs whole was `interactive`.)
+- A slide's picture is its smallest level (its THUMBNAIL instance, where it has one), of which one tile is needed. Of a host that
+  brings no ranges (§3.5) one of more than 50 MB is not demanded for the picture alone.
+- `interactive` is what a person is looking at an empty pane for. Panes in
   every window count, but for those of a window that can't be seen (minimized, or a tab in the background).
 - Call it when the first snapshot is laid out, when panes or layout change, and during scrolling at most every 100 ms.
 - It's a request, not a promise. The host answers by things arriving, or by `failed`.

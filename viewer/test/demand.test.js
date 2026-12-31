@@ -14,7 +14,7 @@ const pane = (series, n, at, more = {}) => ({ studyUid: STUDY, series, images: i
 const none = { image: () => false, series: () => false };
 const names = (items) => items.map((i) => `${i.priority} ${i.sop || i.series}${i.frames ? ` ${i.frames.join("+")}` : ""}`);
 
-test("what is on the screens is first in every demand, the active pane's first of all; then what is scrolled to, then the rest", () => {
+test("what is on the screens is first in every demand, the active pane's first of all; then the series list's pictures, what is scrolled to, the rest", () => {
   const view = {
     panes: [pane("B", 30, 10), pane("A", 3, 0)],
     pictures: [{ studyUid: STUDY, sop: "C.0", frame: 0, frames: 1 }, { studyUid: STUDY, sop: "B.10", frame: 0, frames: 1 }],
@@ -22,10 +22,10 @@ test("what is on the screens is first in every demand, the active pane's first o
   };
   const ahead = Array.from({ length: 12 }, (_, i) => `visible B.${11 + i}`);
   assert.deepEqual(names(D.demandOf(view, none)), [
-    "interactive B.10", "interactive A.0",
+    "interactive B.10", "interactive A.0", "thumbnail C.0",
     ahead[0], "visible A.1", ahead[1], "visible A.2", ...ahead.slice(2),
     "visible B.9", "visible B.8", "visible B.7", "visible B.6",
-    "visible B", "visible A", "thumbnail C.0", "next C",
+    "visible B", "visible A", "next C",
   ]);
 });
 
@@ -45,18 +45,22 @@ test("only what isn't here, and nothing of a series that is", () => {
 test("frames of one object are one item; a volume needs its series; tiles are all on the screen", () => {
   const multi = { studyUid: STUDY, series: "M", images: images("M", 1, 40), shown: [{ image: 0, frame: 5 }] };
   assert.deepEqual(names(D.demandOf({ panes: [multi] }, none)), ["interactive M.0 5+1", "visible M.0 1+17", "visible M"]);
-  assert.deepEqual(names(D.demandOf({ panes: [pane("V", 5, 0, { shown: [] })] }, none)), ["interactive V"]);
+  assert.deepEqual(names(D.demandOf({ panes: [pane("V", 5, 0, { shown: [] })] }, none)), ["visible V"]);
+  // Its first image and the series list's pictures go before the whole of it, and before what another pane comes to next.
+  const volume = pane("V", 5, 0, { shown: [], first: { sop: "V.2", frame: 0, frames: 1 } });
+  const pictures = [{ studyUid: STUDY, sop: "C.0", frame: 0, frames: 9 }];
+  assert.deepEqual(names(D.demandOf({ panes: [volume, pane("A", 2, 0)], pictures }, none)), ["interactive V.2", "interactive A.0", "thumbnail C.0 0+1", "visible V", "visible A.1", "visible A"]);
   const tiled = pane("T", 8, 0, { shown: [2, 3, 4, 5].map((image) => ({ image, frame: 0 })) });
   assert.deepEqual(names(D.demandOf({ panes: [tiled] }, none)), [
     "interactive T.2", "interactive T.3", "interactive T.4", "interactive T.5", "visible T.6", "visible T.7", "visible T.1", "visible T.0", "visible T",
   ]);
 });
 
-test("a pane that fuses two series needs both whole, right after its image", () => {
+test("a pane that fuses two series needs both whole, right after the first images", () => {
   const fused = [{ studyUid: STUDY, series: "B" }, { studyUid: "9.9", series: "P" }];
   const items = D.demandOf({ panes: [pane("B", 3, 0, { fused }), pane("A", 1, 0)] }, none);
-  assert.deepEqual(names(items), ["interactive B.0", "interactive B", "interactive P", "interactive A.0", "visible B.1", "visible B.2", "visible A"]);
-  assert.equal(items[2].studyUid, "9.9");
+  assert.deepEqual(names(items), ["interactive B.0", "interactive A.0", "visible B", "visible P", "visible B.1", "visible B.2", "visible A"]);
+  assert.equal(items[3].studyUid, "9.9");
 });
 
 test("a demand replaces the one before, comes at most every 100 ms, not when it is the same, and is empty in the end", async () => {

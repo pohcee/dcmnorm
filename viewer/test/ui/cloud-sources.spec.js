@@ -15,7 +15,7 @@ async function routed(page, consoleErrors, origin, answer) {
   await page.route(`${origin}/**`, async (route) => {
     const request = route.request();
     if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers: HEADERS });
-    const { status, type, body } = answer(request.url(), request.headers());
+    const { status, type, body } = await answer(request.url(), request.headers());
     return route.fulfill({ status, headers: HEADERS, ...(type ? { contentType: type } : {}), body: body === null ? "" : typeof body === "string" ? body : Buffer.from(body) });
   });
 }
@@ -52,6 +52,28 @@ test("an open DICOMweb server is searched, and a study of it opens", async ({ pa
   await rows(page).first().click();
   await picture(page);
   await expect(credit(page)).toHaveText("Test PACS");
+});
+
+test("the slides of a server that gives only whole files: their thumbnails are there before the first large level", async ({ page, consoleErrors }) => {
+  test.setTimeout(60000);
+  const { dicomwebServer } = await module("../dicomweb-server.mjs");
+  const K = await module("../storage-kit.mjs");
+  const slides = [1, 2, 3, 4, 5].map((series) => K.F.syntheticSlide(K.wasm, { columns: 2048, rows: 1536, tile: 256, levels: [1, 4, 16], series }).map(({ bytes }) => K.objectOf(bytes)));
+  const service = dicomwebServer([{ studyUid: slides[0][0].study, objects: slides.flat() }]);
+  const large = slides.map(([base]) => `/instances/${base.sop}`);
+  let give;
+  const isSeen = new Promise((resolve) => { give = resolve; });
+  await routed(page, consoleErrors, "https://pacs.example", async (url, headers) => {
+    if (large.some((sop) => url.endsWith(sop))) await isSeen;
+    return service.answer(url, headers);
+  });
+  await hostPage(page, { csp: EVAL(CSP(["https://pacs.example"])) });
+  await mounted(page, ({ dicomweb }) => dicomweb({ url: "https://pacs.example/dicom-web/", name: "Test PACS" }));
+  await open(page, "Test PACS");
+  await rows(page).first().click();
+  await expect(page.locator("#viewer .thumb-item .series-thumb-media img")).toHaveCount(5, { timeout: 20000 });
+  give();
+  await expect.poll(() => page.evaluate(() => window.DV.viewportGrid.controllers[0].slideViewport?.isDrawn === true), { timeout: 30000 }).toBe(true);
 });
 
 test("the reader types a server's address; one that asks for a sign-in is said to", async ({ page, consoleErrors }) => {

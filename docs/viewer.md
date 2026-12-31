@@ -944,10 +944,11 @@ told after `storage-cleared` (nobody was denied anything) is the host's to say. 
 - `changes()` that throws one of the two ends the session as `revoked` with the reason `access` does: the event may have
   been lost.
 
-`demand()` gets what the viewer is waiting for, as one list that replaces the one before: the images on the screens,
-then those the reader will scroll to (in the direction of the scrolling), then the rest of the shown series, the series
-panel's pictures and the series that are shown next. A pane that shows a plane, 3D or a slide needs its whole series,
-one that fuses two series needs both. Only what the host has yet to bring is in it: no object whose bytes are
+`demand()` gets what the viewer is waiting for, as one list that replaces the one before: the first
+image of every pane (`interactive`), the series panel's pictures (`thumbnail`), then (`visible`) the images the reader will
+scroll to, in the direction of the scrolling, and the rest of the shown series, and last the series that is shown next (`next`).
+A pane that shows a plane, 3D or a slide needs its whole series, one that fuses two series needs both: they come right after
+the pictures. Only what the host has yet to bring is in it: no object whose bytes are
 `complete`, and none that failed for good. It comes at most every 100 ms, not at all when nothing changed, and empty
 when the viewer closes.
 
@@ -4000,6 +4001,8 @@ Such a range is not a window that anybody set: a saved measurement or view of th
     `studies.wsiTile`); without it the viewer says it can't show whole slide images.
   - Hanging protocols can't ask for tile mode or slide settings.
   - A multi-tile smallest level's series thumbnail is its first tile.
+  - A slide whose smallest level is over 50 MB, on a host that brings only whole files, has no thumbnail until its pane has
+    fetched it.
   - The legacy wasm `metadata().wsiLayout` is superseded by `describeWsiLayout`.
   - A vendor slide file opens through the file providers (a folder, files, a host's `provider`), not from a host's
     `storage` or remote source, which serve DICOM. Its ICC

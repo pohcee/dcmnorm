@@ -42,6 +42,8 @@
 //   seriesContent(studyUid, seriesUid)  Map(sop -> the host's `content` of it) of the series' instances that have one, but
 //                              removed ones: a registration says when one it was made on was replaced or removed since
 //   arrived(studyUid, sop, frameIndex?)        whether a request for that frame (without one: the whole object) needs no waiting
+//   comesWhenAsked(studyUid, sop)              whether single frames of the object are only brought for a request that waits for
+//                              them (a slide of a host that brings byte ranges): arrived() is false until then
 //   tryAgain(studyUid, seriesUid?)  the reader's "Try again": what the viewer failed on is asked for now -> how many
 //   demand(view)               what the panes show (demand.js), for the handles' demand() (section 4)
 //   loadCounts(studyUid)       {prepared, source, waited}: the frames that were made ready to show since the study was opened, each
@@ -111,9 +113,12 @@ const KEPT_KEYS = 64; // texture keys of one instance, before those that the cac
 // header's bytes and then those of the frames that it draws, never all of them: whole slide images, whose levels are
 // gigabytes and of which a view shows a few tiles.
 const RANGED_SOP_CLASSES = new Set(["1.2.840.10008.5.1.4.1.1.77.1.6"]);
+// The picture of a slide in the series list is its smallest level, of which one tile is drawn. A slide may have only a large one:
+// where all of that would have to be fetched, it isn't for the picture alone.
+const SLIDE_PICTURE_BYTES = 50e6;
 // A request's priority (decode-pool.js) as the demand's (section 4): what the reader looks at, and what is loaded ahead.
 const DEMAND_PRIORITY = { interactive: "interactive", texture: "interactive", thumbnail: "thumbnail", prefetch: "next", background: "background" };
-const DEMAND_RANK = { interactive: 0, visible: 1, thumbnail: 2, next: 3, background: 4 };
+const DEMAND_RANK = { interactive: 0, thumbnail: 1, visible: 2, next: 3, background: 4 };
 
 // Contract 1.5: bytes of single frames (handle.frames) that are kept.
 const BROUGHT_BYTES = 64 * 1048576;
@@ -2695,6 +2700,11 @@ export class StorageStudySource extends WasmStudySource {
     return this._frames(entry, frameIndex == null || video ? null : [Math.max(0, Number(frameIndex) || 0)]);
   }
 
+  comesWhenAsked(studyUid, sop) {
+    const link = this._openLink(studyUid);
+    return !!link && this._ranged(link, link.catalog.entries.get(String(sop || "")));
+  }
+
   /** Tries again what the viewer itself failed on, of one series or of the study -> how many images that are. */
   tryAgain(studyUid, seriesUid = "") {
     const link = this._openLink(studyUid);
@@ -2734,8 +2744,9 @@ export class StorageStudySource extends WasmStudySource {
     const { link } = this._links.get(studyUid) || {};
     if (!link || !link.handle) return null;
     const { catalog } = link;
+    items = items.filter((item) => item.priority !== "thumbnail" || !this._isTooLargeForPicture(link, catalog.entries.get(item.sop)));
     if (link.ranged) items = this._rangedOrder(link, items);
-    const first = items.filter((i) => i.sop && (i.priority === "interactive" || i.priority === "visible")).map((i) => i.sop);
+    const first = items.filter((i) => i.sop && i.priority !== "next").map((i) => i.sop);
     link.wanted = new Map(first.map((sop, i) => [sop, i]));
     link.wantedSeries = new Set(items.filter((i) => i.series && i.priority !== "next").map((i) => i.series));
     const isToCome = (entry) => entry.state.bytes !== "complete" && !isOver(catalog.stateOf(entry));
@@ -2748,6 +2759,14 @@ export class StorageStudySource extends WasmStudySource {
       if (entry) for (const name of this._late({ entries: [{ entry, frames: at === undefined ? null : Array.from({ length: count }, (_, i) => at + i) }] })) link.awaited.add(name);
     }
     return toCome;
+  }
+
+  _isTooLargeForPicture(link, entry) {
+    if (!entry || !RANGED_SOP_CLASSES.has(entry.state.sopClass) || this._ranged(link, entry)) return false;
+    if (entry.state.size) return entry.state.size > SLIDE_PICTURE_BYTES;
+    // A host that doesn't know the size: about a tenth of the pixels' bytes.
+    const { Rows, Columns, SamplesPerPixel } = (entry.record && entry.record.metadata) || {};
+    return (frameCountOf((entry.record && entry.record.metadata) || {}) * (Rows || 0) * (Columns || 0) * (SamplesPerPixel || 1)) / 10 > SLIDE_PICTURE_BYTES;
   }
 
   _sayDemand(studyUid, items) {

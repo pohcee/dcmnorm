@@ -212,7 +212,7 @@ export interface FilePart {
 
 // ---- 4. Demand ------------------------------------------------------------------------------------------------------
 
-export type DemandPriority = "interactive" | "visible" | "thumbnail" | "next" | "background";
+export type DemandPriority = "interactive" | "thumbnail" | "visible" | "next" | "background";
 
 /** What is wanted: an instance, some frames of it, or the rest of a series. The list is in order of need. */
 export interface DemandItem {

@@ -1994,6 +1994,7 @@ class StudyStore {
     // picture changed) keeps its object URL unrevoked: an <img> on the page may still show it (docs/viewer.md limits).
     this.thumbnailCache = new Map();
     this.isThumbnailLarge = false; // for a wide sidebar (SeriesPanel)
+    this.thumbnailLanes = 0;
     this.thumbnailKeyBySeries = new Map(); // seriesId -> the thumbnailCache key it last asked for
     this.thumbnailInFlightPromises = new Map();
 
@@ -3903,7 +3904,10 @@ class StudyStore {
       ref = resolveThumbnailReferenceForSeries(seriesInfo, entry);
     }
     if (!ref) return Promise.resolve(null);
-    if (!this.imageArrived(ref, ref.frameIndex || 0)) return Promise.resolve(null); // the panel asks again when it is here
+    const isHere = this.imageArrived(ref, ref.frameIndex || 0);
+    // The panel asks again when it is here; but what only comes for a request that waits for it is asked for now.
+    const waits = !isHere && typeof this.source.comesWhenAsked === "function" && this.source.comesWhenAsked(ref.studyInstanceUID, ref.sopInstanceUID);
+    if (!isHere && !waits) return Promise.resolve(null);
 
     // Keyed by what it shows too: a series whose representative changes (a reload adding a slide's THUMBNAIL) asks for its
     // new picture, and an older one still in flight fills only its own, no longer asked-for, entry.
@@ -3920,11 +3924,17 @@ class StudyStore {
         seriesInfo, ref, isLarge: this.isThumbnailLarge,
         deferred: { resolve, reject },
       };
+      if (waits) {
+        this._runQueuedTask(task); // not in a lane of the queue, which would be held until the host has brought it
+        return;
+      }
       task.priority = this.getPriorityForTask(task);
       this.queue.push(task);
       this.queuedKeys.add(cacheKey);
       this.sortQueue();
-      this.runQueue().catch(reject);
+      // The queue runs in as many lanes as it had tasks when it began, which may be one: thumbnails don't wait for each other in it.
+      if (this.loopActive) this._thumbnailLane();
+      else this.runQueue().catch(reject);
     });
     this.thumbnailInFlightPromises.set(cacheKey, promise);
     promise.catch(() => {}).then(() => this.thumbnailInFlightPromises.delete(cacheKey));
@@ -4134,9 +4144,13 @@ class StudyStore {
     if (stackSlabSource === this.source) stackSlabSource = null;
   }
 
-  _dequeueTask() {
+  _dequeueTask({ thumbnails = false } = {}) {
     for (let i = 0; i < this.queue.length; ) {
       const task = this.queue[i];
+      if (thumbnails && task.type !== "thumbnail") {
+        i += 1;
+        continue;
+      }
       // A task that waits for the cines playing now stays queued (setPlaying runs the queue again once they stop).
       if (this._heldForPlayback(task)) {
         i += 1;
@@ -4166,6 +4180,14 @@ class StudyStore {
       if (!task) return;
       await this._runQueuedTask(task);
     }
+  }
+
+  // Beside the queue's own lanes: ends when no thumbnail is queued.
+  async _thumbnailLane() {
+    if (this.headless || !this.source.wsReady || this.thumbnailLanes >= StudyStore.PREFETCH_CONCURRENCY) return;
+    this.thumbnailLanes += 1;
+    for (let task = this._dequeueTask({ thumbnails: true }); task; task = this._dequeueTask({ thumbnails: true })) await this._runQueuedTask(task);
+    this.thumbnailLanes -= 1;
   }
 
   async _runQueuedTask(task) {

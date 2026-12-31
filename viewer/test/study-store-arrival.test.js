@@ -100,6 +100,54 @@ test("a thumbnail still queued when its study is read again is made all the same
   store.close();
 }));
 
+// Three series of one image each, of which the source gives pictures when the test says so.
+async function threeSeries(more = {}) {
+  const { source, store } = made();
+  const metadata = source.wsRequest;
+  const asked = []; // {sop, priority, give}
+  source.wsRequest = async (kind, payload) => {
+    if (kind === "studies.render") return new Promise((resolve) => asked.push({ sop: payload.sopInstanceUID, priority: payload.priority, give: () => resolve({ dataBytes: new Uint8Array([1]), mimeType: "image/jpeg" }) }));
+    const { metadata: study } = await metadata(kind, payload);
+    const [{ instances: [image] }] = study.series;
+    return { metadata: { ...study, series: [1, 2, 3].map((n) => ({ SeriesInstanceUID: `${SERIES}.${n}`, Modality: "CR", instances: [{ ...image, SOPInstanceUID: `9.${n}` }] })) } };
+  };
+  Object.assign(source, more);
+  store.headless = true; // nothing is fetched ahead
+  const entry = await store.getOrLoadStudy(STUDY);
+  store.headless = false;
+  return { store, entry, asked };
+}
+
+test("thumbnails don't wait for each other, nor for the image that is being fetched ahead", (t) => withDocument(async () => {
+  t.mock.method(URL, "createObjectURL", () => "blob:thumbnail");
+  t.mock.method(URL, "revokeObjectURL", () => {});
+  const { store, entry, asked } = await threeSeries();
+  store._runImageTask = () => new Promise(() => {}); // the one lane, for as long as the test runs
+  store._pushImageTask(entry, entry.seriesList[2].instances[0], 2, 0, 0);
+  store.runQueue();
+  const thumbnails = entry.seriesList.map((series) => store.loadThumbnail(entry, series));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(asked.filter(({ priority }) => priority === "thumbnail").map(({ sop }) => sop), ["9.1", "9.2", "9.3"]);
+  for (const { give } of asked) give();
+  assert.deepEqual((await Promise.all(thumbnails)).map(({ imageSrc }) => imageSrc), ["blob:thumbnail", "blob:thumbnail", "blob:thumbnail"]);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(store.thumbnailLanes, 0);
+  store.close();
+}));
+
+test("a thumbnail that isn't here is asked for only of a source that brings it for the request", (t) => withDocument(async () => {
+  t.mock.method(URL, "createObjectURL", () => "blob:thumbnail");
+  t.mock.method(URL, "revokeObjectURL", () => {});
+  const { store, entry, asked } = await threeSeries({ arrived: () => false, comesWhenAsked: (study, sop) => study === STUDY && sop === "9.2" });
+  const thumbnails = entry.seriesList.map((series) => store.loadThumbnail(entry, series));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(asked.map(({ sop, priority }) => [sop, priority]), [["9.2", "thumbnail"]]);
+  assert.equal(store.loopActive, false, "it holds no lane while it waits");
+  asked[0].give();
+  assert.deepEqual((await Promise.all(thumbnails)).map((picture) => picture && picture.imageSrc), [null, "blob:thumbnail", null]);
+  store.close();
+}));
+
 test("a thumbnail still queued when the store closes is answered (none)", async () => {
   const { source, store } = made();
   store.headless = true;
