@@ -1,4 +1,4 @@
-// The list "Findings, documents (n)" of a study (src/viewer/object-list.js), closed at first.
+// The list of what a study has beside its images (src/viewer/object-list.js), closed at first.
 const { expect } = require("./fixtures");
 
 /** Opens `list` (an .object-list), if it isn't. */

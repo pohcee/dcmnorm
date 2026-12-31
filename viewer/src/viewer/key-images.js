@@ -4,10 +4,11 @@
  * DVHooks.onKeyImagesChanged(list) (src/viewer/hooks.js; a no-op until a host or a later phase wires a sink), which may store
  * them in the study as a DICOM Key Object Selection (KOS).
  *
- *   - Mark: the star on the pane's HUD (top right, on an image), the K key (active pane, current image/frame), or
+ *   - Mark: the star on the pane's HUD (top right, on an image; gold when it is marked, filled in white when it is only in a key image
+ *     note of the study: what the icon at the top left says, study-objects.js), the K key (active pane, current image/frame), or
  *     right-click a series thumbnail -> "Add to key images" (that series' first image). Marking again unmarks.
- *   - Key images section: #key-images-strip in the sidebar's Findings tab (src/viewer/findings-panel.js owns the tab,
- *     this module the section) lists them as a 2-column grid; click a tile to show it (same view as when it was marked), x to
+ *   - Key images section: #key-images-strip, in the group "Key images" of the open study's list (src/viewer/object-list.js),
+ *     above the notes of others, has them as a 2-column grid; click a tile to show it (same view as when it was marked), x to
  *     remove it, the header's ... menu to clear them. A tile in the study carries a tick, one not stored yet a dot. A tile
  *     shows the pane's capture taken when it was marked; restored ones (reload, other workstation) show their series'
  *     thumbnail from the series panel until opened (then captured), else a placeholder. Removing a stored one takes it out
@@ -25,6 +26,8 @@
  *   KeyImages.list(studyUid?) -> ref[]           the marked ones, in the reference shape that a report keeps
  *   KeyImages.items / setItems(list) / addItems(list) / setStored({"sop:frame": kosSop})   for a save sink
  *   KeyImages.title / setTitle({value, scheme, meaning} | null)   for a save sink (null until it has answered: no dropdown)
+ *   KeyImages.own() -> { studyUid, count, isHeld, name, notes, images } | null   what the list and the icons on the images say of them: notes are the
+ *                                              KOS SOPs that this session knows them to be stored in; images as studyObjects has them
  *   KeyImages.on(cb) -> unsubscribe              cb("add" | "remove", ref)
  *   KeyImages.restore(metadata, user) -> boolean   the user's own newest stored KOS (fromMetadata) as the key images, the title and
  *                                                  the stored ticks; false (nothing changed) when the user has none
@@ -398,14 +401,17 @@
       }
       const ref = paneKeyRef(c);
       const marked = !!ref && ctx.store.has(ref);
+      const names = !marked && ref && c.objectIcons ? c.objectIcons.namesOf("key-images") : []; // the notes that it is in
       const shown = !!ref && offered();
       const key = DV.viewerConfig ? DV.viewerConfig.keyFor("K") : "K";
       const hint = key ? ` (${key})` : "";
-      if ($star[0].dataset.state !== `${shown}:${marked}${hint}`) {
-        $star[0].dataset.state = `${shown}:${marked}${hint}`;
-        $star.toggle(shown).toggleClass("is-key", marked).attr("aria-pressed", String(marked));
-        $star.attr("title", `${marked ? t("Remove from key images") : t("Add to key images")}${hint}`);
-        $star.find(".glyphicon").toggleClass("glyphicon-star", marked).toggleClass("glyphicon-star-empty", !marked);
+      const isNoted = names.length > 0;
+      const state = `${shown}:${marked}${hint}:${names.join("\n")}`;
+      if ($star[0].dataset.state !== state) {
+        $star[0].dataset.state = state;
+        $star.toggle(shown).toggleClass("is-key", marked).toggleClass("is-noted", isNoted).attr("aria-pressed", String(marked));
+        $star.attr("title", [`${marked ? t("Remove from key images") : t("Add to key images")}${hint}`, ...names].join("\n"));
+        $star.find(".glyphicon").toggleClass("glyphicon-star", marked || isNoted).toggleClass("glyphicon-star-empty", !marked && !isNoted);
       }
     });
   }
@@ -459,9 +465,16 @@
   function renderStrip() {
     if (!ctx) return;
     if (DV.viewerExtensions) DV.viewerExtensions.keyImagesMayHaveChanged();
+    const items = ctx.store.items();
+    // The icons on the images say the same as the star.
+    const signature = JSON.stringify([items.map(refKey), [...ctx.notes], ctx.held && ctx.held.name]);
+    if (signature !== ctx.signature) {
+      ctx.signature = signature;
+      if (DV.studyObjects) DV.studyObjects.changed();
+    }
     const $strip = $("#key-images-strip");
     if (!$strip.length) return;
-    const items = ctx.store.items();
+    $strip.toggleClass("is-empty", !items.length && !ctx.held);
     $strip.prop("hidden", false);
     // The tiles are redrawn on every change; the header with the title dropdown stays put, so an autosave's answer cannot
     // close it under the reader.
@@ -469,7 +482,7 @@
       const options = KOS_TITLES.map((title) => `<option value="${esc(title.value)}">${esc(titleText(title))}</option>`).join("");
       const actions = esc(t("Key image actions"));
       $strip.html(`<div class="kis-head">
-          <span class="kis-title"><span class="glyphicon glyphicon-star" aria-hidden="true"></span> ${esc(t("Key images"))} (<span class="kis-count">0</span>)</span>
+          <span class="kis-title"><span class="glyphicon glyphicon-star" aria-hidden="true"></span> ${esc(t("Yours"))} (<span class="kis-count">0</span>)</span>
           <button type="button" class="kis-more-btn" aria-haspopup="menu" aria-label="${actions}" title="${actions}">&#8943;</button>
           <span class="kis-note" title="${esc(t("The title of your key image note. A note already in the study changes at the next Save to study or sign."))}">
             <select id="key-images-title" aria-label="${esc(t("Note title"))}">${options}</select>
@@ -523,7 +536,7 @@
       const ref = items.find((r) => refKey(r) === tile.getAttribute("data-key"));
       if (ref) showPicture(tile.querySelector(".kis-pic"), thumbFor(ref));
     });
-    // The count of "Findings, documents" (object-list.js).
+    // The count of the list (object-list.js).
     try {
       document.dispatchEvent(new CustomEvent("dv:findings-changed"));
     } catch (err) {
@@ -624,7 +637,7 @@
     if (ctx || !studyUid || !grid || !studyStore) return !!ctx;
     const allowed = typeof DV.hasPerm === "function" && DV.hasPerm("study.key_images", config); // eslint-disable-line no-undef
     if (!allowed) return false;
-    ctx = { studyUid, grid, studyStore, store: createItemStore(), thumbs: new Map(), stored: {}, title: null, held: null, listeners: new Set(), missingThumbs: 0 };
+    ctx = { studyUid, grid, studyStore, store: createItemStore(), thumbs: new Map(), stored: {}, notes: new Set(), title: null, held: null, listeners: new Set(), missingThumbs: 0 };
     const $strip = $("#key-images-strip");
     $strip.addClass("key-images-strip");
     $strip.on("click", ".kis-discard-held", () => {
@@ -687,14 +700,32 @@
       refreshStars();
       fillMissingThumbs();
     }, 300);
+    ctx.unfollow = DV.studyObjects ? DV.studyObjects.on(refreshStars) : () => {};
     renderStrip();
     refreshStars();
     return true;
   }
 
+  // Where the marks are stored: also the notes that a later save took the place of.
+  function setStoredIn(map) {
+    ctx.stored = map || {};
+    for (const sop of Object.values(ctx.stored)) if (sop) ctx.notes.add(sop);
+  }
+
+  function own() {
+    if (!ctx || !offered()) return null;
+    const images = new Map();
+    for (const { sop, frame } of ctx.store.items()) {
+      if (!Number.isInteger(frame) || images.get(sop) === null) images.set(sop, null);
+      else images.set(sop, new Set([...(images.get(sop) || []), frame - 1]));
+    }
+    return { studyUid: ctx.studyUid, count: ctx.store.count(), isHeld: !!ctx.held, name: ctx.held ? heldText(ctx.held.name) : t("Your key images"), notes: ctx.notes, images };
+  }
+
   // The viewer closes: its elements go with it.
   function close() {
     if (!ctx) return;
+    ctx.unfollow();
     window.clearInterval(ctx.timer);
     $(document).off(".dvKeyImages");
     ctx = null;
@@ -706,6 +737,7 @@
     toggleActive,
     markState,
     list,
+    own,
     items: () => (ctx ? ctx.store.items() : []),
     setItems(list) {
       if (!ctx) return;
@@ -739,14 +771,14 @@
       const have = new Map(ctx.store.items().map((r) => [refKey(r), r]));
       ctx.store.set(found.items.map((r) => have.get(refKey(r)) || r));
       ctx.title = noteTitle(found.title && found.title.value);
-      ctx.stored = Object.fromEntries(found.items.map((r) => [refKey(r), found.kosSop]));
+      setStoredIn(Object.fromEntries(found.items.map((r) => [refKey(r), found.kosSop])));
       renderStrip();
       refreshStars();
       return true;
     },
     setStored(map) {
       if (!ctx) return;
-      ctx.stored = map || {};
+      setStoredIn(map);
       renderStrip();
     },
     on(cb) {
@@ -759,7 +791,6 @@
       refreshStars();
     },
     isActive: () => !!ctx && offered(),
-    unsavedCount: () => (ctx && offered() ? ctx.store.items().filter((r) => ctx.held || !ctx.stored[refKey(r)]).length : 0),
     isOpen: () => !!ctx, // also when the host's config doesn't offer them
     // Objects have other content or were withdrawn (study-views.js): their pictures go, and come anew from the series panel.
     contentReplaced(sops) {

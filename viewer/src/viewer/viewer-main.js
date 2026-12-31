@@ -255,7 +255,7 @@ async function loadCurrentStudyAndRelated({ live, say, laidOut, savedStates }, w
     studyDate: entry.metadata.StudyDate || "",
     studyTime: entry.metadata.StudyTime || "",
     studyDescription: entry.metadata.StudyDescription || "",
-    modalities: entry.metadata.Modality ? [entry.metadata.Modality] : [],
+    modalities: DV.studySummary(entry).modalities,
     accessionNumber: entry.metadata.AccessionNumber || "",
   }];
 
@@ -501,7 +501,10 @@ function startViewer(source, studyUid, { station = null, events = null, askedAt 
   DV.diagnostics = new DV.Diagnostics({ studyStore, source: studySource });
   seriesPanel = new DV.SeriesPanel(studyStore, "#studies-accordion");
   const [shell, edge] = [".viewer-shell", ".sidebar-edge"].map((selector) => $(selector)[0]);
-  sidebarWidth = shell && edge ? new DV.SidebarWidth({ shell, handle: edge, storage: () => (DV.viewerConfig ? DV.viewerConfig.storage() : window.localStorage) }) : null;
+  sidebarWidth = shell && edge ? new DV.SidebarWidth({
+    shell, handle: edge, toggle: $(".sidebar-fold")[0], storage: () => (DV.viewerConfig ? DV.viewerConfig.storage() : window.localStorage), onSized: () => seriesPanel && seriesPanel.resized(),
+  }) : null;
+  DV.sidebar = sidebarWidth;
   // The toolbar row: what does not fit goes into More tools.
   DV.toolbarOverflow = new DV.ToolbarOverflow({ root: DV.byId("patient-info-bar"), win: window });
 
@@ -756,7 +759,7 @@ function startViewer(source, studyUid, { station = null, events = null, askedAt 
     }
     if (!configOfHost) clientConfig = VIEWER_CLIENT_CONFIG;
     openStudyUid = "";
-    studySource = studyStore = seriesPanel = sidebarWidth = viewportGrid = surfaceManager = hangingController = layoutState = studyArrival = null;
+    DV.sidebar = studySource = studyStore = seriesPanel = sidebarWidth = viewportGrid = surfaceManager = hangingController = layoutState = studyArrival = null;
     loadEvents = revealGate = null;
     DV.toolbarOverflow = DV.diagnostics = DV.segmentations = DV.segmentationEditor = DV.parametricMaps = null;
     return windows;

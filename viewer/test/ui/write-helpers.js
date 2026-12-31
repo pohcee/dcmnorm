@@ -9,7 +9,7 @@
 //                                         -> {id, sop, series}
 //   opfsFiles(page, folderName)           the paths under <folderName>/dcmnorm-viewer, sorted
 //   readStored(page, path)                a stored file of OPFS read with dcmnorm-wasm's readJson (standard format, hex keys)
-//   openFindings(page)                    opens the list "Findings, documents" of the open study
+//   openFindings(page)                    opens the list of the open study's findings and documents
 //   repoFile(name)                        the path of a file of the repo's test/files
 //   openFolder(page, dir)                 hands a folder on disk to the local viewer's folder picker
 //   openFiles(page, files)                hands files on disk to the local viewer's file picker
@@ -163,7 +163,7 @@ async function readStored(page, folderName, relPath) {
   );
 }
 
-// "Findings, documents (n)" of the open study, above its series.
+// The list of the open study's findings and documents, below its series.
 const openFindings = async (page) => {
   const series = page.locator("#sidebar-tab-series");
   if (await series.isVisible() && (await series.getAttribute("aria-selected")) === "false") await series.click();

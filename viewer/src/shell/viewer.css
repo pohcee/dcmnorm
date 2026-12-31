@@ -2570,6 +2570,14 @@
 .dv-viewer:not(#_) [data-dv-off] { display: none !important; }
 .dv-viewer:not(#_) .viewer-shell { display: grid; grid-template-columns: min(var(--dv-sidebar-w, 180px), 50%) minmax(0, 1fr); grid-template-rows: auto auto 1fr; gap: 0; height: calc(100% - var(--dv-top-h) - var(--dv-status-h)); margin-top: var(--dv-top-h); padding: 0; overflow-anchor: none; }
 .dv-viewer:not(#_) .viewer-turned { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 1036; max-width: 420px; padding: 10px 14px; border: 1px solid #f0ad4e; border-radius: 4px; background: #6b4510; color: #fff; font-size: 14px; }
+.dv-viewer:not(#_) .viewer-shell.sidebar-hidden:not(.no-sidebar) { grid-template-columns: 18px minmax(0, 1fr); }
+.dv-viewer:not(#_) .viewer-shell.sidebar-hidden > :is(.viewer-card-series, .sidebar-edge), .dv-viewer:not(#_) .viewer-shell.no-sidebar > .sidebar-fold, .dv-viewer:not(#_) :is(.dv-phone, .dv-touch) .sidebar-fold { display: none; }
+.dv-viewer:not(#_) .sidebar-fold { grid-row: 3; grid-column: 1; align-self: start; justify-self: end; z-index: 3; width: 22px; height: 22px; margin: 7px 4px 0 0; padding: 0; border: 0; border-radius: 4px; background: none; color: var(--text-muted); font-size: 10px; line-height: 22px; }
+.dv-viewer:not(#_) .sidebar-fold:hover, .dv-viewer:not(#_) .sidebar-fold:focus-visible { background: color-mix(in srgb, var(--primary-color) 25%, transparent); color: #fff; outline: none; }
+.dv-viewer:not(#_) .viewer-shell:not(.dv-touch *, .dv-phone *) .sidebar-tabs { margin-right: 30px; }
+.dv-viewer:not(#_) .sidebar-tabs:not(:has(.btn:not([hidden], [data-dv-off]) ~ .btn:not([hidden], [data-dv-off]))) ~ .sidebar-pane > .card-header { padding-right: 32px; }
+.dv-viewer:not(#_) .viewer-shell.sidebar-hidden > .sidebar-fold { align-self: stretch; width: 18px; height: auto; margin: 0; border-right: 1px solid var(--border-color); border-radius: 0; background: var(--card-bg); }
+.dv-viewer:not(#_) .sidebar-hidden > .sidebar-fold > .glyphicon { transform: rotate(180deg); }
 .dv-viewer:not(#_) .viewer-shell.no-sidebar { grid-template-columns: 0 minmax(0, 1fr); }
 .dv-viewer:not(#_) .viewer-card { background: var(--card-bg); overflow: hidden; display: flex; flex-direction: column; min-height: 0; height: 100%; }
 .dv-viewer:not(#_) .viewer-card-series { grid-row: 3; grid-column: 1; }
@@ -2817,13 +2825,13 @@
 .dv-viewer:not(#_) .patient-info-bar .meta-item { display: flex; align-items: baseline; gap: 5px; min-width: 0; max-width: 100%; }
 .dv-viewer:not(#_) .patient-info-bar .meta-label { color: var(--text-muted); white-space: nowrap; flex-shrink: 0; }
 .dv-viewer:not(#_) .patient-info-bar .meta-value { color: var(--text-light); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.dv-viewer:not(#_) .thumb-grid { display: grid; grid-template-columns: 1fr; gap: 4px; }
-.dv-viewer:not(#_) .object-list { margin-bottom: 4px; border: 1px solid var(--border-color); border-radius: 6px; background: var(--navbar-bg); color: var(--text-light); font-size: 12px; }
+.dv-viewer:not(#_) .thumb-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
+.dv-viewer:not(#_) .object-list { margin-top: 4px; border: 1px solid var(--border-color); border-radius: 6px; background: var(--navbar-bg); color: var(--text-light); font-size: 12px; }
 .dv-viewer:not(#_) .object-list[hidden], .dv-viewer:not(#_) .ol-body[hidden], .dv-viewer:not(#_) .ol-row [hidden] { display: none; }
 .dv-viewer:not(#_) .ol-head { display: flex; align-items: center; gap: 4px; width: 100%; padding: 6px 5px; border: 0; border-radius: 6px; background: none; color: inherit; text-align: start; }
 .dv-viewer:not(#_) .ol-head .glyphicon { flex: none; color: var(--text-muted); font-size: 9px; }
 .dv-viewer:not(#_) .ol-head[aria-expanded="true"] .glyphicon { transform: rotate(90deg); }
-.dv-viewer:not(#_) .ol-title { flex: 1 1 auto; min-width: 0; overflow: hidden; font-size: 11.5px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.dv-viewer:not(#_) .ol-title { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; font-size: 11.5px; font-weight: 600; line-height: 1.3; }
 .dv-viewer:not(#_) .ol-count { color: var(--text-muted); }
 .dv-viewer:not(#_) .ol-head.has-active[aria-expanded="false"] { box-shadow: 0 0 0 1px var(--primary-color); }
 .dv-viewer:not(#_) .ol-head:focus-visible, .dv-viewer:not(#_) .ol-open:focus-visible, .dv-viewer:not(#_) .ol-icon:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -2px; }
@@ -2832,7 +2840,7 @@
 .dv-viewer:not(#_) .ol-heading-name { display: flex; flex: 1 1 auto; min-width: 0; white-space: pre; }
 .dv-viewer:not(#_) .ol-heading-name > :first-child { overflow: hidden; text-overflow: ellipsis; }
 .dv-viewer:not(#_) .ol-heading-name > :last-child:not(:first-child) { flex: none; }
-.dv-viewer:not(#_) .object-list:has(.ol-row) #findings-measurements.is-empty { display: none; }
+.dv-viewer:not(#_) .object-list:has(.ol-row) :is(#findings-measurements, #key-images-strip).is-empty, .dv-viewer:not(#_) .object-list:has(#key-images-strip:not(.is-empty, [hidden])) #findings-measurements.is-empty, .dv-viewer:not(#_) #key-images-strip.is-empty > .kis-head { display: none; }
 .dv-viewer:not(#_) .ol-rows { margin: 0; padding: 0; list-style: none; }
 .dv-viewer:not(#_) .ol-row { cursor: pointer; position: relative; display: flex; align-items: center; min-height: 24px; border-radius: 4px; }
 .dv-viewer:not(#_) .ol-row:hover { background: color-mix(in srgb, var(--primary-color) 15%, transparent); }
@@ -2911,8 +2919,8 @@
 .dv-viewer:not(#_) .thumb-item.active { border-color: var(--primary-color); box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary-color) 25%, transparent); }
 .dv-viewer:not(#_) .thumb-item .line-small { font-size: 11px; line-height: 1.1; color: var(--text-muted); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .dv-viewer:not(#_) .thumb-item .thumb-title { display: block; overflow-wrap: anywhere; margin-bottom: 2px; font-size: 13px; line-height: 1.2; }
-.dv-viewer:not(#_) .series-thumb-media { height: 92px; border: 1px solid var(--border-color); border-radius: 4px; margin-bottom: 6px; background: var(--bg-darker); display: flex; align-items: center; justify-content: center; overflow: hidden; position: relative; }
-.dv-viewer:not(#_) .series-thumb-media img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.dv-viewer:not(#_) .series-thumb-media { aspect-ratio: 146 / 92; min-height: 92px; border: 1px solid var(--border-color); border-radius: 4px; margin-bottom: 6px; background: var(--bg-darker); display: flex; align-items: center; justify-content: center; overflow: hidden; position: relative; }
+.dv-viewer:not(#_) .series-thumb-media img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; display: block; }
 .dv-viewer:not(#_) .series-thumb-icon { font-size: 30px; color: var(--text-muted); }
 .dv-viewer:not(#_) .thumb-overlay { position: absolute; top: 0; left: 0; right: 0; bottom: 0; display: flex; align-items: flex-start; justify-content: space-between; padding: 4px; pointer-events: none; background: linear-gradient(135deg, rgba(0, 0, 0, 0.3) 0%, transparent 60%); z-index: 2; }
 .dv-viewer:not(#_) .thumb-badge { background: rgba(0, 0, 0, 0.65); border-radius: 3px; padding: 2px 4px; font-size: 9px; font-weight: 600; color: #e5ebf6; border: 1px solid rgba(255, 255, 255, 0.2); }
@@ -3307,11 +3315,11 @@
 .dv-viewer:not(#_) .diagnostics-panel { position: fixed; right: 0; bottom: var(--dv-status-h); left: 0; z-index: 1034; height: 110px; border-top: 1px solid var(--border-color); background: var(--card-bg); color: var(--text-light); font-size: 11px; line-height: 1.5; }
 .dv-viewer:not(#_) .diagnostics-panel[hidden] { display: none; }
 @container dv-viewer (max-width: 900px) or (max-height: 560px) {
-  .dv-viewer:not(#_) .viewer-shell.diagnostics-open:not(.no-sidebar) { height: calc(100% - var(--dv-top-h) - var(--dv-status-h)); }
-  .dv-viewer:not(#_) .viewer-shell:not(.no-sidebar) > .diagnostics-panel { position: relative; inset: auto; z-index: 3; grid-row: 3; grid-column: 1; height: auto; min-height: 0; overflow: hidden; border-top: 0; }
-  .dv-viewer:not(#_) .viewer-shell:not(.no-sidebar) > .diagnostics-panel .diagnostics-table { flex-direction: column; gap: 8px; }
-  .dv-viewer:not(#_) .viewer-shell.diagnostics-open.no-sidebar { height: calc(100% - var(--dv-top-h) - var(--dv-status-h) - 54px); }
-  .dv-viewer:not(#_) .viewer-shell.no-sidebar > .diagnostics-panel { height: 54px; }
+  .dv-viewer:not(#_) .viewer-shell.diagnostics-open:not(.no-sidebar, .sidebar-hidden) { height: calc(100% - var(--dv-top-h) - var(--dv-status-h)); }
+  .dv-viewer:not(#_) .viewer-shell:not(.no-sidebar, .sidebar-hidden) > .diagnostics-panel { position: relative; inset: auto; z-index: 3; grid-row: 3; grid-column: 1; height: auto; min-height: 0; overflow: hidden; border-top: 0; }
+  .dv-viewer:not(#_) .viewer-shell:not(.no-sidebar, .sidebar-hidden) > .diagnostics-panel .diagnostics-table { flex-direction: column; gap: 8px; }
+  .dv-viewer:not(#_) .viewer-shell.diagnostics-open:is(.no-sidebar, .sidebar-hidden) { height: calc(100% - var(--dv-top-h) - var(--dv-status-h) - 54px); }
+  .dv-viewer:not(#_) .viewer-shell:is(.no-sidebar, .sidebar-hidden) > .diagnostics-panel { height: 54px; }
 }
 .dv-viewer:not(#_) .diagnostics-panel > .close { position: absolute; top: 2px; right: 18px; z-index: 1; color: var(--text-light); opacity: 0.8; }
 .dv-viewer:not(#_) .diagnostics-table { display: flex; gap: 24px; height: 100%; overflow: auto; padding: 6px 48px 6px 10px; }
@@ -3348,6 +3356,8 @@
 @container dv-viewer (max-width: 900px) {
   .dv-viewer:not(#_) .viewer-shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto 35cqh 1fr; }
   .dv-viewer:not(#_) .viewer-shell.no-sidebar { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto 0 1fr; }
+  .dv-viewer:not(#_) .viewer-shell.sidebar-hidden:not(.no-sidebar) { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto 22px 1fr; }
+  .dv-viewer:not(#_) .viewer-shell.sidebar-hidden > .sidebar-fold { width: 100%; }
   .dv-viewer:not(#_) .viewer-card-series { grid-row: 3; grid-column: 1; }
   .dv-viewer:not(#_) .viewer-card-viewport { grid-row: 4; grid-column: 1; }
   .dv-viewer:not(#_) .sidebar-edge { display: none; }
@@ -3587,6 +3597,7 @@
 .dv-viewer:not(#_) .kis-remove:hover, .dv-viewer:not(#_) .kis-remove:focus { color: #ff6b6b; opacity: 1; }
 .dv-viewer:not(#_) .hud-key { pointer-events: auto; cursor: pointer; display: block; margin: 0 0 4px auto; width: 24px; height: 24px; border-radius: 50%; border: 1px solid rgba(255,255,255,.35); background: rgba(0,0,0,.55); color: #fff; padding: 0; font-size: 12px; }
 .dv-viewer:not(#_) .hud-key:hover { background: rgba(0,0,0,.8); border-color: rgba(255,255,255,.65); }
+.dv-viewer:not(#_) .hud-key.is-noted { border-color: #fff; }
 .dv-viewer:not(#_) .hud-key.is-key { color: #ffb547; border-color: #ffb547; }
 .dv-viewer:not(#_) .kis-menu { position: fixed; z-index: 2000; background: #222; border: 1px solid #555; border-radius: 3px; padding: 2px 0; min-width: 170px; }
 .dv-viewer:not(#_) .kis-menu button { display: block; width: 100%; text-align: left; background: none; border: 0; color: #eee; padding: 5px 12px; font-size: 12px; }
@@ -3766,7 +3777,7 @@
 .dv-viewer:not(#_).dv-phone .study-panel-warning { min-height: 44px; padding-top: 0; padding-bottom: 0; }
 .dv-viewer:not(#_).dv-phone .thumb-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .dv-viewer:not(#_).dv-phone .thumb-item { min-height: 0; padding: 6px; }
-.dv-viewer:not(#_).dv-phone .series-thumb-media { height: 104px; }
+.dv-viewer:not(#_).dv-phone .series-thumb-media { aspect-ratio: auto; height: 104px; }
 .dv-viewer:not(#_).dv-phone .thumb-item .thumb-title { font-size: 13px; }
 .dv-viewer:not(#_).dv-phone.local-opened #patient-info-bar { --tb-h: 44px; --tb-icon: 20px; --tb-font: 15px; position: fixed; left: 0; right: 0; bottom: 0; z-index: 1036; height: var(--dv-phone-bar-h); padding: 2px max(4px, var(--dv-safe-right)) var(--dv-safe-bottom) max(4px, var(--dv-safe-left)); gap: 0; border: 0; border-top: 1px solid var(--border-color); background: var(--navbar-bg); font-size: 15px; }
 .dv-viewer:not(#_).dv-phone.dv-phone-land.local-opened #patient-info-bar { --tb-h: 40px; }

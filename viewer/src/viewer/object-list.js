@@ -1,16 +1,18 @@
 /**
- * "Findings, documents (n)": what a study has beside its images, in one list above its thumbnails, closed at first (SeriesPanel has one for each study).
+ * What a study has beside its images, in one list below its thumbnails, closed at first (SeriesPanel has one for each study). Its title names what is in
+ * it: "Documents, Key images (5)"; "Findings, documents" while there is nothing.
  *
  * Grouped by type, newest first in a group. A row is one line: the icon turns it on and off (filled: on), the name shows it. The whole name, with the
  * modality, the date and why something can't be shown, is in a tip: under the pointer, by keyboard focus, and where a finger is held.
- * The open study's has its measurements (findings-panel.js) and key images (key-images.js) too: their elements are moved into it.
+ * The open study's has its measurements (findings-panel.js) and the reader's own key images (key-images.js) too: their elements are moved into it. The
+ * note that those are stored in is no row of its own: its images are there already.
  *
  * DV.ObjectList
  *   new ObjectList({ host, studyUid, isOpenStudy, show, textOf, tryAgain, onToggled })   host: the element it fills
  *     show(object)         shows its series in the active pane    textOf(series) -> what is said of one still arriving, or that failed
  *   render(entry), refresh(entry) (when something changed), setOpen(open, { byReader }), isOpen, elementOf(seriesIndex), setActive(indices), fill(el, html), close()
  *   ObjectList.isListed(series)   whether a series is in the list and has no thumbnail: none of its objects is an image
- *   ObjectList.groupsOf(objects), ObjectList.split(names), ObjectList.rowHtml(object, ...)
+ *   ObjectList.groupsOf(objects), ObjectList.titleOf(groups, isMeasured), ObjectList.split(names), ObjectList.rowHtml(object, ...)
  */
 (function (DV) {
   "use strict";
@@ -18,10 +20,10 @@
   const { t } = typeof DVI18n !== "undefined" ? DVI18n : require("./i18n.js");
 
   const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-  // In the order of the list. `after`: below the key images' pictures.
+  // In the order of the list. `after`: below the reader's own key images.
   const GROUPS = [
     { kind: "document", icon: "file-alt", heading: () => t("Documents") },
-    { kind: "key-images", icon: "star", heading: () => t("Key image notes"), modality: "KO" },
+    { kind: "key-images", icon: "star", heading: () => t("Key images"), modality: "KO", after: true },
     { kind: "presentation-state", icon: "adjust", heading: () => t("Presentation states"), modality: "PR", after: true },
     { kind: "segmentation", icon: "clone", heading: () => t("Segmentations"), after: true },
     { kind: "parametric-map", icon: "fire", heading: () => t("Parametric maps"), after: true },
@@ -45,6 +47,12 @@
         .sort((a, b) => (a.object.date === b.object.date ? a.i - b.i : a.object.date < b.object.date ? 1 : -1)).map(({ object }) => object);
       return { kind, heading: heading(), modality, after, objects: of };
     }).filter((group) => group.objects.length);
+  }
+
+  /** What the list is called: the kinds of what is in it, in its order. */
+  function titleOf(groups, isMeasured = false) {
+    const kinds = [isMeasured && t("Measurements"), ...groups.map(({ heading }) => heading)].filter(Boolean);
+    return kinds.join(", ") || t("Findings, documents");
   }
 
   /** Each name as [start, end]: only the start is cut where there is no room. An end where another name starts the same. */
@@ -95,10 +103,10 @@
       const id = `object-list-${String(studyUid).replace(/[^a-zA-Z0-9]/g, "-")}`;
       host.innerHTML = `<button type="button" class="ol-head" aria-expanded="false" aria-controls="${id}">
           <span class="glyphicon glyphicon-chevron-right" aria-hidden="true"></span><span class="ol-title">${esc(t("Findings, documents"))}</span><span class="ol-count"></span></button>
-        <div class="ol-body" id="${id}" hidden><div class="ol-mine"></div><div class="ol-groups"></div><div class="ol-pictures"></div><div class="ol-groups"></div></div>`;
+        <div class="ol-body" id="${id}" hidden><div class="ol-mine"></div><div class="ol-groups"></div><div class="ol-groups"></div><div class="ol-pictures"></div><div class="ol-groups"></div></div>`;
       this.head = host.querySelector(".ol-head");
       this.body = host.querySelector(".ol-body");
-      [this.before, this.after] = host.querySelectorAll(".ol-groups");
+      [this.before, this.keyHead, this.after] = host.querySelectorAll(".ol-groups");
       this.head.addEventListener("click", () => this.setOpen(!this.isOpen, { byReader: true }));
       host.addEventListener("click", (event) => this._clicked(event));
       for (const type of ["pointerover", "focusin"]) host.addEventListener(type, (event) => this._over(event));
@@ -137,6 +145,11 @@
       return (this.isOpenStudy && typeof DVFindingsPanel !== "undefined" && DVFindingsPanel.files && DVFindingsPanel.files()) || { sops: new Set(), unsaved: 0 }; // eslint-disable-line no-undef
     }
 
+    /** The reader's own key images, which are pictures and no rows: { count, notes, isHeld }, or null where there are none to show. */
+    _marked() {
+      return (this.isOpenStudy && DV.KeyImages && DV.KeyImages.own && DV.KeyImages.own()) || null;
+    }
+
     rowOf(object, names = null) {
       const series = this.entry && this.entry.seriesList[object.seriesIndex];
       const isPdf = object.kind === "document" && !!series && (series.instances || []).some((inst) => inst.sopInstanceUID === object.sop && inst.kind === "pdf");
@@ -146,26 +159,46 @@
 
     render(entry = this.entry) {
       this.entry = entry;
-      const objects = this.objects();
-      const { sops, unsaved } = this._measured();
       const isPanel = !DV.viewerConfig || !DV.viewerConfig.panelOff("findings");
-      const pictures = this.isOpenStudy && isPanel && DV.KeyImages && DV.KeyImages.unsavedCount ? DV.KeyImages.unsavedCount() : 0;
-      const count = objects.length + (isPanel && unsaved ? 1 : 0) + (pictures ? 1 : 0);
-      const text = String(count);
-      const counter = this.host.querySelector(".ol-count");
-      if (counter.textContent !== text) counter.textContent = text;
+      const marked = isPanel ? this._marked() : null;
+      const isMarked = !!marked && (marked.count > 0 || marked.isHeld);
+      const objects = this.objects().filter((object) => !(isMarked && !marked.isHeld && object.kind === "key-images" && marked.notes.has(object.sop)));
+      const { sops, unsaved } = this._measured();
+      const isOfMeasurements = (object) => isPanel && object.sops.some((sop) => sops.has(sop));
+      const count = objects.length + (isPanel && unsaved ? 1 : 0) + (isMarked ? 1 : 0);
+      const groups = groupsOf(objects.filter((object) => !isOfMeasurements(object)));
+      const at = GROUPS.findIndex(({ kind }) => kind === "key-images");
+      if ((isMarked || (marked && !count)) && !groups.some(({ kind }) => kind === "key-images")) {
+        const next = groups.findIndex(({ kind }) => GROUPS.findIndex((group) => group.kind === kind) > at);
+        groups.splice(next < 0 ? groups.length : next, 0, { kind: "key-images", heading: GROUPS[at].heading(), modality: "", after: true, objects: [] });
+      }
+      const title = count ? titleOf(groups, isPanel && (unsaved > 0 || objects.some(isOfMeasurements))) : titleOf([]);
+      this._write(".ol-count", String(count));
+      this._write(".ol-title", title);
+      this.head.title = title;
       this.host.hidden = !count && !(this.isOpenStudy && isPanel);
-      const groups = groupsOf(objects.filter((object) => !isPanel || !object.sops.some((sop) => sops.has(sop))));
-      for (const [el, isAfter] of [[this.before, false], [this.after, true]]) {
-        const html = groups.filter((group) => group.after === isAfter).map((group) => {
-          const names = split(group.objects.map((object) => object.name));
-          return `<div class="ol-group"><div class="ol-heading">${allHtml(group, group.objects.filter(DV.studyObjects.isTogether).map((object) => DV.studyObjects.isShown(object)))}<span class="ol-heading-name"><span>${esc(group.heading)}</span>${group.modality ? `<span> · ${esc(group.modality)}</span>` : ""}</span><span>${group.objects.length}</span></div><ul class="ol-rows">${group.objects.map((object, i) => this.rowOf(object, names[i])).join("")}</ul></div>`;
-        }).join("");
+      // The reader's own key images are between the heading of their group and its notes.
+      const headingOf = (group) => `<div class="ol-heading">${allHtml(group, group.objects.filter(DV.studyObjects.isTogether).map((object) => DV.studyObjects.isShown(object)))}<span class="ol-heading-name"><span>${esc(group.heading)}</span>${group.modality ? `<span> · ${esc(group.modality)}</span>` : ""}</span>${group.objects.length ? `<span>${group.objects.length}</span>` : ""}</div>`;
+      const rowsOf = (group) => {
+        const names = split(group.objects.map((object) => object.name));
+        return group.objects.length ? `<ul class="ol-rows">${group.objects.map((object, i) => this.rowOf(object, names[i])).join("")}</ul>` : "";
+      };
+      const htmlOf = (group) => `<div class="ol-group">${group.kind === "key-images" ? "" : headingOf(group)}${rowsOf(group)}</div>`;
+      for (const [el, html] of [
+        [this.before, groups.filter((group) => !group.after).map(htmlOf).join("")],
+        [this.keyHead, groups.filter((group) => group.kind === "key-images").map(headingOf).join("")],
+        [this.after, groups.filter((group) => group.after).map(htmlOf).join("")],
+      ]) {
         if (this._html.get(el) === html) continue;
         this._html.set(el, html);
         this._fill(el, html);
       }
       this._decorate();
+    }
+
+    _write(selector, text) {
+      const el = this.host.querySelector(selector);
+      if (el.textContent !== text) el.textContent = text;
     }
 
     // The keyboard stays on the row where it was.
@@ -340,6 +373,7 @@
 
   ObjectList.isListed = isListed;
   ObjectList.groupsOf = groupsOf;
+  ObjectList.titleOf = titleOf;
   ObjectList.split = split;
   ObjectList.rowHtml = rowHtml;
   DV.ObjectList = ObjectList;

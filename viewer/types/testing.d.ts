@@ -308,7 +308,7 @@ export function viewerPage(element: Element): {
   note(n?: number): string;
   /** The series of the series panel that have images, in order. */
   series(): Element[];
-  /** The rows of "Findings, documents", in order, whether the list is open or not. */
+  /** The rows of the list of findings and documents, in order, whether the list is open or not. */
   objects(): { kind: string; name: string; open(): void }[];
   patient(): string;
   measurements(n?: number): (string | null)[];

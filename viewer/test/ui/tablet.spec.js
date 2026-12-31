@@ -152,7 +152,7 @@ test("upright: the series list opens over the images, which keep their size; a c
   await expect(card).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(card).toBeHidden();
-  // The name of a row in "Findings, documents" is a choice too; holding it, for the whole name, is none.
+  // The name of a row in the list of findings and documents is a choice too; holding it, for the whole name, is none.
   const document_ = page.locator("#viewer .ol-row[data-object-kind='document']").first();
   await tap(toggle);
   await tap(page.locator("#viewer .ol-head").first());
