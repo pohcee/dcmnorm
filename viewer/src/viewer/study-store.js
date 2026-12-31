@@ -67,7 +67,7 @@ function classifyInstanceKind(instance) {
   if (sopClassUID === PARAMETRIC_MAP_SOP_CLASS_UID && !plainSegmentations.has(String(instance.SOPInstanceUID || "").trim())) return "map";
   if (isPdfSopClassUid(sopClassUID) || !!instance.EncapsulatedDocument) return "pdf";
   if (isKeyObjectSelectionSopClassUid(sopClassUID)) return "kos";
-  if (isStructuredReportSopClassUid(sopClassUID)) return "sr";
+  if (isStructuredReportSopClassUid(sopClassUID) || seriesParts().isReportInCapture(instance)) return "sr";
   if (isPresentationStateSopClassUid(sopClassUID)) return "pr";
   const rows = Number(instance.Rows);
   const cols = Number(instance.Columns);

@@ -171,6 +171,7 @@ export function syntheticImage({ study, series, sop, levels, number = 1, seriesN
     "00080030": one("TM", "101500"),
     "00080050": one("SH", "SYN0090"),
     "00080060": one("CS", "CT"),
+    ...(levels.length > 1 ? { "00080064": one("CS", "SD") } : {}), // the pages of a scanned document
     "00081030": one("LO", description),
     "0008103E": one("LO", seriesDescription),
     "00100010": { vr: "PN", Value: [{ Alphabetic: patient.name }] },

@@ -384,6 +384,7 @@ globalThis.DVI18n.add("es-419", {
   "This document": "Este documento",
   "This image": "Esta imagen",
   "Documents ({count})": "Documentos ({count})",
+  "Show captured images ({count})": "Mostrar imágenes capturadas ({count})",
   "no data": "sin datos",
   "This PDF can't be shown: {reason}": "No se puede mostrar este PDF: {reason}",
   "This PDF can't be shown.": "No se puede mostrar este PDF.",

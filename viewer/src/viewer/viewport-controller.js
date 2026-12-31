@@ -8641,6 +8641,6 @@ if (DV.studyViews) {
 }
 
 // What other files use.
-Object.assign(DV, { closeMetadataDialog, vcHasOverlayPlane, vcNotAboutAFrame, vcIsColorImage, vcColorPassthroughEligible, vcOnPlayback, VC_WINDOW_LEVEL_DEFAULT_INDEX,
+Object.assign(DV, { closeMetadataDialog, vcRenderSrDocument, vcHasOverlayPlane, vcNotAboutAFrame, vcIsColorImage, vcColorPassthroughEligible, vcOnPlayback, VC_WINDOW_LEVEL_DEFAULT_INDEX,
   VC_WINDOW_LEVEL_AUTO_INDEX, vcOrientationLabelForVector, ViewportController, copyInstanceMetadataJson });
 })((globalThis.DV = globalThis.DV || {}), globalThis.DV.$);

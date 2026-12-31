@@ -3792,11 +3792,23 @@ the documents window, the study picker) goes through `DVDateFormat` (`src/viewer
 - `DVDateFormat.format(da)` writes a whole, real calendar date (eight digits, a month 1 to 12 and a day that month has, leap years included) in the format. Anything else
   is shown **as stored**: a year only, `2026.12.01`, month 13, text. A missing date is empty.
 
-**Documents.** The patient bar shows **Documents (N)** when the study of the active pane holds Encapsulated PDFs or Secondary Capture
-images (`src/viewer/documents-window.js`). The button opens a window of its own: an empty same-origin popup that the viewer fills and
-drives, so it also exists in a viewer of local files. N is the number of rows the window lists: one per PDF or SC image, in the series
-list's order (one image with a position and an orientation, a slice of a color map saved as Secondary Capture, say, is no document unless the host gives it a title or an order), titled by the document's own title, else its series description. A host's storage may give titles and an order of its own
-([viewer-host-contract.md](viewer-host-contract.md) section 3.1).
+<a id="documents-window"></a>**Documents.** The patient bar shows **Documents (N)** when the study of the active pane holds documents
+(`src/viewer/documents-window.js`). The button opens a window of its own: an empty same-origin popup that the viewer fills and
+drives, so it also exists in a viewer of local files. N is the number of documents, which the window lists in the series list's order,
+titled by the document's own title, else its series description. A host's storage may give titles and an order of its own
+([viewer-host-contract.md](viewer-host-contract.md) section 3.1). Documents are:
+
+- Encapsulated PDFs.
+- Secondary Capture images that something calls a document: the host (a title or an order), a Conversion Type of `SD` (scanned document), the Modality
+  `DOC`, or a Document Title or series description with a phrase such as "dose report", "patient protocol", "consent form" or "referral" (in English,
+  Spanish, Portuguese or French; "report" or "dose" alone doesn't count, nor does a name when the Image Type says that it is a rendering: `VRT`, `MIP`, `MPR`, `3D`).
+- Structured reports that a scanner stored as Secondary Capture (Value Type `CONTAINER` and a Content Sequence). They are shown as text: the picture in such a
+  file is only a drawing of a page. Everywhere else in the viewer they are reports too, not images. Other structured reports are only in
+  [the list below the series](#findings-documents).
+
+Every other Secondary Capture is a **captured image**, such as a picture of a 3D view that a workstation saved, whatever its Conversion Type and however many frames it has.
+It has its thumbnail beside the images and isn't counted here. The window's **Show captured images (n)** lists them after the documents; it is off each time the
+window opens. A single image with a position and an orientation (a slice of a color map, say) isn't among them. A study with captured images alone has no button.
 
 - Its title and name carry the patient and the study: `Documents - SYNTHETIC ALPHA - CT CHEST, 2026-11-01`. At its top
   are the study's own patient and, where a source names the patient's studies, what of that isn't as in the open study

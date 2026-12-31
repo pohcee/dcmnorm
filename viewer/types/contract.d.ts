@@ -165,7 +165,7 @@ export interface InstanceState {
   /** Fingerprint of the header as given. */
   headerContent?: string;
   error?: { code: string; message: string; retrying: boolean };
-  /** Of a document (an Encapsulated PDF, a Secondary Capture): what the documents window calls it, in place of what the object says. */
+  /** Of a document (an Encapsulated PDF, a Secondary Capture): what the documents window calls it, in place of what the object says. A Secondary Capture with a title or an order is a document. */
   title?: string;
   /** Of a document: its place in the documents window, lowest first. Those without one come after, in the study's order. */
   order?: number;

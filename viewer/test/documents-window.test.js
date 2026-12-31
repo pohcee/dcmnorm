@@ -11,7 +11,7 @@ const patientA = { PatientID: "SYN-A", PatientName: "SYNTHETIC^ALPHA", PatientBi
 const patientB = { PatientID: "SYN-B", PatientName: "SYNTHETIC^BRAVO", PatientBirthDate: "19800202" };
 
 function inst(study, series, sop, kind, extra = {}) {
-  return { studyInstanceUID: study, seriesInstanceUID: series, sopInstanceUID: sop, kind, modality: extra.modality || "", sopClassUID: extra.sopClassUID || "" };
+  return { studyInstanceUID: study, seriesInstanceUID: series, sopInstanceUID: sop, kind, modality: "", sopClassUID: "", ...extra };
 }
 function entry(study, patient, parts, raw = []) {
   return {
@@ -24,7 +24,7 @@ function twoDocsStudy(study = "1.1", patient = patientA) {
   return entry(study, patient, [
     { seriesInstanceUID: `${study}.1`, seriesDescription: "Series 1", instances: [inst(study, `${study}.1`, `${study}.1.1`, "image", { modality: "CT" })] },
     { seriesInstanceUID: `${study}.5`, seriesDescription: "Report", instances: [inst(study, `${study}.5`, `${study}.5.1`, "pdf", { sopClassUID: PDF_CLASS })] },
-    { seriesInstanceUID: `${study}.7`, seriesDescription: "Scan", instances: [inst(study, `${study}.7`, `${study}.7.1`, "image", { modality: "SC", sopClassUID: SC_CLASS })] },
+    { seriesInstanceUID: `${study}.7`, seriesDescription: "Scan", instances: [inst(study, `${study}.7`, `${study}.7.1`, "image", { modality: "SC", sopClassUID: SC_CLASS, conversionType: "SD" })] },
   ]);
 }
 
@@ -101,10 +101,89 @@ test("a slice saved as Secondary Capture is no document, unless the host calls i
   h.source.instanceState = (_, sop) => ({ state: "complete", ...(sop === `${uid}.2` ? { title: "Map" } : {}) });
   h.api.update();
   assert.deepEqual(h.api.list().map((d) => d.title), ["Report", "Scan", "Map"]);
-  // One position says nothing of many frames: a document.
+  // One position says nothing of many frames: a captured image, which the window can list.
   study.metadata.series.at(-1).instances[2].NumberOfFrames = 3;
+  const [, , , ...slices] = DVDocumentsWindow.listDocuments(study);
+  assert.deepEqual(slices.map((d) => [!!d.isSlice, !!d.isCapture]), [[true, true], [false, true]]);
+});
+
+test("a Secondary Capture is a document when its file or the host says so", () => {
+  const isDocument = (extra, description = "Series 9") => {
+    const study = entry("1.1", patientA, [{ seriesInstanceUID: "1.1.9", seriesDescription: description, instances: [inst("1.1", "1.1.9", "1.1.9.1", "image", { modality: "CT", sopClassUID: SC_CLASS, ...extra })] }]);
+    return !DVDocumentsWindow.listDocuments(study)[0].isCapture;
+  };
+  assert.equal(isDocument({}), false);
+  assert.equal(isDocument({ conversionType: "WSD" }), false);
+  assert.equal(isDocument({ conversionType: "SD" }), true);
+  assert.equal(isDocument({ conversionType: ["SD"] }), true);
+  assert.equal(isDocument({ modality: "DOC" }), true);
+  for (const name of ["Dose Report", "DOSE_INFO", "Patient Protocol", "Scanned page", "Consent form", "ORDER-FORM", "Worksheet", "Referral", "Clinical history", "Questionnaire", "Informe de dosis", "Relatório de dose", "Compte rendu"]) assert.equal(isDocument({ conversionType: "WSD" }, name), true, name);
+  for (const name of ["3D MIP", "Report Figures", "Report", "Deformity", "Transform", "Low Dose Chest MIP", "Dose map", "History", "Form", "CT scan"]) assert.equal(isDocument({ conversionType: "WSD" }, name), false, name);
+  const screen = ["DERIVED", "SECONDARY", "SCREEN SAVE"];
+  assert.equal(isDocument({ imageType: screen }, "Dose Report"), true);
+  // A rendering is none for a word in its name; Conversion Type still counts.
+  for (const imageType of [["DERIVED", "SECONDARY", "OTHER", "CSA VRT"], "DERIVED\\SECONDARY\\MIP", "DERIVED\\SECONDARY\\3D\\VOLR"]) {
+    assert.equal(isDocument({ imageType }, "Dose Report"), false, String(imageType));
+    assert.equal(isDocument({ imageType, conversionType: "SD" }, "Dose Report"), true);
+  }
+});
+
+// Study 1.1 with `count` pictures of a workstation.
+function withCaptures(count) {
+  const study = twoDocsStudy();
+  const uid = "1.1.9";
+  study.seriesList.push({ seriesInstanceUID: uid, seriesDescription: "3D MIP", instances: Array.from({ length: count }, (_, i) => inst("1.1", uid, `${uid}.${i + 1}`, "image", { modality: "CT", sopClassUID: SC_CLASS, conversionType: "WSD" })) });
+  return study;
+}
+
+test("captured images aren't counted, and are listed after the documents while the reader wants them", () => {
+  const h = harness({ studies: [withCaptures(40)], active: "1.1", current: "1.1" });
   h.api.update();
-  assert.deepEqual(h.api.list().map((d) => d.title), ["Report", "Scan", "Map", "TRAM"]);
+  assert.equal(h.button.textContent, "Documents (2)");
+  h.api.open();
+  const doc = h.popups[0].document;
+  doc.getElementById = () => ({ focus() {} });
+  const all = (tag) => collect(doc.body).filter((n) => n.tag === tag);
+  assert.equal(all("section").length, 2);
+  assert.match(all("span").map((n) => n.textContent).join(), /Show captured images \(40\)/);
+  const tick = (on) => { const [box] = all("input"); box.checked = on; box.handlers.change(); };
+  tick(true);
+  assert.equal(all("section").length, 42);
+  assert.match(all("h2")[0].textContent, /Report/);
+  assert.equal(all("input")[0].checked, true);
+  assert.equal(h.button.textContent, "Documents (2)");
+  h.api.update();
+  assert.equal(all("section").length, 42, "an update leaves the choice");
+  tick(false);
+  assert.equal(all("section").length, 2);
+  tick(true);
+  h.api.close();
+  h.api.open();
+  assert.equal(collect(h.popups[1].document.body).filter((n) => n.tag === "section").length, 2, "off in a new window");
+});
+
+test("only captured images: no button, and a title of the host's makes one a document", () => {
+  const study = withCaptures(3);
+  study.seriesList = study.seriesList.slice(-1);
+  const h = harness({ studies: [study], active: "1.1", current: "1.1" });
+  h.api.update();
+  assert.equal(h.button.hidden, true);
+  h.source.instanceState = (_, sop) => ({ state: "complete", ...(sop === "1.1.9.2" ? { order: 0 } : {}) });
+  h.api.update();
+  assert.equal(h.button.textContent, "Documents (1)");
+});
+
+test("a report that was stored as a Secondary Capture is a report: listed, and no image", () => {
+  const { buildSeriesList } = require("../src/viewer/study-store.js");
+  const header = { SOPInstanceUID: "1.1.6.1", SOPClassUID: SC_CLASS, Rows: 128, Columns: 128, ConversionType: "WSD", ImageType: "ORIGINAL\\PRIMARY\\OTHER\\CSA REPORT", ValueType: "CONTAINER", ContentSequence: [{ ValueType: "TEXT", TextValue: "words" }] };
+  const kindOf = (instance) => buildSeriesList({ StudyInstanceUID: "1.1", series: [{ SeriesInstanceUID: "1.1.6", Modality: "SR", SeriesDescription: "Dose Report", instances: [instance] }] })[0];
+  const series = kindOf(header);
+  assert.deepEqual([series.imageCount, series.srCount], [0, 1]);
+  assert.deepEqual(DVDocumentsWindow.listDocuments(entry("1.1", patientA, [series])).map((d) => [d.kind, d.title, d.isCapture]), [["sr", "Dose Report", undefined]]);
+  // Without content it is the picture that it has; another report isn't in the window.
+  assert.equal(kindOf({ ...header, ContentSequence: [] }).imageCount, 1);
+  assert.equal(kindOf({ ...header, ValueType: "" }).imageCount, 1);
+  assert.deepEqual(DVDocumentsWindow.listDocuments(entry("1.1", patientA, [kindOf({ ...header, SOPClassUID: "1.2.840.10008.5.1.4.1.1.88.67" })])), []);
 });
 
 test("the host's own titles and order: given ones first, in their order, the rest as they were", () => {
@@ -516,7 +595,7 @@ test("a document that joins the study while it is open updates the count and the
   assert.equal(h.button.textContent, "Documents (1)");
   assert.equal(h.button.hidden, false);
   h.api.open();
-  study.seriesList.push({ seriesInstanceUID: "6.1.7", seriesDescription: "Scan", instances: [inst("6.1", "6.1.7", "6.1.7.1", "image", { modality: "SC", sopClassUID: SC_CLASS })] });
+  study.seriesList.push({ seriesInstanceUID: "6.1.7", seriesDescription: "Scan", instances: [inst("6.1", "6.1.7", "6.1.7.1", "image", { modality: "SC", sopClassUID: SC_CLASS, conversionType: "SD" })] });
   h.events.map.get("dv:study-metadata-changed")({});
   assert.equal(h.api.count(), 2);
   assert.equal(collect(h.popups[0].document.body).filter((n) => n.tag === "section").length, 2);

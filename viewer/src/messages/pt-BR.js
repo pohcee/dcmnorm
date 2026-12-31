@@ -384,6 +384,7 @@ globalThis.DVI18n.add("pt-BR", {
   "This document": "Este documento",
   "This image": "Esta imagem",
   "Documents ({count})": "Documentos ({count})",
+  "Show captured images ({count})": "Mostrar imagens capturadas ({count})",
   "no data": "sem dados",
   "This PDF can't be shown: {reason}": "Não é possível mostrar este PDF: {reason}",
   "This PDF can't be shown.": "Não é possível mostrar este PDF.",

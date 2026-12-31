@@ -14,7 +14,7 @@
 // - whatever dcmnorm-wasm has no decoder for, and instances that are removed or failed.
 
 import viewerCore from "../core/viewer-core/index.js";
-import { WSI_SOP_CLASS_UID, instanceOrderValue, seriesPictures, setFields, viewFields } from "../core/viewer-core/series-parts.js";
+import { WSI_SOP_CLASS_UID, instanceOrderValue, isReportInCapture, seriesPictures, setFields, viewFields } from "../core/viewer-core/series-parts.js";
 import { bySopFile, coded, fitDimensionsToViewport, frameCountOf } from "../core/decode/frame-jobs.js";
 import { checkVolumeBytes, checkVolumeImages } from "../core/decode/volume-texture.js";
 import { canDecodeWith, transferSyntaxOf, valueOf } from "./can-decode.js";
@@ -140,7 +140,7 @@ export function headersBySop(headers) {
   return new Map(Object.entries(headers || {}));
 }
 
-const isImage = (image) => VC.isRenderableImageInstance(image) && !image.metadata.EncapsulatedDocument;
+const isImage = (image) => VC.isRenderableImageInstance(image) && !image.metadata.EncapsulatedDocument && !isReportInCapture(image.metadata);
 const isSlideImage = (image) => image.state.sopClass === WSI_SOP_CLASS_UID;
 
 /** `from` of what is made of these instances' pixels and image attributes: their files, whatever the header says. */

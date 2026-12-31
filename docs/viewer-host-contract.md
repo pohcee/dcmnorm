@@ -292,7 +292,8 @@ interface InstanceState {
 }
 ```
 
-- `title` and `order` are the host's own words on an Encapsulated PDF or a Secondary Capture image, for the documents window only. Both
+- `title` and `order` are the host's own words on an Encapsulated PDF or a Secondary Capture image, for the documents window only. A Secondary Capture that has
+  either is a document there, whatever its file says; without them most are captured images, which the window doesn't count ([viewer.md](viewer.md#documents-window)). Both
   are optional and may change like the rest of the state. A title comes before the object's own. Documents with an `order` come first,
   lowest first; the others after them in the study's order.
 - The viewer MUST lay out series, thumbnail placeholders and panes from a snapshot whose headers are ready and whose bytes are
