@@ -906,6 +906,7 @@ module.exports.supportsFindKeys = nativeBinding.supportsFindKeys
 module.exports.supportsFindPages = nativeBinding.supportsFindPages
 module.exports.supportsNormalizedServices = nativeBinding.supportsNormalizedServices
 module.exports.supportsStorageCommitment = nativeBinding.supportsStorageCommitment
+module.exports.supportsStoreRefusals = nativeBinding.supportsStoreRefusals
 module.exports.tagForKeyword = nativeBinding.tagForKeyword
 module.exports.transcode = nativeBinding.transcode
 module.exports.transferSyntaxSupport = nativeBinding.transferSyntaxSupport

@@ -236,6 +236,7 @@ fn conversions(
                 uid,
                 &meta.media_storage_sop_class_uid,
                 &meta.media_storage_sop_instance_uid,
+                &mut |_| Ok(()),
                 &mut file,
                 &received,
             )

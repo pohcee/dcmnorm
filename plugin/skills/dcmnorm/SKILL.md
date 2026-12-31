@@ -409,6 +409,8 @@ Run a temporary receiver to capture what a peer sends (a storescp), e.g. to insp
 dcmtalk storescp 11112 --ae-title MY_STORE_AE --cache-path ./received --verbose
 ```
 
+It refuses an instance without a Study, Series or SOP Instance UID (status 0xC000, reported on stderr); `--required-attributes none` keeps those too.
+
 `dcmtalk storescp` is receive-only: it answers C-FIND/C-MOVE requests with "unable to process" rather than serving a real query index or retrieve queue.
 
 Most `dcmtalk` peers require the calling/called AE titles to match what they've been configured to accept — set them with `-a`/`--calling-aet` and `-c`/`--called-aet` if the default calling AE title (`DCMTALK`) or an unset called AE title gets an association rejected.

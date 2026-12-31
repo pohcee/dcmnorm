@@ -41,6 +41,7 @@ python test/smoke_find_keys.py  # the keys of a study C-FIND, by type of matchin
 python test/smoke_find_pages.py  # study C-FIND a page at a time, and one response per patient (on_find_page)
 python test/smoke_storage_commitment.py  # storage commitment N-ACTION / N-EVENT-REPORT, both roles
 python test/smoke_association.py  # on_find/on_move/on_association_complete told the association (with_association)
+python test/smoke_store_refused.py  # a C-STORE without its UIDs is refused (on_store_refused, required_store_attributes)
 ```
 
 ## Typed datasets
@@ -579,7 +580,7 @@ long-running `move` can't starve an unrelated concurrent `abort()`/`release()`; 
 
 ### DICOM SCP (server)
 
-- `start_dicom_server(port, cache_path, ae_title, on_find, on_move, on_association_complete, max_pdu_length=None, idle_timeout_ms=None, on_log=None, on_find_dataset=None, dataset_find_sop_classes=None, on_normalized_request=None, normalized_sop_classes=None, with_association=False, on_find_page=None, find_negotiation=None) -> DicomServerHandle`
+- `start_dicom_server(port, cache_path, ae_title, on_find, on_move, on_association_complete, max_pdu_length=None, idle_timeout_ms=None, on_log=None, on_find_dataset=None, dataset_find_sop_classes=None, on_normalized_request=None, normalized_sop_classes=None, with_association=False, on_find_page=None, find_negotiation=None, on_store_refused=None, required_store_attributes=None) -> DicomServerHandle`
   - starts a DICOM SCP (association acceptor) on `port` (`0` picks an ephemeral port - see the
   returned handle's `local_port`), answering C-ECHO, C-STORE, C-FIND, and C-MOVE. C-ECHO and
   C-STORE are handled entirely natively (C-STORE writes each received instance under `cache_path`
@@ -690,6 +691,22 @@ long-running `move` can't starve an unrelated concurrent `abort()`/`release()`; 
     N-ACTION/N-EVENT-REPORT for an unlisted SOP class and an operation the SOP class doesn't have
     0x0211; a data set the callback won't get is dropped as it arrives. For how storage commitment
     works with this, see the [Node README](../node/README.md#storage-commitment-n-action--n-event-report).
+
+  - `on_store_refused(refusal: dict)` (optional) - told of every C-STORE that was answered with a
+    failure: `status`, `error`, `missing_attributes`, `sop_class_uid`, `sop_instance_uid`,
+    `study_instance_uid` and `series_instance_uid` (`None` if not known), `calling_ae_title`,
+    `called_ae_title` and `peer`. `error` never has a value of the data set. It is called after the
+    answer has gone out, so it can't delay or change it, and an exception is ignored. The
+    association's next message waits for it. It always comes before the `on_log` line for the end of
+    the association and before `on_association_complete`.
+
+    `required_store_attributes` is a list of the DICOM keywords that a data set must have. One that
+    lacks any is not stored but answered 0xC000, and the Error Comment (`missing attribute:
+    StudyInstanceUID`) and Offending Element name what is missing. Default: StudyInstanceUID,
+    SeriesInstanceUID and SOPInstanceUID, but only SOPInstanceUID for objects that belong to no
+    patient (Non-Patient Object Storage, PS3.4 GG.3: hanging protocols, color palettes, implant
+    templates and so on), which have no study by design. A list goes for every SOP class, `[]`
+    stores whatever comes. `supports_store_refusals()` is `True` in a build that has this.
 
   Unlike the Node bindings (whose JS callbacks are inherently async and need a
   `ThreadsafeFunction`/Promise/oneshot-channel bridge - see that crate's own comment on

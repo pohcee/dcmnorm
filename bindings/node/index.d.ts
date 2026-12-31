@@ -1582,11 +1582,27 @@ export declare function singleFrameObject(header: Uint8Array, frameIndex: number
  * value) and `multipleValue` (each value of a list must match). `negotiated` in a request says which were agreed on.
  * Default none, and a proposal is left unanswered.
  *
+ * `requiredStoreAttributes` lists the attributes that a C-STORE's data set must have, by DICOM keyword (or tag). One that lacks
+ * any, or has it without a value, is not stored but answered 0xC000, the Error Comment and Offending Element naming what
+ * is missing. By default these are StudyInstanceUID, SeriesInstanceUID and SOPInstanceUID, but only SOPInstanceUID for
+ * the SOP classes of objects that belong to no patient (Non-Patient Object Storage, PS3.4 GG.3: hanging protocols,
+ * color palettes, implant templates, ...). A list goes for every SOP class; an empty one stores whatever comes. A sender
+ * that hears success may delete its copy, so list all that the application can't do without.
+ *
+ * `onStoreRefused(refusalJson)`, if given, is told of every C-STORE that was answered with a failure, so an application
+ * can show it: `{"status":49152,"error":"missing attribute: StudyInstanceUID","missingAttributes":["StudyInstanceUID"],
+ * "sopClassUid","sopInstanceUid","studyInstanceUid","seriesInstanceUid","callingAeTitle","calledAeTitle","peer"}`.
+ * `missingAttributes` is empty if it failed for another reason (it disagrees with its request, can't be read or
+ * written), and the study and series UID are null if not known. `error` never has a value of the data set; `onLog` has
+ * more detail. The answer has gone out by then: what the callback does, how long it takes and whether it throws or
+ * rejects makes no difference to it. It is always called before the `onLog` line for the end of the association and
+ * before `onAssociationComplete`, but its Promise isn't waited for.
+ *
  * Accepts every proposed presentation context regardless of abstract syntax (but the MPPS and storage commitment SOP
  * classes, unless listed in `normalizedSopClasses`) - this is a permissive "accept anything a real sender proposes" SCP, not a
  * curated allow-list. A C-CANCEL-RQ during a C-FIND stops the matches and answers 0xFE00.
  */
-export declare function startDicomServer(port: number, cachePath: string, aeTitle: string, maxPduLength: number | undefined | null, idleTimeoutMs: number | undefined | null, onFind: TwoStringCallback, onMove: MoveCallback, onAssociationComplete: TwoStringCallback, onLog?: (((err: Error | null, arg: string) => any)) | undefined | null, onFindDataset?: JsonCallback | undefined | null, datasetFindSopClasses?: Array<string> | undefined | null, onNormalizedRequest?: JsonCallback | undefined | null, normalizedSopClasses?: Array<string> | undefined | null, onFindPage?: TwoStringCallback | undefined | null, findNegotiation?: Array<string> | undefined | null): DicomServerHandle
+export declare function startDicomServer(port: number, cachePath: string, aeTitle: string, maxPduLength: number | undefined | null, idleTimeoutMs: number | undefined | null, onFind: TwoStringCallback, onMove: MoveCallback, onAssociationComplete: TwoStringCallback, onLog?: (((err: Error | null, arg: string) => any)) | undefined | null, onFindDataset?: JsonCallback | undefined | null, datasetFindSopClasses?: Array<string> | undefined | null, onNormalizedRequest?: JsonCallback | undefined | null, normalizedSopClasses?: Array<string> | undefined | null, onFindPage?: TwoStringCallback | undefined | null, findNegotiation?: Array<string> | undefined | null, onStoreRefused?: JsonCallback | undefined | null, requiredStoreAttributes?: Array<string> | undefined | null): DicomServerHandle
 
 /**
  * Same as `echoScu`, but returns immediately with a handle instead of blocking until the
@@ -1664,6 +1680,12 @@ export declare function supportsNormalizedServices(): boolean
  * commitment needs: lets a caller detect the feature before relying on it. Always `true` here.
  */
 export declare function supportsStorageCommitment(): boolean
+
+/**
+ * Whether this build's `startDicomServer` refuses a C-STORE without its UIDs and takes `onStoreRefused` and
+ * `requiredStoreAttributes`: lets a caller detect the feature before relying on it. Always `true` here.
+ */
+export declare function supportsStoreRefusals(): boolean
 
 /** Surfaces of triangles: their description, and all points and triangles in one list each. */
 export interface SurfaceObject {

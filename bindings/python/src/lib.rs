@@ -28,8 +28,9 @@ use ::dcmnorm::dicom_io::{
     probe_dicom_file_for_sop_class_uid, read_dcmnorm_object_for_filter, read_dicom_file,
     read_dicom_json_with_options, reformat_plane as dcm_reformat_plane, remove_attribute_path,
     remove_private_tags_inplace, render_dicom_frame as dcm_render_dicom_frame,
-    set_attributes_from_map, start_scp as dcm_start_scp, store_scu as dcm_store_scu,
-    transcode_dicom_file, video_conversion_note as dcm_video_conversion_note,
+    set_attributes_from_map, start_scp as dcm_start_scp,
+    store_refusal_json as dcm_store_refusal_json, store_scu as dcm_store_scu, transcode_dicom_file,
+    video_conversion_note as dcm_video_conversion_note,
     video_frame_count_note as dcm_video_frame_count_note, write_dicom_file,
     write_dicom_json_with_options, write_dicomdir as dcm_write_dicomdir,
     AssociationInfo as DcmAssociationInfo, CancelMode as DcmCancelMode, CancelSignal,
@@ -46,9 +47,9 @@ use ::dcmnorm::dicom_io::{
     PlaneParams as DcmPlaneParams, QueryRetrieveLevel as DcmQueryRetrieveLevel,
     RenderOutputFormat as DcmRenderOutputFormat, RenderPipelineOptions as DcmRenderPipelineOptions,
     ScpHandlers as DcmScpHandlers, ScpOptions as DcmScpOptions,
-    SlabProjection as DcmSlabProjection, StoreScuOptions as DcmStoreScuOptions,
-    TextureCompression as DcmTextureCompression, TextureMeta as DcmTextureMeta,
-    Volume as DcmVolume,
+    SlabProjection as DcmSlabProjection, StoreRefusal as DcmStoreRefusal,
+    StoreScuOptions as DcmStoreScuOptions, TextureCompression as DcmTextureCompression,
+    TextureMeta as DcmTextureMeta, Volume as DcmVolume,
 };
 // Volume rendering (render_volume / render_volume_pixels), kept in its own import list.
 use ::dcmnorm::dicom_io::{
@@ -2633,6 +2634,7 @@ struct PyScpHandlers {
     on_find_dataset: Option<Py<PyAny>>,
     on_normalized_request: Option<Py<PyAny>>,
     on_find_page: Option<Py<PyAny>>,
+    on_store_refused: Option<Py<PyAny>>,
     /// Whether `on_find`, `on_move` and `on_association_complete` get the association as a last argument
     /// (`start_dicom_server(..., with_association=True)`).
     with_association: bool,
@@ -2823,6 +2825,17 @@ impl DcmScpHandlers for PyScpHandlers {
     ) {
         self.association_complete(Some(association), stored_instances_by_study);
     }
+
+    fn on_store_refused(&self, refusal: &DcmStoreRefusal<'_>) {
+        let Some(callback) = &self.on_store_refused else {
+            return;
+        };
+        let refusal = dcm_store_refusal_json(refusal, DcmFindJsonNaming::SnakeCase);
+        let _ = Python::with_gil(|py| -> PyResult<()> {
+            let refusal = py.import("json")?.call_method1("loads", (refusal,))?;
+            callback.call1(py, (refusal,)).map(drop)
+        });
+    }
 }
 
 #[pyclass]
@@ -2945,6 +2958,22 @@ impl DicomServerHandle {
 /// matches what has no value) and `multiple_value` (each value of a list must match). `negotiated` in a request says
 /// which were agreed on. Default none, and a proposal is left unanswered.
 ///
+/// `required_store_attributes` lists the attributes that a C-STORE's data set must have, by DICOM keyword (or tag). One that lacks
+/// any, or has it without a value, is not stored but answered 0xC000, the Error Comment and Offending Element naming what
+/// is missing. By default these are StudyInstanceUID, SeriesInstanceUID and SOPInstanceUID, but only SOPInstanceUID for
+/// the SOP classes of objects that belong to no patient (Non-Patient Object Storage, PS3.4 GG.3: hanging protocols,
+/// color palettes, implant templates, ...). A list goes for every SOP class; an empty one stores whatever comes. A sender
+/// that hears success may delete its copy, so list all that the application can't do without.
+///
+/// `on_store_refused(refusal: dict)`, if given, is told of every C-STORE that was answered with a failure, so an
+/// application can show it: `{"status": 0xC000, "error": "missing attribute: StudyInstanceUID", "missing_attributes":
+/// ["StudyInstanceUID"], "sop_class_uid", "sop_instance_uid", "study_instance_uid", "series_instance_uid",
+/// "calling_ae_title", "called_ae_title", "peer"}`. `missing_attributes` is empty if it failed for another reason (it
+/// disagrees with its request, can't be read or written), and the study and series UID are `None` if not known. `error`
+/// never has a value of the data set; `on_log` has more detail. The answer has gone out by then, so the callable can
+/// neither delay nor change it, and an exception is ignored; the association's next message waits for it to return. It is
+/// always called before the `on_log` line for the end of the association and before `on_association_complete`.
+///
 /// Accepts every proposed presentation context regardless of abstract syntax (but the MPPS and
 /// storage commitment SOP classes, unless listed in `normalized_sop_classes`) - this is a permissive "accept anything a
 /// real sender proposes" SCP, not a curated allow-list. A C-CANCEL-RQ during a C-FIND stops the
@@ -2955,7 +2984,7 @@ impl DicomServerHandle {
     max_pdu_length=None, idle_timeout_ms=None, on_log=None,
     on_find_dataset=None, dataset_find_sop_classes=None,
     on_normalized_request=None, normalized_sop_classes=None, with_association=false,
-    on_find_page=None, find_negotiation=None,
+    on_find_page=None, find_negotiation=None, on_store_refused=None, required_store_attributes=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 fn start_dicom_server(
@@ -2976,6 +3005,8 @@ fn start_dicom_server(
     with_association: bool,
     on_find_page: Option<Py<PyAny>>,
     find_negotiation: Option<Vec<String>>,
+    on_store_refused: Option<Py<PyAny>>,
+    required_store_attributes: Option<Vec<String>>,
 ) -> PyResult<DicomServerHandle> {
     let find_negotiation = self::find_negotiation(find_negotiation)?;
     let dataset_find_sop_classes = match (&on_find_dataset, dataset_find_sop_classes) {
@@ -2995,6 +3026,7 @@ fn start_dicom_server(
         on_find_dataset,
         on_normalized_request,
         on_find_page,
+        on_store_refused,
         with_association,
     });
     let options = DcmScpOptions {
@@ -3007,6 +3039,7 @@ fn start_dicom_server(
         dataset_find_sop_classes,
         find_negotiation,
         normalized_sop_classes,
+        required_store_attributes,
         ..Default::default()
     };
 
@@ -3031,6 +3064,13 @@ const MODALITY_PERFORMED_PROCEDURE_STEP: &str = "1.2.840.10008.3.1.2.3.3";
 /// has `normalized_scu`. Always `True` here.
 #[pyfunction]
 fn supports_normalized_services() -> bool {
+    true
+}
+
+/// Whether this build's `start_dicom_server` refuses a C-STORE without its UIDs and takes `on_store_refused` and
+/// `required_store_attributes`. Always `True` here.
+#[pyfunction]
+fn supports_store_refusals() -> bool {
     true
 }
 
@@ -3139,6 +3179,7 @@ fn dcmnorm(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(supports_normalized_services, module)?)?;
     module.add_function(wrap_pyfunction!(supports_storage_commitment, module)?)?;
     module.add_function(wrap_pyfunction!(supports_find_pages, module)?)?;
+    module.add_function(wrap_pyfunction!(supports_store_refusals, module)?)?;
     module.add_function(wrap_pyfunction!(move_scu, module)?)?;
     module.add_class::<EchoScuHandle>()?;
     module.add_class::<StoreScuHandle>()?;

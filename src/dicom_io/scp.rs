@@ -20,8 +20,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use dcmnorm_core::dictionary::{DataDictionary, DataDictionaryEntry};
-use dcmnorm_core::header::Header;
-use dcmnorm_core::{dicom_value, DataElement, VR};
+use dcmnorm_core::header::{HasLength, Header};
+use dcmnorm_core::{dicom_value, DataElement, PrimitiveValue, VR};
 use dcmnorm_dictionary::{tags, uids, StandardDataDictionary};
 use dcmnorm_dimse::{
     association::server::ServerAssociationOptions,
@@ -162,6 +162,219 @@ pub trait ScpHandlers: Send + Sync {
         stored_instances_by_study: &HashMap<String, Vec<String>>,
     ) {
         self.on_association_complete(stored_instances_by_study)
+    }
+
+    /// A C-STORE that was answered with a failure, so an application can show it: the data set lacks an attribute that
+    /// [`ScpOptions::required_store_attributes`] asks for, disagrees with its request, can't be read, or couldn't be
+    /// written. Nothing of it was kept. The answer has gone out by then, so this can neither delay nor change it, but
+    /// the association's next message waits for it. It always comes before the association's closing log line and
+    /// [`Self::on_association_complete_from`]. Not called when the association broke off during the data set, as there
+    /// is no answer then. The default does nothing.
+    fn on_store_refused(&self, _refusal: &StoreRefusal<'_>) {}
+}
+
+/// What [`ScpHandlers::on_store_refused`] is told of a C-STORE that failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoreRefusal<'a> {
+    /// The association the request came on.
+    pub association: &'a AssociationInfo<'a>,
+    /// The request's Affected SOP Class UID.
+    pub sop_class_uid: &'a str,
+    /// The request's Affected SOP Instance UID.
+    pub sop_instance_uid: &'a str,
+    /// The data set's Study Instance UID; `None` if it has none or wasn't read that far.
+    pub study_instance_uid: Option<&'a str>,
+    /// The data set's Series Instance UID; `None` if it has none or wasn't read that far.
+    pub series_instance_uid: Option<&'a str>,
+    /// The status of the answer (0xC000).
+    pub status: u16,
+    /// Why, such as `missing attribute: StudyInstanceUID`. Names attributes and technical causes, never a value of the
+    /// data set, which could be a patient's; [`ScpOptions::on_log`] has more detail.
+    pub error: &'a str,
+    /// The required attributes that the data set lacks, by keyword (`(gggg,eeee)` for one without). Empty when the
+    /// C-STORE failed for another reason.
+    pub missing_attributes: &'a [String],
+}
+
+/// A [`StoreRefusal`] as a JSON object for a binding's callback: `status`, `error`, `missingAttributes`, `sopClassUid`,
+/// `sopInstanceUid`, `studyInstanceUid` and `seriesInstanceUid` (null if unknown), both AE titles and the peer.
+pub fn store_refusal_json(refusal: &StoreRefusal<'_>, naming: FindJsonNaming) -> String {
+    let [missing, sop_class, sop_instance, study, series, calling, called] = match naming {
+        FindJsonNaming::CamelCase => [
+            "missingAttributes",
+            "sopClassUid",
+            "sopInstanceUid",
+            "studyInstanceUid",
+            "seriesInstanceUid",
+            "callingAeTitle",
+            "calledAeTitle",
+        ],
+        FindJsonNaming::SnakeCase => [
+            "missing_attributes",
+            "sop_class_uid",
+            "sop_instance_uid",
+            "study_instance_uid",
+            "series_instance_uid",
+            "calling_ae_title",
+            "called_ae_title",
+        ],
+    };
+    serde_json::json!({
+        "status": refusal.status,
+        "error": refusal.error,
+        missing: refusal.missing_attributes,
+        sop_class: refusal.sop_class_uid,
+        sop_instance: refusal.sop_instance_uid,
+        study: refusal.study_instance_uid,
+        series: refusal.series_instance_uid,
+        calling: refusal.association.calling_ae_title,
+        called: refusal.association.called_ae_title,
+        "peer": refusal.association.peer,
+    })
+    .to_string()
+}
+
+/// The Non-Patient Object Storage SOP classes (PS3.4 GG.3): hanging protocols, color palettes, implant templates and
+/// the like. Their objects belong to no patient, so they have no Study or Series Instance UID.
+pub const NON_PATIENT_STORAGE_SOP_CLASSES: &[&str] = &[
+    uids::HANGING_PROTOCOL_STORAGE,
+    uids::COLOR_PALETTE_STORAGE,
+    uids::GENERIC_IMPLANT_TEMPLATE_STORAGE,
+    uids::IMPLANT_ASSEMBLY_TEMPLATE_STORAGE,
+    uids::IMPLANT_TEMPLATE_GROUP_STORAGE,
+    uids::CT_DEFINED_PROCEDURE_PROTOCOL_STORAGE,
+    uids::PROTOCOL_APPROVAL_STORAGE,
+    uids::XA_DEFINED_PROCEDURE_PROTOCOL_STORAGE,
+    uids::INVENTORY_STORAGE,
+];
+
+/// [`ScpOptions::required_store_attributes`], looked up: `None` for what the SOP class asks for.
+struct StoreRequirements(Option<Vec<dcmnorm_core::Tag>>);
+
+impl StoreRequirements {
+    fn new(names: Option<&[String]>) -> Result<Self, String> {
+        let Some(names) = names else {
+            return Ok(Self(None));
+        };
+        let mut required = Vec::with_capacity(names.len());
+        for name in names {
+            let tag = StandardDataDictionary
+                .parse_tag(name.trim())
+                .ok_or_else(|| {
+                    format!("required store attribute {name:?} is no DICOM keyword or tag")
+                })?;
+            // The command set and the File Meta Information aren't in a received data set, and it is checked before its
+            // Pixel Data.
+            if tag.group() < 0x0008 || tag.group() >= 0x7FE0 {
+                return Err(format!(
+                    "required store attribute {name:?} must be one of the data set, before its Pixel Data"
+                ));
+            }
+            if !required.contains(&tag) {
+                required.push(tag);
+            }
+        }
+        Ok(Self(Some(required)))
+    }
+
+    /// The required attributes that the data set of a C-STORE doesn't have, or has without a value.
+    fn missing(&self, sop_class_uid: &str, dataset: &InMemDicomObject) -> Vec<dcmnorm_core::Tag> {
+        let required: &[dcmnorm_core::Tag] = match &self.0 {
+            Some(required) => required,
+            None if NON_PATIENT_STORAGE_SOP_CLASSES
+                .contains(&sop_class_uid.trim_end_matches(['\0', ' '])) =>
+            {
+                &[tags::SOP_INSTANCE_UID]
+            }
+            None => &[
+                tags::STUDY_INSTANCE_UID,
+                tags::SERIES_INSTANCE_UID,
+                tags::SOP_INSTANCE_UID,
+            ],
+        };
+        required
+            .iter()
+            .copied()
+            .filter(|tag| !has_value(dataset, *tag))
+            .collect()
+    }
+}
+
+/// Whether the attribute is there with a value; padding alone is none.
+fn has_value(dataset: &InMemDicomObject, tag: dcmnorm_core::Tag) -> bool {
+    let Some(element) = dataset.get(tag) else {
+        return false;
+    };
+    if let Some(items) = element.items() {
+        return !items.is_empty();
+    }
+    match element.to_str() {
+        Ok(text) => text
+            .chars()
+            .any(|c| !(c.is_whitespace() || c == '\0' || c == '\\')),
+        Err(_) => !element.is_empty(),
+    }
+}
+
+fn attribute_name(tag: dcmnorm_core::Tag) -> String {
+    StandardDataDictionary
+        .by_tag(tag)
+        .map(|entry| entry.alias().to_owned())
+        .unwrap_or_else(|| tag.to_string())
+}
+
+/// What is known of a received data set, for the answer to a C-STORE that fails.
+#[derive(Default)]
+struct StoreFacts {
+    study_instance_uid: Option<String>,
+    series_instance_uid: Option<String>,
+    missing: Vec<dcmnorm_core::Tag>,
+}
+
+impl StoreFacts {
+    /// Notes the data set's UIDs, and refuses it if a required attribute is missing, or if its SOP Class or Instance UID
+    /// isn't the C-STORE-RQ's: a mismatched data set must not replace another stored instance.
+    fn check(
+        &mut self,
+        requirements: &StoreRequirements,
+        sop_class_uid: &str,
+        sop_instance_uid: &str,
+        dataset: &InMemDicomObject,
+    ) -> Result<(), StoreFailure> {
+        let trimmed = |uid: &str| {
+            uid.trim_matches(|c: char| c.is_whitespace() || c == '\0')
+                .to_owned()
+        };
+        let uid = |tag| {
+            element_str(dataset, tag)
+                .map(|uid| trimmed(&uid))
+                .filter(|uid| !uid.is_empty())
+        };
+        self.study_instance_uid = uid(tags::STUDY_INSTANCE_UID);
+        self.series_instance_uid = uid(tags::SERIES_INSTANCE_UID);
+        self.missing = requirements.missing(sop_class_uid, dataset);
+        if !self.missing.is_empty() {
+            return Err(StoreFailure::new(format!(
+                "missing attribute: {}",
+                self.missing_names().join(", ")
+            )));
+        }
+        for (tag, name, requested) in [
+            (tags::SOP_CLASS_UID, "SOPClassUID", sop_class_uid),
+            (tags::SOP_INSTANCE_UID, "SOPInstanceUID", sop_instance_uid),
+        ] {
+            if let Some(found) = uid(tag).filter(|found| *found != trimmed(requested)) {
+                return Err(StoreFailure::with_detail(
+                    format!("dataset {name} does not match C-STORE-RQ Affected{name}"),
+                    format!("{found} is not {requested}"),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn missing_names(&self) -> Vec<String> {
+        self.missing.iter().copied().map(attribute_name).collect()
     }
 }
 
@@ -723,6 +936,16 @@ pub struct ScpOptions {
     /// stored verbatim in their negotiated transfer syntax. `None` (default) stores every instance
     /// verbatim as received.
     pub storage_transfer_syntax: Option<String>,
+    /// The attributes that a C-STORE's data set must have, with a value, by DICOM keyword (or tag, `0020,000D`). One that
+    /// lacks any is not stored but answered 0xC000 (cannot understand, PS3.4 B.2.3), with the missing ones as Offending
+    /// Element and named in the Error Comment, and [`ScpHandlers::on_store_refused`] is told. A sender that hears
+    /// success may delete its copy, so ask for everything here that the application can't do without.
+    ///
+    /// `None` (default) goes by the SOP class: Study, Series and SOP Instance UID, which every object of a patient has,
+    /// but only the SOP Instance UID for [`NON_PATIENT_STORAGE_SOP_CLASSES`]. A list goes for every SOP class, those
+    /// too, and an empty one stores whatever comes (without a Study Instance UID in `S_`). A name that is no attribute,
+    /// or one from the Pixel Data on, fails [`start_scp`].
+    pub required_store_attributes: Option<Vec<String>>,
 }
 
 impl Default for ScpOptions {
@@ -743,6 +966,7 @@ impl Default for ScpOptions {
             normalized_sop_classes: Vec::new(),
             max_normalized_data_set_bytes: DEFAULT_MAX_NORMALIZED_DATA_SET_BYTES,
             storage_transfer_syntax: None,
+            required_store_attributes: None,
         }
     }
 }
@@ -810,7 +1034,8 @@ impl DicomScp {
 /// outside `[A-Za-z0-9._-]` become `_`, runs of `..` become `_`, each part is cut to 128
 /// characters, and a UID that had to be changed gets `_<8 hex digits>` (FNV-1a of the original)
 /// appended so different UIDs can't share a name (e.g. Modality `CT\PT` -> `CT_PT`, SOP Instance
-/// UID `1.2..3` -> `1.2_3_<hash>`). Accepts every proposed presentation
+/// UID `1.2..3` -> `1.2_3_<hash>`). One without a Study, Series or SOP Instance UID is refused (see
+/// [`ScpOptions::required_store_attributes`]). Accepts every proposed presentation
 /// context regardless of abstract syntax (`ServerAssociationOptions::promiscuous`), matching a
 /// permissive "accept anything a real sender proposes" SCP rather than a curated allow-list; a
 /// C-FIND whose SOP class is not in [`ScpOptions::find_sop_classes`] is refused per message
@@ -827,6 +1052,9 @@ pub fn start_scp(
             ScpError::Io(std::io::Error::new(std::io::ErrorKind::InvalidInput, msg))
         })?;
     }
+    let requirements = StoreRequirements::new(options.required_store_attributes.as_deref())
+        .map(Arc::new)
+        .map_err(|msg| ScpError::Io(std::io::Error::new(std::io::ErrorKind::InvalidInput, msg)))?;
     let listener = TcpListener::bind(("0.0.0.0", port))?;
     let local_addr = listener.local_addr()?;
     let stop_flag = Arc::new(AtomicBool::new(false));
@@ -844,8 +1072,9 @@ pub fn start_scp(
         let handlers = handlers.clone();
         let cache_path = cache_path.clone();
         let options = options.clone();
+        let requirements = requirements.clone();
         std::thread::spawn(move || {
-            handle_association(stream, &cache_path, &handlers, &options);
+            handle_association(stream, &cache_path, &handlers, &options, &requirements);
         });
     });
 
@@ -869,6 +1098,7 @@ fn handle_association(
     cache_path: &Path,
     handlers: &Arc<dyn ScpHandlers>,
     options: &ScpOptions,
+    requirements: &StoreRequirements,
 ) {
     let logger = options.on_log.as_deref();
     let peer = stream
@@ -1059,6 +1289,9 @@ fn handle_association(
                         negotiated_ts,
                         options.storage_transfer_syntax.as_deref(),
                         cache_path,
+                        requirements,
+                        handlers.as_ref(),
+                        &association_info,
                         &mut stored_instances_by_study,
                         logger,
                     ),
@@ -1277,6 +1510,9 @@ fn handle_store(
     negotiated_ts: &'static TransferSyntax,
     storage_transfer_syntax: Option<&str>,
     cache_path: &Path,
+    requirements: &StoreRequirements,
+    handlers: &dyn ScpHandlers,
+    association_info: &AssociationInfo<'_>,
     stored_instances_by_study: &mut HashMap<String, Vec<String>>,
     logger: Option<&dyn DimseLogger>,
 ) -> Result<(), ()> {
@@ -1290,6 +1526,8 @@ fn handle_store(
         format!("received C-STORE-RQ: SOP instance {affected_sop_instance_uid}")
     });
 
+    let mut facts = StoreFacts::default();
+    let mut refused: Option<String> = None;
     let status = match receive_and_store_dataset(
         association,
         pc_id,
@@ -1298,6 +1536,8 @@ fn handle_store(
         &affected_sop_class_uid,
         &affected_sop_instance_uid,
         cache_path,
+        requirements,
+        &mut facts,
         stored_instances_by_study,
         logger,
     ) {
@@ -1314,6 +1554,7 @@ fn handle_store(
             });
             // 0xC000: "Processing failure" (PS3.7 Annex C, generic non-specific failure) - matches
             // the Status this SCP's predecessor (dcmjs-dimse) used for any C-STORE write failure.
+            refused = Some(error.error);
             0xC000
         }
     };
@@ -1322,11 +1563,11 @@ fn handle_store(
         format!("sending C-STORE-RSP: status=0x{status:04X}")
     });
 
-    let response = InMemDicomObject::command_from_element_iter([
+    let mut elements = vec![
         DataElement::new(
             tags::AFFECTED_SOP_CLASS_UID,
             VR::UI,
-            dicom_value!(Str, affected_sop_class_uid),
+            dicom_value!(Str, &affected_sop_class_uid),
         ),
         DataElement::new(tags::COMMAND_FIELD, VR::US, dicom_value!(U16, [0x8001])),
         DataElement::new(
@@ -1343,17 +1584,84 @@ fn handle_store(
         DataElement::new(
             tags::AFFECTED_SOP_INSTANCE_UID,
             VR::UI,
-            dicom_value!(Str, affected_sop_instance_uid),
+            dicom_value!(Str, &affected_sop_instance_uid),
         ),
-    ]);
-    send_command(association, pc_id, &response)
+    ];
+    if !facts.missing.is_empty() {
+        // Both go with 0xCxxx (PS3.4 B.2.3).
+        let names = facts.missing_names().join(", ");
+        let mut comment = format!("missing attribute: {names}");
+        if comment.len() > 64 {
+            comment = format!("missing {names}");
+        }
+        elements.push(DataElement::new(
+            tags::OFFENDING_ELEMENT,
+            VR::AT,
+            PrimitiveValue::Tags(facts.missing.iter().copied().collect()),
+        ));
+        elements.push(DataElement::new(
+            tags::ERROR_COMMENT,
+            VR::LO,
+            dicom_value!(Str, error_comment_lo(&comment)),
+        ));
+    }
+    let response = InMemDicomObject::command_from_element_iter(elements);
+    let sent = send_command(association, pc_id, &response);
+    if let Some(error) = refused {
+        handlers.on_store_refused(&StoreRefusal {
+            association: association_info,
+            sop_class_uid: &affected_sop_class_uid,
+            sop_instance_uid: &affected_sop_instance_uid,
+            study_instance_uid: facts.study_instance_uid.as_deref(),
+            series_instance_uid: facts.series_instance_uid.as_deref(),
+            status,
+            error: &error,
+            missing_attributes: &facts.missing_names(),
+        });
+    }
+    sent
 }
 
 enum StoreReceiveError {
     /// Wire/PDU error — the association cannot continue cleanly.
     Transport(String),
     /// Dataset parse, encode, or filesystem error after the wire message was completely drained.
-    Processing(String),
+    Processing(StoreFailure),
+}
+
+/// Why a received data set wasn't stored.
+#[derive(Debug, Clone)]
+struct StoreFailure {
+    /// For the application as well: no values of the data set.
+    error: String,
+    /// More for the log only, as it may have such values.
+    detail: Option<String>,
+}
+
+impl StoreFailure {
+    fn new(error: impl Into<String>) -> Self {
+        Self {
+            error: error.into(),
+            detail: None,
+        }
+    }
+
+    fn with_detail(error: impl Into<String>, detail: impl fmt::Display) -> Self {
+        Self {
+            error: error.into(),
+            detail: Some(detail.to_string()),
+        }
+    }
+}
+
+impl fmt::Display for StoreFailure {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.error)?;
+        match &self.detail {
+            Some(detail) => write!(formatter, ": {detail}"),
+            None => Ok(()),
+        }
+    }
 }
 
 struct ScpTempFile {
@@ -1516,6 +1824,8 @@ fn receive_and_store_dataset(
     affected_sop_class_uid: &str,
     affected_sop_instance_uid: &str,
     cache_path: &Path,
+    requirements: &StoreRequirements,
+    facts: &mut StoreFacts,
     stored_instances_by_study: &mut HashMap<String, Vec<String>>,
     logger: Option<&dyn DimseLogger>,
 ) -> Result<u16, StoreReceiveError> {
@@ -1527,10 +1837,10 @@ fn receive_and_store_dataset(
             reader
                 .drain_to_end()
                 .map_err(|e| StoreReceiveError::Transport(e.to_string()))?;
-            return Err(StoreReceiveError::Processing(format!(
+            return Err(StoreReceiveError::Processing(StoreFailure::new(format!(
                 "creating temp file in {}: {err}",
                 cache_path.display()
-            )));
+            ))));
         }
     };
 
@@ -1544,12 +1854,23 @@ fn receive_and_store_dataset(
     let (study_instance_uid, modality) = if let Some(target_uid) = want_on_the_fly_transcode {
         let temp_path = temp.path.clone();
         let mut pdata = association.receive_data_set_reader(pc_id);
+        let mut refused = None;
         match receive_and_transcode_stream_to_file(
             &mut pdata,
             negotiated_ts,
             target_uid,
             affected_sop_class_uid,
             affected_sop_instance_uid,
+            &mut |dataset| {
+                facts
+                    .check(
+                        requirements,
+                        affected_sop_class_uid,
+                        affected_sop_instance_uid,
+                        dataset,
+                    )
+                    .map_err(|failure| refused.insert(failure).to_string())
+            },
             temp.file_mut(),
             &temp_path,
         ) {
@@ -1567,7 +1888,14 @@ fn receive_and_store_dataset(
                 pdata
                     .drain_to_end()
                     .map_err(|e| StoreReceiveError::Transport(e.to_string()))?;
-                return Err(StoreReceiveError::Processing(err));
+                return Err(StoreReceiveError::Processing(refused.unwrap_or_else(
+                    || {
+                        StoreFailure::with_detail(
+                            "reading or converting the received dataset failed",
+                            err,
+                        )
+                    },
+                )));
             }
         }
     } else {
@@ -1581,7 +1909,11 @@ fn receive_and_store_dataset(
             .media_storage_sop_class_uid(affected_sop_class_uid)
             .media_storage_sop_instance_uid(affected_sop_instance_uid)
             .build()
-            .map_err(|e| StoreReceiveError::Processing(format!("building file meta table: {e}")))?;
+            .map_err(|e| {
+                StoreReceiveError::Processing(StoreFailure::new(format!(
+                    "building file meta table: {e}"
+                )))
+            })?;
         {
             let mut pdata = association.receive_data_set_reader(pc_id);
             let mut writer = BufWriter::new(temp.file());
@@ -1589,9 +1921,9 @@ fn receive_and_store_dataset(
                 pdata
                     .drain_to_end()
                     .map_err(|e| StoreReceiveError::Transport(e.to_string()))?;
-                return Err(StoreReceiveError::Processing(format!(
+                return Err(StoreReceiveError::Processing(StoreFailure::new(format!(
                     "writing Part 10 header: {err}"
-                )));
+                ))));
             }
             let mut buf = [0u8; 64 * 1024];
             loop {
@@ -1604,15 +1936,15 @@ fn receive_and_store_dataset(
                     pdata
                         .drain_to_end()
                         .map_err(|e| StoreReceiveError::Transport(e.to_string()))?;
-                    return Err(StoreReceiveError::Processing(format!(
+                    return Err(StoreReceiveError::Processing(StoreFailure::new(format!(
                         "writing received dataset to disk: {err}"
-                    )));
+                    ))));
                 }
             }
             if let Err(err) = writer.flush() {
-                return Err(StoreReceiveError::Processing(format!(
+                return Err(StoreReceiveError::Processing(StoreFailure::new(format!(
                     "flushing received dataset: {err}"
-                )));
+                ))));
             }
         }
 
@@ -1626,35 +1958,27 @@ fn receive_and_store_dataset(
             Ok(None) => {
                 // Dataset-level codec (e.g. Deflated Explicit VR LE): validate via full parse.
                 super::io::read_dicom_file(&temp.path).map_err(|e| {
-                    StoreReceiveError::Processing(format!("validating deflated dataset: {e}"))
+                    StoreReceiveError::Processing(StoreFailure::with_detail(
+                        "validating deflated dataset failed",
+                        e,
+                    ))
                 })?
             }
             Err(e) => {
-                return Err(StoreReceiveError::Processing(format!(
-                    "validating received dataset: {e}"
+                return Err(StoreReceiveError::Processing(StoreFailure::with_detail(
+                    "validating received dataset failed",
+                    e,
                 )));
             }
         };
-        // Reject datasets whose embedded SOP Class or SOP Instance UID disagrees with the
-        // C-STORE-RQ command so a mismatched payload cannot overwrite another stored instance.
-        if let Some(ds_sop_class) = element_str(&validated_obj, tags::SOP_CLASS_UID) {
-            if ds_sop_class.trim_end_matches(['\0', ' '])
-                != affected_sop_class_uid.trim_end_matches(['\0', ' '])
-            {
-                return Err(StoreReceiveError::Processing(format!(
-                    "dataset SOPClassUID ({ds_sop_class}) does not match C-STORE-RQ AffectedSOPClassUID ({affected_sop_class_uid})"
-                )));
-            }
-        }
-        if let Some(ds_sop_instance) = element_str(&validated_obj, tags::SOP_INSTANCE_UID) {
-            if ds_sop_instance.trim_end_matches(['\0', ' '])
-                != affected_sop_instance_uid.trim_end_matches(['\0', ' '])
-            {
-                return Err(StoreReceiveError::Processing(format!(
-                    "dataset SOPInstanceUID ({ds_sop_instance}) does not match C-STORE-RQ AffectedSOPInstanceUID ({affected_sop_instance_uid})"
-                )));
-            }
-        }
+        facts
+            .check(
+                requirements,
+                affected_sop_class_uid,
+                affected_sop_instance_uid,
+                &validated_obj,
+            )
+            .map_err(StoreReceiveError::Processing)?;
         let study_uid = element_str(&validated_obj, tags::STUDY_INSTANCE_UID).unwrap_or_default();
         let modality =
             element_str(&validated_obj, tags::MODALITY).unwrap_or_else(|| "UN".to_owned());
@@ -1672,9 +1996,9 @@ fn receive_and_store_dataset(
     // name instead of refusing the instance (see `scp_safe_path_component`).
     let sop_name = scp_safe_path_component(affected_sop_instance_uid, true);
     if sop_name.is_empty() {
-        return Err(StoreReceiveError::Processing(
-            "empty AffectedSOPInstanceUID in C-STORE-RQ".to_owned(),
-        ));
+        return Err(StoreReceiveError::Processing(StoreFailure::new(
+            "empty AffectedSOPInstanceUID in C-STORE-RQ",
+        )));
     }
     let study_name = scp_safe_path_component(&study_instance_uid, true);
     let file_name = scp_instance_file_name(&modality, &sop_name);
@@ -1693,15 +2017,18 @@ fn receive_and_store_dataset(
         });
     }
     if study_dir.parent() != Some(cache_path) || file_path.parent() != Some(study_dir.as_path()) {
-        return Err(StoreReceiveError::Processing(
-            "resolved storage path escapes cache directory".to_owned(),
-        ));
+        return Err(StoreReceiveError::Processing(StoreFailure::new(
+            "resolved storage path escapes cache directory",
+        )));
     }
 
-    std::fs::create_dir_all(&study_dir)
-        .map_err(|e| StoreReceiveError::Processing(format!("creating study directory: {e}")))?;
+    std::fs::create_dir_all(&study_dir).map_err(|e| {
+        StoreReceiveError::Processing(StoreFailure::new(format!("creating study directory: {e}")))
+    })?;
     temp.persist(&file_path).map_err(|e| {
-        StoreReceiveError::Processing(format!("persisting received DICOM file: {e}"))
+        StoreReceiveError::Processing(StoreFailure::new(format!(
+            "persisting received DICOM file: {e}"
+        )))
     })?;
 
     stored_instances_by_study
