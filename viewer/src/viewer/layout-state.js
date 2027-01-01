@@ -505,6 +505,7 @@ class PhoneLayout {
   // What moves where: [element id, slot id].
   static MOVES = [
     ["patient-info-meta", "dv-phone-name"],
+    ["dv-update", "dv-phone-save"],
     ["dv-save-note", "dv-phone-save"],
     ["dv-save-group", "dv-phone-save"],
     ["local-topbar-notice", "dv-phone-sheet-items"],

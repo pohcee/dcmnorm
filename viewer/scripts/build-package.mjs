@@ -146,6 +146,8 @@ const CLASSIC_EDITS = [
     `script && script.src ? new URL("../../app/img/dcmnorm-icon.png", script.src).href : "img/dcmnorm-icon.png"`,
     "dvClassic.logo",
   ],
+  // version.json beside the script; from disk there is none to ask.
+  ["src/updates.js", "const HERE = import.meta.url;", `const HERE = dvClassic.addressOf("version", "src/updates.js");`],
   // Its workers are classic ones.
   ["src/start.js", `else if (!moduleWorkers(win)) missing.push("module workers");`, ""],
   ["src/core/decode/wasm-module.js", "import(DCMNORM_WASM_MODULE)", "importWasm()", "importWasm"],
@@ -330,6 +332,11 @@ export async function buildPackage({ root = ROOT, out = join(root, "dist", "pack
     copy(file, `classic/${file}`);
   }
   for (const [file, text] of Object.entries(classic)) write(`classic/${file}`, text);
+  // What a running viewer asks for (src/updates.js): the version, and the files to fetch past the browser's cache.
+  const LOADED = /\.(js|css|wasm)$/;
+  const versionOf = (names) => `${JSON.stringify({ version: manifest.version, files: names.filter((name) => LOADED.test(name)) })}\n`;
+  write("version.json", versionOf([...ENTRIES.map(({ name }) => `${name}.js`), ...files]));
+  write("classic/version.json", versionOf(Object.keys(classic)));
   return filesIn(out, ".");
 }
 

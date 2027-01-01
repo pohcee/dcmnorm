@@ -4,6 +4,7 @@
 // draws into it. Everything of the study is the owner's: this page only holds elements, and covers them.
 //
 //   DVSurface.version                    1: what the owner asks for (surface-manager.js)
+//   DVSurface.viewer                     the version of the viewer that this page is of: another one's owner loads it again
 //   DVSurface.owned                      whether a viewer has the window
 //   DVSurface.adopt(ownerWindow, lease)  -> handle: the window is this owner's from now on, empty and blank. lease: the
 //                                        owner's own object. lease.studyUid names the study the owner shows right now,
@@ -26,6 +27,8 @@
 //
 // Its words are in the owner's language (src/viewer/i18n.js there, whose share() this takes): the window that opened
 // it, at once, and each owner that adopts it. English until then. The page loads nothing for it.
+import { VERSION as VIEWER } from "../version.js";
+
 const DVI18n = (() => {
   let messages = null; // English text -> the owner's translation
   const fill = (text, params) =>
@@ -303,6 +306,7 @@ function styled() {
   for (const el of document.querySelectorAll("meta[data-until-styled]")) el.remove();
   window.DVSurface = Object.freeze({
     version: VERSION,
+    viewer: VIEWER,
     adopt,
     get owned() {
       return !!owner;

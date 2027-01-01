@@ -44,7 +44,7 @@ Then open <http://localhost:8000/app/index.html>. The page loads `../src/...`, s
 not `viewer/app/`.
 
 `node scripts/build-site.mjs --out dist/site` builds the static site as it is published: the page, the manifest, a
-service worker and a content-hashed copy of every file the page loads. Serve `dist/site/` and open `index.html`.
+service worker, its `version.json` and a content-hashed copy of every file the page loads. Serve `dist/site/` and open `index.html`.
 With `--idc` the page also opens studies of the [Imaging Data Commons, public buckets and open DICOMweb servers](#the-start-screens-sources).
 `--page examples/labeling/index.html` builds the [labeling](#labeling) demo that way, into `dist/labeling/`.
 
@@ -769,6 +769,43 @@ DcmnormViewer.mount(element, { disc: { label: "Clinic images", script: "APP/D.JS
 
 On a web server use the modules: a browser loads only what it needs of them, and can stream the WebAssembly.
 
+### Newer versions
+
+A page that stays open for days, an installed viewer and a browser's cache can all go on running an older version than the one the site
+serves. The viewer looks for that soon after the start and then at most once an hour, while the page is visible. When the site has a newer
+version an icon is shown in the top bar (`chrome: "compact"`: in the toolbar's row), never over the images. Its menu says both versions and
+has **Reload with the new version**. Nothing is blocked, and the page is never loaded again without the reader or the host asking.
+
+"Newer" is about what **your** site serves, not what is on npm: the viewer reads `version.json`, which the package and the built site have
+beside its files (`classic/version.json` for the build without modules), past every cache. Serve it with them. No other site is asked.
+Under a bundler, or where each version has a folder of its own, that file says nothing new, so say it with `updates.latest`:
+
+```js
+const session = await mount(element, {
+  updates: {
+    latest: async () => (await (await fetch("/app/version", { cache: "no-store" })).json()).viewer, // "0.62.0", or null
+    reload: ({ running, latest }) => location.assign("/app/"), // instead of location.reload()
+  },
+});
+session.on("update-available", ({ running, latest }) => { /* a notice of your own, say */ });
+```
+
+The reload asks the reader about work that would be lost, as `close()` does, and closes the session with the reason `"reload"`: don't leave
+the page on that one. Then it fetches the viewer's files past the browser's cache (scripts, workers, WebAssembly and styles, as `version.json`
+lists them) and loads the page again, or calls `updates.reload`. With `updates.latest` they are fetched only if that `version.json` is of a
+newer version: a host with a folder for each version waits for nothing. The installed viewer's new files are stored completely before the study is
+closed. If the new version can't be reached the study stays open and the menu says so. If the page still runs the older version afterwards,
+the menu says that too, and nothing is repeated.
+
+The windows on other screens stay open. A viewer that finds one with the page of another version loads that page again, once, before it
+uses it. In a folder of the old version it stays the old page: let `station.openSurface` give the window the new address.
+
+- `session.updates` has `running`, `latest` (`null` before the first answer), `check()` and `reload()`, which gives `false` when the reader stays.
+- `config.updates: false` turns the look-out and the notice off; `session.updates` and `update-available` still work with `check()`.
+- **Info > Tell me about newer versions** is the reader's own switch. It is the member `updates` (`shown`) of their
+  [settings](#settings-that-travel).
+- `VERSION`, exported beside `mount`, is the version of the files.
+
 ### A study from the host's storage
 
 With `storage` the host keeps the files, in the browser's private file system, and says which are there. The viewer lays
@@ -1379,6 +1416,7 @@ config: {
 - **`measurementReport`**: `true` writes a [measurement report](#measurement-report) with the measurements, `false` never does. Without it, one is written unless the host has its own `reporting`.
 - **`cadMarks`**: `true` shows [what CAD reports marked](#cad-marks) from the start. Without it the reader turns it on.
 - **`overlayPlanes`**: `false` leaves the [overlay planes](#overlay-planes) of the images off until the reader turns them on. Without it they are on from the start.
+- **`updates`**: `false` turns off the look-out for a [newer version](#newer-versions) of the viewer and the notice about it.
 - **`segmentation`**, how the reader [draws segments](#drawing-segments):
   - `labels`: the segments that they can make, `[{ id, name, color, type?, category?, anatomicRegion?, laterality? }]`, with colors as `"#rrggbb"`
     and codes as `{ value, scheme, meaning }`. They pick one and can't rename or recolor it. Without a list the names are free. Segments that are
@@ -1511,7 +1549,7 @@ stores: {
   nothing, so a reset then only counts on the page.
 - **`preferences`**: the reader's own settings, so that they are the same on every workstation: `sidebarTab`, `segmentLook`
   (how segments are drawn: `mode`, `width`, `opacity`), `brush` (`size`, `ball`, `spread`, `through`), `overlayPlanes` (`shown`: whether
-  [overlay planes](#overlay-planes) are on from the start) and, without `identity`,
+  [overlay planes](#overlay-planes) are on from the start), `updates` (`shown`: whether they are told of a [newer version](#newer-versions)) and, without `identity`,
   `readerName`. Never patient data. Without this store they are in the browser's localStorage, on that computer alone. Later
   versions have more, so **keep every member, also ones you don't know**, and give all of them back.
   - `save` gets the members that changed. Each replaces the stored one **whole**, also an object: merge the top level only.

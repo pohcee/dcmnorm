@@ -9,8 +9,9 @@
 //             the network. Anything else goes to the network untouched and is never stored: no study data, no other
 //             origin, nothing the app did not ship.
 //
-// No skipWaiting: a new build waits until every window of the app is closed, so a running viewer never mixes two builds;
-// it applies on the next launch with a network connection.
+// A new build waits until every window of the app is closed, so a running viewer never mixes two builds; it applies on the
+// next launch with a network connection. Or at once, when a page says "dv-activate" (src/updates.js: its reader wants the
+// new version, and the page is loaded again): then the older builds' files stay while other windows of the app run them.
 "use strict";
 
 const BUILD = "__DV_BUILD__";
@@ -23,6 +24,19 @@ const KNOWN = new Set(URLS);
 const INDEX = new URL("index.html", self.location.href).href;
 const ROOT = new URL("./", self.location.href).href;
 
+let isAsked = false; // a page asked for this build
+self.addEventListener("message", (event) => {
+  if (event.data !== "dv-activate") return;
+  isAsked = true;
+  event.waitUntil(self.skipWaiting());
+});
+
+async function othersRun() {
+  if (!isAsked) return false;
+  const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+  return windows.filter((one) => one.url.startsWith(ROOT)).length > 1; // the page that asked is one
+}
+
 self.addEventListener("install", (event) => {
   if (!URLS.length) return; // the unbuilt template
   event.waitUntil(
@@ -32,8 +46,8 @@ self.addEventListener("install", (event) => {
 
 self.addEventListener("activate", (event) => {
   event.waitUntil(
-    caches
-      .keys()
+    othersRun()
+      .then((isKept) => (isKept ? [] : caches.keys()))
       .then((names) => Promise.all(names.filter((n) => n.startsWith(PREFIX) && n !== CACHE).map((n) => caches.delete(n))))
       .then(() => self.clients.claim()),
   );
@@ -50,9 +64,20 @@ function cacheKey(request) {
   return KNOWN.has(bare) ? bare : null;
 }
 
+// A file of an older build, for a window that still runs it: its address has that build's hash, and the server may not
+// have it any more.
+function olderFile(request) {
+  const url = new URL(request.url);
+  return request.method === "GET" && (url.origin + url.pathname).startsWith(`${ROOT}app-`) ? url.origin + url.pathname : null;
+}
+
 self.addEventListener("fetch", (event) => {
   const key = cacheKey(event.request);
-  if (!key) return;
+  if (!key) {
+    const older = olderFile(event.request);
+    if (older) event.respondWith(caches.match(older).then((hit) => hit || fetch(event.request)));
+    return;
+  }
   event.respondWith(
     caches
       .open(CACHE)

@@ -345,6 +345,18 @@ globalThis.DVI18n.add("fr-CA", {
   "Loading...": "Chargement...",
   "The viewer's styles have not arrived. Reload this window, or open the screen again from the bar at the top of the viewer, if there is one.": "Les styles de la visionneuse ne sont pas arrivés. Rechargez cette fenêtre, ou ouvrez l'écran de nouveau depuis la barre en haut de la visionneuse, s'il y en a une.",
   "The viewer's styles could not be loaded. Reload this window, or open the screen again from the bar at the top of the viewer, if there is one.": "Les styles de la visionneuse n'ont pas pu être chargés. Rechargez cette fenêtre, ou ouvrez l'écran de nouveau depuis la barre en haut de la visionneuse, s'il y en a une.",
+  // src/updates.js
+  "A newer version of the viewer is available": "Une version plus récente de la visionneuse est disponible",
+  "Reload with the new version": "Recharger avec la nouvelle version",
+  "An icon at the top when the site has a newer version of the viewer than this page runs": "Une icône en haut lorsque le site a une version de la visionneuse plus récente que celle de cette page",
+  "Tell me about newer versions": "M'aviser des versions plus récentes",
+  "The page was loaded again for it, but the server still gave this version. It may take some minutes: try again later.": "La page a été rechargée, mais le serveur a encore fourni cette version. Cela peut prendre quelques minutes\u00a0: réessayez plus tard.",
+  "Version {latest} of the viewer is available. This page runs {running}.": "La version {latest} de la visionneuse est disponible. Cette page utilise la {running}.",
+  "You are asked first if work would be lost.": "On vous demandera d'abord si du travail risque d'être perdu.",
+  "You are asked first if work would be lost. Files from your computer have to be opened again.": "On vous demandera d'abord si du travail risque d'être perdu. Les fichiers de votre ordinateur devront être ouverts de nouveau.",
+  "Loading the new version of the viewer...": "Chargement de la nouvelle version de la visionneuse...",
+  "Getting the new version...": "Obtention de la nouvelle version...",
+  "The new version could not be loaded. Check the connection and try again.": "La nouvelle version n'a pas pu être chargée. Vérifiez la connexion et réessayez.",
   // src/viewer/branding.js
   "DICOM studies from your computer, in your browser · nothing is uploaded": "Examens DICOM de votre ordinateur, dans votre navigateur · rien n'est téléversé",
   "Viewer version": "Version de la visionneuse",

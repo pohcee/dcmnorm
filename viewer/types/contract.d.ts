@@ -398,6 +398,11 @@ export interface ViewerConfig {
    * start. The reader's own setting wins. Feature "overlay-planes".
    */
   overlayPlanes?: boolean | null;
+  /**
+   * `false`: the viewer doesn't look for a newer version of itself and shows no notice about one; `session.updates` still works. Without it,
+   * it does, unless the reader has switched the notice off. Feature "updates".
+   */
+  updates?: boolean | null;
   notice?: string | null;
   /**
    * `false` hides the feature. It is no access control: that is the host's, behind its sink and stores. `editOrgOverlays` alone
@@ -490,6 +495,8 @@ export interface ReaderSettings {
   /** How segments are drawn. */
   /** Whether the overlay planes of the images are on from the start. */
   overlayPlanes?: { shown?: boolean };
+  /** Whether the reader is told of a newer version of the viewer. */
+  updates?: { shown?: boolean };
   segmentLook?: { mode?: "both" | "outline" | "fill"; width?: number; opacity?: number };
   /** The brush for segments: `size` and `spread` from 0 to 1. */
   brush?: { size?: number; ball?: boolean; spread?: number; through?: boolean };
@@ -1637,4 +1644,4 @@ export type Feature =
   | "save" | "document-titles" | "layout-4x4" | "persistence" | "playback" | "mpr-volumes"
   | "compact-chrome" | "status-slot" | "linked-windows" | "quiet-open" | "touch-input" | "phone-layout" | "tablet-layout"
   | "languages" | "ranged-reads" | "paired-protocols" | "saved-states" | "protocol-files" | "protocol-changes"
-  | "own-annotations" | "image-renders" | "labeling" | "model-runs" | "label-reviews" | "segmentations" | "slide-regions" | "parametric-maps" | "page-view" | "slide-levels" | "all-frame-marks" | "colour-marks" | "start-sources" | "time-points" | "series-sets" | "measurement-reports" | "colour-states" | "cad-marks" | "settings-file" | "study-objects" | "findings-documents" | "overlay-rules" | "series-counts" | "frame-reads" | "filled-panes" | "overlay-planes" | "relevant-priors";
+  | "own-annotations" | "image-renders" | "labeling" | "model-runs" | "label-reviews" | "segmentations" | "slide-regions" | "parametric-maps" | "page-view" | "slide-levels" | "all-frame-marks" | "colour-marks" | "start-sources" | "time-points" | "series-sets" | "measurement-reports" | "colour-states" | "cad-marks" | "settings-file" | "study-objects" | "findings-documents" | "overlay-rules" | "series-counts" | "frame-reads" | "filled-panes" | "overlay-planes" | "relevant-priors" | "updates";

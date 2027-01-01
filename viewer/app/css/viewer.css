@@ -4184,6 +4184,31 @@ body.dv-chrome-compact > .navbar {
   text-overflow: ellipsis;
 }
 
+/* A newer version of the viewer is there (src/updates.js): an icon in the top bar, or in the row. */
+.dv-update[hidden] {
+  display: none !important;
+}
+
+.dv-update .dropdown-toggle {
+  color: #f0ad4e;
+}
+
+.dv-update .dropdown-menu {
+  width: 280px;
+  max-width: calc(100vw - 16px);
+}
+
+.dv-update #dv-update-reload {
+  font-weight: 600;
+  color: #6cb6ff;
+}
+
+.dv-update .dv-update-says {
+  padding: 4px 20px;
+  white-space: normal;
+  line-height: 1.35;
+}
+
 /* Help: an icon of the row's size; its name is its aria-label. */
 .dv-chrome-end .local-topbar-help {
   display: inline-flex;
@@ -4375,7 +4400,8 @@ body.dv-chrome-compact > .navbar {
   padding-left: 16px;
 }
 
-#btn-diagnostics[aria-checked="true"]::after {
+#btn-diagnostics[aria-checked="true"]::after,
+#btn-updates[aria-checked="true"]::after {
   content: "\2713";
   margin-left: 8px;
 }

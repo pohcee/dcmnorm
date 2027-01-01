@@ -316,7 +316,7 @@ test.describe("a window that is emptied has nothing left of a host's", () => {
       };
       Object.defineProperty(window, "DVSurface", {
         configurable: true,
-        get: () => real && { version: real.version, owned: real.owned, adopt },
+        get: () => real && { version: real.version, viewer: real.viewer, owned: real.owned, adopt },
         set: (value) => (real = value),
       });
     });

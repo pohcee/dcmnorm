@@ -125,6 +125,7 @@ const ownNames = () => Object.getOwnPropertyNames(window).filter((name) => name.
 
 // What the two tests below don't make the page ask for, and why it is in the package all the same.
 const NOT_ASKED = [
+  [/^version\.json$/, "asked for some seconds after the start (src/updates.js)"],
   [/^(LICENSE|NOTICE|README\.md|licenses\/.+|package\.json)$|\/(MIT-)?(LICENSE|NOTICE)[^/]*$/, "documents"],
   [/^[a-z]+(-[a-z]+)*\.d\.ts$/, "types"],
   [/^src\/viewer\/package\.json$/, "for Node: these files are plain scripts"],
@@ -267,7 +268,7 @@ test("the build without ES modules: a page opened from disk opens a study and re
     window.viewerApi = window.DcmnormViewer;
     return Object.keys(window.DcmnormViewer);
   });
-  expect(api).toEqual(["CONTRACT", "FEATURES", "load", "mount"]);
+  expect(api).toEqual(["CONTRACT", "FEATURES", "VERSION", "load", "mount"]);
   const refused = await page.evaluate(() =>
     window.viewerApi.mount(document.getElementById("viewer"), { storage: { contract: "2.0" } }).catch((e) => e.code),
   );
