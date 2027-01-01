@@ -2830,6 +2830,7 @@ above it are in a row, with nothing between them. A series that has images and o
 <a id="on-this-image"></a>**On this image.** Presentation states, segmentations, parametric maps, CAD reports and key image notes are about images that are in the
 study, and images have [overlay planes](#overlay-planes) of their own. An image that one of them is of says so with small icons under the pane's first lines, whether it is on or not, and so does the thumbnail of its series.
 - One icon for each kind, with their number if there are several. It is filled while one of them is on. A warning sign beside them: something can't be shown, or not all of it.
+  MPR and 3D have those of the segmentations and parametric maps in the volume, and a fused pane also those of the overlay while it is shown.
 - A click opens "On this image", which the pane's menu has too: each by its name, to turn on or off where it is, with the reason of what can't be shown and the notes of what is on. What is turned on is on at every
   image that it is of. "Turn all on" is for all segmentations, parametric maps, CAD results and overlay planes of the series. Only
   this menu has longer texts; over the image there are none.

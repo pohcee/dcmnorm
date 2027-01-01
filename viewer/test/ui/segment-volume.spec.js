@@ -2,7 +2,7 @@
 // whose slices are unevenly far apart (test/segmentation-fixtures.mjs). It is 1000 in the images and -200 around it, so where the segment has
 // to be is read from the picture alone, in every plane.
 const { test, expect } = require("./fixtures");
-const { PET, addBall, agrees, c, coverage, openBall, pixels, settle, view } = require("./segment-helpers");
+const { PET, addBall, agrees, c, coverage, openBall, pane, pixels, settle, view } = require("./segment-helpers");
 
 test.beforeEach(() => test.slow());
 
@@ -10,6 +10,15 @@ const RED = [255, 0, 0];
 const window2 = (page) => c(page, (c) => c.mprController.setWindowLevel(400, 1200));
 const style = (page, change) => page.evaluate((s) => DV.segmentations.setStyle(s), change);
 const visible = (page, on) => page.evaluate((v) => DV.segmentations.all().forEach((r) => DV.segmentations.setVisible({ segmentation: r.id }, v)), on);
+
+// The icon of the segmentations over the pane, and the switch in its list.
+const icon = (page) => pane(page).locator('.hud-objects [data-object-kind="segmentation"]');
+async function turnFromPane(page, on) {
+  await pane(page).locator(".hud-objects").click();
+  await page.locator('.vp-ctx-item[role="menuitemcheckbox"]').first().click();
+  await page.keyboard.press("Escape");
+  await expect(icon(page)).toHaveClass(on ? /is-on/ : /^(?!.*is-on)/);
+}
 
 const compare = (page) => coverage(page, RED, async (on) => {
   await visible(page, on);
@@ -131,9 +140,18 @@ test("registered: the segment of the other examination follows its registration,
   const params = () => c(page, (c) => (c.mprController.gpuRenderer._lastDraw.params.segments || { items: [] }).items.length);
   await settle(page);
   expect(await params()).toBe(0);
+  await expect(pane(page).locator(".hud-objects")).toBeHidden();
   await register(null);
   await settle(page);
   expect(await params()).toBe(1);
+  await turnFromPane(page, false);
+  expect(await params()).toBe(0);
+  await turnFromPane(page, true);
+  // Without the overlay its segment is not drawn, and has no icon. The same in 3D.
+  await c(page, (c) => { c._fusion.overlay.hidden = true; c._fusion.redraw(); });
+  await expect(pane(page).locator(".hud-objects")).toBeHidden();
+  await c(page, (c) => { c._fusion.overlay.hidden = false; c._fusion.redraw(); });
+  await expect(icon(page)).toBeVisible();
   await c(page, (c) => { c._fusion.overlay.opacity = 0; c._fusion.redraw(); });
   agrees(await compare(page), 0.06);
 });
@@ -187,6 +205,26 @@ test("3D: the segment is as large as the ball, over the tissue, without it, and 
   expect(inImages / disc).toBeLessThan(0.98);
   expect(Math.abs(cut.mm2 / inImages - 1), `${cut.mm2} of ${inImages}`).toBeLessThan(0.05);
   expect((await area()).mm2).toBe(0);
+});
+
+test("the icon of the segmentation stays over the pane in MPR and 3D, and turns it off and on there", async ({ page }, testInfo) => {
+  const S = await openBall(page, testInfo);
+  await addBall(page, S);
+  await expect(icon(page)).toHaveClass(/is-on/);
+  for (const name of ["3d", "coronal"]) {
+    await view(page, name);
+    const drawn = () => c(page, (c) => (c.mprController.gpuRenderer._lastDraw.params.segments || { items: [] }).items.length);
+    await expect(icon(page)).toHaveClass(/is-on/);
+    await turnFromPane(page, false);
+    await expect.poll(drawn).toBe(0);
+    await turnFromPane(page, true);
+    await expect.poll(drawn).toBe(1);
+  }
+  // Off before 3D: it can be turned on there.
+  await visible(page, false);
+  await view(page, "axial");
+  await view(page, "3d");
+  await turnFromPane(page, true);
 });
 
 test("go to: the MPR plane moves to the segment", async ({ page }, testInfo) => {
