@@ -9,11 +9,19 @@ const vm = require("node:vm");
 
 const NOTHING = () => ({ layout: false, summary: false, replaced: new Set(), reread: new Set(), arrived: new Set(), failed: new Set(), corrected: new Set() });
 
-function arrival() {
+function arrival({ controllers = [] } = {}) {
   const element = { on: () => element, off: () => element, text: () => element, prop: () => element };
   const warned = [];
-  const DV = { studyViews: { tell: () => {} }, LoadStatus: class {} };
-  const context = vm.createContext({ DV, console: { warn: (...said) => warned.push(said), error: (...said) => warned.push(said) } });
+  const DV = { studyViews: { tell: () => {} }, LoadStatus: class {}, eachPane: () => {} };
+  const clock = { now: 0 };
+  const timers = []; // { at, fn } of each longer wait
+  const setTimer = (fn, ms) => (ms > 0 ? timers.push({ at: clock.now + ms, fn }) : setTimeout(fn, 0));
+  const clearTimer = (id) => id && timers[id - 1] && (timers[id - 1].fn = () => {});
+  const pass = (ms) => {
+    clock.now += ms;
+    for (const timer of timers) if (timer.at <= clock.now) { const { fn } = timer; timer.fn = () => {}; fn(); }
+  };
+  const context = vm.createContext({ DV, performance: { now: () => clock.now }, setTimeout: setTimer, clearTimeout: clearTimer, console: { warn: (...said) => warned.push(said), error: (...said) => warned.push(said) } });
   DV.$ = () => element;
   vm.runInContext(fs.readFileSync(path.join(__dirname, "../src/viewer/study-arrival.js"), "utf8"), context);
   let changed;
@@ -27,12 +35,15 @@ function arrival() {
       enqueueArrived: () => {},
       reloadStudyMetadata: () => new Promise((done, fail) => reloads.push({ done, fail })),
     },
-    grid: {}, seriesPanel: {}, hanging: {}, studyUid: "1", onFirstSeries: () => {},
+    grid: { controllers }, seriesPanel: {}, hanging: {}, studyUid: "1", onFirstSeries: () => {},
   });
   made.refresh = () => {};
-  return { made, reloads, warned, tell: (more) => changed({ studyUid: "1", ...NOTHING(), ...more }) };
+  return { made, DV, reloads, warned, pass, tell: (more) => changed({ studyUid: "1", ...NOTHING(), ...more }) };
 }
-const turn = () => new Promise((resolve) => setTimeout(resolve, 0));
+// Long enough for the steps of a run, which are tasks of their own.
+const turn = async () => {
+  for (let i = 0; i < 4; i += 1) await new Promise((resolve) => setTimeout(resolve, 0));
+};
 
 test("an instance is behind from the news of it until the metadata was read again", async () => {
   for (const name of ["corrected", "reread", "replaced", "arrived"]) {
@@ -67,6 +78,69 @@ test("it stays behind when the metadata could not be read, until it could", asyn
   reloads[1].done();
   await turn();
   for (const sop of ["1.1", "1.2", "1.3"]) assert.equal(made.isBehind("1", sop), false, sop);
+});
+
+// One run that took 30 ms, and then news of `more`.
+async function afterARun(more, options) {
+  const all = arrival(options);
+  all.tell({ layout: true, arrived: new Set(["1.1"]) });
+  await turn();
+  all.pass(30);
+  all.reloads[0].done();
+  await turn();
+  all.tell({ layout: true, ...more });
+  await turn();
+  return all;
+}
+
+test("what only adds to a study waits while every pane has its picture, in proportion to how long a run takes", async () => {
+  const { reloads, pass, tell, made } = await afterARun({ arrived: new Set(["1.2"]) });
+  assert.equal(reloads.length, 1, "the page has a rest");
+  tell({ layout: true, arrived: new Set(["1.3"]) });
+  pass(500);
+  await turn();
+  assert.equal(reloads.length, 1);
+  assert.equal(made.isBehind("1", "1.2"), true);
+  pass(200);
+  await turn();
+  assert.equal(reloads.length, 2, "both at once");
+  reloads[1].done();
+  await turn();
+  for (const sop of ["1.2", "1.3"]) assert.equal(made.isBehind("1", sop), false, sop);
+});
+
+test("what is wrong or failed is not put off, nor what a pane waits for", async () => {
+  for (const name of ["replaced", "reread", "failed", "corrected"]) assert.equal((await afterARun({ [name]: new Set(["1.1"]) })).reloads.length, 2, name);
+  for (const waits of [{ waitsForImage: true }, { awaitedImage: "1.2" }, { isReserved: true }]) {
+    assert.equal((await afterARun({ arrived: new Set(["1.2"]) }, { controllers: [waits] })).reloads.length, 2, Object.keys(waits)[0]);
+  }
+});
+
+test("what is put off is applied at once when a pane begins to wait, or someone asks for the latest of the study", async () => {
+  const pane = { waitsForImage: false };
+  const scrolled = await afterARun({ arrived: new Set(["1.2"]) }, { controllers: [pane] });
+  assert.equal(scrolled.reloads.length, 1);
+  pane.waitsForImage = true;
+  scrolled.made.viewChanged();
+  await turn();
+  assert.equal(scrolled.reloads.length, 2);
+
+  const asked = await afterARun({ arrived: new Set(["1.2"]) });
+  const reading = asked.DV.studyViews.rereading("1", new Set(["1.1"]), {});
+  assert.equal(reading.isKnown, true);
+  await turn();
+  assert.equal(asked.reloads.length, 2);
+  asked.reloads[1].done();
+  await reading.done;
+  assert.equal(asked.DV.studyViews.rereading("1", new Set(["1.1"]), {}), null, "nothing waits any more");
+});
+
+test("a viewer that is closed applies nothing more", async () => {
+  const { made, reloads, pass } = await afterARun({ arrived: new Set(["1.2"]) });
+  made.closed = true;
+  pass(5000);
+  await turn();
+  assert.equal(reloads.length, 1);
 });
 
 // A pane's line (paneText): of its series only, while images of it are still to come; never of its study, nor for an empty

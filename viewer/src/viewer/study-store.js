@@ -61,6 +61,9 @@ const plainSegmentations = new Set(); // SOP Instance UIDs
 // A number for each pixel of the images it is of: shown over them too (parametric-map-store.js).
 const PARAMETRIC_MAP_SOP_CLASS_UID = "1.2.840.10008.5.1.4.1.1.30";
 
+// What an object's kind is known by: what classifyInstanceKind reads, its own and isReportInCapture's, and buildSeriesList of a map.
+const KIND_ATTRIBUTES = ["SOPClassUID", "SOPInstanceUID", "EncapsulatedDocument", "Rows", "Columns", "BitsAllocated"];
+
 function classifyInstanceKind(instance) {
   const sopClassUID = String(instance.SOPClassUID || "").trim();
   if (SEGMENTATION_SOP_CLASS_UIDS.has(sopClassUID) && !plainSegmentations.has(String(instance.SOPInstanceUID || "").trim())) return "segmentation";
@@ -672,6 +675,12 @@ function workspaceMarkerOf(inst) {
   return m && m.v === 1 && Array.isArray(m.supersedes) ? m : null;
 }
 
+// An image that isn't of other images has no such record: of a study of thousands, only the few other objects are looked into.
+function isPlainImage(inst) {
+  const sopClass = String(inst.SOPClassUID || "").trim();
+  return !!inst.Rows && !!sopClass && !SEGMENTATION_SOP_CLASS_UIDS.has(sopClass) && sopClass !== PARAMETRIC_MAP_SOP_CLASS_UID;
+}
+
 // metadata -> Set of SOP Instance UIDs the viewer leaves out of the series list and thumbnails.
 function supersededSopUids(metadata) {
   const owners = new Map(); // sop -> lower-case owner of a recognised workspace object
@@ -679,7 +688,7 @@ function supersededSopUids(metadata) {
   for (const series of (metadata && metadata.series) || []) {
     for (const inst of (series && series.instances) || []) {
       const sop = inst && inst.SOPInstanceUID;
-      if (!sop) continue;
+      if (!sop || isPlainImage(inst)) continue;
       const marker = workspaceMarkerOf(inst);
       if (marker) {
         owners.set(sop, String(marker.user || "").toLowerCase());
@@ -962,7 +971,12 @@ function buildSeriesList(metadata, { isWhole = () => false, canSplit = true } = 
   const out = [];
   const superseded = supersededSopUids(metadata);
   // The series has the attributes of its first object: whether an object holds a report, only its own say.
-  const withSeries = (series, inst) => ({ ...series, ...inst, ValueType: inst.ValueType, ContentSequence: inst.ContentSequence });
+  // Only what its kind is known by: a copy of all attributes, for each of thousands of images, takes long.
+  const withSeries = (series, inst) => {
+    const of = { ValueType: inst.ValueType, ContentSequence: inst.ContentSequence };
+    for (const name of KIND_ATTRIBUTES) of[name] = name in inst ? inst[name] : series[name];
+    return of;
+  };
   // Without an image to lie over, a map of whole numbers is shown as the images that it has.
   const hasImages = (metadata.series || []).some((series) => (series.instances || []).some((inst) => classifyInstanceKind(withSeries(series, inst)) === "image"));
   const kindOf = (instance) => {
@@ -2299,14 +2313,16 @@ class StudyStore {
   // series by position - the selection, the visible-series list, queued prefetch tasks, the counts
   // of what is ready - is remapped by series id. Textures and selections otherwise stay. Then announces it: document
   // "dv:study-metadata-changed" {studyInstanceUID, seriesRemap: old index -> new index (-1: gone)}.
-  // isAgain false: the metadata that the entry has already, only listed another way.
-  async reloadStudyMetadata(studyInstanceUID, { isAgain = true } = {}) {
+  // isAgain false: the metadata that the entry has already, only listed another way. turn(): awaited between the source's
+  // answer and its use, for the page to draw and take input when both take long.
+  async reloadStudyMetadata(studyInstanceUID, { isAgain = true, turn = null } = {}) {
     const entry = this.entries.get(studyInstanceUID);
     if (!entry) return this.getOrLoadStudy(studyInstanceUID);
     await entry.loadPromise;
     const response = isAgain
       ? await this.source.wsRequest("studies.metadata", { studyInstanceUID, ...(this.priorityClass ? { priority: this.priorityClass } : {}) })
       : entry;
+    if (turn) await turn();
     const metadata = this._withoutRemoved(studyInstanceUID, response.metadata);
     const oldList = entry.seriesList;
     const oldById = new Map(oldList.map((series) => [series.id, series]));
