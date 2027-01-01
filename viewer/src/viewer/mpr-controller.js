@@ -1261,6 +1261,7 @@ class MprController {
   // (a new one is about to load), and whatever it was still building is stale: its late answer, or failure, is dropped.
   abandon() {
     if (!this.active && !this.buildingVolume) return;
+    if (this.controller.time) this.controller.time.leavePlanes();
     this._releaseVolumeSpare();
     this.active = false;
     if (DV.parametricMapPanel) DV.parametricMapPanel.viewChanged();
@@ -1309,6 +1310,7 @@ class MprController {
 
   deactivate() {
     if (!this.active) return;
+    if (this.controller.time) this.controller.time.leavePlanes();
     this._releaseVolumeSpare();
     this.active = false;
     if (DV.parametricMapPanel) DV.parametricMapPanel.viewChanged();
@@ -1873,11 +1875,21 @@ class MprController {
   // stays until that is here.
   timePointChanged() {
     this._clearVolumeReloadBackoff();
-    if (!this.isVolumeRendering() && this.windowCenter != null) this._useWindow(this.windowCenter, this.windowWidth, true);
+    if (this.windowCenter != null) this._useWindow(this.windowCenter, this.windowWidth, true);
     if (!this.buildingVolume && this.gpuMode) this._drawGpuPlane();
     else if (!this.buildingVolume) this._redrawOrRequest({ interpolation: "trilinear", settled: true });
     this.controller._updateMprDepthHud();
     if (DV.parametricMapPanel) DV.parametricMapPanel.viewChanged();
+  }
+
+  // A cine needs the volume on the GPU, also where a server's plane is shown: it is loaded, if nothing did or that failed.
+  // -> false once it can't be had.
+  needsVolume() {
+    const series = this.controller.selectedSeries;
+    if (this.gpuMode || !series) return true;
+    if (this._volumeReloadFailedUid === this._volumeId(series) && !this._volumeReload) return false;
+    this._reloadSelectedVolume();
+    return true;
   }
 
   // Of the time point that was chosen: "shown", "loading", or "failed".
@@ -2102,7 +2114,8 @@ class MprController {
     if (!this._holdsSelectedVolume() && !this._fillsSelectedVolume()) return this._reloadSelectedVolume();
     this._takeVolumeWindow();
     if (this.isVolumeRendering()) {
-      this._drawGpuVolume("full");
+      // Another time point while the reader turns the volume: at the quality of the turn, which ends in a full one.
+      this._drawGpuVolume(this._settleTimer ? "interactive" : "full");
       return;
     }
     const view = this.controller.getViewportSize();
@@ -2386,7 +2399,25 @@ class MprController {
   // skips the progressive two-stage fetch entirely (see _loadGpuVolume), which is strictly
   // better than showing coarse-then-full again for a series already fully fetched once.
   _gpuVolumeCacheKey(seriesInfo) {
-    return `${DV.getGpuVolumeCacheKey(this.controller.studyEntry.studyInstanceUID, seriesInfo.seriesInstanceUID)}${this._slicesMark(seriesInfo)}`;
+    return this.volumeKeyOf(seriesInfo, this._volumeSlices(seriesInfo));
+  }
+
+  // The same of the volume of `slices` of the series (null: all of them), also one that the pane doesn't show.
+  volumeKeyOf(seriesInfo, slices) {
+    return `${DV.getGpuVolumeCacheKey(this.controller.studyEntry.studyInstanceUID, seriesInfo.seriesInstanceUID)}${DV.volumeSlicesMark(slices)}`;
+  }
+
+  // That volume's payload, {texture, dataBytes}: out of the browser's cache or from the source. Nothing of the pane changes
+  // (time-volumes.js loads ahead with it). `isCached`: whether the browser's cache gets it.
+  async fetchVolume(seriesInfo, slices, { isCached = true } = {}) {
+    const key = this.volumeKeyOf(seriesInfo, slices);
+    const cached = await this._getCachedGpuVolumeTexture(key, seriesInfo);
+    if (cached) return { texture: cached.meta, dataBytes: cached.dataBytes };
+    return this.controller.studyStore.dedupedGpuFetch(
+      key,
+      () => this._fetchGpuVolumeTexture(seriesInfo, this.gpuCaps.max3DTextureSize, { slices }),
+      (response) => (isCached ? this._cacheGpuVolumeTexture(key, response) : Promise.resolve()),
+    );
   }
 
   async _getCachedGpuVolumeTexture(cacheKey, seriesInfo) {
@@ -2542,6 +2573,7 @@ class MprController {
   // an existing one).
   disposeGpuRenderer() {
     MprController._live.delete(this);
+    if (this.controller.time) this.controller.time.leavePlanes();
     if (this.gpuRenderer) {
       this.gpuRenderer.dispose();
       this.gpuRenderer = null;
