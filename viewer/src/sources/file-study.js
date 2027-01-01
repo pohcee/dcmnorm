@@ -360,7 +360,7 @@ class FileStudy {
       const own = wanted || (next < 0 && [...this.own].find((sop) => !running.has(sop)));
       if (own) this.fetchObject(own);
       else {
-        const rest = running.size < REST && this.nextOfRest();
+        const rest = running.size < REST && !this.firsts.size && this.nextOfRest(); // not of the first series alone, before the others are known
         if (!rest) return;
         this.own.add(rest);
         this.fetchObject(rest);
@@ -392,10 +392,18 @@ class FileStudy {
     return this.heads.findIndex(({ series }) => !this.firsts.has(series)); // how long its headers are is known with its first one
   }
 
-  // What nobody has waited for yet: a study is all of its images. Not of slides, whose levels are gigabytes.
+  // What nobody has waited for yet: a study is all of its images. Not of slides that are read by ranges, whose levels are gigabytes. Those
+  // of the fewest frames first: a slide's large levels, or a cine, that begin before the viewer has said what it needs hold up what it shows.
   nextOfRest() {
-    for (const [sop, { state, isRanged }] of this.objects) if (state.bytes === "none" && !isRanged && !this.running.has(sop)) return sop;
-    return null;
+    let next = null;
+    let least = Infinity;
+    for (const [sop, { state, isRanged }] of this.objects) {
+      if (state.bytes !== "none" || isRanged || this.running.has(sop) || (state.frames || 1) >= least) continue;
+      next = sop;
+      least = state.frames || 1;
+      if (least === 1) break;
+    }
+    return next;
   }
 
   // Whether anything is still to be asked for of what the viewer waits for.

@@ -136,7 +136,7 @@ class FakeStudy {
 
   // The demanded ranges, the highest priority first, one demand after the other.
   _serveRanges(items) {
-    const rank = { interactive: 0, visible: 1, thumbnail: 2, next: 3, background: 4 };
+    const rank = { interactive: 0, thumbnail: 1, visible: 2, next: 3, background: 4 };
     const wanted = items.filter((i) => i.sop && Array.isArray(i.ranges)).sort((a, b) => (rank[a.priority] ?? 5) - (rank[b.priority] ?? 5));
     this._serving = this._serving.then(async () => {
       if (this.latency) await new Promise((resolve) => setTimeout(resolve, this.latency));

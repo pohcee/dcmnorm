@@ -96,8 +96,9 @@ function headerOf(dicom) {
   return out;
 }
 
-// A server may leave a long sequence out without a word (Google's does, over 1 MB): the file has it then.
-const isWhole = (dicom) => !dicom["52009229"] || !!dicom["52009230"];
+// A server may leave a long sequence out without a word (Google's does, over 1 MB): the file has it then. A slide whose tiles are all there
+// in their order (TILED_FULL) needs none.
+const isWhole = (dicom) => !dicom["52009229"] || !!dicom["52009230"] || textOf(dicom, "00209311") === "TILED_FULL";
 
 // About how large a file is, from its pixels: nothing else says it before it is here.
 function estimateOf(dicom) {

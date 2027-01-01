@@ -139,16 +139,29 @@ test("a study whose files are listed in any order opens with the largest series 
 });
 
 // A slide as the archive has them: JPEG tiles, and no table that says where in the file they are. 768 tiles at the base.
-async function slideStudy() {
+// The smallest level is as large as a real one, so that the first bytes that are read to list it aren't all of it.
+async function slideStudy(slides = 1) {
   const K = await module("../storage-kit.mjs");
-  const objects = K.F.syntheticSlide(K.wasm, { columns: 8192, rows: 6144, tile: 256, levels: [1, 4, 16] })
-    .map(({ bytes }) => K.objectOf(K.F.withOffsetTables(K.wasm, K.wasm.transcode(bytes, "1.2.840.10008.1.2.4.50"), { table: "none" })));
+  const spansOf = (bytes) => K.wasm.indexFrames({ size: bytes.length, read: (offset, length) => bytes.subarray(offset, offset + length) }, {}).spans;
+  const objects = Array.from({ length: slides }, (_, i) => K.F.syntheticSlide(K.wasm, { columns: 8192, rows: 6144, tile: 256, levels: [1, 4, 16], series: i + 1 })).flat()
+    .map(({ bytes }) => K.F.withOffsetTables(K.wasm, K.wasm.transcode(bytes, "1.2.840.10008.1.2.4.50"), { table: "none" }))
+    .map((bytes) => K.objectOf(spansOf(bytes).length > 8 ? bytes : padded(bytes, spansOf(bytes), 100000)));
   // The content of each tile's item.
   const frames = ({ bytes }, k) => {
-    const { spans } = K.wasm.indexFrames({ size: bytes.length, read: (offset, length) => bytes.subarray(offset, offset + length) }, {});
+    const spans = spansOf(bytes);
     return bytes.slice(Number(spans[2 * k]) + 8, Number(spans[2 * k]) + Number(spans[2 * k + 1]));
   };
   return { studies: [{ studyUid: objects[0].study, objects }], frames };
+}
+// The file with zeros after each frame's JPEG, `length` bytes an item.
+function padded(bytes, spans, length) {
+  const items = Array.from({ length: spans.length / 2 }, (_, k) => {
+    const item = Buffer.alloc(8 + length);
+    item.set(bytes.subarray(Number(spans[2 * k]), Number(spans[2 * k]) + Number(spans[2 * k + 1])));
+    item.writeUInt32LE(length, 4);
+    return item;
+  });
+  return new Uint8Array(Buffer.concat([bytes.subarray(0, Number(spans[0])), ...items, Buffer.from("feffdde000000000", "hex")]));
 }
 const isSharp = (page) => expect.poll(() => page.evaluate(() => window.DV?.viewportGrid?.controllers[0]?.slideViewport?.isDrawn === true), { timeout: 60000 }).toBe(true);
 const framesOf = (service) => service.asked.filter((asked) => asked.startsWith("frames "));
@@ -170,6 +183,18 @@ test("a slide's tiles come by their number from the DICOMweb service, some in ea
   expect(framesOf(service).length).toBeLessThan(tiles.length / 2);
   expect(service.asked.length).toBeLessThan(100);
   await expect(credit(page)).not.toContainText("limit");
+});
+
+test("every slide of a study has its thumbnail, also those that no pane shows", async ({ page, consoleErrors }) => {
+  test.setTimeout(120000);
+  const slides = await slideStudy(4);
+  const service = await withArchive(page, consoleErrors, slides);
+  await page.goto(`${PAGE()}?idc=${slides.studies[0].studyUid}`);
+  await expect(page.locator("#viewer .thumb-item .series-thumb-media img")).toHaveCount(4, { timeout: 30000 });
+  await isSharp(page);
+  // One tile of its smallest level for each.
+  const smallest = slides.studies[0].objects.filter((_, i) => i % 3 === 2);
+  for (const { sop } of smallest) expect(framesOf(service).some((asked) => asked.startsWith(`frames ${sop} 1`))).toBe(true);
 });
 
 test("the service's daily limit: said once, and the slide is read from the bucket", async ({ page, consoleErrors }) => {
