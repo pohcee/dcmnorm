@@ -2320,11 +2320,15 @@ class StudyStore {
     const entry = this.entries.get(studyInstanceUID);
     if (!entry) return this.getOrLoadStudy(studyInstanceUID);
     await entry.loadPromise;
+    const asked = (entry.reloadsAsked = (entry.reloadsAsked || 0) + 1);
     const response = isAgain
       ? await this.source.wsRequest("studies.metadata", { studyInstanceUID, ...(this.priorityClass ? { priority: this.priorityClass } : {}) })
       : entry;
     if (turn) await turn();
-    const metadata = this._withoutRemoved(studyInstanceUID, response.metadata);
+    // One that was asked for later was faster (a save's, without the turn): what it has is newer.
+    if (isAgain && asked < (entry.reloadApplied || 0)) return entry;
+    if (isAgain) entry.reloadApplied = asked;
+    const metadata = this._withoutRemoved(studyInstanceUID, (isAgain ? response : entry).metadata);
     const oldList = entry.seriesList;
     const oldById = new Map(oldList.map((series) => [series.id, series]));
     // A slide entry lists only its base level in `instances`: its other levels (same-size ones too), LABEL and OVERVIEW count too.

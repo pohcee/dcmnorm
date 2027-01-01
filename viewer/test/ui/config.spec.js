@@ -293,6 +293,7 @@ test.describe("config", () => {
     await open(page, { config: { overlay } });
     expect(lines.join("\n")).toContain('config.overlay: rule "wrong"');
     const corner = (name, n = 0) => pane(page, n).locator(`.viewport-hud-${name}`);
+    await expect(corner("top-right")).toBeVisible();
     const first = await corner("top-right").innerText();
     expect(first).toMatch(/^No\. \d+$|^No\. \d+ ?/);
     // A line without a value of its own is not there; a text is never markup; a moved value keeps its menu.
@@ -381,8 +382,8 @@ test.describe("config", () => {
     const dates = async () => {
       return (await texts()).join(" ").match(/\d{2}\/\d{2}\/\d{4}|\d{4}-\d{2}-\d{2}|\b(19|20)\d{6}\b/g);
     };
+    await expect.poll(async () => ((await dates()) || []).length).toBeGreaterThanOrEqual(5);
     const first = await dates();
-    expect(first.length).toBeGreaterThanOrEqual(5);
     expect(first.filter((d) => !d.includes("/"))).toEqual([]);
     const thumbs = await $(page, ".thumb-item.active").count();
     await configure(page, { dateFormat: "YYYYMMDD" });

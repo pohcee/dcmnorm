@@ -245,6 +245,7 @@ test("a thumbnail stays when a larger one can't be had", async ({ page }) => {
   await open(page);
   const images = page.locator("#viewer .series-thumb-media img");
   await expect(images.first()).toBeVisible();
+  await expect(page.locator(".dv-viewer.dv-covered")).toHaveCount(0); // each has its picture then
   const count = await images.count();
   await page.evaluate(() => {
     window.__asked = 0;

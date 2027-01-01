@@ -280,6 +280,7 @@ async function loadCurrentStudyAndRelated({ live, say, laidOut, savedStates }, w
     }
     // The panes reserved for a prior. Not awaited: a cold prior can take a while, and nothing below needs it.
     hangingController.relatedSettled(relatedStudies);
+    if (revealGate) revealGate.relatedKnown = true;
   };
   if (typeof studySource.related === "function") lookForRelated({ live, entry, take });
   else take(sourceRelatedStudies(studySource));
@@ -536,7 +537,14 @@ function startViewer(source, studyUid, { station = null, events = null, askedAt 
     DV.studyObjects.on(() => seriesPanel.refreshObjects());
   }
   if (events) loadEvents = new DV.LoadEvents({ events, source: studySource, grid: viewportGrid, studyUid: getStudyUid(), askedAt, isFilling: () => !!surfaceManager && surfaceManager.isFilling });
-  revealGate = new DV.RevealGate({ grid: viewportGrid, isFilling: () => !!surfaceManager && (surfaceManager.isFilling || surfaceManager.isHanging) });
+  // For a source that can't say so an image is here.
+  const isHere = ({ studyInstanceUID: uid, sopInstanceUID: sop }, frame) =>
+    typeof source.arrived !== "function" || source.arrived(uid, sop, frame) || (typeof source.isStored === "function" && source.isStored(uid, sop));
+  revealGate = new DV.RevealGate({
+    grid: viewportGrid, isHere,
+    isFilling: () => !!surfaceManager && (surfaceManager.isFilling || surfaceManager.isHanging),
+    isPanelReady: () => !seriesPanel || seriesPanel.showsPictures(isHere),
+  });
   // Built-in protocols + the user's own: the host's protocolStore plugin, else localStorage (with persistence "none" only
   // read: what the reader saves is kept for the page).
   const plugins = DV.DcmnormViewer ? DV.DcmnormViewer.plugins() : {};

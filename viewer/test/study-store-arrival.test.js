@@ -159,3 +159,25 @@ test("a thumbnail still queued when the store closes is answered (none)", async 
   const outcome = await Promise.race([thumbnail, new Promise((resolve) => setTimeout(() => resolve("never settled"), 1000))]);
   assert.equal(outcome, null);
 });
+
+test("metadata that was asked for earlier never takes the place of newer metadata", () => withDocument(async () => {
+  const { source, store } = made();
+  const entry = await store.getOrLoadStudy(STUDY);
+  const counts = () => entry.metadata.series[0].instances.length;
+  let go = null;
+  const waits = store.reloadStudyMetadata(STUDY, { turn: () => new Promise((resolve) => (go = resolve)) });
+  while (!go) await new Promise((resolve) => setTimeout(resolve, 0));
+  // A save's, while the one before gives the page a turn.
+  const answer = source.wsRequest;
+  source.wsRequest = async () => {
+    const { metadata } = await answer();
+    metadata.series[0].instances.push({ ...metadata.series[0].instances[1], SOPInstanceUID: "8.3", InstanceNumber: 3 });
+    return { metadata };
+  };
+  await store.reloadStudyMetadata(STUDY);
+  assert.equal(counts(), 3);
+  go();
+  assert.equal(await waits, entry);
+  assert.equal(counts(), 3);
+  store.close();
+}));

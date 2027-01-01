@@ -161,7 +161,12 @@ class LoadEvents {
 // every window, when every pane that is to show something shows it (or says why it can't), HOLD_MS after the first one
 // does, or, once MAX_MS have passed since the panes were laid out, as soon as one does. Never before a pane shows
 // something: panes without a series (the study's list of images has not come yet) wait as black as the others. A pane that
-// waits for a prior is not waited for. LATE_MS after the panes were laid out the grid is unveiled whatever it has.
+// waits for a prior is not waited for.
+// The bars, the layout and the sidebar are covered too at first (ViewportGrid.cover), so that a study whose images are here
+// comes as one picture: the grid is then also held for the thumbnails that are here, the patient's other studies and a prior's pane, within the
+// same HOLD_MS. The cover goes when the panes are laid out and none of their images is here, COVER_MS after the open began
+// when they aren't laid out by then, and COVER_MS after they were at the latest: the viewer is there while the images come. What the chrome says of a study that is still coming
+// waits QUIET_MS more: of one that is here it is never said. LATE_MS after the panes were laid out the grid is unveiled whatever it has.
 // Then, for as long as the session lasts, a pane that waits keeps a veil of its own (ViewportGrid.veilPane: black, with its
 // line), until it shows what it is to show or says why it can't, or for LATE_MS after it began to wait: only then does it
 // say what it waits for. A pane waits while it has a series whose content it hasn't shown yet, or while it is kept for
@@ -174,10 +179,14 @@ class RevealGate {
   static MAX_MS = 2500;
   static LATE_MS = 10000;
   static EMPTY_MS = 250;
+  static COVER_MS = 1000;
+  static QUIET_MS = 1000;
 
-  // isFilling(): a window on another screen is yet to get its panes.
-  constructor({ grid, isFilling = () => false }) {
-    Object.assign(this, { grid, isFilling });
+  // isFilling(): a window on another screen is yet to get its panes. isHere(image): whether its pixels are, for a source
+  // that can say so. isPanelReady(): whether the series panel shows the pictures that are here.
+  constructor({ grid, isFilling = () => false, isHere = () => true, isPanelReady = () => true }) {
+    Object.assign(this, { grid, isFilling, isHere, isPanelReady });
+    this.relatedKnown = false; // the patient's other studies are in the series panel
     this.done = false;
     this.over = false; // the open is over: every pane showed what it is to show once, or LATE_MS have passed
     this._laidOut = false;
@@ -189,6 +198,9 @@ class RevealGate {
     this._empty = new Map(); // pane -> since when it is empty with its veil
     this._wake = null; // the timer of the next pane whose wait is over
     grid.veil();
+    grid.cover();
+    // Laid out by then, its images are here (check()): they have as long again.
+    this._after(RevealGate.COVER_MS, () => this._laidOut || grid.uncover());
     const painted = grid.onPanePainted;
     grid.onPanePainted = (controller) => {
       if (painted) painted(controller);
@@ -206,6 +218,7 @@ class RevealGate {
     if (this.done || this._laidOut) return;
     this._laidOut = true;
     this._laidOutAt = performance.now();
+    if (this.grid.covered) this._after(RevealGate.COVER_MS, () => this.grid.uncover());
     this._after(RevealGate.MAX_MS, () => this._hold());
     this._after(RevealGate.LATE_MS, () => this._late());
     this._frames();
@@ -233,6 +246,7 @@ class RevealGate {
     this._held = true;
     this.over = true;
     if (this.grid.veiled) this.grid.unveil();
+    this.grid.sayArrival();
     this.check();
   }
 
@@ -263,15 +277,22 @@ class RevealGate {
     if (this.grid.veiled) {
       const panes = live.filter((c) => (c.selectedSeries || c.loadFailed) && !c.isReserved);
       const ready = panes.filter(isReady);
-      if (!ready.length) return;
+      if (!ready.length) {
+        // The viewer, without waiting for images that are still to come.
+        const image = (c) => (c.selectedSeries && typeof c.getSelectedImageInstance === "function" ? c.getSelectedImageInstance() : null);
+        if (this.grid.covered && !panes.some((c) => image(c) && !c.awaitedImage && this.isHere(image(c), c.selectedFrameIndex || 0))) this.grid.uncover();
+        return;
+      }
       if (!this._first) {
         this._first = true;
         this._after(RevealGate.HOLD_MS, () => this._hold());
       }
-      if ((ready.length < panes.length || this.isFilling()) && !this._held) return;
+      const isWhole = () => !this.grid.covered || (this.relatedKnown && !live.some(waits) && this.isPanelReady());
+      if ((ready.length < panes.length || this.isFilling() || !isWhole()) && !this._held) return;
       // In one task: the grid in every window, but the panes that still wait.
       for (const c of live) if (isVeiled(c)) this.grid.veilPane(c, true);
       this.grid.unveil();
+      this._after(RevealGate.QUIET_MS, () => this.grid.sayArrival());
       return;
     }
     for (const c of this.grid.controllers) if (!c.destroyed && !this._empty.has(c)) this.grid.veilPane(c, live.includes(c) && isVeiled(c));
@@ -309,6 +330,8 @@ class RevealGate {
     this._since.clear();
     this._empty.clear();
     this.grid.unveilPanes();
+    this.grid.uncover();
+    this.grid.sayArrival();
   }
 }
 

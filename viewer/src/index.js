@@ -242,6 +242,21 @@ function cover(root) {
   };
 }
 
+// A study that the host opens is to come as one picture (DV.RevealGate, which goes on with this cover once the study's own
+// viewer is there): the bars aren't shown without it, for COVER_MS at most. The start screen is above it.
+const COVER_MS = 1000;
+let coverTimer = null; // of the latest opening: there is one viewer in a page
+function coverOpening(root) {
+  root.classList.add("dv-covered");
+  clearTimeout(coverTimer);
+  coverTimer = setTimeout(() => {
+    if (!root.classList.contains("dv-opening")) uncover(root);
+  }, COVER_MS);
+}
+function uncover(root) {
+  if (root.classList.contains("dv-covered")) root.classList.replace("dv-covered", "dv-uncovered"); // and not again for this opening
+}
+
 // What a press in the viewer does before anything in it has the press.
 function takePresses(root) {
   root.addEventListener(
@@ -339,6 +354,7 @@ export async function mount(element, options = {}) {
     logo: !!(options.branding && options.branding.logoUrl),
   };
   let root = build(chrome, options.branding);
+  if (options.storage || options.provider || options.source) coverOpening(root);
   let unbind = null;
   let updates = null;
   // Lets go of everything: a host may keep the closed session.
@@ -433,6 +449,7 @@ export async function mount(element, options = {}) {
       renew: () => {
         unbind();
         renew(root, chrome, options.branding);
+        coverOpening(root);
         unbind = bindAll();
         viewerConfig.renew();
         if (updates) updates.paint();
@@ -447,7 +464,10 @@ export async function mount(element, options = {}) {
     const followed = (uid, opening) => {
       const mine = (open = { uid, failed: false });
       session.opened = opening;
-      session.opened.catch(() => (mine.failed = true));
+      session.opened.catch(() => {
+        mine.failed = true;
+        if (open === mine && root) uncover(root); // the page says why
+      });
     };
     followed(options.studyUid, session.opened);
     const { on } = session;

@@ -42,6 +42,7 @@
 //   seriesContent(studyUid, seriesUid)  Map(sop -> the host's `content` of it) of the series' instances that have one, but
 //                              removed ones: a registration says when one it was made on was replaced or removed since
 //   arrived(studyUid, sop, frameIndex?)        whether a request for that frame (without one: the whole object) needs no waiting
+//   isStored(studyUid, sop)    whether the whole file is here, also one that was not looked at yet
 //   comesWhenAsked(studyUid, sop)              whether single frames of the object are only brought for a request that waits for
 //                              them (a slide of a host that brings byte ranges): arrived() is false until then
 //   tryAgain(studyUid, seriesUid?)  the reader's "Try again": what the viewer failed on is asked for now -> how many
@@ -2698,6 +2699,13 @@ export class StorageStudySource extends WasmStudySource {
     if (!entry || link.catalog.reachable(entry).error) return false;
     const video = entry.record && isVideo(entry.record.metadata);
     return this._frames(entry, frameIndex == null || video ? null : [Math.max(0, Number(frameIndex) || 0)]);
+  }
+
+  /** Whether the whole file is on this computer, also one that was not looked at yet: its image comes in a moment. */
+  isStored(studyUid, sop) {
+    const link = this._openLink(studyUid);
+    const entry = link && link.catalog.entries.get(String(sop || ""));
+    return !!entry && !entry.damage && entry.state.bytes === "complete";
   }
 
   comesWhenAsked(studyUid, sop) {

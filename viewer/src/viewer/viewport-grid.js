@@ -853,8 +853,26 @@ class ViewportGrid {
         for (const surface of this.surfaces.values()) surface.container.removeClass("dv-lingering");
       }, ViewportGrid.LINE_MS);
     }
-    if (this.dvRoot) this.dvRoot.classList.remove("dv-opening");
+    this.uncover();
     if (this.onPanePainted) this.onPanePainted(null); // what is on the screen now: the panes as they are
+  }
+
+  // The whole viewer is its dark background until uncover(); dialogs are above it. Not when its bars were seen already in
+  // this opening (src/index.js).
+  cover() {
+    if (!this.dvRoot || this.dvRoot.classList.contains("dv-uncovered")) return;
+    this.covered = true;
+    this.dvRoot.classList.add("dv-covered");
+  }
+
+  uncover() {
+    this.covered = false;
+    if (this.dvRoot) this.dvRoot.classList.remove("dv-covered");
+  }
+
+  // From now on the chrome says how far the study has come, if there is something to say.
+  sayArrival() {
+    if (this.dvRoot) this.dvRoot.classList.remove("dv-opening");
   }
 
   // The panes' line (src/shell/viewer.css) comes at LINE_MS: one that is there stays LINE_MS at least, fading out. Whether
