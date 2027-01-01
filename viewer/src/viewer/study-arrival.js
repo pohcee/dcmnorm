@@ -195,26 +195,36 @@ class StudyArrival {
     } catch (error) {
       console.error("[viewer] what came could not be hung", error); // what shows the study is told all the same
     }
-    if (reload) this._settlePanes(entry);
+    this._settlePanes(entry);
     if (reload && this.onReloaded) this.onReloaded(entry);
     this.studyStore.enqueueArrived(studyUid, sops);
     this._tell("reread", { studyUid, sops, entry, metadata: reload });
     this.refresh();
   }
 
-  // The panes that opened a series before all of its images were listed go to its first one, once that is known.
-  _settlePanes(entry) {
-    const { source } = this;
+  // Whether all images of the series are in the study's metadata. counts: the source's seriesExpected.
+  _isListed(entry, uid, counts = this._countsOf(entry)) {
     const state = this.stateOf(entry.studyInstanceUID);
-    const expected = typeof source.seriesExpected === "function" ? source.seriesExpected(entry.studyInstanceUID) : null;
-    const isListed = (uid) => {
-      if (!state || (state.listing === "complete" && (state.done || !expected))) return true;
-      if (!expected || !expected[uid]) return false;
-      const series = ((entry.metadata && entry.metadata.series) || []).find((one) => one.SeriesInstanceUID === uid);
-      return !!series && (series.instances || []).length >= expected[uid];
-    };
+    if (!state || (state.listing === "complete" && (state.done || !counts))) return true;
+    if (!counts || !counts[uid]) return false;
+    const series = ((entry.metadata && entry.metadata.series) || []).find((one) => one.SeriesInstanceUID === uid);
+    return !!series && (series.instances || []).length >= counts[uid];
+  }
+
+  _countsOf(entry) {
+    return typeof this.source.seriesExpected === "function" ? this.source.seriesExpected(entry.studyInstanceUID) : null;
+  }
+
+  // Whether more images of the series are about to be listed: of a source that says how many it has.
+  isStillListed(entry, uid) {
+    const counts = this._countsOf(entry);
+    return !!counts && !!counts[uid] && !this._isListed(entry, uid, counts);
+  }
+
+  // The panes that opened a series before all of its images were listed go to its first one, once that is known and here.
+  _settlePanes(entry) {
     DV.eachPane(this.grid.controllers, "the first image of a series", (pane) => {
-      if (pane.studyEntry === entry && pane.selectedSeries && typeof pane.settleOnFirstImage === "function") pane.settleOnFirstImage(isListed(pane.selectedSeries.seriesInstanceUID));
+      if (pane.studyEntry === entry && pane.selectedSeries && typeof pane.settleOnFirstImage === "function") pane.settleOnFirstImage(this._isListed(entry, pane.selectedSeries.seriesInstanceUID));
     });
   }
 
@@ -377,7 +387,9 @@ class StudyArrival {
     const direction = went || (isSame ? before.direction : 1);
     this._positions.set(pane, { series: pane.selectedSeries, at, direction });
     const tiles = !isWhole && pane.tileMode && pane.tileMode.active ? pane.tileMode.shownPositions() : [];
-    const shown = isWhole ? [] : tiles.length ? tiles : [at];
+    // The image that the pane goes to by itself comes before those around the one that it shows until then.
+    const awaited = pane.awaitedImage ? images.findIndex(({ sop }) => sop === pane.awaitedImage) : -1;
+    const shown = isWhole ? [] : tiles.length ? tiles : [awaited >= 0 ? { image: awaited, frame: 0 } : at];
     // Nothing is fused over single images: both series, whole.
     const overlay = pane._fusion && pane._fusion.overlay;
     const fused = overlay ? [{ studyUid: studyInstanceUID, series }, { studyUid: overlay.studyEntry.studyInstanceUID, series: overlay.seriesInfo.seriesInstanceUID }] : [];

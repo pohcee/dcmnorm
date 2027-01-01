@@ -19,9 +19,11 @@ const CONTRACT = "1.5";
 const HEAD = 65536; // bytes read of each file to list it
 const SLIDE_HEAD = 4 * HEAD; // of a slide's: its colour profile is in the header
 const LONG_HEAD = 256 * HEAD; // at most, of an image whose header goes on: four times as much each time
-const REQUESTS = 32; // at a time
-const HEADS_BESIDE = 8; // of them for first bytes, while an object is waited for
-const HEADS_LOOKED_AT = 20; // the same, of a series that is on the screen
+const HEAD_MORE = 1024; // read of a file beyond the length that the header of another of its series has
+const REQUESTS = 32; // at a time, for the files themselves
+const HEADS = 64; // and for first bytes, which are small
+const HEADS_BESIDE = 32; // of them while an object is waited for
+const ORDER_MS = 5000; // how long the files of a series that is shown wait until all of it is listed
 const REST = 4; // and for the rest of the study
 const RANGE_GAP = 65536; // ranges with less between them are read as one
 const RANGE_MOST = 4 * 1048576; // and no more than this at once
@@ -99,8 +101,11 @@ class FileStudy {
     this.lost = []; // what of the two failed, to be tried again: functions
     this.problem = null;
     this.wanted = []; // SOPs, by the viewer's need
+    this.urgent = new Set(); // those of them that are on the screen, or a thumbnail
     this.askedNow = new Set(); // the series of those
+    this.inPanes = new Map(); // and of what it shows -> since when
     this.lookedAt = new Set(); // and of all that it has asked for
+    this.headSizes = new Map(); // series -> bytes that its headers take
     this.ranges = new Map(); // SOP -> the byte ranges that the viewer waits for: a list for each of its priorities, the first before the others
     this.own = new Set(); // SOPs fetched without a demand: derived objects, and what the reader tried again
     this.running = new Map(); // SOP, or another name -> AbortController
@@ -295,9 +300,14 @@ class FileStudy {
       }
     }
     this.wanted = [...wanted];
+    this.urgent = new Set(items.filter(({ sop, priority }) => sop && (!priority || priority === "interactive" || priority === "thumbnail")).map(({ sop }) => sop));
     // The viewer doesn't ask for what is here: what it asked for before may still be on the screen.
     this.askedNow = new Set(items.map(({ sop, series }) => series || (this.objects.get(sop) || {}).series).filter(Boolean));
     for (const series of this.askedNow) this.lookedAt.add(series);
+    const shown = items.filter(({ priority }) => priority === "interactive" || priority === "visible");
+    const before = this.inPanes;
+    this.inPanes = new Map();
+    for (const { sop, series = (this.objects.get(sop) || {}).series } of shown) if (series) this.inPanes.set(series, before.get(series) || Date.now());
     for (const [key, request] of this.running) {
       const [sop] = key.split("#");
       if (this.objects.has(sop) && !wanted.has(sop) && !this.own.has(sop)) request.abort();
@@ -323,46 +333,63 @@ class FileStudy {
 
   // ---- fetching ---------------------------------------------------------------------------------------------------------
 
-  // In this order: a first object of each series, what the viewer waits for, the other objects of the list, what is fetched unasked, the rest.
+  // In this order: a first object of each series, the other objects of the series that are shown (only with all of them it is known which image
+  // is the first), what is on the screen with the other objects of the list beside it, and once all is listed the rest of what the viewer waits for, what is
+  // fetched unasked, and what nobody has asked for.
   pump() {
     const { running } = this;
-    while (!this.ended.signal.aborted && running.size < REQUESTS) {
+    while (!this.ended.signal.aborted) {
+      const beside = [...running.keys()].filter((key) => key.includes(" ")).length;
+      const isFull = running.size - beside >= REQUESTS;
       const first = this.heads.findIndex(({ series }) => this.firsts.has(series) && !running.has(`first ${series}`));
-      if (this.lists.length) this.listFiles(this.lists.shift());
-      else if (first >= 0) this.readHeadOf(this.heads.splice(first, 1)[0], true);
+      if (this.lists.length || first >= 0) {
+        if (beside >= HEADS) return;
+        if (this.lists.length) this.listFiles(this.lists.shift());
+        else this.readHeadOf(this.heads.splice(first, 1)[0], true);
+        continue;
+      }
+      const unlisted = new Set([...this.heads.map(({ series }) => series), ...[...running.keys()].filter((key) => key.startsWith("head ")).map((key) => key.split(" ")[1])]);
+      const wanted = isFull ? undefined : this.wanted.find((sop) => (this.urgent.has(sop) || !unlisted.size) && this.isMissing(sop) && !this.waitsForOrder(sop, unlisted));
+      const next = this.heads.length ? this.nextHead() : -1;
+      const isShown = next >= 0 && this.inPanes.has(this.heads[next].series);
+      if (next >= 0 && beside < (wanted && !isShown ? HEADS_BESIDE : HEADS)) {
+        this.readHeadOf(this.heads.splice(next, 1)[0]);
+        continue;
+      }
+      if (isFull) return;
+      const own = wanted || (next < 0 && [...this.own].find((sop) => !running.has(sop)));
+      if (own) this.fetchObject(own);
       else {
-        const isFree = (sop) => !running.has(sop);
-        const wanted = this.wanted.find((sop) => this.isMissing(sop));
-        const beside = [...running.keys()].filter((key) => key.includes(" ")).length;
-        const most = !wanted ? REQUESTS : this.heads.some(({ series }) => this.lookedAt.has(series)) ? HEADS_LOOKED_AT : HEADS_BESIDE;
-        const next = this.heads.length && beside < most ? this.nextHead() : -1;
-        const own = wanted || (next < 0 && [...this.own].find(isFree));
-        if (next >= 0) this.readHeadOf(this.heads.splice(next, 1)[0]);
-        else if (own) this.fetchObject(own);
-        else {
-          const rest = running.size < REST && this.nextOfRest();
-          if (!rest) return;
-          this.own.add(rest);
-          this.fetchObject(rest);
-        }
+        const rest = running.size < REST && this.nextOfRest();
+        if (!rest) return;
+        this.own.add(rest);
+        this.fetchObject(rest);
       }
     }
   }
 
+  // Whether the object is of a series that is shown and about to be listed: another may be the one that is needed first.
+  // unlisted: the series of which files are still to be listed.
+  waitsForOrder(sop, unlisted) {
+    const { series, isRanged } = this.objects.get(sop);
+    if (isRanged || Date.now() - (this.inPanes.get(series) || 0) > ORDER_MS) return false;
+    return unlisted.has(series);
+  }
+
   // Of a series that is looked at and isn't all listed, if there is one: only then the viewer knows where it begins. Of several
-  // that with the fewest to come, so that most of them are soon there; but what is asked for now goes before what was.
+  // that with the fewest to come, so that most of them are soon there; but what is shown goes before what else is asked for now, and that before what was.
   nextHead() {
     const left = new Map(); // series -> {at, count}
     this.heads.forEach(({ series }, i) => {
-      if (!this.lookedAt.has(series)) return;
+      if (!this.lookedAt.has(series) || this.firsts.has(series)) return;
       if (!left.has(series)) left.set(series, { at: i, count: 0 });
       left.get(series).count += 1;
     });
-    for (const isNow of [true, false]) {
-      const own = [...left].filter(([series]) => this.askedNow.has(series) === isNow).map(([, one]) => one);
+    for (const is of [this.inPanes, this.askedNow, this.lookedAt]) {
+      const own = [...left].filter(([series]) => is.has(series)).map(([, one]) => one);
       if (own.length) return own.reduce((a, b) => (b.count < a.count ? b : a)).at;
     }
-    return 0;
+    return this.heads.findIndex(({ series }) => !this.firsts.has(series)); // how long its headers are is known with its first one
   }
 
   // What nobody has waited for yet: a study is all of its images. Not of slides, whose levels are gigabytes.
@@ -437,13 +464,14 @@ class FileStudy {
 
   readHeadOf(head, isFirst = false) {
     const { file, series } = head;
-    const key = isFirst ? `first ${series}` : `head ${file.name}`;
+    const key = isFirst ? `first ${series}` : `head ${series} ${file.name}`;
     this.run(key, async (signal) => {
       const { modality } = this.series.get(series);
       let blob = new Blob([]);
-      for (let length = modality === "SM" ? SLIDE_HEAD : HEAD; ; length *= 4) {
+      for (let length = this.headSizes.get(series) || (modality === "SM" ? SLIDE_HEAD : HEAD); ; length = Math.max(HEAD, length * 4)) {
         blob = new Blob([blob, await this.archive.read(file, blob.size, Math.min(length, file.size), signal)]);
         const is = this.archive.head(new Uint8Array(await blob.arrayBuffer()), blob.size === file.size);
+        if (is.length && modality !== "SM") this.headSizes.set(series, Math.max(this.headSizes.get(series) || 0, is.length + HEAD_MORE));
         if (is.dicom || DERIVED.has(modality) || blob.size === file.size || length >= LONG_HEAD) return { blob, is };
       }
     }, ({ blob, is }) => this.add(head, blob, is), (error) => this.broke(error, series, () => this.heads.push(head)));

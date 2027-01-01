@@ -305,7 +305,7 @@ interface InstanceState {
   `none`, `partial` or `failed`. A reader must never take part of a study for all of it.
 - `expected.series` (optional: a series UID -> how many instances the series has in the end) counts only while the `listing` is
   `partial`. A protocol that hangs the largest series first then hangs the same ones whatever order the instances are listed in,
-  and a pane goes to the first image of its series as soon as the series is listed. Without it, the series that has the most
+  and a pane shows its series from the first image on: until the series is listed, or an image numbered 1 is, it stays black, for 5 seconds at most. Without it, the series that has the most
   instances so far counts as the largest. A series that isn't named there counts by what is listed of it.
 - `failed` MUST be visible on the series and the pane. It is never silently skipped.
 - `related` is asynchronous and covers studies with nothing stored yet. Opening a prior is `open` on another `studyUid`.

@@ -841,9 +841,14 @@ What a reader sees while a study is arriving:
   another turns out to be larger, and no series is hung twice. Series of single images saved as Secondary Capture (a workstation's color maps and reformats) come
   after those that were acquired. Of a PET/CT it hangs both scans: while the panes so far show only one of them, the largest stack of the other comes before a second PET (one without
   attenuation correction) or a second CT. A radiotherapy dose is hung only when the study has nothing else.
-- A series that is opened while its images are still being listed starts at one of them. It goes to its first image once that is known (an image numbered 1, or the
-  whole series is listed), within two minutes, and only while the reader has done nothing in the pane and gone to no other image. An image that was asked for
-  (a link in a report, a saved view, a layout that names it) stays, also while the pane still waits for it.
+- A series that is opened while its images are still being listed is shown from its first image, and nothing of it before, where the source says how many images the
+  series has (`expected.series`): the pane is black with its line until that image is known (one numbered 1, or the whole series is listed) and here. After 5 seconds,
+  or when the reader clicks or scrolls in the pane, it shows what there is. So does a pane of a source that gives no counts, at once.
+  A pane that shows another image goes to the first one when that is here, within two minutes, and only while the reader has done nothing in the pane and gone to no
+  other image. An image that was asked for (a link in a report, a saved view, a layout that names it) stays, also while the pane still waits for it.
+  An image that is on the screen is not drawn again because more of its series came.
+- Of a study in a public bucket or the Imaging Data Commons the headers come first: one of each series, those of the series that are shown, then the others with the
+  images on the screen beside them. The other images are fetched once all headers are here.
 - A slide opens once the study's list is complete and all of its files are here. Until then its pane waits, and what it says
   after 10 seconds is "Images of this slide are still arriving"; "No slide image in this series" is only said once nothing
   more of it is to come.
