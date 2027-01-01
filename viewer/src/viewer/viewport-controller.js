@@ -622,6 +622,7 @@ const PDF_SCROLL_PX = 60;
 class ViewportController {
   // How long a frame that couldn't be shown stays black before it is asked for again (_retryUnshownFrames).
   static UNSHOWN_RETRY_MS = 10000;
+  static FIRST_MS = 5000; // how long a pane shows nothing until it is known which image of its series is the first one
   static OPENING_MS = 120000; // for how long a series that is opened may still go to its first image
 
   constructor({ index, studyStore, source, template, container, onSelectionChanged, onActivate, onInteraction, paneLink }) {
@@ -1033,7 +1034,6 @@ class ViewportController {
     this._drawnKey = selected ? this._frameKey(selected, this.selectedFrameIndex) : "";
     this._drawnFrame = selected ? this.selectedFrameIndex : null;
     this._drawnHeader = selected ? this._headerOf(selected) : null;
-    this._holdPictureFor("");
     if (this.$root.hasClass("nothing-shown") === nothing) return;
     this.$root.toggleClass("nothing-shown", nothing);
     if (this.onPainted) this.onPainted(); // another state (pictureShown)
@@ -1053,14 +1053,6 @@ class ViewportController {
     if (now !== this._drawnHeader && JSON.stringify(now) !== JSON.stringify(this._drawnHeader)) return false;
     this._drawnHeader = now;
     return true;
-  }
-
-  // The picture on the screen stays until the image `key` (_frameKey) is drawn, "": none is awaited so. What belongs to an
-  // image (measurements and the like) is hidden meanwhile: it is already the next one's.
-  _holdPictureFor(key) {
-    if ((this._heldFor || "") === key) return;
-    this._heldFor = key;
-    this.$root.toggleClass("picture-held", !!key);
   }
 
   // Which of the series' images is shown. Set, the pane is there; the image that was removed under the reader (below) has none.
@@ -1448,14 +1440,34 @@ class ViewportController {
     const [image] = DV.getSeriesImageInstances(this.selectedSeries);
     const root = this.$root && this.$root[0];
     if (!image || !root || !root.addEventListener || !this.source) return;
-    const touched = () => this._endOpening();
+    const touched = () => {
+      this._waitNoLonger();
+      this._endOpening();
+    };
     for (const type of ["pointerdown", "wheel"]) root.addEventListener(type, touched, true);
+    const waits = !this._isFirstByNumber(image) && !!DV.studyArrival && DV.studyArrival.isStillListed(this.studyEntry, this.selectedSeries.seriesInstanceUID);
+    const timer = waits ? setTimeout(() => this._waitNoLonger(), ViewportController.FIRST_MS) : null;
     this._opening = {
+      waits, // nothing is shown yet: which image is the first one is about to be known
       sop: image.sopInstanceUID,
       isSet: !!(this.selectedSeries.virtual && this.selectedSeries.virtual.set),
       until: Date.now() + ViewportController.OPENING_MS,
-      off: () => { for (const type of ["pointerdown", "wheel"]) root.removeEventListener(type, touched, true); },
+      off: () => { clearTimeout(timer); for (const type of ["pointerdown", "wheel"]) root.removeEventListener(type, touched, true); },
     };
+  }
+
+  _isFirstByNumber(image) {
+    return image.InstanceNumber != null && image.InstanceNumber !== "" && Number(image.InstanceNumber) <= 1;
+  }
+
+  // Which image is the first one isn't known yet, and the pane shows what there is.
+  _waitNoLonger() {
+    if (!this._opening || !this._opening.waits) return;
+    this._opening.waits = false;
+    if (this.destroyed || !this.selectedSeries) return;
+    this.renderCurrentSeriesImage().catch((error) => {
+      if (!this._loadAbandoned(error)) console.error(error);
+    });
   }
 
   // The pane was given an image to show, or waits for it: that is where it stays, as if the reader had gone there.
@@ -1488,7 +1500,7 @@ class ViewportController {
     const images = DV.getSeriesImageInstances(this.selectedSeries);
     const at = Math.max(0, images.findIndex((image) => !failed(image)));
     const first = images[at];
-    const isFirstKnown = isListed || (isNumbered(first) && Number(first.InstanceNumber) <= 1);
+    const isFirstKnown = isListed || this._isFirstByNumber(first);
     if (!isFirstKnown) return;
     // One that is made of sets since it was opened: of its first set.
     const { seriesList } = this.studyEntry;
@@ -1496,7 +1508,7 @@ class ViewportController {
     const isOtherSet = isListed && !opening.isSet && !!this.selectedSeries.virtual && !!this.selectedSeries.virtual.set && seriesList[index] !== this.selectedSeries;
     // Known, but not here yet: what the pane shows stays until it is, and the pane changes once, from picture to picture.
     const next = isOtherSet ? DV.getSeriesImageInstances(seriesList[index])[0] : first;
-    const isShown = this.studyStore.imageArrived(this.getSelectedImageInstance(), this.selectedFrameIndex || 0);
+    const isShown = !opening.waits && this.studyStore.imageArrived(this.getSelectedImageInstance(), this.selectedFrameIndex || 0);
     opening.next = "";
     if (next && next.sopInstanceUID !== opening.sop && isShown && !this.studyStore.imageArrived(next, 0)) {
       opening.next = next.sopInstanceUID;
@@ -1508,12 +1520,15 @@ class ViewportController {
       this._selectSeriesIndex(index).catch((error) => console.error(error));
       return;
     }
-    if (first.sopInstanceUID === opening.sop) return;
+    if (first.sopInstanceUID === opening.sop) {
+      this._waitNoLonger();
+      return;
+    }
+    opening.waits = false;
     opening.sop = first.sopInstanceUID;
     this.selectedSeriesImageIndex = at;
     this.selectedFrameIndex = 0;
     this.applyDefaultFrameRateForSelection();
-    if (this._drawnKey) this._holdPictureFor(this._frameKey(first, 0));
     this.renderCurrentSeriesImage().catch((error) => {
       if (this._loadAbandoned(error)) return;
       console.error(error);
@@ -5191,9 +5206,15 @@ class ViewportController {
 
     const shownKey = this._frameKey(selected, requestFrameIndex);
     this.shownSopInstanceUID = selected.sopInstanceUID;
-    if (this._heldFor !== shownKey) this._holdPictureFor("");
     if (this._opening && (this._opening.sop !== selected.sopInstanceUID || requestFrameIndex > 0)) this._endOpening();
     if (DV.studyArrival) DV.studyArrival.viewChanged();
+
+    if (this._opening && this._opening.waits) {
+      this._blankPicture();
+      this.waitsForImage = true;
+      this._setHud(DV.getSeriesDisplayLabel(this.selectedSeries), "");
+      return;
+    }
 
     const finishRenderUi = ({ drawn = true } = {}) => {
       this._sayImage();
@@ -5212,10 +5233,9 @@ class ViewportController {
     }
     this._hideNotHere();
     // Called before anything is waited for: the image shown until now goes first, and the pane names the one it waits for.
-    // Not between the frames of a loop, where each stays until the next is drawn, nor where nobody asked for another image
-    // (settleOnFirstImage).
+    // Not between the frames of a loop, where each stays until the next is drawn.
     const blankFirst = () => {
-      if (!ofChangingStudy || this._drawnKey === shownKey || this.playbackTimer || this._heldFor === shownKey) return;
+      if (!ofChangingStudy || this._drawnKey === shownKey || this.playbackTimer) return;
       this._blankPicture();
       finishRenderUi({ drawn: false });
     };

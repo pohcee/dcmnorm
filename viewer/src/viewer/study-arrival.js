@@ -202,19 +202,29 @@ class StudyArrival {
     this.refresh();
   }
 
+  // Whether all images of the series are in the study's metadata. counts: the source's seriesExpected.
+  _isListed(entry, uid, counts = this._countsOf(entry)) {
+    const state = this.stateOf(entry.studyInstanceUID);
+    if (!state || (state.listing === "complete" && (state.done || !counts))) return true;
+    if (!counts || !counts[uid]) return false;
+    const series = ((entry.metadata && entry.metadata.series) || []).find((one) => one.SeriesInstanceUID === uid);
+    return !!series && (series.instances || []).length >= counts[uid];
+  }
+
+  _countsOf(entry) {
+    return typeof this.source.seriesExpected === "function" ? this.source.seriesExpected(entry.studyInstanceUID) : null;
+  }
+
+  // Whether more images of the series are about to be listed: of a source that says how many it has.
+  isStillListed(entry, uid) {
+    const counts = this._countsOf(entry);
+    return !!counts && !!counts[uid] && !this._isListed(entry, uid, counts);
+  }
+
   // The panes that opened a series before all of its images were listed go to its first one, once that is known and here.
   _settlePanes(entry) {
-    const { source } = this;
-    const state = this.stateOf(entry.studyInstanceUID);
-    const expected = typeof source.seriesExpected === "function" ? source.seriesExpected(entry.studyInstanceUID) : null;
-    const isListed = (uid) => {
-      if (!state || (state.listing === "complete" && (state.done || !expected))) return true;
-      if (!expected || !expected[uid]) return false;
-      const series = ((entry.metadata && entry.metadata.series) || []).find((one) => one.SeriesInstanceUID === uid);
-      return !!series && (series.instances || []).length >= expected[uid];
-    };
     DV.eachPane(this.grid.controllers, "the first image of a series", (pane) => {
-      if (pane.studyEntry === entry && pane.selectedSeries && typeof pane.settleOnFirstImage === "function") pane.settleOnFirstImage(isListed(pane.selectedSeries.seriesInstanceUID));
+      if (pane.studyEntry === entry && pane.selectedSeries && typeof pane.settleOnFirstImage === "function") pane.settleOnFirstImage(this._isListed(entry, pane.selectedSeries.seriesInstanceUID));
     });
   }
 

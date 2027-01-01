@@ -3848,7 +3848,7 @@ body.dv-opening .thumb-progress {
 .nothing-shown .viewer-cad-marks,
 .nothing-shown .hud-cad,
 .nothing-shown .hud-objects,
-.nothing-shown .viewer-measurements, .picture-held .viewer-cad-marks, .picture-held .hud-cad, .picture-held .hud-objects, .picture-held .viewer-measurements,
+.nothing-shown .viewer-measurements,
 .nothing-shown .viewport-crosshair-overlay,
 .nothing-shown .viewport-hud-orientation {
   visibility: hidden;

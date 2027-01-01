@@ -3250,7 +3250,7 @@
 .dv-viewer:not(#_) .viewer-not-here { color: #c9d1d9; font-size: 14px; line-height: 1.5; text-align: center; }
 .dv-viewer:not(#_) .viewer-not-here[data-state="failed"] { color: #ff8f85; }
 .dv-viewer:not(#_) .viewer-not-here[hidden] { display: none; }
-.dv-viewer:not(#_) .nothing-shown .viewer-cad-marks, .dv-viewer:not(#_) .nothing-shown .hud-cad, .dv-viewer:not(#_) .nothing-shown .hud-objects, .dv-viewer:not(#_) .nothing-shown .viewer-measurements, .dv-viewer:not(#_) .picture-held .viewer-cad-marks, .dv-viewer:not(#_) .picture-held .hud-cad, .dv-viewer:not(#_) .picture-held .hud-objects, .dv-viewer:not(#_) .picture-held .viewer-measurements, .dv-viewer:not(#_) .nothing-shown .viewport-crosshair-overlay, .dv-viewer:not(#_) .nothing-shown .viewport-hud-orientation { visibility: hidden; }
+.dv-viewer:not(#_) .nothing-shown .viewer-cad-marks, .dv-viewer:not(#_) .nothing-shown .hud-cad, .dv-viewer:not(#_) .nothing-shown .hud-objects, .dv-viewer:not(#_) .nothing-shown .viewer-measurements, .dv-viewer:not(#_) .nothing-shown .viewport-crosshair-overlay, .dv-viewer:not(#_) .nothing-shown .viewport-hud-orientation { visibility: hidden; }
 @container dv-viewer (min-width: 768px) {
   .dv-viewer:not(#_) .movie-save-dialog { width: 440px; }
 }

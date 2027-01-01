@@ -2,6 +2,8 @@
 const META = ["00020002", "00020003", "00020010"];
 const BINARY_MAX = 1024; // characters of a binary value in base64; a longer one is left out ({vr} alone, contract 3.3)
 
+const LENGTH = Symbol("length");
+
 const valueOf = (dicom, tag) => (dicom[tag] && Array.isArray(dicom[tag].Value) ? dicom[tag].Value[0] : undefined);
 
 // Without the file's own group and Pixel Data.
@@ -21,13 +23,14 @@ function headerOf(wasm, bytes, isWhole) {
   try {
     if (isWhole) return jsonOf(wasm, bytes);
     const { header } = wasm.indexFrames(bytes, { availableBytes: bytes.length });
-    return header && header.length ? jsonOf(wasm, header) : null;
+    return header && header.length ? Object.assign(jsonOf(wasm, header), { [LENGTH]: header.length }) : null;
   } catch {
     return null; // it goes on after these bytes, or is of a kind that can't be read in part
   }
 }
 
-/** wasm: dcmnorm-wasm. -> {sop, sopClass, transferSyntax, dicom: DICOM JSON or null: these bytes don't have all of it}. Throws for what is no DICOM file. */
+/** wasm: dcmnorm-wasm. -> {sop, sopClass, transferSyntax, dicom: DICOM JSON or null: these bytes don't have all of it, length: of the
+ * header in bytes, where it ends before the last of them}. Throws for what is no DICOM file. */
 export function readHead(wasm, bytes, isWhole) {
   const meta = JSON.parse(wasm.readTags(bytes, META));
   const text = (tag) => {
@@ -39,5 +42,5 @@ export function readHead(wasm, bytes, isWhole) {
   const all = headerOf(wasm, bytes, isWhole);
   // One without its own UID isn't the whole header (a compact one of a file without Pixel Data).
   const dicom = all && valueOf(all, "00080018") ? cleaned(all) : null;
-  return { sop, sopClass, transferSyntax, dicom };
+  return { sop, sopClass, transferSyntax, dicom, length: dicom ? all[LENGTH] : undefined };
 }

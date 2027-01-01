@@ -2,7 +2,8 @@ const { test, expect } = require("./fixtures");
 const { storagePage } = require("./storage-page");
 
 // A series that is on the screen while the rest of it is still coming: its picture isn't drawn again for what came, and the pane
-// goes to the first image once, from picture to picture.
+// goes to the first image once that is here. Where the
+// source says how many images the series has, nothing is shown before the first one is known.
 
 const picture = (page) => page.evaluate(() => window.__s.level(0));
 const label = (page) => page.evaluate(() => window.__s.pane(0).querySelector(".viewport-hud").textContent.replace(/\s+/g, " "));
@@ -64,7 +65,7 @@ test("a corrected header of the image that is shown draws it again", async ({ pa
   await expect.poll(async () => (await counted(page)).drawn).toBeGreaterThan(0);
 });
 
-test("the first image takes the place of the one that is shown once it is here, with nothing between", async ({ page }) => {
+test("the first image takes the place of the one that is shown once it is here, and is asked for first", async ({ page }) => {
   await open(page);
   await page.evaluate(() => {
     const s = window.__s;
@@ -81,6 +82,45 @@ test("the first image takes the place of the one that is shown once it is here, 
   await expect.poll(() => picture(page)).toBe(40);
   await expect.poll(() => label(page)).toContain("1/5");
   expect(await page.evaluate(() => [...new Set(window.__s.drawn)])).toEqual([first]);
-  expect((await counted(page)).blank).toBe(0);
-  await expect(page.locator(".picture-held")).toHaveCount(0);
+});
+
+// The fifth image is here, and the host says how many the series has; what the pane shows is noted from the start.
+async function openCounted(page) {
+  await storagePage(page, { list: false });
+  await page.evaluate(async () => {
+    const s = window.__s;
+    s.last = s.made.stack[4];
+    s.levels = new Set();
+    s.watch = setInterval(() => {
+      if (!window.DV || !DV.viewportGrid) return;
+      const level = s.level(0);
+      if (level !== null) s.levels.add(level);
+    }, 10);
+    s.study.list([s.last], { listing: "partial", summary: s.summary, expected: { instances: 5, series: { [s.last.series]: 5 } } });
+    await s.study.arrive(s.last.sop);
+    await s.open();
+  });
+}
+
+test("a series whose images are counted is shown from its first image, and nothing before", async ({ page }) => {
+  await openCounted(page);
+  await page.waitForTimeout(500);
+  expect(await picture(page)).toBe(null);
+  await expect(page.locator(".viewer-not-here").first()).toBeHidden();
+  await page.evaluate(async () => {
+    const s = window.__s;
+    s.study.list(s.made.stack.slice(0, 4), { listing: "partial" });
+    await s.study.arriveTogether(s.made.stack.slice(0, 4).map((o) => o.sop));
+  });
+  await expect.poll(() => picture(page)).toBe(40);
+  expect(await page.evaluate(() => [...window.__s.levels])).toEqual([40]);
+});
+
+test("where the first image stays unknown, the pane shows what there is after a while, and at once when it is clicked", async ({ page }) => {
+  await openCounted(page);
+  await expect.poll(() => picture(page), { timeout: 9000 }).toBe(72);
+  await openCounted(page);
+  expect(await picture(page)).toBe(null);
+  await page.evaluate(() => window.__s.pane(0).dispatchEvent(new PointerEvent("pointerdown", { bubbles: true })));
+  await expect.poll(() => picture(page), { timeout: 2500 }).toBe(72);
 });

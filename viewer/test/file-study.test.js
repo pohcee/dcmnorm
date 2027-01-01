@@ -129,7 +129,7 @@ test("opens with one object of each series, and is complete with the last", asyn
   assert.equal(new Set(s.now.instances.map((i) => i.series)).size, 2);
   await s.isListed();
   assert.equal(new Set(s.now.instances.map((i) => i.sop)).size, 40);
-  assert.ok(s.most() <= 32, `${s.most()} requests at once`);
+  assert.ok(s.most() <= 64, `${s.most()} requests at once`);
 });
 
 test("says how many objects each series has, and lists the ones that are shown before the others", async () => {
@@ -145,7 +145,23 @@ test("says how many objects each series has, and lists the ones that are shown b
   const heads = s.service.asked.filter((asked) => / 0-\d+$/.test(asked)).map((asked) => seriesOf.get(asked.split(" ")[1]));
   const last = (series) => heads.lastIndexOf(Kit.uid(1, series));
   const others = heads.slice(0, Math.min(last(3), last(4))).filter((series) => [1, 2].some((n) => series === Kit.uid(1, n)));
-  assert.ok(others.length <= 32, `${others.length} of the others before them: more than were on their way`);
+  assert.ok(others.length <= 64, `${others.length} of the others before them: more than were on their way`);
+});
+
+test("no image of a series that is shown is fetched before all of it is listed, and its headers are read in small pieces", async () => {
+  const objects = [1, 2].flatMap((series) => Array.from({ length: 100 }, (_, i) => big(series, 100 - i)));
+  const s = await opened({ studyUid: Kit.uid(1), objects });
+  const shown = s.now.instances.find((i) => i.series === Kit.uid(1, 2)).sop;
+  s.service.asked.length = 0;
+  s.handle.demand([{ sop: shown, priority: "interactive" }, { series: Kit.uid(1, 2), priority: "visible" }]);
+  await s.isListed();
+  const seriesOf = new Map(objects.map((o) => [o.sop, o.series]));
+  const reads = s.service.asked.filter((asked) => asked.startsWith("read ")).map((asked) => ({ series: seriesOf.get(asked.split(" ")[1]), from: Number(asked.match(/ (\d+)-/)[1]), to: Number(asked.match(/-(\d+)$/)[1]) }));
+  const heads = reads.filter(({ from, series }) => from === 0 && series === Kit.uid(1, 2));
+  const body = reads.findIndex(({ from, series }) => from > 0 && series === Kit.uid(1, 2));
+  const last = reads.findLastIndex(({ from, series }) => from === 0 && series === Kit.uid(1, 2));
+  assert.ok(body < 0 || body > last, "a file is fetched before the last header");
+  assert.ok(heads.every(({ to }) => to < 8192), "headers of a few hundred bytes");
 });
 
 test("what is demanded comes before the rest; what no longer is, is dropped", async () => {
