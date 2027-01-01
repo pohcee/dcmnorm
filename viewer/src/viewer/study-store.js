@@ -61,8 +61,8 @@ const plainSegmentations = new Set(); // SOP Instance UIDs
 // A number for each pixel of the images it is of: shown over them too (parametric-map-store.js).
 const PARAMETRIC_MAP_SOP_CLASS_UID = "1.2.840.10008.5.1.4.1.1.30";
 
-// What classifyInstanceKind reads, its own and isReportInCapture's.
-const KIND_ATTRIBUTES = ["SOPClassUID", "SOPInstanceUID", "EncapsulatedDocument", "Rows", "Columns"];
+// What an object's kind is known by: what classifyInstanceKind reads, its own and isReportInCapture's, and buildSeriesList of a map.
+const KIND_ATTRIBUTES = ["SOPClassUID", "SOPInstanceUID", "EncapsulatedDocument", "Rows", "Columns", "BitsAllocated"];
 
 function classifyInstanceKind(instance) {
   const sopClassUID = String(instance.SOPClassUID || "").trim();
@@ -675,6 +675,12 @@ function workspaceMarkerOf(inst) {
   return m && m.v === 1 && Array.isArray(m.supersedes) ? m : null;
 }
 
+// An image that isn't of other images has no such record: of a study of thousands, only the few other objects are looked into.
+function isPlainImage(inst) {
+  const sopClass = String(inst.SOPClassUID || "").trim();
+  return !!inst.Rows && !!sopClass && !SEGMENTATION_SOP_CLASS_UIDS.has(sopClass) && sopClass !== PARAMETRIC_MAP_SOP_CLASS_UID;
+}
+
 // metadata -> Set of SOP Instance UIDs the viewer leaves out of the series list and thumbnails.
 function supersededSopUids(metadata) {
   const owners = new Map(); // sop -> lower-case owner of a recognised workspace object
@@ -682,8 +688,7 @@ function supersededSopUids(metadata) {
   for (const series of (metadata && metadata.series) || []) {
     for (const inst of (series && series.instances) || []) {
       const sop = inst && inst.SOPInstanceUID;
-      // No image has one: of a study of thousands, only the few other objects are looked into.
-      if (!sop || inst.Rows) continue;
+      if (!sop || isPlainImage(inst)) continue;
       const marker = workspaceMarkerOf(inst);
       if (marker) {
         owners.set(sop, String(marker.user || "").toLowerCase());
