@@ -2009,6 +2009,7 @@ globalThis.DVI18n.add("es-419", {
   "MPR and 3D show the first time point": "MPR y 3D muestran el primer punto temporal",
   "Loading {point}…": "Cargando {point}…",
   "{point} could not be loaded": "No se pudo cargar {point}",
+  "The other time points could not be loaded": "No se pudieron cargar los demás momentos",
   "Play this slice through time": "Reproducir este corte en el tiempo",
   "Play through time": "Reproducir en el tiempo",
   "Mean of each region over time, {unit}": "Media de cada región en el tiempo, {unit}",

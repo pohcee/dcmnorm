@@ -13,7 +13,9 @@
  *   goTo(t, k)           both; a slice that was not taken at that time is the nearest that was
  *   edge(last)           the first or last slice at this time point
  *   steps                whether the wheel, the arrows and the cine go by slice and time (never in MPR and 3D)
- *   plays                whether the cine is this one (one slice through time); a cine of one image's frames stays its own
+ *   plays                whether the cine is this one (one slice, plane or volume through time); a cine of one image's frames stays its own
+ *   playsPlanes          whether it plays now, in MPR or 3D
+ *   volumes              the volumes that are held for that (time-volumes.js)
  *   play() / hold()      start it; stop it at the time point that is on the screen
  *   heldWindow(selected) the window that the other time points of the shown slice are drawn with: one for all, or what
  *                        changes from one to the next is the window and not the contrast
@@ -27,6 +29,7 @@
 "use strict";
 const { t } = typeof DVI18n !== "undefined" ? DVI18n : require("./i18n.js");
 const RATE = 5; // time points a second
+const BUFFERING_MS = 500; // a wait for the next volume that is said
 const ONE_BEAT = 2; // s: a scan of one heartbeat plays at its own rate
 
 class PaneTime {
@@ -36,6 +39,7 @@ class PaneTime {
     this.played = null; // {t, k}: the last one of the running cine that is on the screen
     this.el = controller.$root.find(".time-bar")[0] || null;
     if (this.el) this._wire();
+    this.volumes = DV.TimeVolumes ? new DV.TimeVolumes(this) : null;
     this.curve = this.el && DV.TimeCurve ? new DV.TimeCurve(this, this.el) : null;
   }
 
@@ -56,7 +60,12 @@ class PaneTime {
   }
 
   get plays() {
+    if (this._inPlanes) return !!this.scan && !!this.volumes && !this.fixed && this.controller.mprController._sourceCanLoadVolume();
     return this.steps && !(this.scan.slices === 1 && !this.scan.isAcross && DV.getSeriesImageInstances(this.controller.selectedSeries).length === 1);
+  }
+
+  get playsPlanes() {
+    return !!this.controller.playbackTimer && this._inPlanes;
   }
 
   // Whether MPR and 3D are of one time point, whichever is chosen: what the source makes of the whole series.
@@ -71,15 +80,27 @@ class PaneTime {
     const scan = this.scan;
     const at = scan && !scan.isAcross ? this.place(scan) : null;
     if (!at) return null;
-    if (!this._slices || this._slices.scan !== scan || this._slices.t !== at.t) {
-      const list = [];
+    return this._slicesAt(scan, at.t);
+  }
+
+  _slicesAt(scan, t) {
+    if (!this._slices || this._slices.scan !== scan) this._slices = { scan, lists: [] };
+    const { lists } = this._slices;
+    if (!lists[t]) {
+      lists[t] = [];
       for (let k = 0; k < scan.slices; k += 1) {
-        const image = scan.image(at.t, k);
-        if (image) list.push({ sop: image.sop, frame: image.frame });
+        const image = scan.image(t, k);
+        if (image) lists[t].push({ sop: image.sop, frame: image.frame });
       }
-      this._slices = { scan, t: at.t, list };
     }
-    return this._slices.list;
+    return lists[t];
+  }
+
+  // What the volume of a time point is made of: {series, slices}, slices null for all images of the series.
+  volumeAt(t) {
+    const { scan } = this;
+    const { series } = scan.image(t, scan.nearest(t, 0));
+    return { series, slices: scan.isAcross ? series.volumeSlices || null : this._slicesAt(scan, t) };
   }
 
   // For a saved view of MPR or 3D: an image of the time point that it shows, {sop, frame?} (from 1), or null: the series is one volume.
@@ -155,7 +176,7 @@ class PaneTime {
     c.selectedFrameIndex = image.frame;
     if (inPlanes) {
       c.mprController.timePointChanged();
-      if (isOther) c.onSelectionChanged();
+      if (isOther && !c.playbackTimer) c.onSelectionChanged();
       return Promise.resolve();
     }
     const drawn = c.renderCurrentSeriesImage().catch((error) => {
@@ -213,8 +234,11 @@ class PaneTime {
     const fps = c.playbackFps || RATE;
     this.played = this.place();
     c.playbackClock = null;
+    if (this.volumes) this.volumes.failed.clear();
+    this._waitsSince = 0;
     c.playbackTimer = c.win.setInterval(() => {
       if (c.playbackRenderInFlight) return;
+      if (this._inPlanes) return void this._stepPlanes();
       const scan = this.scan;
       const at = this.place(scan);
       if (!at || !this.plays) return void c.stopMultiframePlayback();
@@ -233,10 +257,51 @@ class PaneTime {
     return { study: selected.studyInstanceUID, series: selected.seriesInstanceUID, sop: selected.sopInstanceUID, fps, clock: false, buffering: false };
   }
 
+  // A tick in MPR and 3D: the next time point once its volume is there, or else it is waited for. The reader turns and moves the
+  // view meanwhile.
+  _stepPlanes() {
+    const { controller: c, volumes } = this;
+    const mpr = c.mprController;
+    const scan = this.scan;
+    const at = this.place(scan);
+    if (!at || !this.plays) return void c.stopMultiframePlayback();
+    if (mpr.buildingVolume || !mpr.gpuMode) return;
+    const state = mpr.timePointState();
+    if (state === "loading") return void this._waits();
+    if (state === "failed") volumes.failed.add(at.t);
+    else this.played = at;
+    let next = at.t;
+    do next = (next + 1) % scan.points.length;
+    while (next !== at.t && volumes.failed.has(next));
+    if (next === at.t) {
+      c.stopMultiframePlayback();
+      return void c.setStatusText(t("The other time points could not be loaded"));
+    }
+    volumes.fill();
+    if (volumes.canHold && !volumes.isReady(next)) return void this._waits();
+    this._waitsSince = 0;
+    c._showBuffering(false);
+    this.goTo(next, at.k);
+    volumes.fill(); // the one that was passed may make room
+  }
+
+  _waits() {
+    const now = performance.now();
+    this._waitsSince = this._waitsSince || now;
+    if (now - this._waitsSince > BUFFERING_MS) this.controller._showBuffering(true);
+  }
+
+  // The pane leaves MPR and 3D, or closes.
+  leavePlanes() {
+    if (this.playsPlanes) this.controller.stopMultiframePlayback();
+    if (this.volumes) this.volumes.release();
+  }
+
   hold() {
     const { played } = this;
+    const inPlanes = this._inPlanes;
     this.controller.stopMultiframePlayback();
-    if (played) this.goTo(played.t, played.k);
+    if (played && !inPlanes) this.goTo(played.t, played.k);
   }
 
   // ViewportController.stopMultiframePlayback: it stopped at a series that was only passed until now.
@@ -334,8 +399,8 @@ class PaneTime {
     this.range.setAttribute("aria-valuetext", this.text(scan, at.t));
     this.previous.disabled = fixed || at.t === 0;
     this.next.disabled = fixed || at.t === count - 1;
-    this.playButton.hidden = this._inPlanes || (!!DV.viewerConfig && DV.viewerConfig.toolOff("cine"));
-    const title = playing ? t("Stop") : scan.slices > 1 ? t("Play this slice through time") : t("Play through time");
+    this.playButton.hidden = !this.plays || (!!DV.viewerConfig && DV.viewerConfig.toolOff("cine"));
+    const title = playing ? t("Stop") : scan.slices > 1 && !this._inPlanes ? t("Play this slice through time") : t("Play through time");
     this.playButton.title = title;
     this.playButton.setAttribute("aria-label", title);
     this.playButton.setAttribute("aria-pressed", String(playing));

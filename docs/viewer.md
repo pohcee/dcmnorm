@@ -3415,6 +3415,12 @@ viewer finds such a scan by itself, and only then a bar is below the pane's imag
   what changes from one to the next would be the window and not the contrast.
 - **MPR and 3D** are made of the time point that is chosen, and their image line says which. The bar changes it: plane, camera and window stay, and the
   picture before it stays until the volume is there. One that can't be made says so in the bar, and the others go on.
+- **Playing in MPR and 3D** (the bar's play button) runs the plane or the volume through time, and the view can be turned, moved and windowed meanwhile. The volumes
+  are loaded from when it is started, each is shown as soon as it is there, and they stay on the GPU until the pane leaves MPR and 3D: from the second round on a
+  step only changes which one is drawn. Those of all windows of the viewer may take 4 GB together with a discrete GPU or an Apple chip that the browser names, else 2 GB, or 1 GB where the browser says that the computer
+  has 4 GB or less. Where they don't fit, the next ones are loaded in the place of those that were passed; phones and tablets hold only the one that is shown and the next. It is always the full
+  resolution: what can't keep up with the rate plays slower. Without playing nothing more is loaded or held than for one time point. Needs volumes from the source (`mprVolumeTexture`)
+  and, to hold them, the window's shared GPU context (without it each step loads its volume).
 - **Curve** opens a chart above the bar: the mean of each region (ellipse, rectangle, freehand, polygon) of the slice at every time point, in the unit of the
   readout (HU, SUV, or none for MR). A region is drawn on one image and stays a measurement of that one; on the others it is outlined, dashed, with its number
   in the chart. Pressing or dragging on the chart goes to that time. It has up to four regions. Nothing in the chart is saved, and perfusion maps (flow, volume, transit time) aren't calculated.

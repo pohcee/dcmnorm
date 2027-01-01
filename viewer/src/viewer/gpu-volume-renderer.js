@@ -2736,6 +2736,11 @@ class GpuTextureRegistry {
     this._unkeyed.clear();
   }
 
+  // What the textures of a kind take, each counted once, also one that is still going up.
+  bytesOf(kind) {
+    return [...this._keyed.values(), ...this._unkeyed].reduce((sum, entry) => sum + (entry.kind === kind ? entry.bytes || 0 : 0), 0);
+  }
+
   stats() {
     const entries = [...this._keyed.values(), ...this._unkeyed].filter((entry) => entry.state !== "pending");
     return {
