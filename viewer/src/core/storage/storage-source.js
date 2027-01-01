@@ -42,6 +42,7 @@
 //   seriesContent(studyUid, seriesUid)  Map(sop -> the host's `content` of it) of the series' instances that have one, but
 //                              removed ones: a registration says when one it was made on was replaced or removed since
 //   arrived(studyUid, sop, frameIndex?)        whether a request for that frame (without one: the whole object) needs no waiting
+//   isStored(studyUid, sop)    whether the whole file is here, also one that was not looked at yet
 //   tryAgain(studyUid, seriesUid?)  the reader's "Try again": what the viewer failed on is asked for now -> how many
 //   demand(view)               what the panes show (demand.js), for the handles' demand() (section 4)
 //   loadCounts(studyUid)       {prepared, source, waited}: the frames that were made ready to show since the study was opened, each
@@ -2693,6 +2694,13 @@ export class StorageStudySource extends WasmStudySource {
     if (!entry || link.catalog.reachable(entry).error) return false;
     const video = entry.record && isVideo(entry.record.metadata);
     return this._frames(entry, frameIndex == null || video ? null : [Math.max(0, Number(frameIndex) || 0)]);
+  }
+
+  /** Whether the whole file is on this computer, also one that was not looked at yet: its image comes in a moment. */
+  isStored(studyUid, sop) {
+    const link = this._openLink(studyUid);
+    const entry = link && link.catalog.entries.get(String(sop || ""));
+    return !!entry && !entry.damage && entry.state.bytes === "complete";
   }
 
   /** Tries again what the viewer itself failed on, of one series or of the study -> how many images that are. */

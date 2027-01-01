@@ -3003,7 +3003,9 @@
 .dv-viewer:not(#_) .viewport-pane.dv-veiled .viewport-area::after { opacity: 0; animation: dv-dv-pane-show 300ms linear 400ms forwards, dv-dv-pane-wait 1.6s ease-in-out 400ms infinite; }
 .dv-viewer:not(#_) .viewport-area > .pane-arrival { position: absolute; z-index: 5; left: 0; bottom: 0; width: 30%; height: 2px; background: rgba(150, 170, 190, 0.45); pointer-events: none; animation: dv-dv-pane-wait 1.6s ease-in-out infinite; }
 .dv-viewer:not(#_) .viewport-area > .pane-arrival[hidden] { display: none; }
-.dv-viewer:not(#_).dv-opening #arrival-status, .dv-viewer:not(#_).dv-opening .study-panel-arrival, .dv-viewer:not(#_).dv-opening .thumb-arrival, .dv-viewer:not(#_).dv-opening .thumb-progress { visibility: hidden !important; }
+.dv-viewer:not(#_).dv-covered:not(:has(#local-start:not([hidden])))::after { content: ""; position: absolute; z-index: 1049; inset: 0; background: var(--bg-darker); pointer-events: none; }
+.dv-viewer:not(#_).dv-covered .collapsing { transition: none; }
+.dv-viewer:not(#_).dv-opening #arrival-status:not([data-failed]), .dv-viewer:not(#_).dv-opening .study-panel-arrival, .dv-viewer:not(#_).dv-opening .thumb-arrival, .dv-viewer:not(#_).dv-opening .thumb-progress { visibility: hidden !important; }
 .dv-viewer:not(#_) #study-count:empty { display: none; }
 .dv-viewer:not(#_) .viewer-placeholder > .dv-drop-hint { visibility: hidden; }
 .dv-viewer:not(#_) .viewport-pane:hover .viewer-placeholder > .dv-drop-hint, .dv-viewer:not(#_) .viewport-pane.dv-drop-here .viewer-placeholder > .dv-drop-hint { visibility: visible; }

@@ -653,6 +653,23 @@ class SeriesPanel {
     } else show(null);
   }
 
+  // Whether each thumbnail that can be seen has its picture, of those whose image is here.
+  showsPictures(isHere) {
+    const box = this.$container[0] && this.$container[0].closest(".viewer-card-series");
+    if (!box || !box.clientHeight) return true;
+    const { top, bottom } = box.getBoundingClientRect();
+    return this.$container.find(".thumb-item").toArray().every((item) => {
+      const picture = item.querySelector("img");
+      if (picture && picture.complete) return true;
+      const rect = item.getBoundingClientRect();
+      if (!rect.height || rect.bottom <= top || rect.top >= bottom) return true;
+      const entry = this.studyStore.getEntry(item.dataset.studyUid);
+      const series = entry && entry.seriesList && entry.seriesList[Number(item.dataset.index)];
+      const image = series && series.representative;
+      return !image || image.kind !== "image" || !isHere({ ...image, studyInstanceUID: entry.studyInstanceUID }, image.frameIndex || 0);
+    });
+  }
+
   // The pictures are made as large as they are seen in a wide sidebar; they stay when it is narrow again.
   _sizePictures(media) {
     const { StudyStore } = DV;

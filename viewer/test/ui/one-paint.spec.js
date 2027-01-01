@@ -1,0 +1,116 @@
+const { test, expect } = require("./fixtures");
+const { storagePage } = require("./storage-page");
+
+// A study whose images are here comes on the screen as one picture (DV.RevealGate, load-events.js): bars, layout, sidebar,
+// thumbnails, the panes' first images and a prior's, and nothing changes after it. The viewer doesn't wait for images that
+// are still to come.
+
+const PARTS = { layout: 2, images: 2, thumbs: 6, pictures: 6, studies: 2, said: "" };
+
+// Notes what can be seen, each time that it is something else. Under the cover that is nothing.
+async function watch(page, { isHere }) {
+  await page.evaluate(async (here) => {
+    const s = window.__s;
+    const old = s.synthetic.syntheticStudy(2, { date: "20200101" });
+    s.prior = s.storage.study(old.studyUid);
+    const summary = s.synthetic.summaryOf(old.studyUid, old.objects);
+    s.prior.list(old.objects, { listing: "complete", summary });
+    s.storage.relate(s.made.studyUid, [summary]);
+    if (here) {
+      await s.arrive(s.made.objects.map((o) => o.sop));
+      for (const { sop } of old.objects) await s.prior.arrive(sop);
+    }
+    const root = document.getElementById("viewer");
+    const seen = (el) => !!el && el.checkVisibility({ visibilityProperty: true, opacityProperty: true });
+    const all = (selector) => [...root.querySelectorAll(selector)].filter(seen);
+    s.frames = [];
+    let last = "";
+    const look = () => {
+      const viewer = root.querySelector(".dv-viewer");
+      const isShown = !!viewer && !viewer.hasAttribute("data-dv-loading") && !viewer.classList.contains("dv-covered");
+      const now = !isShown ? null : {
+        layout: all(".viewport-pane").length,
+        images: all(".viewport-pane").filter((pane) => [...pane.querySelectorAll(".viewer-gpu-canvas, .viewer-image")].some(seen)).length,
+        thumbs: all(".thumb-item").length,
+        pictures: all(".thumb-item img").filter((img) => img.complete && img.naturalWidth).length,
+        studies: viewer.querySelectorAll("#studies-accordion > .panel").length,
+        said: all("#arrival-status, .thumb-arrival, .study-panel-arrival").map((el) => el.textContent.trim()).join(""),
+      };
+      const key = JSON.stringify(now);
+      if (key !== last) s.frames.push(now);
+      last = key;
+      requestAnimationFrame(look);
+    };
+    requestAnimationFrame(look);
+  }, isHere);
+}
+
+test("a study that is here comes as one picture, with its thumbnails and a prior, and nothing changes after it", async ({ page }) => {
+  await page.setViewportSize({ width: 1400, height: 1200 });
+  await storagePage(page);
+  await watch(page, { isHere: true });
+  await page.evaluate(() => window.__s.open());
+  await expect.poll(() => page.evaluate(() => window.__s.frames.length)).toBeGreaterThan(1);
+  await page.waitForTimeout(1500); // longer than the chrome says nothing of a study that is still coming
+  expect(await page.evaluate(() => window.__s.frames)).toEqual([null, PARTS]);
+});
+
+test("the next study of the same session comes as one picture too", async ({ page }) => {
+  await page.setViewportSize({ width: 1400, height: 1200 });
+  await storagePage(page);
+  await watch(page, { isHere: true });
+  await page.evaluate(() => window.__s.open());
+  await expect.poll(() => page.evaluate(() => window.__s.frames.length)).toBe(2);
+  const shown = await page.evaluate(async () => {
+    const s = window.__s;
+    s.frames.length = 0;
+    await s.session.openStudy(s.synthetic.uid(2));
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    return s.frames.filter(Boolean);
+  });
+  expect(shown).toHaveLength(1);
+  expect(shown[0]).toMatchObject({ thumbs: 3, pictures: 3, said: "" });
+  expect(shown[0].images).toBeGreaterThan(0);
+});
+
+test("the viewer is there without its images while none of them is here", async ({ page }) => {
+  await storagePage(page);
+  await watch(page, { isHere: false });
+  const ms = await page.evaluate(async () => {
+    const s = window.__s;
+    await s.open();
+    const began = performance.now();
+    while (!s.frames.some(Boolean)) await new Promise(requestAnimationFrame);
+    return performance.now() - began;
+  });
+  expect(ms).toBeLessThan(700); // not the whole time that the cover may stay
+  expect(await page.evaluate(() => window.__s.frames.find(Boolean))).toMatchObject({ layout: 2, images: 0, pictures: 0, said: "" });
+});
+
+test("the viewer is there after a second when the storage doesn't answer", async ({ page }) => {
+  await storagePage(page);
+  const ms = await page.evaluate(async () => {
+    const s = window.__s;
+    s.storage.open = () => new Promise(() => {});
+    const covered = () => !!document.querySelector("#viewer .dv-covered");
+    const began = performance.now();
+    void s.open();
+    while (!covered()) await new Promise(requestAnimationFrame);
+    while (covered()) await new Promise(requestAnimationFrame);
+    return performance.now() - began;
+  });
+  expect(ms).toBeGreaterThan(900);
+  expect(ms).toBeLessThan(3000);
+  await expect(page.locator("#viewer .viewer-shell")).toBeVisible();
+});
+
+test("an opening that is refused says so at once", async ({ page }) => {
+  await storagePage(page);
+  const isCovered = await page.evaluate(async () => {
+    const s = window.__s;
+    s.storage.open = () => Promise.reject(Object.assign(new Error("no access"), { code: "DV_ACCESS_DENIED" }));
+    await s.open().catch(() => {});
+    return !!document.querySelector("#viewer .dv-covered");
+  });
+  expect(isCovered).toBe(false);
+});

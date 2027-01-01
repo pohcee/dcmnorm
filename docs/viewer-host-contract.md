@@ -832,6 +832,10 @@ interface PaneState { study?: string; series?: string; sop?: string; frame?: num
 
 A study that the host opens (`mount` with a `storage`, `provider` or `source`, and `openStudy`) comes on the screen in one
 step, the same in every window:
+- A study whose images are here (its files are whole in the storage) comes as one picture: bars, layout, sidebar, every
+  thumbnail that can be seen, the panes' first images and a prior's, in the same frame, and nothing is added after it. The
+  viewer's element is its dark background until then, for 1 s at most, and no more than 300 ms after the first pane could
+  be shown. While none of the panes' images is here, the viewer comes as soon as its panes are laid out, without them.
 - The start screen is never shown; it is there only when the reader is to choose files, or to say that the study could not
   be opened. The viewer's element is its dark background from its first frame, and then the viewer with its bars.
 - A pane is black while it waits, as it is behind an image: no grey grid, no text and no image yet. A pane that waits
@@ -868,7 +872,7 @@ step, the same in every window:
   shown keeps a thin line at its foot, like the one while it waited (what it waits for is its tooltip), until every image
   of the series is there; images that failed are said in the pane, with their reason. A pane that the hanging protocol
   leaves empty, on the main screen or another one, is plain dark with no line and no text while the study loads.
-- How far the study has come is said in the status row only, from the first images on, in one line that stays the same
+- How far the study has come is said in the status row only, from 1 s after the first images on, in one line that stays the same
   while it comes ("Loading the study", "Loading the study. Some images failed."; the count in its tooltip, how much is
   there in a thin line under it) and goes once all of it is there, or becomes what failed ("3 of 400 images failed"). The
   series panel has the counts of the study and of each series.

@@ -2368,7 +2368,11 @@ body:is(.dv-phone, .dv-touch) .sidebar-fold {
 /* While an open's panes are veiled the chrome says nothing of how far the study has come either (dv-opening on the
    viewer's element, which `body` is here: ViewportGrid.veil): counts that change are text that comes and goes. The panes say it once they
    show something. */
-body.dv-opening #arrival-status,
+/* An open whose images are here comes as one picture (DV.RevealGate): nothing of it before. Dialogs (1050) are above. */
+body.dv-covered:not(:has(#local-start:not([hidden])))::after { content: ""; position: absolute; z-index: 1049; inset: 0; background: var(--bg-darker); pointer-events: none; }
+/* A study's list is open when the cover goes, not opening. */
+body.dv-covered .collapsing { transition: none; }
+body.dv-opening #arrival-status:not([data-failed]),
 body.dv-opening .study-panel-arrival,
 body.dv-opening .thumb-arrival,
 body.dv-opening .thumb-progress {

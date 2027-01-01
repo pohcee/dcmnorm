@@ -404,7 +404,8 @@ async function headersAlone(kit) {
     [order[i], order[j]] = [order[j], order[i]];
   }
   for (const object of order) {
-    if (page.level() !== null) check(page.studyMissing(), "the study says that it is incomplete while one of its images has yet to come");
+    // From a second after the first images on.
+    if (page.level() !== null) await kit.until(() => page.studyMissing(), "the study says that it is incomplete while one of its images has yet to come");
     await kit.host.arrive(object);
     if (!headers) continue; // which image is the first one isn't known yet
     if (object === made.stack[0]) await kit.shows(made.stack[0].levels[0], "the first image");
@@ -422,7 +423,7 @@ async function eventsLost(kit) {
   await kit.open({ deaf: true });
   await kit.arrive(made.objects.slice(0, 3));
   await kit.shows(made.stack[0].levels[0], "the first image, without an event");
-  check(page.studyMissing(), "the study says that it is incomplete while its list is");
+  await kit.until(() => page.studyMissing(), "the study says that it is incomplete while its list is");
   await kit.list(made.objects.slice(3), "complete");
   await kit.arrive(made.objects.slice(3));
   await kit.until(() => page.series().length === 3, "the series that were added are there");
