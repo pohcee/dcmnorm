@@ -318,6 +318,7 @@ export function watchUpdates({ root, given = {}, config, keepsFiles, leave, say 
       clearTimeout(timer);
       document.removeEventListener("visibilitychange", look);
       root.removeEventListener("click", onClick);
+      root = null; // a host may keep the closed session
       offConfig();
       listeners.clear();
     },
