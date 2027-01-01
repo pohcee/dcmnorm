@@ -432,6 +432,9 @@ class StudyArrival {
     const went = isSame ? Math.sign(at.image - before.at.image || at.frame - before.at.frame) : 0;
     const direction = went || (isSame ? before.direction : 1);
     this._positions.set(pane, { series: pane.selectedSeries, at, direction });
+    // What is seen of those before all of it is here: a slide's thumbnail, the image that a volume is built from.
+    const begins = isWhole ? (pane._slideOwnsPane() && pane.selectedSeries.slide && pane.selectedSeries.slide.thumbnail) || pane.getSelectedImageInstance() : null;
+    const first = begins ? { sop: begins.sopInstanceUID, frame: pane._slideOwnsPane() ? 0 : at.frame, frames: DV.getFrameCountForInstance(begins) } : undefined;
     const tiles = !isWhole && pane.tileMode && pane.tileMode.active ? pane.tileMode.shownPositions() : [];
     // The image that the pane goes to by itself comes before those around the one that it shows until then.
     const awaited = pane.awaitedImage ? images.findIndex(({ sop }) => sop === pane.awaitedImage) : -1;
@@ -439,7 +442,7 @@ class StudyArrival {
     // Nothing is fused over single images: both series, whole.
     const overlay = pane._fusion && pane._fusion.overlay;
     const fused = overlay ? [{ studyUid: studyInstanceUID, series }, { studyUid: overlay.studyEntry.studyInstanceUID, series: overlay.seriesInfo.seriesInstanceUID }] : [];
-    return { studyUid: studyInstanceUID, series, images, shown, direction, fused };
+    return { studyUid: studyInstanceUID, series, images, shown, first, direction, fused };
   }
 
   // The next series of the active pane's study that no pane shows and that isn't all here.

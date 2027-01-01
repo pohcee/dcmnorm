@@ -65,7 +65,7 @@ const JOBS_AT_ONCE = 16;
 const KEPT_HEADERS = 1000;
 
 // The priorities of a demand (docs/viewer-host-contract.md 4), first to last.
-const PRIORITIES = ["interactive", "visible", "thumbnail", "next", "background"];
+const PRIORITIES = ["interactive", "thumbnail", "visible", "next", "background"];
 
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const damaged = (sop, why) => coded(DATA_DAMAGED, `${sop} can't be read: ${why}`);

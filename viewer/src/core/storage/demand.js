@@ -1,11 +1,11 @@
 // What the viewer tells the host it is waiting for (docs/viewer-host-contract.md section 4), from what the panes show. Pure
 // but for one timer. Each list replaces the one before it, and what is said first is needed first:
 //
-//   interactive   what is on the screens: the image of each pane (every cell of a tiled one), or the whole series of one that
-//                 shows a volume or a slide, and both series of one that fuses two; the active pane's first
-//   visible       what the reader comes to next when he goes on scrolling, pane by pane in turn, and then the rest of the
-//                 series that are shown
-//   thumbnail     the pictures of the series list
+//   interactive   what is on the screens: the image of each pane (every cell of a tiled one), and of one that shows a volume or a
+//                 slide the image it begins with; the active pane's first
+//   thumbnail     the pictures of the series list: they are small, and the reader finds his way by them
+//   visible       the whole series of a pane that shows a volume or a slide, and both series of one that fuses two; then what the
+//                 reader comes to next when he goes on scrolling, pane by pane in turn, and then the rest of the series that are shown
 //   next          the series that is likely shown next
 // A series that a run needs whole (a registration waits for it: `whole`) is said as visible, after the panes' series.
 //
@@ -46,8 +46,8 @@ const before = (a, b) => a.image < b.image || (a.image === b.image && a.frame < 
 /**
  * view -> DemandItems, each with its `studyUid`:
  *   panes     [{studyUid, series, images: [{sop, frames}] (in the order they are scrolled through), shown: [{image, frame}]
- *             (what is on the screen, in that order; none: the whole series is needed), direction? (-1 | 1: the way the reader
- *             went last), fused? ([{studyUid, series}]: needed whole, beside what is shown)}], the active one first
+ *             (what is on the screen, in that order; none: the whole series is needed), first? ({sop, frame, frames}: then, what is
+ *             seen of it before all of it is here), direction? (-1 | 1: the way the reader went last), fused? ([{studyUid, series}]: needed whole, beside what is shown)}], the active one first
  *   pictures  [{studyUid, sop, frame, frames}]
  *   next      {studyUid, series} | null
  *   whole     [{studyUid, series}]: needed whole by what waits for them besides the panes (a registration)
@@ -66,11 +66,17 @@ export function demandOf({ panes, pictures = [], next = null, whole = [] }, here
   };
   const addSeries = ({ studyUid, series }, priority) => here.series(studyUid, series) || add({ studyUid, series, priority });
 
+  const addPicture = ({ studyUid, sop, frame, frames }, priority) => here.image(studyUid, sop, frame) || add({ studyUid, sop, ...(frames > 1 ? { frames: [frame, 1] } : {}), priority });
+
+  for (const { studyUid, images, shown, first } of panes) {
+    if (shown.length) itemsOf(studyUid, images, shown.filter(({ image, frame }) => !here.image(studyUid, images[image].sop, frame)), "interactive").forEach(add);
+    else if (first) addPicture({ studyUid, ...first }, "interactive");
+  }
+  for (const picture of pictures) addPicture(picture, "thumbnail");
+
   for (const pane of panes) {
-    const { studyUid, images, shown } = pane;
-    if (!shown.length) addSeries(pane, "interactive");
-    else itemsOf(studyUid, images, shown.filter(({ image, frame }) => !here.image(studyUid, images[image].sop, frame)), "interactive").forEach(add);
-    for (const series of pane.fused || []) addSeries(series, "interactive");
+    if (!pane.shown.length) addSeries(pane, "visible");
+    for (const series of pane.fused || []) addSeries(series, "visible");
   }
 
   const coming = panes.filter(({ shown, studyUid, series }) => shown.length && !here.series(studyUid, series)).map(({ studyUid, images, shown, direction = 1 }) => {
@@ -84,7 +90,6 @@ export function demandOf({ panes, pictures = [], next = null, whole = [] }, here
   for (const pane of panes) addSeries(pane, "visible");
   for (const series of whole) addSeries(series, "visible");
 
-  for (const { studyUid, sop, frame, frames } of pictures) if (!here.image(studyUid, sop, frame)) add({ studyUid, sop, ...(frames > 1 ? { frames: [frame, 1] } : {}), priority: "thumbnail" });
   if (next) addSeries(next, "next");
   return items;
 }

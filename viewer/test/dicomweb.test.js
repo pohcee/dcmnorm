@@ -220,3 +220,17 @@ test("a bucket's files are listed to more than the most that is wanted, when the
   assert.deepEqual(await names(2), ["f/1", "f/2", "f/3"]);
   assert.deepEqual(await names(), ["f/1", "f/2", "f/3", "f/4"]);
 });
+
+test("before the viewer has said what it needs, the small levels of the slides come, not the large ones", async () => {
+  const wasm = await Fixtures.loadWasm();
+  const K = await import("./storage-kit.mjs");
+  const slides = [1, 2, 3, 4].map((series) => K.F.syntheticSlide(wasm, { columns: 1024, rows: 768, tile: 128, levels: [1, 4, 8], series }).map(({ bytes }) => K.objectOf(bytes)));
+  const server = Server.dicomwebServer([{ studyUid: slides[0][0].study, objects: slides.flat() }]);
+  serve(server);
+  const { handle } = await opened(serverAt(), slides[0][0].study);
+  await isAll(handle);
+  const read = server.asked.filter((path) => /\/instances\/[\d.]+$/.test(path)).map((path) => path.split("/").at(-1));
+  assert.deepEqual(read.slice(0, 4).sort(), slides.map(([, , smallest]) => smallest.sop).sort());
+  assert.equal(read.length, 12);
+  handle.close();
+});

@@ -355,26 +355,28 @@ test("the storage is told what the panes wait for, and never asked for the whole
   await expect.poll(last).toEqual([
     { sop: stack[0].sop, priority: "interactive" },
     { sop: multiframe.sop, frames: [0, 1], priority: "interactive" },
+    { sop: single.sop, priority: "thumbnail" },
     { sop: stack[1].sop, priority: "visible" },
     { sop: multiframe.sop, frames: [1, frames - 1], priority: "visible" },
     ...stack.slice(2).map(({ sop }) => ({ sop, priority: "visible" })),
     ...rest,
-    { sop: single.sop, priority: "thumbnail" },
     { series: single.series, priority: "next" },
   ]);
   // On, and back: what comes next is what lies that way.
   await controller(page, (c) => c.stepImageSelection(1));
   await controller(page, (c) => c.stepImageSelection(1));
-  await expect.poll(async () => (await last()).slice(0, 3).map((i) => i.sop)).toEqual([stack[2].sop, multiframe.sop, stack[3].sop]);
+  const panesFirst = async () => (await last()).filter((i) => i.priority !== "thumbnail").slice(0, 3).map((i) => i.sop);
+  await expect.poll(panesFirst).toEqual([stack[2].sop, multiframe.sop, stack[3].sop]);
   await controller(page, (c) => c.stepImageSelection(-1));
-  await expect.poll(async () => (await last()).slice(0, 3).map((i) => i.sop)).toEqual([stack[1].sop, multiframe.sop, stack[0].sop]);
+  // The image before it is the series' picture too.
+  await expect.poll(async () => (await last()).filter((i) => i.sop !== single.sop).slice(0, 3).map((i) => i.sop)).toEqual([stack[1].sop, multiframe.sop, stack[0].sop]);
   await click(page, 2);
   await expect.poll(async () => (await last())[0]).toEqual({ sop: single.sop, priority: "interactive" });
   await click(page, 1);
   await controller(page, (c) => c.stepImageSelection(1));
   await expect.poll(async () => (await last())[0]).toEqual({ sop: multiframe.sop, frames: [1, 1], priority: "interactive" });
   // In every one of them, what is on the screens comes before anything else.
-  const ranks = await page.evaluate(() => window.__s.study.demands.map((list) => list.map((i) => ["interactive", "visible", "thumbnail", "next"].indexOf(i.priority))));
+  const ranks = await page.evaluate(() => window.__s.study.demands.map((list) => list.map((i) => ["interactive", "thumbnail", "visible", "next"].indexOf(i.priority))));
   for (const list of ranks) expect(list).toEqual([...list].sort((x, y) => x - y));
   await everything(page);
   await expect.poll(last).toEqual([]);
@@ -404,9 +406,8 @@ for (const view of ["axial", "3d"]) {
     await page.evaluate((v) => {
       window.__going = window.DV.viewportGrid.controllers[0].mprController.activate(v);
     }, view);
-    await expect.poll(() => asked(page)).toEqual([`interactive ${series}`]);
+    await expect.poll(() => asked(page)).toEqual([`visible ${series}`]);
     await controller(page, (c) => c.mprController.deactivate());
-    await expect.poll(() => needed(page)).toEqual([]);
     await expect.poll(() => asked(page)).toHaveLength(2);
   });
 }
@@ -425,20 +426,23 @@ test("a pane that fuses two series needs both, until the overlay is taken off", 
     await s.open();
     return { pet: extra[0].series, stack: made.stack.map((o) => o.sop) };
   });
-  await near(page, 40);
-  await page.evaluate(() => window.DV.viewportGrid.toggleMaximize(window.DV.viewportGrid.controllers[0]));
+  // Which pane has the stack depends on whether the PET was listed before the study was hung.
+  const own = await page.evaluate(() => window.__s.made.stack[0].series);
+  const paneOfStack = () => page.evaluate((uid) => window.DV.viewportGrid.controllers.findIndex((c) => c.selectedSeries?.seriesInstanceUID === uid && c.$root.attr("data-picture") === "full"), own);
+  await expect.poll(paneOfStack, { timeout: 15000 }).toBeGreaterThanOrEqual(0);
+  await page.evaluate((n) => window.DV.viewportGrid.toggleMaximize(window.DV.viewportGrid.controllers[n]), await paneOfStack());
   await expect.poll(() => needed(page)).toEqual([]);
   await page.evaluate(() => {
-    const c = window.DV.viewportGrid.controllers[0];
+    const c = window.__pane = window.DV.viewportGrid.controllers.find((pane) => pane.isOnScreen);
     window.__fusing = window.DV.PaneFusion.for(c).startOverlay(c.studyEntry, c.studyEntry.seriesList.find((series) => series.modality === "PT"));
   });
-  await expect.poll(() => needed(page)).toEqual([`interactive ${pet}`]);
+  const whole = async () => (await asked(page)).filter((item) => [pet, own].some((uid) => item === `visible ${uid}`));
+  await expect.poll(whole).toEqual([`visible ${pet}`]);
   await page.evaluate((sop) => window.__s.study.withdraw(sop), stack[4]);
-  const own = await page.evaluate(() => window.__s.made.stack[0].series);
-  await expect.poll(() => needed(page)).toEqual([`interactive ${own}`, `interactive ${pet}`]);
+  await expect.poll(whole).toEqual([`visible ${own}`, `visible ${pet}`]);
   await page.evaluate((sop) => window.__s.arrive(sop), stack[4]);
-  await controller(page, (c) => c._fusion.removeOverlay());
-  await expect.poll(() => needed(page)).toEqual([]);
+  await page.evaluate(() => window.__pane._fusion.removeOverlay());
+  await expect.poll(whole).toEqual([]);
 });
 
 test("only what can be seen is needed at once: not the panes behind a maximized one", async ({ page }) => {
@@ -456,6 +460,7 @@ test("a slide needs all of its series: its base level alone shows nothing", asyn
   const K = await import("../storage-kit.mjs");
   const objects = K.F.syntheticSlide(K.wasm, { columns: 512, rows: 512, tile: 128, levels: [1, 4] }).map(({ bytes }) => K.objectOf(bytes));
   const { study: studyUid, series } = objects[0];
+  const both = [`interactive ${objects[1].sop}`, `visible ${series}`]; // the smallest level, then all
   await storagePage(page);
   await page.evaluate(async ({ studyUid, objects }) => {
     const s = window.__s;
@@ -464,11 +469,11 @@ test("a slide needs all of its series: its base level alone shows nothing", asyn
     s.study.list(s.objects, { listing: "complete", summary: s.synthetic.summaryOf(studyUid, s.objects) });
     await s.open({ studyUid });
   }, { studyUid, objects: objects.map((o) => ({ ...o, bytes: Buffer.from(o.bytes).toString("base64") })) });
-  await expect.poll(() => needed(page)).toEqual([`interactive ${series}`]);
+  await expect.poll(() => asked(page)).toEqual(both);
   await page.evaluate(() => window.__s.study.arrive(window.__s.objects[0].sop));
   await expect(page.locator("#viewer .thumb-item")).toHaveCount(1);
   await page.waitForTimeout(700); // the arrival has been told, and what is needed since
-  expect(await needed(page)).toEqual([`interactive ${series}`]);
+  expect(await asked(page)).toEqual(both);
   await page.evaluate(() => window.__s.study.arriveTogether(window.__s.objects.map((o) => o.sop)));
   await expect.poll(() => page.evaluate(() => window.DV.viewportGrid.controllers[0].slideViewport?.isDrawn === true), { timeout: 15000 }).toBe(true);
   await expect.poll(() => asked(page)).toEqual([]);

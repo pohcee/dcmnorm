@@ -280,7 +280,7 @@ test("a host without onDemand gets the whole series demanded, as before 1.2: no 
     // The panes' view: one slide pane, which needs its whole series.
     source.demand(() => ({ panes: [{ studyUid: objects[0].study, series: objects[0].series, images: objects.map((o) => ({ sop: o.sop, frames: o.frames })), shown: [] }] }));
     await K.until(() => study.demands.length, "a demand");
-    assert.deepEqual(study.demands.at(-1), [{ series: objects[0].series, priority: "interactive" }, { series: objects[0].series, priority: "visible" }].slice(0, study.demands.at(-1).length));
+    assert.deepEqual(study.demands.at(-1), [{ series: objects[0].series, priority: "visible" }]);
     assert.ok(study.demands.flat().every((item) => !item.ranges));
   } finally {
     source.close();
@@ -313,9 +313,30 @@ test("a slide pane of a host that brings ranges: its series' headers are demande
     await K.until(() => study.demands.length, "a demand");
     const items = study.demands.at(-1);
     assert.deepEqual(items.map((i) => i.sop).sort(), objects.map((o) => o.sop).sort());
-    for (const item of items) assert.deepEqual(item, { sop: item.sop, ranges: [[0, 65536]], priority: "interactive" });
+    for (const item of items) assert.deepEqual(item, { sop: item.sop, ranges: [[0, 65536]], priority: "visible" });
   } finally {
     source.close();
+  }
+});
+
+test("a slide whose smallest level is large is fetched for its picture only where one tile of it will do", async () => {
+  for (const [onDemand, size, isAsked] of [[null, 10e6, true], [null, 60e6, false], [{ bytes: true }, 60e6, true]]) {
+    const { source, objects: [base], study } = rangedSlide({ onDemand, levels: [1] });
+    study.serve = null;
+    study.list([{ ...base, size }], { listing: "complete", summary: K.summaryOf(base.study, [base]) });
+    try {
+      await source.ready;
+      const picture = { studyUid: base.study, sop: base.sop, frame: 0, frames: base.frames };
+      source.demand(() => ({ panes: [], pictures: [picture] }));
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      const asked = (study.demands.at(-1) || []).filter((item) => item.sop === base.sop && item.priority === "thumbnail");
+      assert.equal(asked.length, isAsked ? 1 : 0, `${size} bytes, ${JSON.stringify(onDemand)}`);
+      // One that is shown is fetched, however large it is.
+      source.demand(() => ({ panes: [{ studyUid: base.study, series: base.series, images: [{ sop: base.sop, frames: base.frames }], shown: [], first: { sop: base.sop, frame: 0, frames: base.frames } }], pictures: [picture] }));
+      await K.until(() => (study.demands.at(-1) || []).some((item) => item.priority === "interactive"), "the pane's");
+    } finally {
+      source.close();
+    }
   }
 });
 
@@ -351,6 +372,21 @@ test("a picture that is rendered (a thumbnail) comes by its number too", async (
     const picture = await source.wsRequest("studies.render", { studyInstanceUID: base.study, sopInstanceUID: base.sop, frameIndex: 2000 });
     assert.ok(picture.dataBytes.length > 100);
     assert.equal(study.framed.length, 1);
+  } finally {
+    source.close();
+  }
+});
+
+test("the picture of a slide that no pane shows comes when it is asked for, as a thumbnail", async () => {
+  const { source, objects: [base], study } = rangedSlide({ ts: JPEG, table: "none", ...LARGE, onDemand: FRAMED });
+  try {
+    await source.ready;
+    assert.equal(source.arrived(base.study, base.sop, 0), false);
+    assert.equal(source.comesWhenAsked(base.study, base.sop), true);
+    assert.equal(source.comesWhenAsked(base.study, "1.2.3"), false);
+    const picture = await source.wsRequest("studies.render", { studyInstanceUID: base.study, sopInstanceUID: base.sop, frameIndex: 2000, viewportWidth: 220, viewportHeight: 120, format: "jpeg", priority: "thumbnail" });
+    assert.ok(picture.dataBytes.length > 100);
+    assert.deepEqual(study.framed.map(({ indexes, priority }) => [indexes, priority]), [[[2000], "thumbnail"]]);
   } finally {
     source.close();
   }
