@@ -834,8 +834,8 @@ A study that the host opens (`mount` with a `storage`, `provider` or `source`, a
 step, the same in every window:
 - A study whose images are here (its files are whole in the storage) comes as one picture: bars, layout, sidebar, every
   thumbnail that can be seen, the panes' first images and a prior's, in the same frame, and nothing is added after it. The
-  viewer's element is its dark background until then, for 1 s at most, and no more than 300 ms after the first pane could
-  be shown. While none of the panes' images is here, the viewer comes as soon as its panes are laid out, without them.
+  viewer's element is its dark background until then: no more than 300 ms after the first pane could be shown, 1 s after the
+  panes were laid out, and 1 s in all when they can't be laid out by then. While none of the panes' images is here, the viewer comes as soon as its panes are laid out, without them.
 - The start screen is never shown; it is there only when the reader is to choose files, or to say that the study could not
   be opened. The viewer's element is its dark background from its first frame, and then the viewer with its bars.
 - A pane is black while it waits, as it is behind an image: no grey grid, no text and no image yet. A pane that waits

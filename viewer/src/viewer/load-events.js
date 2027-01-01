@@ -164,8 +164,8 @@ class LoadEvents {
 // waits for a prior is not waited for.
 // The bars, the layout and the sidebar are covered too at first (ViewportGrid.cover), so that a study whose images are here
 // comes as one picture: the grid is then also held for the thumbnails that are here, the patient's other studies and a prior's pane, within the
-// same HOLD_MS. The cover goes when the panes are laid out and none of their images is here, and COVER_MS after the open
-// began at the latest: the viewer is there while the images come. What the chrome says of a study that is still coming
+// same HOLD_MS. The cover goes when the panes are laid out and none of their images is here, COVER_MS after the open began
+// when they aren't laid out by then, and COVER_MS after they were at the latest: the viewer is there while the images come. What the chrome says of a study that is still coming
 // waits QUIET_MS more: of one that is here it is never said. LATE_MS after the panes were laid out the grid is unveiled whatever it has.
 // Then, for as long as the session lasts, a pane that waits keeps a veil of its own (ViewportGrid.veilPane: black, with its
 // line), until it shows what it is to show or says why it can't, or for LATE_MS after it began to wait: only then does it
@@ -199,7 +199,8 @@ class RevealGate {
     this._wake = null; // the timer of the next pane whose wait is over
     grid.veil();
     grid.cover();
-    this._after(RevealGate.COVER_MS, () => grid.uncover());
+    // Laid out by then, its images are here (check()): they have as long again.
+    this._after(RevealGate.COVER_MS, () => this._laidOut || grid.uncover());
     const painted = grid.onPanePainted;
     grid.onPanePainted = (controller) => {
       if (painted) painted(controller);
@@ -217,6 +218,7 @@ class RevealGate {
     if (this.done || this._laidOut) return;
     this._laidOut = true;
     this._laidOutAt = performance.now();
+    if (this.grid.covered) this._after(RevealGate.COVER_MS, () => this.grid.uncover());
     this._after(RevealGate.MAX_MS, () => this._hold());
     this._after(RevealGate.LATE_MS, () => this._late());
     this._frames();
