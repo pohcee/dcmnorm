@@ -1875,11 +1875,21 @@ class MprController {
   // stays until that is here.
   timePointChanged() {
     this._clearVolumeReloadBackoff();
-    if (!this.isVolumeRendering() && this.windowCenter != null) this._useWindow(this.windowCenter, this.windowWidth, true);
+    if (this.windowCenter != null) this._useWindow(this.windowCenter, this.windowWidth, true);
     if (!this.buildingVolume && this.gpuMode) this._drawGpuPlane();
     else if (!this.buildingVolume) this._redrawOrRequest({ interpolation: "trilinear", settled: true });
     this.controller._updateMprDepthHud();
     if (DV.parametricMapPanel) DV.parametricMapPanel.viewChanged();
+  }
+
+  // A cine needs the volume on the GPU, also where a server's plane is shown: it is loaded, if nothing did or that failed.
+  // -> false once it can't be had.
+  needsVolume() {
+    const series = this.controller.selectedSeries;
+    if (this.gpuMode || !series) return true;
+    if (this._volumeReloadFailedUid === this._volumeId(series) && !this._volumeReload) return false;
+    this._reloadSelectedVolume();
+    return true;
   }
 
   // Of the time point that was chosen: "shown", "loading", or "failed".

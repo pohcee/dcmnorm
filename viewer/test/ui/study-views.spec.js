@@ -37,6 +37,7 @@ const MADE_BY_SCRIPTS = {
   "slide-tray.js": [1, "the panes"], // the tray's thumbnails
   "tile-mode.js": [1, "the panes"],
   "time-curve.js": [4, "the curves over time"], // the chart, and the regions' outlines
+  "time-volumes.js": [1, null], // holds a texture, never shown
   "toolbar-overflow.js": [1, null], // measures words
   "viewport-controller.js": [13, "the panes"],
 };

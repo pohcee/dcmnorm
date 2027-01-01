@@ -22,7 +22,7 @@ class TimeVolumes {
   // What the volumes on the GPU may take together, those of every window of the viewer, before those of the cine make room for
   // each other; null: by the device.
   static limit = null;
-  static _all = new Set(); // those that hold some
+  static _coming = new Map(); // one that loads -> the bytes that its volume will take: another pane may look for room meanwhile
 
   static limitBytes() {
     if (TimeVolumes.limit !== null) return TimeVolumes.limit;
@@ -42,16 +42,18 @@ class TimeVolumes {
     return gpu === "discrete" ? 4 * GIB : 2 * GIB;
   }
 
-  // What the volumes take now in this window (`registry`) and in the viewer's others that hold some.
+  // What the volumes take now in this window (`registry`) and in the viewer's others, whatever shows them.
   static usedBytes(registry) {
-    const registries = new Set([registry, ...[...TimeVolumes._all].map((volumes) => volumes._registry)]);
-    return [...registries].reduce((sum, one) => sum + (one ? one.bytesOf("volume") : 0), 0);
+    const registries = new Set([registry, ...[...DV.MprController._live].map(({ gpuRenderer }) => gpuRenderer && gpuRenderer._registry)]);
+    const coming = [...TimeVolumes._coming.values()].reduce((sum, bytes) => sum + bytes, 0);
+    return [...registries].reduce((sum, one) => sum + (one ? one.bytesOf("volume") : 0), coming);
   }
 
   constructor(time) {
     this.time = time;
     this.failed = new Set();
     this._held = new Map(); // key of the volume -> its GpuVolumeRenderer
+    this._bytes = 0; // _size
     this._filling = false;
     this._run = 0; // +1 when all are let go: a load on its way isn't kept
   }
@@ -63,6 +65,12 @@ class TimeVolumes {
   get _registry() {
     const { gpuRenderer } = this._mpr;
     return (gpuRenderer && !gpuRenderer.disposed && gpuRenderer._registry) || null;
+  }
+
+  // The window's GPU context is lost, for now.
+  get isLost() {
+    const { gpuRenderer } = this._mpr;
+    return !!(gpuRenderer && gpuRenderer._shared && gpuRenderer._shared.lost);
   }
 
   get canHold() {
@@ -125,10 +133,13 @@ class TimeVolumes {
     return null;
   }
 
-  // The bytes of one volume: they are all of one size.
+  // The bytes of one volume: of a time point with every slice, as another may have some that the shown one lacks. The last that was
+  // known, where the pane has none: with the context it goes before the cine's.
   _size() {
     const { volumeMeta: meta } = this._mpr.gpuRenderer;
-    return meta ? meta.width * meta.height * meta.depth * 2 : 0;
+    const { scan } = this.time;
+    if (meta && scan) this._bytes = meta.width * meta.height * Math.max(meta.depth, scan.slices) * 2;
+    return this._bytes;
   }
 
   async _load(t, run) {
@@ -141,6 +152,7 @@ class TimeVolumes {
     try {
       let meta = await holder.adoptSharedTexture("volume", key, { isWanted });
       if (!meta && isWanted()) {
+        TimeVolumes._coming.set(this, this._size());
         // All of them stay on the GPU: a copy of each in the page's memory would only push out what other reading needs.
         const isCached = this.time.scan.points.length * this._size() > TimeVolumes.limitBytes();
         const { texture, dataBytes } = await this._mpr.fetchVolume(series, slices, { isCached });
@@ -152,14 +164,15 @@ class TimeVolumes {
           isWanted,
           onDecoded: isCached && ((samples, intercept) => this._mpr._cacheDecodedGpuVolumeTexture(key, texture, samples, intercept)),
         });
+        TimeVolumes._coming.delete(this);
         if (meta && gl.getError() === gl.OUT_OF_MEMORY) this._outOfMemory();
       }
       if (!meta || !isWanted()) return;
       holder.onContextLost = () => this._contextLost();
       this._held.set(key, holder);
-      TimeVolumes._all.add(this);
       kept = true;
     } finally {
+      TimeVolumes._coming.delete(this);
       if (!kept) holder.dispose();
     }
   }
@@ -188,7 +201,7 @@ class TimeVolumes {
     this._run += 1;
     const held = [...this._held.values()];
     this._held.clear();
-    TimeVolumes._all.delete(this);
+    TimeVolumes._coming.delete(this);
     for (const holder of held) holder.dispose();
   }
 }

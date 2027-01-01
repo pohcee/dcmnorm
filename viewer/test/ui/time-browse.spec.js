@@ -293,16 +293,99 @@ test("volumes that don't fit together make room for the next one, and every time
   expect(inTurn(await seenVolumes(page), 5)).toBe(true);
 });
 
+test("a window that nobody gave stays while the volume plays", async ({ page }, testInfo) => {
+  const { timeScan } = await kit();
+  await open(page, testInfo, timeScan({ modality: "MR" }));
+  await enter(page, "3d");
+  await noteVolumes(page);
+  await inPane(page, (c) => {
+    // As of MR without a window in its files: each volume has one of its own.
+    const upload = DV.GpuVolumeRenderer.prototype._uploadVolumeTexture;
+    let n = 0;
+    DV.GpuVolumeRenderer.prototype._uploadVolumeTexture = async function (...a) {
+      const meta = await upload.apply(this, a);
+      return Object.assign(meta, { defaultWindowCenter: 1000 + 10 * n++ });
+    };
+    c.mprController.windowGiven = false;
+    c.playbackFps = 20;
+  });
+  const center = () => inPane(page, (c) => c.mprController.windowCenter);
+  const before = await center();
+  await bar(page).locator(".time-play").click();
+  await expect.poll(async () => (await seenVolumes(page)).length, { timeout: 20000 }).toBeGreaterThan(5);
+  expect(await center()).toBe(before);
+});
+
+test("playing waits for the first volume, and stops where there is none", async ({ page }, testInfo) => {
+  const { timeScan } = await kit();
+  await open(page, testInfo, timeScan());
+  await enter(page, "coronal");
+  // As over a server's plane whose volume didn't come.
+  await inPane(page, (c) => {
+    const m = c.mprController;
+    m.gpuMode = false;
+    m._loadGpuVolume = () => new Promise((resolve, reject) => { window.fail = () => reject(new Error("not there")); });
+  });
+  await bar(page).locator(".time-play").click();
+  await expect(pane(page)).toHaveAttribute("data-buffering", "");
+  await page.evaluate(() => window.fail());
+  await expect(bar(page).locator(".time-play")).toHaveAttribute("title", "Play through time");
+  await expect(page.locator("#status-text")).toHaveText("1/5 could not be loaded");
+});
+
+test("the frames of one image over time keep the bar's play button", async ({ page }, testInfo) => {
+  const { enhancedTimeScan } = await kit();
+  await open(page, testInfo, [enhancedTimeScan({ slices: 1 })].flat());
+  await expect(bar(page).locator(".time-play")).toBeVisible();
+});
+
+test("volumes that are on their way count as well", async ({ page }, testInfo) => {
+  const { timeScan } = await kit();
+  await open(page, testInfo, timeScan());
+  await enter(page, "coronal");
+  const [before, during, after] = await inPane(page, async (c) => {
+    const { volumes } = c.time;
+    const used = () => DV.TimeVolumes.usedBytes(volumes._registry) / volumes._size();
+    const { fetchVolume } = c.mprController;
+    let during;
+    const before = used();
+    c.mprController.fetchVolume = function (...a) { during = used(); return fetchVolume.apply(this, a); };
+    await volumes._load(1, volumes._run);
+    return [before, during, used()];
+  });
+  expect([during - before, after - before]).toEqual([1, 1]);
+});
+
+test("the GPU loses its context while the volume plays: half as many are held, and it plays on", async ({ page }, testInfo) => {
+  const { timeScan, SIZE } = await kit();
+  await open(page, testInfo, timeScan());
+  await enter(page, "coronal");
+  await noteVolumes(page);
+  await inPane(page, (c) => { c.playbackFps = 20; });
+  await bar(page).locator(".time-play").click();
+  await expect.poll(() => inPane(page, (c) => c.time.volumes._held.size)).toBe(5);
+  await inPane(page, async (c) => {
+    const lose = c.mprController.gpuRenderer.gl.getExtension("WEBGL_lose_context");
+    lose.loseContext();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    c.seenVolumes = [];
+    lose.restoreContext();
+  });
+  expect(await inPane(page, () => DV.TimeVolumes.limit)).toBe(Math.floor(5 * SIZE * SIZE * 6));
+  await expect.poll(async () => (await seenVolumes(page)).length, { timeout: 20000 }).toBeGreaterThan(8);
+  expect(await inPane(page, (c) => !!c.playbackTimer)).toBe(true);
+});
+
 test("volumes of another window count too", async ({ page }, testInfo) => {
   const { timeScan, SIZE } = await kit();
   await open(page, testInfo, timeScan());
   await enter(page, "coronal");
   const used = await inPane(page, (c, size) => {
     const { _registry: own } = c.mprController.gpuRenderer;
-    const other = { _registry: { bytesOf: () => 7 * size } };
-    DV.TimeVolumes._all.add(other);
+    const other = { gpuRenderer: { _registry: { bytesOf: () => 7 * size } } };
+    DV.MprController._live.add(other);
     const sum = DV.TimeVolumes.usedBytes(own) - own.bytesOf("volume");
-    DV.TimeVolumes._all.delete(other);
+    DV.MprController._live.delete(other);
     return sum / size;
   }, SIZE * SIZE * 12);
   expect(used).toBe(7);
@@ -338,7 +421,7 @@ for (const view of ["coronal", "3d"]) {
       await page.waitForTimeout(300);
       expect(await page.evaluate(() => window.told.at(-1).playing)).toBe(false);
       const stays = ["it is stopped", "the reader steps", "no other time point can be had"].includes(name);
-      if (!stays) expect(await page.evaluate(() => [window.volumes._held.size, DV.TimeVolumes?._all.size ?? 0])).toEqual([0, 0]);
+      if (!stays) expect(await page.evaluate(() => window.volumes._held.size)).toBe(0);
     });
   }
 }

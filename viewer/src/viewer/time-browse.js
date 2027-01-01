@@ -235,6 +235,7 @@ class PaneTime {
     this.played = this.place();
     c.playbackClock = null;
     if (this.volumes) this.volumes.failed.clear();
+    if (this._inPlanes) c.mprController._clearVolumeReloadBackoff();
     this._waitsSince = 0;
     c.playbackTimer = c.win.setInterval(() => {
       if (c.playbackRenderInFlight) return;
@@ -265,7 +266,13 @@ class PaneTime {
     const scan = this.scan;
     const at = this.place(scan);
     if (!at || !this.plays) return void c.stopMultiframePlayback();
-    if (mpr.buildingVolume || !mpr.gpuMode) return;
+    if (mpr.buildingVolume) return;
+    if (!mpr.gpuMode) {
+      // The pane loads its volume again itself once a lost context is back.
+      if (volumes.isLost || mpr.needsVolume()) return void this._waits();
+      c.stopMultiframePlayback();
+      return void c.setStatusText(t("{point} could not be loaded", { point: `${at.t + 1}/${scan.points.length}` }));
+    }
     const state = mpr.timePointState();
     if (state === "loading") return void this._waits();
     if (state === "failed") volumes.failed.add(at.t);
@@ -399,7 +406,7 @@ class PaneTime {
     this.range.setAttribute("aria-valuetext", this.text(scan, at.t));
     this.previous.disabled = fixed || at.t === 0;
     this.next.disabled = fixed || at.t === count - 1;
-    this.playButton.hidden = !this.plays || (!!DV.viewerConfig && DV.viewerConfig.toolOff("cine"));
+    this.playButton.hidden = (this._inPlanes && !this.plays) || (!!DV.viewerConfig && DV.viewerConfig.toolOff("cine"));
     const title = playing ? t("Stop") : scan.slices > 1 && !this._inPlanes ? t("Play this slice through time") : t("Play through time");
     this.playButton.title = title;
     this.playButton.setAttribute("aria-label", title);
