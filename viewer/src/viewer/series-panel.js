@@ -575,7 +575,7 @@ class SeriesPanel {
               </div>
             </div>
             <div class='thumb-bottom-info'>
-              <div class='thumb-instance-count'>${instanceCount}</div>
+              <div class='thumb-instance-count'></div>
               <div class='thumb-arrival' hidden></div>
             </div>
             <div class='thumb-progress' role='progressbar' aria-label='${DV.escapeHtml(descLabel)}' aria-valuemin='0' hidden><div></div></div>
@@ -585,12 +585,19 @@ class SeriesPanel {
             <button type='button' class='btn btn-xs btn-default try-again' aria-label='${DV.escapeHtml(t("Try again: {series}", { series: descLabel }))}'>${DV.escapeHtml(t("Try again"))}</button></div>
         </div>`;
       const there = $grid.children()[place];
+      // More images of a series change its count, and leave the picture alone.
+      const sayCount = (item) => {
+        const count = item.querySelector(".thumb-instance-count");
+        if (count.textContent !== String(instanceCount)) count.textContent = instanceCount;
+      };
       if (there && there.dvHtml === html && there.dvSeries === seriesInfo.id) {
+        sayCount(there);
         this._loadPicture(entry, seriesInfo, there);
         return;
       }
       const $item = $(html);
       Object.assign($item[0], { dvHtml: html, dvSeries: seriesInfo.id });
+      sayCount($item[0]);
 
       $item.on("click", () => {
         // viewRequestedAt seeds this study's Init timing if the click is what triggers its

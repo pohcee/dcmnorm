@@ -6,6 +6,8 @@
  *    once, in the event itself, from everything that shows a study (src/viewer/study-views.js). Then, one run at a time per
  *    study, the metadata is read again where it has something new, and panes, series panel and prefetch take what came. What
  *    the reader is doing stays: pane contents, position, window, zoom, measurements.
+ *  - Reading the metadata again takes longer the larger the study is. What only adds to it is therefore taken together while
+ *    every pane has its picture: between two runs the page has REST times as long for the reader as the last one took.
  *  - A pane says nothing of how far its study or series has come: while images of its series are still to come it has a
  *    thin line at its foot (.pane-arrival, what it waits for in its title), which goes once the series is here. An image of
  *    it that failed is said, with the reason and "Try again" (.hud-failure, or beside the pane's own note). The status row
@@ -65,6 +67,11 @@ function missingText(which, state, { again = false } = {}) {
   return error.retrying && !again ? t("{reason}. Trying again.", { reason: said }) : said;
 }
 
+const REST = 20;
+const REST_MAX_MS = 1000;
+// The steps of one run are tasks of their own: the page draws and takes input between them.
+const turn = () => new Promise((resolve) => setTimeout(resolve, 0));
+
 class StudyArrival {
   // studyUid: the opened study. onFirstSeries(entry): it had nothing to lay out until now.
   constructor({ source, studyStore, grid, seriesPanel, hanging, studyUid, onFirstSeries }) {
@@ -76,7 +83,9 @@ class StudyArrival {
     this._taking = new Map(); // study uid -> the one that the run that is on applies
     this._failed = new Map(); // study uid -> one whose metadata could not be read: taken along with the next change
     this._applied = new Map(); // study uid -> the end of the latest run
+    this._rests = new Map(); // study uid -> {until, timer}: what only adds to the study waits until then
     DV.studyViews.rereading = this._rereading = (uid, sops, asked) => {
+      this._hurry(uid);
       if (this._running.has(uid)) return { done: this._applied.get(uid), isKnown: true };
       return typeof source.changing === "function" ? source.changing(uid, sops, asked) : null;
     };
@@ -137,17 +146,17 @@ class StudyArrival {
     waiting.reload = waiting.reload || layout || summary || replaced.size > 0 || reread.size > 0;
     for (const set of [replaced, reread, arrived, failed]) for (const sop of set) waiting.sops.add(sop);
     for (const sop of corrected) waiting.corrected.add(sop);
+    // What the reader has is wrong, or failed: that is not put off.
+    waiting.isUrgent = waiting.isUrgent || !!(replaced.size || reread.size || failed.size || corrected.length || corrected.size);
     this._waiting.set(studyUid, waiting);
-    const isNew = !this._running.has(studyUid);
-    const applied = this._apply(studyUid);
-    if (isNew) this._applied.set(studyUid, applied);
+    this._start(studyUid);
   }
 
   async _apply(studyUid) {
     if (this._running.has(studyUid)) return;
     this._running.add(studyUid);
     try {
-      while (!this.closed && this._waiting.has(studyUid)) {
+      while (!this.closed && this._waiting.has(studyUid) && !this._restLeft(studyUid)) {
         const entry = this.studyStore.getEntry(studyUid);
         // Not asked for by the viewer, or on its way: that answer has it.
         if (!entry) {
@@ -155,13 +164,15 @@ class StudyArrival {
           return;
         }
         await entry.loadPromise;
+        const began = performance.now();
         const news = this._waiting.get(studyUid);
         const { reload, sops } = news;
         this._waiting.delete(studyUid);
         this._taking.set(studyUid, news);
         if (reload) {
           try {
-            await this.studyStore.reloadStudyMetadata(studyUid);
+            await this.studyStore.reloadStudyMetadata(studyUid, { turn });
+            await turn();
           } catch (error) {
             this._keepFailed(studyUid, news);
             throw error;
@@ -170,13 +181,47 @@ class StudyArrival {
         this._taking.delete(studyUid);
         if (this.closed) return;
         this._reloaded(entry, reload, sops);
+        const now = performance.now();
+        this._rests.set(studyUid, { until: now + Math.min(REST_MAX_MS, REST * (now - began)), timer: null });
       }
     } catch (error) {
       if (!this.closed) console.warn("[viewer] a change of the study could not be applied", error && error.message ? error.message : error);
     } finally {
       this._taking.delete(studyUid);
       this._running.delete(studyUid);
+      this._start(studyUid); // what waits for the end of the rest
     }
+  }
+
+  // ---- the pace ----
+
+  _isUrgent(studyUid) {
+    const waiting = this._waiting.get(studyUid);
+    return !waiting || !!waiting.isUrgent || this.grid.controllers.some((pane) => pane && !pane.destroyed && (pane.waitsForImage || pane.awaitedImage || pane.isReserved));
+  }
+
+  // How long what came is to wait yet, in ms.
+  _restLeft(studyUid) {
+    const rest = this._rests.get(studyUid);
+    return !rest || this._isUrgent(studyUid) ? 0 : Math.max(0, rest.until - performance.now());
+  }
+
+  // Applies what waits for the study, now or once the page had its rest.
+  _start(studyUid) {
+    if (this.closed || this._running.has(studyUid) || !this._waiting.has(studyUid)) return;
+    const rest = this._rests.get(studyUid);
+    const left = this._restLeft(studyUid);
+    if (rest) clearTimeout(rest.timer);
+    if (left) rest.timer = setTimeout(() => this._start(studyUid), left);
+    else this._applied.set(studyUid, this._apply(studyUid));
+  }
+
+  // The latest of the study is asked for now.
+  _hurry(studyUid) {
+    const waiting = this._waiting.get(studyUid);
+    if (!waiting) return;
+    waiting.isUrgent = true;
+    this._start(studyUid);
   }
 
   // The metadata that the viewer has is still the old one for these instances (isBehind), until it could be read.
@@ -352,6 +397,7 @@ class StudyArrival {
   // ---- demand ----
 
   _demandSoon() {
+    for (const studyUid of this._rests.keys()) if (this._isUrgent(studyUid)) this._start(studyUid); // a pane waits for an image by now
     if (!this.closed && typeof this.source.demand === "function") this.source.demand(() => this.shown());
   }
 
@@ -413,6 +459,7 @@ class StudyArrival {
 
   close() {
     this.closed = true;
+    for (const { timer } of this._rests.values()) clearTimeout(timer);
     this.seriesPanel.patientBox.close();
     if (DV.studyViews.rereading === this._rereading) DV.studyViews.rereading = () => null;
     if (DV.studyViews.headerVersion === this._headerVersion) DV.studyViews.headerVersion = () => "";

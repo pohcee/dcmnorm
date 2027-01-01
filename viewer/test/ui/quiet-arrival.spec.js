@@ -56,6 +56,19 @@ test("images that come beside the one that is shown don't draw it again, and the
   expect(await picture(page)).toBe(72);
 });
 
+test("a thumbnail stays as it is while more images of its series come, and counts them", async ({ page }) => {
+  await open(page);
+  await expect.poll(() => page.evaluate(() => !!document.querySelector("#viewer .thumb-item img"))).toBe(true);
+  await page.evaluate(async () => {
+    const s = window.__s;
+    s.thumb = document.querySelector("#viewer .thumb-item");
+    s.study.list([s.made.stack[3]], { listing: "partial" });
+    await s.study.arrive(s.made.stack[3].sop);
+  });
+  await expect(page.locator("#viewer .thumb-item").first().locator(".thumb-instance-count")).toHaveText("2");
+  expect(await page.evaluate(() => document.querySelector("#viewer .thumb-item") === window.__s.thumb && !!window.__s.thumb.querySelector("img"))).toBe(true);
+});
+
 test("a corrected header of the image that is shown draws it again", async ({ page }) => {
   await open(page);
   await page.evaluate(() => {
