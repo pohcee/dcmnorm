@@ -30,7 +30,7 @@ async function watch(page, { isHere }) {
       const isShown = !!viewer && !viewer.hasAttribute("data-dv-loading") && !viewer.classList.contains("dv-covered");
       const now = !isShown ? null : {
         layout: all(".viewport-pane").length,
-        images: all(".viewport-pane").filter((pane) => [...pane.querySelectorAll(".viewer-gpu-canvas, .viewer-image")].some(seen)).length,
+        images: all(".viewport-pane").filter((pane) => [...pane.querySelectorAll(".viewer-gpu-canvas, .viewer-image")].some((el) => seen(el) && (el.tagName !== "IMG" || (el.complete && el.naturalWidth > 0)))).length,
         thumbs: all(".thumb-item").length,
         pictures: all(".thumb-item img").filter((img) => img.complete && img.naturalWidth).length,
         studies: viewer.querySelectorAll("#studies-accordion > .panel").length,
@@ -118,4 +118,40 @@ test("an opening that is refused says so at once", async ({ page }) => {
     return !!document.querySelector("#viewer .dv-covered");
   });
   expect(isCovered).toBe(false);
+});
+
+test("a study whose first images come late says all the same that it is loading", async ({ page }) => {
+  await storagePage(page);
+  await page.evaluate(async () => {
+    const s = window.__s;
+    await s.open();
+    await s.session.close();
+    DV.RevealGate.LATE_MS = 300;
+    await s.open();
+  });
+  await page.waitForTimeout(600);
+  await page.evaluate(() => window.__s.arrive(window.__s.made.stack[0].sop));
+  await expect.poll(() => page.evaluate(() => window.__s.level(0))).not.toBe(null);
+  await expect(page.locator("#arrival-status")).toBeVisible();
+});
+
+test("the time of an opening that was left doesn't end the cover of the next one", async ({ page }) => {
+  await storagePage(page);
+  const ms = await page.evaluate(async () => {
+    const s = window.__s;
+    const covered = () => !!document.querySelector("#viewer .dv-covered");
+    const wait = (time) => new Promise((resolve) => setTimeout(resolve, time));
+    await s.open();
+    await s.session.close();
+    s.storage.open = () => new Promise(() => {});
+    void s.open().catch(() => {});
+    while (!s.session) await wait(5);
+    await wait(500);
+    const began = performance.now();
+    void s.session.openStudy(s.synthetic.uid(2)).catch(() => {});
+    await wait(50);
+    while (covered()) await wait(5);
+    return performance.now() - began;
+  });
+  expect(ms).toBeGreaterThan(900);
 });

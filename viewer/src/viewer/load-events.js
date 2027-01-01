@@ -246,6 +246,7 @@ class RevealGate {
     this._held = true;
     this.over = true;
     if (this.grid.veiled) this.grid.unveil();
+    this.grid.sayArrival();
     this.check();
   }
 

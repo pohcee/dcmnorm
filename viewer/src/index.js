@@ -245,9 +245,11 @@ function cover(root) {
 // A study that the host opens is to come as one picture (DV.RevealGate, which goes on with this cover once the study's own
 // viewer is there): the bars aren't shown without it, for COVER_MS at most. The start screen is above it.
 const COVER_MS = 1000;
+let coverTimer = null; // of the latest opening: there is one viewer in a page
 function coverOpening(root) {
   root.classList.add("dv-covered");
-  setTimeout(() => {
+  clearTimeout(coverTimer);
+  coverTimer = setTimeout(() => {
     if (!root.classList.contains("dv-opening")) uncover(root);
   }, COVER_MS);
 }
