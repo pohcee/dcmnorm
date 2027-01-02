@@ -888,10 +888,9 @@ impl VR {
     ///
     /// Other known dcmjs placeholders ("lt", "up", "na") are deliberately
     /// not resolved here: "lt" in particular spans both short-form (US/SS)
-    /// and long-form (OW) VRs, so its on-disk length-field width can't be
-    /// inferred from the placeholder alone - a wrong guess would desync the
-    /// dataset rather than fix it. Add a case only once a real file
-    /// demonstrates which width it actually used.
+    /// and long-form (OW) VRs. The decoders of `dcmnorm-encoding` tell the
+    /// length-field width of these, and of "xs", from the bytes that follow
+    /// (`decode::length_form`), and take the VR from the data dictionary.
     fn from_nonstandard_shorthand(chars: [u8; 2]) -> Option<Self> {
         match &chars {
             b"xs" | b"XS" => Some(VR::US),

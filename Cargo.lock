@@ -391,6 +391,7 @@ dependencies = [
  "encoding",
  "encoding-index-japanese",
  "snafu",
+ "tracing",
 ]
 
 [[package]]

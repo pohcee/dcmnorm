@@ -1506,7 +1506,11 @@ fn has_bytes(element: Option<&dcmnorm_object::InMemElement>) -> bool {
         .is_some_and(|bytes| !bytes.is_empty())
 }
 
-fn pixel_facts(object: &DefaultDicomObject, uid: String, encapsulated: bool) -> PixelFacts {
+pub(super) fn pixel_facts(
+    object: &DefaultDicomObject,
+    uid: String,
+    encapsulated: bool,
+) -> PixelFacts {
     let number_of_frames = text_of(object, tags::NUMBER_OF_FRAMES)
         .split('\\')
         .next()

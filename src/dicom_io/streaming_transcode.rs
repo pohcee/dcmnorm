@@ -37,14 +37,14 @@ use crate::perf;
 
 use super::frame_decoder::{FrameDecodeMeta, SingleFramePixelDataObject};
 use super::io::{
-    apply_jpeg2000_component_correction, apply_jpeg2000_precision_correction,
-    codestream_component_count, codestream_precision, codestream_uses_mct, encode_htj2k_frame,
-    encode_jpeg2000_frame, holds_native_frames, is_classic_jpeg2000_encode_transfer_syntax,
-    is_encapsulated_transfer_syntax, is_htj2k_encode_transfer_syntax, is_htj2k_transfer_syntax,
-    is_jpeg2000_transfer_syntax, is_jpeg_ls_transfer_syntax, is_jpeg_xl_lossless_transfer_syntax,
-    is_jpeg_xl_transfer_syntax, is_mpeg_transfer_syntax, is_parallel_decode_transfer_syntax,
-    is_planar, jpeg2000_codec_preference, jpeg2000_debug_log, kakadu_ffi_enabled, native_pixel_vr,
-    nested_encapsulated_pixel_data, nested_pixel_data_refusal,
+    apply_jpeg2000_component_correction, apply_jpeg2000_precision_correction, codestream_uses_mct,
+    encode_htj2k_frame, encode_jpeg2000_frame, holds_native_frames,
+    is_classic_jpeg2000_encode_transfer_syntax, is_encapsulated_transfer_syntax,
+    is_htj2k_encode_transfer_syntax, is_htj2k_transfer_syntax, is_jpeg2000_transfer_syntax,
+    is_jpeg_ls_transfer_syntax, is_jpeg_xl_lossless_transfer_syntax, is_jpeg_xl_transfer_syntax,
+    is_mpeg_transfer_syntax, is_parallel_decode_transfer_syntax, is_planar,
+    jpeg2000_codec_preference, jpeg2000_debug_log, jpeg2000_decoded_layout, kakadu_ffi_enabled,
+    native_pixel_vr, nested_encapsulated_pixel_data, nested_pixel_data_refusal,
     normalize_decoded_pixel_data_attributes, normalize_transfer_syntax_uid, number_of_frames,
     remove_encapsulation_sidecar_attributes, set_planar_configuration_interleaved,
     Jpeg2000CodecPreference,
@@ -263,14 +263,16 @@ pub(super) fn try_transcode_dicom_file_streaming(
                     .and_then(|e| e.uint16().ok())
                     .unwrap_or(1);
                 if declared_spp > 1 {
-                    if let Some(actual_components) = codestream_component_count(&probe) {
+                    if let Some(actual_components) =
+                        jpeg2000_decoded_layout(&object, &probe).map(|(components, _)| components)
+                    {
                         if actual_components > 0 && actual_components < declared_spp {
                             apply_jpeg2000_component_correction(&mut object, actual_components);
                         }
                     }
                 }
                 if let (Some(precision), Some(bits_allocated)) = (
-                    codestream_precision(&probe),
+                    jpeg2000_decoded_layout(&object, &probe).map(|(_, precision)| precision),
                     object
                         .get(tags::BITS_ALLOCATED)
                         .and_then(|e| e.uint16().ok()),
@@ -2200,14 +2202,16 @@ fn apply_j2k_probe_corrections(
         .and_then(|e| e.uint16().ok())
         .unwrap_or(1);
     if declared_spp > 1 {
-        if let Some(actual_components) = codestream_component_count(probe) {
+        if let Some(actual_components) =
+            jpeg2000_decoded_layout(object, probe).map(|(components, _)| components)
+        {
             if actual_components > 0 && actual_components < declared_spp {
                 apply_jpeg2000_component_correction(object, actual_components);
             }
         }
     }
     if let (Some(precision), Some(bits_allocated)) = (
-        codestream_precision(probe),
+        jpeg2000_decoded_layout(object, probe).map(|(_, precision)| precision),
         object
             .get(tags::BITS_ALLOCATED)
             .and_then(|e| e.uint16().ok()),

@@ -357,6 +357,11 @@ that lack part of their image data (`pixel/jpeg2000-image-data-missing`): dcmnor
 with less detail than the image had or with blank parts. Of a frame that is cut off, these are the
 tile-parts that are there in full; one that has none can't be shown.
 
+JPEG 2000 samples deeper than `BitsStored` are a warning too (`pixel/jpeg2000-deeper-than-bits-stored`): dcmnorm decodes them as the
+codestream says (PS3.5 8.2.4), other software may cut them off. Deeper than `BitsAllocated` is an error. An RGB image whose
+codestream packs the three colors into one 24-bit component (`pixel/jpeg2000-packed-colors`) is shown with red from the high byte,
+but red and blue may be swapped.
+
 A conversion to another transfer syntax takes such frames as they are shown, and the new file says so for good, since its
 frames look whole:
 

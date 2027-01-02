@@ -307,7 +307,7 @@ export interface RenderedFrame {
 export interface FrameWarning {
   /** From 0. */
   frameIndex: number;
-  /** "image_data_missing", "completeness_unknown" or "end_marker_missing", as `FrameDecoder.warning`. */
+  /** "image_data_missing", "completeness_unknown", "color_order_uncertain", "bit_depth_uncertain" or "end_marker_missing", as `FrameDecoder.warning`. */
   warning: string;
 }
 

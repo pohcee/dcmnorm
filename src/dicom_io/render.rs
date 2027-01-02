@@ -19,14 +19,17 @@ use moxcms::{ColorProfile, Layout, ParsingOptions, RenderingIntent, TransformOpt
 #[cfg(not(target_arch = "wasm32"))]
 use rayon::prelude::*;
 
+use super::frame_decoder::FrameDecoder;
+use super::frame_index::pixel_facts;
 use super::grey_look::forget_stored_values;
 use super::io::{
     apply_jpeg2000_component_correction, apply_jpeg2000_precision_correction, check_fits_native,
     encapsulated_frame_fragment_range, holds_native_frames, is_htj2k_transfer_syntax,
     is_jpeg2000_transfer_syntax, is_jpeg_ls_transfer_syntax, is_mpeg_transfer_syntax,
-    jpeg2000_component_mismatch, jpeg2000_frame_uses_mct, jpeg2000_precision_mismatch,
-    kakadu_ffi_enabled, native_pixel_value_from_little_endian_bytes, normalize_transfer_syntax_uid,
-    transcode_dcmnorm_object, transcode_in_memory, JPEG2000_DEBUG_ENV_FLAG,
+    jpeg2000_component_mismatch, jpeg2000_frame_packs_rgb, jpeg2000_frame_uses_mct,
+    jpeg2000_precision_mismatch, kakadu_ffi_enabled, native_pixel_value_from_little_endian_bytes,
+    normalize_transfer_syntax_uid, transcode_dcmnorm_object, transcode_in_memory,
+    JPEG2000_DEBUG_ENV_FLAG,
 };
 use super::redact::{self, FrameBoxes};
 use super::region::{crop_raw_output, crop_rendered_frame};
@@ -171,7 +174,7 @@ pub struct RenderFrameOutput {
     pub selected_overlay_index: Option<usize>,
     /// What was wrong with the source frame that `bytes` show, which was decoded nevertheless, as
     /// [`FrameDecoder::warning`](crate::dicom_io::FrameDecoder::warning) says it: `"image_data_missing"`,
-    /// `"completeness_unknown"` or `"end_marker_missing"`. Of a plane or a view of a volume, that of the volume.
+    /// `"completeness_unknown"`, `"color_order_uncertain"`, `"bit_depth_uncertain"` or `"end_marker_missing"`. Of a plane or a view of a volume, that of the volume.
     pub warning: Option<&'static str>,
 }
 
@@ -4396,6 +4399,7 @@ fn try_decode_single_frame_object(
         && !is_htj2k_transfer_syntax(source_uid)
         && kakadu_ffi_enabled()
         && cut_off.is_none()
+        && !jpeg2000_frame_packs_rgb(object, frame_index)
     {
         // Route classic JPEG2000 through full transcode to leverage the Kakadu decode path
         // (HTJ2K never uses Kakadu - it decodes right here through the registry's OpenHTJ2K adapter).
@@ -4596,11 +4600,44 @@ pub(crate) fn jpeg2000_frame_defect(
     }
     object.get(tags::PIXEL_DATA)?.fragments()?;
     match jpeg2000_frame_bytes(object, frame_index) {
-        Some(bytes) => dcmnorm_jpeg2000::codestream::defect(&bytes),
+        Some(bytes) => {
+            let defect = dcmnorm_jpeg2000::codestream::defect(&bytes);
+            defect.max(uncertain_samples(object, &bytes))
+        }
         // Its fragments can't be told from those of the other frames.
         None => (frame_index < super::io::number_of_frames(object))
             .then_some(dcmnorm_jpeg2000::codestream::Defect::CompletenessUnknown),
     }
+}
+
+/// `"bit_depth_uncertain"` or `"color_order_uncertain"`, if that is so of the frame with the stored bytes `bytes`. Decodes
+/// the frame, but only if its codestream is deeper than BitsStored.
+fn uncertain_samples(
+    object: &DefaultDicomObject,
+    bytes: &[u8],
+) -> Option<dcmnorm_jpeg2000::codestream::Defect> {
+    let facts = pixel_facts(object, object.meta().transfer_syntax().to_owned(), true);
+    let codestream = dcmnorm_jpeg2000::codestream::locate(bytes)?.codestream;
+    let siz = dcmnorm_jpeg2000::codestream::read_siz(codestream)?;
+    // As the decoder takes it if the header doesn't say.
+    let bits_stored = match facts.bits_stored {
+        0 => facts.bits_allocated,
+        bits => bits,
+    };
+    if u16::from(siz.max_precision()) <= bits_stored {
+        return None;
+    }
+    // The buffer has the size that the header gives. Nothing that large is made for a small codestream.
+    if (siz.width, siz.height) != (u32::from(facts.columns), u32::from(facts.rows)) {
+        return None;
+    }
+    let mut decoder =
+        FrameDecoder::with_max_frame_bytes(&facts, FrameDecoder::MAX_NATIVE_FRAME_BYTES).ok()?;
+    let length = u32::try_from(bytes.len()).ok()?;
+    let item = [&[0xFE, 0xFF, 0x00, 0xE0][..], &length.to_le_bytes(), bytes].concat();
+    let mut samples = vec![0; decoder.frame_bytes()];
+    decoder.decode_into(&item, &mut samples).ok()?;
+    decoder.defect()
 }
 
 /// The whole tile-parts of frame `frame_index`, if it is a JPEG 2000 codestream that is cut off.
@@ -4631,7 +4668,8 @@ pub(super) fn jpeg2000_frame_bytes(
 /// What is wrong with the stored bytes of frame `frame_index` (from 0): the same as
 /// [`FrameDecoder::warning`](crate::dicom_io::FrameDecoder::warning) after that frame, but also given for a frame that a
 /// decoder refuses. `None` for a JPEG 2000 frame means that it was checked and has everything. Frames of other transfer
-/// syntaxes aren't checked: always `None`. Reads the frame's marker segments and packet headers, and decodes no samples.
+/// syntaxes aren't checked: always `None`. Reads the frame's marker segments and packet headers, and decodes samples only
+/// of a frame whose codestream is deeper than BitsStored.
 pub fn frame_warning(object: &DefaultDicomObject, frame_index: usize) -> Option<&'static str> {
     jpeg2000_frame_defect(object, frame_index).map(dcmnorm_jpeg2000::codestream::Defect::as_str)
 }
@@ -4642,12 +4680,13 @@ pub struct FrameWarning {
     /// From 0.
     pub frame_index: usize,
     /// `"image_data_missing"` (its samples are not those of the image that was encoded), `"end_marker_missing"` (they
-    /// are) or `"completeness_unknown"` (it can't be told; most of these can't be decoded either), as
+    /// are), `"bit_depth_uncertain"` (they are deeper than BitsStored), `"color_order_uncertain"` (red and blue may be
+    /// swapped) or `"completeness_unknown"` (it can't be told; most of these can't be decoded either), as
     /// [`FrameDecoder::warning`](crate::dicom_io::FrameDecoder::warning).
     pub warning: &'static str,
 }
 
-/// The [`frame_warning`] of every frame that has one, in the order of the frames. Decodes no samples.
+/// The [`frame_warning`] of every frame that has one, in the order of the frames. Decodes samples only where that does.
 ///
 /// This tells what a transcode, a redaction or a movie took from `object`: call it on the source. In the new object the
 /// frames look whole, so what is wrong with them can't be found there any more. Where image data was missing, a transcode

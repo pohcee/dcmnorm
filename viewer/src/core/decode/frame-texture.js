@@ -160,7 +160,7 @@ function baseMeta(contentKind, { sampleFormat, width, height, depth, bytes }) {
 }
 
 // FrameDecoder.warning's values, the worst last.
-const WARNINGS = ["end_marker_missing", "completeness_unknown", "image_data_missing"];
+const WARNINGS = ["end_marker_missing", "bit_depth_uncertain", "color_order_uncertain", "completeness_unknown", "image_data_missing"];
 
 /**
  * What is wrong with the frames that `results` are of, which were decoded nevertheless: {warning: the worst, warnings: each

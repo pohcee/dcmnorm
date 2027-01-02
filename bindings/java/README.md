@@ -387,7 +387,7 @@ ShortBuffer samples = ByteBuffer.wrap(frame.getData()).order(ByteOrder.LITTLE_EN
   before Pixel Data; empty without it).
 - `decodeFrame(Path | String | byte[], int frame[, FrameIndex]) -> DecodedFrame` - the frame
   (0-based) as stored samples (`"uint16"` / `"int16"` grey, little-endian, masked to BitsStored and
-  sign-extended; no rescale or window applied) or `"rgba8"`: `getWidth()`, `getHeight()`,
+  sign-extended (JPEG 2000: to the depth of the codestream if that is greater); no rescale or window applied) or `"rgba8"`: `getWidth()`, `getHeight()`,
   `getSampleFormat()`, `getData()`. Reads only that frame's span of a file. Pass the index to
   decode many frames without re-indexing; without it, a `bad_span` from offset-table spans
   re-indexes by scanning once.
@@ -397,6 +397,8 @@ ShortBuffer samples = ByteBuffer.wrap(frame.getData()).order(ByteOrder.LITTLE_EN
   between frames; holds native memory, so close it (try-with-resources), like
   `DicomVolumeHandle`. `getWarning()` says what was wrong with the last frame, which was decoded
   nevertheless, and is null if nothing was: `"end_marker_missing"` (a JPEG 2000 codestream that lacks only its end marker; the samples are right),
+  `"bit_depth_uncertain"` (samples deeper than BitsStored, given as the JPEG 2000 codestream has them; the header's window may be about other values),
+  `"color_order_uncertain"` (RGB packed into one 24-bit JPEG 2000 component; red and blue may be swapped),
   `"completeness_unknown"` (it can't be told whether image data is missing) or `"image_data_missing"` (part of the JPEG 2000 image data isn't there: less detail than there should be, or blank
   parts, so say so wherever it is shown). A frame that is cut off gives this too, if a tile-part of it is there in
   full; transcoding such a frame is an error.
