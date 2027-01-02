@@ -285,21 +285,44 @@ const isPhase = (name) => new RegExp(PHASE.source, "i").test(name);
 
 // The phases of a cycle that only the series' names tell: each name has a word for it and one percentage, and is otherwise the same, and they are a whole
 // cycle in even steps, from 0% and without 100% (that is 0% again). A few percentages of anything else, as of a reconstruction
-// ("ASIR 20%", "ASIR 40%"), are none. [[member, percent]...] by cycle, each in order.
+// ("ASIR 20%", "ASIR 40%"), are none. One number beside the percentage may run with the phases ("I00003, Gated, 0%", "I00004, Gated, 10%"), up or down by one.
+// [[member, percent]...] by cycle, each in order.
 const MIN_NAMED_PHASES = 4;
 const GATED = /gat(?:ed|ing)|phase|(?<![a-z])ph(?![a-z])|resp|breath|cardiac|cycle|(?<!\d)4 ?d(?:ct)?(?![a-z])|(?<![a-z])t ?= ?\d/i;
 const RECONSTRUCTION = /(?<![a-z])(?:asir|(?:as|dr)(?![a-z]))|idose|admire|safire|iterat|recon|strength|blend|dose/i;
 function cyclesByName(members) {
-  const cycles = new Map();
+  const gated = [];
   for (const member of members) {
-    const found = [...(member.series.seriesDescription || "").matchAll(/(\d+(?:\.\d+)?) ?%/g)];
-    if (found.length !== 1 || !GATED.test(member.series.seriesDescription) || RECONSTRUCTION.test(member.series.seriesDescription)) continue;
-    const name = member.series.seriesDescription.replace(found[0][0], "%");
-    if (!cycles.has(name)) cycles.set(name, []);
-    cycles.get(name).push([member, Number(found[0][1])]);
+    const description = member.series.seriesDescription || "";
+    const found = [...description.matchAll(/(\d+(?:\.\d+)?) ?%/g)];
+    if (found.length !== 1 || !GATED.test(description) || RECONSTRUCTION.test(description)) continue;
+    gated.push({ member, percent: Number(found[0][1]), name: description.replace(found[0][0], "%") });
   }
-  const isWhole = (cycle) => cycle.length >= MIN_NAMED_PHASES && cycle.every(([, percent], i) => Math.abs(percent - (100 * i) / cycle.length) <= 1);
-  return [...cycles.values()].map((cycle) => cycle.sort((a, b) => a[1] - b[1])).filter(isWhole);
+  const isWhole = (cycle) => cycle.length >= MIN_NAMED_PHASES && cycle.every(({ percent }, i) => Math.abs(percent - (100 * i) / cycle.length) <= 1);
+  const runs = (cycle) => [1, -1].some((step) => cycle.every(({ count }, i) => count === cycle[0].count + step * i));
+  const whole = [];
+  const take = (named, isCycle) => {
+    const cycles = new Map();
+    for (const one of named) {
+      if (!cycles.has(one.name)) cycles.set(one.name, []);
+      cycles.get(one.name).push(one);
+    }
+    const found = [...cycles.values()].map((cycle) => cycle.sort((a, b) => a.percent - b.percent)).filter(isCycle);
+    whole.push(...found);
+    const taken = new Set(found.flat().map(({ member }) => member));
+    return ({ member }) => !taken.has(member);
+  };
+  let left = gated.filter(take(gated, isWhole));
+  const numbersIn = ({ name }) => [...name.matchAll(/\d+/g)];
+  // Which of the numbers it is, each tried in its turn: all others have to be the same.
+  for (let n = 0; n < Math.max(0, ...left.map((one) => numbersIn(one).length)); n++) {
+    const counted = left.flatMap((one) => {
+      const found = numbersIn(one)[n];
+      return found ? [{ ...one, count: Number(found[0]), name: `${one.name.slice(0, found.index)}#${one.name.slice(found.index + found[0].length)}` }] : [];
+    });
+    left = left.filter(take(counted, (cycle) => isWhole(cycle) && runs(cycle)));
+  }
+  return whole.map((cycle) => cycle.map(({ member, percent }) => [member, percent]));
 }
 
 // The time points that are each a series of one volume, of the same slices taken the same way: Map(series -> TimeScan).
