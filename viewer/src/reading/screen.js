@@ -55,6 +55,11 @@ export function createScreen({ DV, grid, layoutState, hanging, savedStates, live
       await until(() => hanging.relatedState !== "searching", RELATED_MS);
       // Loaded ahead for all steps, not once one of them is reached.
       prior = !!live() && hanging.loadPriors();
+      // There only once it was opened: it may be refused, or have no images.
+      if (prior) {
+        await until(() => hanging.priorAhead() !== "loading", RELATED_MS);
+        prior = !!live() && hanging.priorAhead() !== "none";
+      }
     }
     return { time, prior };
   }
@@ -99,6 +104,7 @@ export function createScreen({ DV, grid, layoutState, hanging, savedStates, live
   };
 
   async function hang(step) {
+    unpoint();
     stopCines();
     hung = null;
     await layoutState.hang({ name: step.title, emptyPanes: "keep", ...step.hang });
@@ -158,7 +164,7 @@ export function createScreen({ DV, grid, layoutState, hanging, savedStates, live
     }
   }
 
-  async function place(step, marks) {
+  async function place(step, marks, isOn = () => true) {
     const shown = panes();
     const { paneLink } = grid;
     const wasLinked = paneLink.enabled;
@@ -170,6 +176,7 @@ export function createScreen({ DV, grid, layoutState, hanging, savedStates, live
         if (controller.studyEntry !== hanging.entry) continue; // another study's places are its own
         const mark = how.at ? marks[how.at.mark] : null;
         if (how.time !== undefined) await timeTo(controller, how.time, mark || Object.values(marks).find((one) => one && one.farthest != null));
+        if (!isOn() || !live()) return;
         if (mark && mark.at) depthTo(controller, depthOf(controller, mark.at, how.at.offsetMm || 0), how.at.centered);
         if (how.zoom) controller.applyLinkedZoomPan(how.zoom, null);
       }
@@ -237,6 +244,11 @@ export function createScreen({ DV, grid, layoutState, hanging, savedStates, live
   }
 
   let wasLinked = null;
+  // The reader didn't point after all.
+  function unpoint() {
+    if (wasLinked === false && live()) grid.setLinkEnabled(false);
+    wasLinked = null;
+  }
   // The crosshair says a place in all three directions with one click, and the other panes go there.
   function point() {
     if (wasLinked === null) wasLinked = grid.paneLink.enabled;
@@ -261,12 +273,13 @@ export function createScreen({ DV, grid, layoutState, hanging, savedStates, live
     point,
     pointed,
     keep: () => ({ state: savedStates.capture(), playing: panes().map((c) => !!c.playbackTimer) }),
-    async restore({ state, playing }, step, marks) {
+    async restore({ state, playing }, step, marks, isOn = () => true) {
       if (!state) return false;
+      unpoint();
       stopCines();
       hung = null;
       const shown = await savedStates.open(state);
-      if (!shown || !live()) return false;
+      if (!shown || !live() || !isOn()) return false;
       outlines(step, marks);
       playing.forEach((on, i) => { if (on && panes()[i] && !panes()[i].playbackTimer) panes()[i].startMultiframePlayback(); });
       hands(step);
@@ -276,6 +289,7 @@ export function createScreen({ DV, grid, layoutState, hanging, savedStates, live
     end() {
       hung = null;
       if (!live()) return;
+      unpoint();
       stopCines();
       outlinesBack();
     },

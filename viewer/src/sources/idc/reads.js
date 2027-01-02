@@ -13,7 +13,7 @@ export const READS = Object.freeze([
 /** How they are listed: [{ study, protocol, name, about: [text] }] */
 export const readsListed = () => READS.flatMap(({ protocol, study }) => {
   const made = BUILTIN.find((one) => one.id === protocol);
-  return made ? [{ study, protocol, name: made.name, about: [made.match.modalities.join(", "), tn("{n} step", "{n} steps", made.steps.length), t("plays by itself")] }] : [];
+  return made ? [{ study, protocol, name: made.name, about: [made.match.modalities.join(", "), tn("{n} step", "{n} steps", made.steps.length), t("plays by itself"), made.review.status === "draft" ? t("Draft") : ""] }] : [];
 });
 
 const WAIT_MS = 20000;
@@ -34,8 +34,10 @@ async function isThere(session, protocol, hasOutlines) {
 /** Plays it on the study that the session has open. -> whether it runs. What goes wrong is the console's: the study is open all the same. */
 export async function playRead(session, protocol) {
   try {
-    const { studyUid } = (await session.opened) || {};
+    const { opened } = session;
+    const { studyUid } = (await opened) || {};
     await isThere(session, protocol, READS.some((one) => one.protocol === protocol && one.study === studyUid && one.hasOutlines));
+    if (session.opened !== opened) return false; // another study was opened meanwhile
     return await session.reading.start(protocol, { mode: "learning", autoplay: true });
   } catch (error) {
     console.warn(`The read could not be played: ${error.message}`);

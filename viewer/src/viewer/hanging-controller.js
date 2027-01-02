@@ -574,6 +574,12 @@ class HangingController {
     return !refused;
   }
 
+  // What became of it: "here", "loading" (or still to come), "none".
+  priorAhead() {
+    const { row, study, refused } = this._slot("prior");
+    return study ? "here" : row && !refused ? "loading" : "none";
+  }
+
   // The main grid's layout by the fit; one the grid does not know (a protocol saved by a newer page) is 1x1.
   _mainLayout() {
     // A phone shows one pane at first, whatever the protocol says (docs/viewer.md "On a phone"); the protocol's other

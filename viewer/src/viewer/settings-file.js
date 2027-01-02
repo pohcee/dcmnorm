@@ -43,6 +43,7 @@
   async function make(store, readings = null) {
     const settings = await DV.viewerConfig.settings();
     await store.refresh(); // the list may be on its way still; without it there is no file rather than one that lacks them
+    if (readings && readings.ready) await readings.ready();
     const mine = readings ? readings.list().filter((one) => one.scope === "personal").map(({ id }) => readings.export(id)) : [];
     return { type: TYPE, version: VERSION, settings, protocols: structuredClone(mineOf(store).map(contentOf)), ...(mine.length ? { readings: mine } : {}) };
   }
@@ -124,11 +125,13 @@
     }
     let added = 0;
     if (readings) {
+      if (readings.ready) await readings.ready();
       const have = new Set(readings.list().map(({ id }) => JSON.stringify(sorted(readings.export(id)))));
       for (const one of file.readings.slice(0, MOST_PROTOCOLS).reverse()) {
         if (have.has(JSON.stringify(sorted(one)))) continue;
         try {
           await readings.import(one);
+          have.add(JSON.stringify(sorted(one)));
           added += 1;
         } catch (error) {
           const name = isObject(one) && typeof one.name === "string" && one.name.trim() ? one.name.slice(0, 200) : t("without a name");

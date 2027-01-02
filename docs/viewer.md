@@ -2382,7 +2382,8 @@ the file of [Export my settings](#settings-that-travel).
 - **`needs`**: `"time"`, `"prior"`, `"outlines"` or a mark. Without it the step is left out.
 - **`outlines`**: `"none"`, `"mark"` (that of the first time point) or `"all-times"`. How the reader had them comes back at the end.
 - **`play`**, **`scroll`**, **`tool`**, **`ask`** (`measure` or `mark`), **`keyImage`**: what happens in the step, and what the reader does.
-- **`report`**: `findings` and `impression`, text that the reader can add to the Report tab with a button. What is in brackets is theirs to fill in; `[range]` is filled in from the outlines.
+- **`report`**: `findings` and `impression`, text that the reader can add to the Report tab with a button. What is in brackets is theirs to fill in; `[range]` is filled in from the outlines
+  of `mark`, or of the one place in the step that moves.
 - **`guide`**: `say`, `why` and `sources` (`{ title, url? }`).
 
 `dcmnorm-viewer/reading` checks a file without a viewer: `validate(protocol)`, `read(text)`, `toSkill(protocol)`, and `BUILTIN`, those of the viewer.

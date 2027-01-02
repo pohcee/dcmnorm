@@ -45,3 +45,19 @@ test("once it is paused, what was waited for does nothing; it goes on with the s
   auto.pause();
   assert.equal(auto.state(), null);
 });
+
+test("a step that is being prepared ends the wait of the one before it; Play goes back to a step that was left", async () => {
+  const { auto, pass, state, at } = await make(STEPS);
+  auto.start();
+  auto.changed(state("preparing"));
+  await pass();
+  assert.equal(at(), 0);
+
+  const { createAutoplay } = await import("../src/reading/autoplay.js");
+  let status = "paused";
+  const now = () => ({ status, step: { id: "a", index: 0, count: 2 } });
+  const other = createAutoplay({ player: { state: now, resume: async () => { for (status of ["preparing", "reading"]) other.changed(now()); } }, sweep: async () => {}, onChange: () => other.changed(now()), pause: () => new Promise(() => {}) });
+  other.start();
+  await tick();
+  assert.equal(other.state(), "playing");
+});

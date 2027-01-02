@@ -126,3 +126,17 @@ test("the last press counts, whatever the one before still waits for", async () 
   await assert.rejects(player.start(protocol([{ id: "a" }]), { mode: "x" }), TypeError);
   await assert.rejects(player.start(protocol([{ id: "a" }]), { step: "x" }), RangeError);
 });
+
+test("how far something moves is said of the mark that the text is about, or not at all", async () => {
+  const moves = (rangeMm) => ({ at: [1, 1, 1], from: "structure", along: [[1, 1, 1]], rangeMm });
+  const screen = stand({ found: { gtv: moves(8), lung: moves(30) } });
+  const marks = { target: { structure: "gtv" }, lungs: { structure: "lung" } };
+  const report = { impression: "moves [range]" };
+  const both = [{ at: { mark: "lungs" } }, { at: { mark: "target" } }];
+  const { player } = await make(screen);
+  await player.start(protocol([{ id: "named", panes: at("lungs"), report: { ...report, mark: "target" } }, { id: "unclear", panes: both, report }, { id: "none", report }], marks));
+  const said = async () => [player.state().step.report.impression, await player.next()][0];
+  assert.deepEqual([await said(), await said(), await said()], ["moves 8.0 mm", "moves [range]", "moves [range]"]);
+  const { BUILTIN } = await import("../src/reading/builtin.js");
+  for (const { steps } of BUILTIN) for (const { report: own } of steps) if (own && JSON.stringify(own).includes("[range]")) assert.equal(own.mark, "target");
+});

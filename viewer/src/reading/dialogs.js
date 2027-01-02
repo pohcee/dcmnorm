@@ -83,7 +83,7 @@ export function openManager({ list, onStart, onEdit, onRemove, onImport, onRecor
       button(t("Watch"), () => (close(), onStart(id, "learning", true)), undefined, t("The steps go on by themselves. Whatever you do in the viewer stops them")),
       button(scope === "builtin" ? t("Change a copy") : t("Edit"), () => (close(), onEdit(one))),
       button(t("Export"), () => download(`${protocol.id}-reading-protocol.json`, JSON.stringify(protocol, null, 2), "application/json")),
-      button(t("Export for an agent"), () => download("SKILL.md", toSkill(protocol), "text/markdown")),
+      button(t("Export for an agent"), () => download("SKILL.md", toSkill(protocol, { id }), "text/markdown")),
     );
     if (scope !== "builtin") {
       const remove = button(t("Delete"), () => {
@@ -134,6 +134,7 @@ export function joined(first, second) {
     out.guide = { ...(first.guide || {}), ...(second.guide || {}), ...(say ? { say } : {}) };
   }
   // A pane of the earlier step needn't be there in the later one.
+  if (!second.panes) delete out.panes; // the places are of the layout that they were given with
   const count = out.hang.panes.length;
   if (out.play) out.play = out.play.filter(({ pane }) => pane < count);
   if (out.play && !out.play.length) delete out.play;
@@ -232,7 +233,9 @@ export function openEditor({ protocol, isNew, onSave, say }) {
     for (const [value, text] of [["ask", t("Not outlined: ask the reader")], ["middle", t("Not outlined: the middle of the scan")], ["skip", t("Not outlined: leave its steps out")]]) pick.append(new Option(text, value));
     pick.value = mark.else || "ask";
     pick.addEventListener("change", () => { mark.else = pick.value; });
-    row.append(field(t("Place"), mark.label || id, (text) => set(mark, "label", text), { most: 80 }), pick);
+    row.append(field(t("Place"), mark.label || id, (text) => set(mark, "label", text), { most: 80 }));
+    if (mark.structure) row.append(field(t("Names of its outline"), mark.structure, (text) => set(mark, "structure", text), { most: 200, hint: t("What an outline is called in other studies: a regular expression.") }));
+    row.append(pick);
     marks.append(row);
   }
 
@@ -248,7 +251,7 @@ export function openEditor({ protocol, isNew, onSave, say }) {
   const save = button(t("Save"), async () => {
     for (const step of draft.steps) {
       if (step.guide && !step.guide.say) delete step.guide;
-      if (step.report && !Object.keys(step.report).length) delete step.report;
+      if (step.report && !step.report.findings && !step.report.impression) delete step.report;
     }
     draft.steps.forEach((step, i) => { if (/^step-\d+$/.test(step.id)) step.id = `step-${i + 1}`; });
     const found = patientData(draft);

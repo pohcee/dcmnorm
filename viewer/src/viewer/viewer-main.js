@@ -660,7 +660,7 @@ function startViewer(source, studyUid, { station = null, events = null, askedAt 
     keep: persistence === "none" ? "page" : undefined,
     live: mine.live,
     say: mine.say,
-    onChange: (state) => { if (events && mine.live()) events.emit("reading-changed", state); },
+    onChange: (state) => { if (events && (mine.live() || !state)) events.emit("reading-changed", state); },
   });
   const useRecording = DV.useRecording = DV.createUseRecording({
     grid: viewportGrid,

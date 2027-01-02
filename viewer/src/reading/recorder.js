@@ -33,7 +33,11 @@ export function placeAt(point, axis, marks) {
   return { mark: "middle", ...(mm ? { offsetMm: mm } : {}), ...centered(middle) };
 }
 
-export function createRecorder({ DV, grid, hanging, screen, study, onChange = () => {} }) {
+// patient: what the patient is called, of which nothing may stay in the name of a structure.
+export function createRecorder({ DV, grid, hanging, screen, study, patient = "", onChange = () => {} }) {
+  const theirs = new Set(String(patient).toLowerCase().split(/[^a-z]+/).filter((word) => word.length > 1));
+  const nameOf = (name) => plainName(String(name || "").toLowerCase().split(/[^a-z]+/).filter((word) => !theirs.has(word)).join(" "));
+  let isStopped = false;
   const steps = [];
   const marks = {}; // id -> { at, structure?, else, label }
   let seen = null;
@@ -83,13 +87,15 @@ export function createRecorder({ DV, grid, hanging, screen, study, onChange = ()
     const store = DV.segmentations;
     for (const record of store ? store.records(study) : []) {
       await store.describe(record);
-      for (const segment of (record.state === "ready" && record.model && record.model.segments) || []) if (plainName(segment.name)) names.add(plainName(segment.name));
+      for (const segment of (record.state === "ready" && record.model && record.model.segments) || []) if (nameOf(segment.name)) names.add(nameOf(segment.name));
+      if (isStopped) return;
     }
     // Of a study with a great many outlines those that the reader looked at are marks; each is looked for once.
     for (const name of [...names].slice(0, 30)) {
       const structure = `^${patternOf(name)}`;
       const found = await screen.find({ structure });
-      if (found) marks[name] = { label: name.replace(/-/g, " "), structure, else: "ask", at: found.at, farthest: found.farthest, along: found.along };
+      if (isStopped) return;
+      if (found) marks[`structure-${Object.keys(marks).length + 1}`] = { label: name.replace(/-/g, " "), structure, else: "ask", at: found.at, farthest: found.farthest, along: found.along };
     }
     const middle = screen.middle();
     if (middle) marks.middle = { else: "middle", at: middle };
@@ -126,7 +132,7 @@ export function createRecorder({ DV, grid, hanging, screen, study, onChange = ()
     if (!given.panes.length) return null;
     const draft = hangingSave.draftOf(given);
     const { layout, link, panes: hung, studies } = hangingSave.protocolOf(draft, { name: title });
-    const usesRules = draft.roles.paired && draft.roles.third;
+    const usesRules = draft.roles.paired; // which earlier study it is
     const shown = panes();
     const places = shown.map((controller) => {
       const place = placeOf(controller);
@@ -184,6 +190,7 @@ export function createRecorder({ DV, grid, hanging, screen, study, onChange = ()
       return Object.fromEntries([...used].map((id) => [id, Object.fromEntries(["label", "structure", "else"].filter((key) => marks[id][key]).map((key) => [key, marks[id][key]]))]));
     },
     stop() {
+      isStopped = true;
       clearInterval(timer);
       if (off) off();
       timer = off = null;

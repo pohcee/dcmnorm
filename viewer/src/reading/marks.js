@@ -7,6 +7,7 @@
 //     along     [[x, y, z] | null] by time point, of a scan over time that has the structure outlined at more than one
 //     rangeMm   the largest distance between two of them
 //     farthest  the time point at which it is farthest from where it is at the first; null: not known
+import { fitsName } from "./check.js";
 
 // A line of pixels counted from the corner of the plane: [area, x and y of its middle].
 function middleOfLine(points) {
@@ -39,26 +40,34 @@ export function centerOf(contours, slots, planes) {
   return whole ? sum.map((v) => v / whole) : null;
 }
 
+// The middle of several places.
+const meanOf = (points) => (points.length ? points[0].map((_, a) => points.reduce((sum, p) => sum + p[a], 0) / points.length) : null);
+
 export const distance = (a, b) => Math.hypot(...a.map((v, i) => v - b[i]));
 
 export async function findMark({ structure, all = false }, { DV, study }) {
   const store = DV.segmentations;
   if (!structure || !store) return null;
-  const pattern = new RegExp(structure, "i");
   const found = [];
   for (const record of store.records(study)) {
     await store.describe(record);
     const { model } = record;
     if (record.state !== "ready" || !model || model.isShapes || record.slide) continue;
-    const matching = model.segments.filter((one) => pattern.test(one.name || ""));
+    const matching = model.segments.filter((one) => fitsName(structure, one.name));
     if (!matching.length) continue;
     const segments = all ? matching : matching.slice(0, 1); // both lungs are one place, two lesions are not
     const [segment] = segments;
     const { planes } = model.grid || {};
     let at = record.contours && planes ? centerOf(record.contours, new Set(segments.map(({ slot }) => slot)), planes) : null;
     if (!at) {
-      const plane = model.isSurfaces ? 0 : await store._middleOf(record, segment);
-      at = plane == null ? null : model.middleOf(plane, segment.slot);
+      if (!model.isSurfaces) await store.whole(record); // a mask that isn't read has no middle
+      const middles = [];
+      for (const one of segments) {
+        const plane = model.isSurfaces ? 0 : await store._middleOf(record, one);
+        const middle = plane == null ? null : model.middleOf(plane, one.slot);
+        if (middle) middles.push([...middle]);
+      }
+      at = meanOf(middles);
     }
     if (!at) continue;
     found.push({ at: [...at], name: segment.name, segments: segments.map(({ uid }) => ({ segmentation: record.id, segment: uid })), time: timeOf(DV, store, record) });

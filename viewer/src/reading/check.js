@@ -22,14 +22,22 @@ const isNumber = (value) => typeof value === "number" && Number.isFinite(value);
 const isIndex = (value) => Number.isInteger(value) && value >= 0;
 const listOf = (is, most = 20) => (value) => Array.isArray(value) && value.length <= most && value.every(is);
 const oneOf = (list) => [(value) => list.includes(value), `one of ${list.join(", ")}`];
+// A pattern is tried on names of structures while the page waits, so one that could take very long isn't allowed: what repeats a group,
+// looks around or back, or has many parts without an end.
+const isQuick = (pattern) => {
+  const plain = pattern.replace(/\\[1-9k]/g, "(?=").replace(/\\./g, "a").replace(/\[[^\]]*\]/g, "a");
+  return !/\)[*+{]|\(\?[^:]/.test(plain) && (plain.match(/[*+{]/g) || []).length <= 3;
+};
 const isPattern = (value) => {
-  if (!isText(value) || value.length > 200) return false;
+  if (!isText(value) || value.length > 200 || !isQuick(value)) return false;
   try {
     return !!new RegExp(value, "i");
   } catch {
     return false;
   }
 };
+/** Whether a structure has a name that the pattern is for. */
+export const fitsName = (pattern, name) => new RegExp(pattern, "i").test(String(name || "").slice(0, 64));
 const TEXT = [isText, `a text of up to ${LIMITS.text} characters`];
 const ID = [isId, "small letters, digits and hyphens"];
 const LINK = [(value) => isText(value) && /^https:\/\//.test(value), "an https address"];
@@ -63,26 +71,30 @@ const STEP = {
   report: [isObject, "an object"],
   guide: [isObject, "an object"],
 };
+const HANG = ["layout", "panes", "link", "studies", "priors", "emptyPanes"];
 const PLACE = { at: [isObject, "an object"], zoom: [(value) => isNumber(value) && value > 0 && value <= 64, "a number from 0 to 64"], time: [(value) => value === "farthest" || (isNumber(value) && value >= 0 && value < 100), `0 to 100 percent, or "farthest"`] };
 const AT = { mark: ID, offsetMm: [isNumber, "a number"], centered: [(value) => typeof value === "boolean", "true or false"] };
 const PLAY = { pane: [isIndex, "a pane's index"], fps: [(value) => isNumber(value) && value > 0 && value <= 120, "a number up to 120"] };
 const SCROLL = { pane: PLAY.pane, mark: ID, mm: [(value) => Array.isArray(value) && value.length === 2 && value.every(isNumber), "two numbers"] };
 const ASK = { measure: oneOf(MEASURES), mark: ID, pane: PLAY.pane };
-const REPORT = { findings: [(value) => typeof value === "string" && value.length <= 4000, "a text"], impression: [(value) => typeof value === "string" && value.length <= 4000, "a text"] };
+const REPORT = { mark: ID, findings: [(value) => typeof value === "string" && value.length <= 4000, "a text"], impression: [(value) => typeof value === "string" && value.length <= 4000, "a text"] };
 const GUIDE = { say: TEXT, why: TEXT, sources: [listOf(isObject), "a list"] };
 const SOURCE = { title: TEXT, url: LINK };
 
 // What a patient's data looks like: a UID, a date. Numbers of a measurement aren't told from others; the recorder asks the reader.
 const PATIENT = [
   [/(?<![\d.])[0-2](?:\.(?:0|[1-9]\d*)){5,}/, "a UID"],
-  [/(?<!\d)(?:19|20)\d\d-?(?:0[1-9]|1[0-2])-?(?:0[1-9]|[12]\d|3[01])(?!\d)/, "a date"],
+  [/(?<!\d)(?:19|20)\d\d[-/.]?(?:0[1-9]|1[0-2])[-/.]?(?:0[1-9]|[12]\d|3[01])(?!\d)/, "a date"],
+  [/(?<![\d/.-])[0-3]?\d([-/.])[0-3]?\d\1(?:19|20)\d\d(?!\d)/, "a date"],
 ];
 
 /** The texts in `value` with something of a patient in them: [[where, what]]. */
 export function patientData(value, where = "the protocol") {
-  if (typeof value === "string") return LINK[0](value) ? [] : PATIENT.filter(([pattern]) => pattern.test(value)).map(([, what]) => [where, what]);
+  if (typeof value === "string") return PATIENT.filter(([pattern]) => pattern.test(value)).map(([, what]) => [where, what]);
   if (!value || typeof value !== "object") return [];
-  return Object.entries(value).flatMap(([key, held]) => patientData(held, Array.isArray(value) ? `${where} ${Number(key) + 1}` : `${where}, ${key}`));
+  if (Array.isArray(value)) return value.flatMap((held, i) => patientData(held, `${where} ${i + 1}`));
+  // The address of a source may have a number like one.
+  return Object.entries(value).flatMap(([key, held]) => [...patientData(key, where), ...(key === "url" && LINK[0](held) ? [] : patientData(held, `${where}, ${key}`))]);
 }
 
 export function readingChecks(validateHanging) {
@@ -120,7 +132,7 @@ export function readingChecks(validateHanging) {
       for (const need of Array.isArray(step.needs) ? step.needs : []) if (!NEEDS.includes(need) && !Object.hasOwn(marks, need)) errors.push(`${where}: needs ${need}, which is neither a mark nor one of ${NEEDS.join(", ")}`);
       let count = 0;
       if (isObject(step.hang)) {
-        for (const key of ["id", "scope", "version", "enabled", "auto", "match", "screens"]) if (step.hang[key] !== undefined) errors.push(`${where}: hang has no ${key}`);
+        for (const key of Object.keys(step.hang)) if (!HANG.includes(key)) errors.push(`${where}: hang has no ${key}`);
         errors.push(...validateHanging({ name: "step", ...step.hang }).errors.map((text) => `${where}: ${text}`));
         count = Array.isArray(step.hang.panes) ? step.hang.panes.length : 0;
       }
@@ -165,9 +177,16 @@ export function readingChecks(validateHanging) {
         refuse(["the file isn't JSON"]);
       }
     }
-    const { valid, errors } = validate(protocol);
+    // As a file has it: without the members that are undefined.
+    let plain;
+    try {
+      plain = JSON.parse(JSON.stringify(protocol));
+    } catch {
+      refuse(["a reading protocol is an object"]);
+    }
+    const { valid, errors } = validate(plain);
     if (!valid) refuse(errors);
-    return structuredClone(protocol);
+    return plain;
   }
 
   return { validate, read };

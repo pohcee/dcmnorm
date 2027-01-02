@@ -142,6 +142,8 @@ function commandOfEvent(event) {
   let shift = false;
   if (!id && /^Shift\+[^+]+$/.test(pressed) && !COMMAND_IDS.some((c) => COMMANDS[c].includes(pressed))) {
     id = binding.commands.get(pressed.slice("Shift+".length));
+    // Shift means nothing to a step's command, and Shift+N is the other one's.
+    if (Object.hasOwn(READING_KEYS, id)) id = undefined;
     shift = !!id;
   }
   return !id || commandOff(id) ? null : { id, pressed, shift };

@@ -47,3 +47,21 @@ test("of the host's list what is no reading protocol is left out, and its change
   store.close();
   assert.equal(changed, null);
 });
+
+test("a change while the list is on its way doesn't hide what was there; the order of members doesn't matter; an update is there or it failed", async () => {
+  const turned = (value) => Object.fromEntries(Object.entries(value).reverse());
+  const held = [{ id: "old", version: 1, protocol: protocol("Old") }];
+  let first;
+  const answers = [new Promise((done) => { first = done; })];
+  const host = { list: () => answers.shift() || Promise.resolve(held), create: async (p) => { const made = { id: "new", version: 1, protocol: p }; held.unshift(made); return made; }, update: async () => {}, remove: async () => {} };
+  const store = await make({ host });
+  const loading = store.load();
+  await store.create(protocol("New"));
+  first([held[1]]);
+  await loading;
+  await new Promise((done) => setTimeout(done, 5));
+  assert.deepEqual(store.list().map(({ id }) => id).sort(), ["new", "old"]);
+  await assert.rejects(store.update("old", protocol("Changed"), 1), /not confirmed/);
+  host.create = async (p) => void held.push({ id: "3", protocol: turned(p) });
+  assert.equal((await store.create(protocol("Three"))).id, "3");
+});

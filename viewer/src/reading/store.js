@@ -40,7 +40,9 @@ function localHost(storage, keep) {
     list: async () => read(),
     async create(protocol) {
       const made = { id: `reading-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`, version: 1, protocol };
-      write([made, ...read()].slice(0, MOST));
+      const list = read();
+      if (list.length >= MOST) throw new Error(`this browser keeps ${MOST} reading protocols at most: delete one first`);
+      write([made, ...list]);
       return made;
     },
     async update(id, protocol, version) {
@@ -63,6 +65,7 @@ export function createReadingStore({ host = null, storage = null, keep, validate
   let closed = false;
   let turn = 0;
   let unfollow = null;
+  let loading = 0; // the turn of a list that is being read
 
   const take = (next) => {
     if (closed) return;
@@ -77,6 +80,7 @@ export function createReadingStore({ host = null, storage = null, keep, validate
   };
   async function load() {
     const mine = ++turn;
+    loading = mine;
     try {
       const given = await within(DEADLINES.answer, () => kept.list());
       if (mine !== turn || closed) return;
@@ -84,8 +88,16 @@ export function createReadingStore({ host = null, storage = null, keep, validate
       take(given.map(usable).filter(Boolean));
     } catch (error) {
       if (!closed) warn(`the reading protocols could not be read: ${text(error)}`);
+    } finally {
+      if (loading === mine) loading = 0;
     }
   }
+  // What was changed is newer than a list that is on its way, which is read again.
+  const changed = (next) => {
+    turn += 1;
+    take(next);
+    if (loading) void load();
+  };
   const asked = async (name, run) => {
     if (closed) throw new Error("the viewer is closed");
     const got = await within(DEADLINES.answer, run);
@@ -96,8 +108,7 @@ export function createReadingStore({ host = null, storage = null, keep, validate
   async function settled(got, find) {
     const made = got ? usable(got) : null;
     if (made) {
-      turn += 1;
-      take([made, ...list.filter((one) => one.id !== made.id)]);
+      changed([made, ...list.filter((one) => one.id !== made.id)]);
       return made;
     }
     await load();
@@ -113,16 +124,17 @@ export function createReadingStore({ host = null, storage = null, keep, validate
       warn(`stores.readings.onChange() failed: ${text(error)}`);
     }
   }
-  const same = (protocol) => (one) => JSON.stringify(one.protocol) === JSON.stringify(protocol);
+  // In whatever order a server gives the members back.
+  const sorted = (value) => (Array.isArray(value) ? value.map(sorted) : isObject(value) ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, sorted(value[key])])) : value);
+  const same = (protocol) => (one) => JSON.stringify(sorted(one.protocol)) === JSON.stringify(sorted(protocol));
   return {
     list: () => structuredClone(list),
     load,
     create: async (protocol) => settled(await asked("create", () => kept.create(structuredClone(protocol))), same(protocol)),
-    update: async (id, protocol, version) => settled(await asked("update", () => kept.update(id, structuredClone(protocol), version)), (one) => one.id === id),
+    update: async (id, protocol, version) => settled(await asked("update", () => kept.update(id, structuredClone(protocol), version)), (one) => one.id === id && (same(protocol)(one) || (version !== undefined && one.version !== version))),
     async remove(id) {
       await asked("remove", () => kept.remove(id));
-      turn += 1;
-      take(list.filter((one) => one.id !== id));
+      changed(list.filter((one) => one.id !== id));
     },
     on(fn) {
       listeners.add(fn);

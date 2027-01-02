@@ -191,3 +191,13 @@ test("a protocol that was imported is watched from the list", async ({ page }, t
   await expect(bar(page)).toContainText("1 of 2");
   await expect(bar(page).getByRole("button", { name: "Pause" })).toBeVisible();
 });
+
+test("Shift+N goes back also where the host gave N itself to the next step", async ({ page }, testInfo) => {
+  await open(page, testInfo);
+  await ask(page, (s) => s.configure({ shortcuts: { "reading-next-step": "N" } }));
+  await ask(page, (s, p) => s.reading.start(p), PROTOCOL);
+  await page.keyboard.press("n");
+  await expect(bar(page)).toContainText("2 of 2");
+  await page.keyboard.press("Shift+N");
+  await expect(bar(page)).toContainText("1 of 2");
+});

@@ -17,6 +17,7 @@ export function createAutoplay({ player, sweep, onChange = () => {}, pause: wait
   let status = null;
   let turn = 0; // what an earlier step waits for does nothing any more
   let at = null; // the step that is being shown
+  let isBack = false; // the reader goes back to the step they left
 
   const set = (next) => {
     if (status === next) return;
@@ -40,6 +41,13 @@ export function createAutoplay({ player, sweep, onChange = () => {}, pause: wait
   function changed(state) {
     if (!state) return set(null);
     if (status !== "playing") return;
+    if (state.status === "preparing") {
+      turn += 1; // what the step before it waited for
+      at = null;
+      isBack = false;
+      return;
+    }
+    if (isBack) return;
     // The reader is asked for a place, or has gone elsewhere.
     if (state.status === "pointing" || state.status === "paused") return set("paused");
     if (state.status === "reading" && state.step.id !== at) void show(state.step).catch(() => set("paused"));
@@ -47,9 +55,11 @@ export function createAutoplay({ player, sweep, onChange = () => {}, pause: wait
 
   return {
     start() {
-      set("playing");
       const state = player.state();
-      if (state) changed(state);
+      isBack = !!state && state.status === "paused";
+      set("playing");
+      if (isBack) void player.resume();
+      else if (state) changed(state);
     },
     pause: () => void (status && set("paused")),
     end: () => set(null),

@@ -17,7 +17,7 @@ const TRAVEL_MS = 5000;
 
 const DV = (globalThis.DV = globalThis.DV || {});
 
-const isName = (name) => /^[a-z][a-z0-9_-]{0,48}$/i.test(name) && !/\d{4}/.test(name);
+const isName = (name) => /^[a-z][a-z0-9_-]{0,48}$/i.test(name) && !/\d{4}|\d[-_]\d/.test(name); // a part of a UID is no name
 /** What a control is called: its id, or the nearest one that it is in and its own class. Never its text, which may name a patient. */
 export function controlOf(target, root) {
   const el = target.closest("button, a, input, select, textarea, summary, label, [role=button], [role=menuitem], [role=tab], [role=option], [role=checkbox], [draggable=true]");
@@ -120,6 +120,13 @@ export function createUseRecording({ grid, version, live, say, onChange = () => 
     }
   };
   function listen() {
+    // A window that another viewer has now is theirs.
+    const own = new Set(grid.documents);
+    for (const doc of run.documents) {
+      if (own.has(doc)) continue;
+      run.documents.delete(doc);
+      for (const kind of KINDS) doc.removeEventListener(kind, heard, { capture: true });
+    }
     for (const doc of grid.documents) {
       if (run.documents.has(doc)) continue;
       run.documents.add(doc);
@@ -137,6 +144,10 @@ export function createUseRecording({ grid, version, live, say, onChange = () => 
     const held = { layout: grid.layout, pane: grid.activeIndex, tool: active ? String(active.viewerToolMode) : "", step: reading && reading.step ? reading.step.index : null };
     for (const [kind, value] of Object.entries(held)) {
       if (run.held[kind] === value) continue;
+      if (kind === "step") {
+        endScroll();
+        endTravel();
+      }
       if (run.held[kind] !== undefined || kind === "tool" || (kind === "step" && value !== null)) put(kind, { [kind]: value });
       run.held[kind] = value;
     }

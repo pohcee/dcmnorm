@@ -2211,6 +2211,8 @@ globalThis.DVI18n.add("fr-CA", {
   "Go on": "Continuer",
   "{n} rule was imported. Save to keep it.": { one: "{n} règle a été importée. Enregistrez pour la garder.", other: "{n} règles ont été importées. Enregistrez pour les garder." },
   // src/reading/dialogs.js
+  "Names of its outline": "Noms de son contour",
+  "What an outline is called in other studies: a regular expression.": "Comment le contour est nommé dans d'autres examens : une expression régulière.",
   "Watch": "Regarder",
   "The steps go on by themselves. Whatever you do in the viewer stops them": "Les étapes défilent toutes seules. Ce que vous faites dans la visionneuse les arrête",
   "Modalities, any of them": "Modalités, l'une d'elles",

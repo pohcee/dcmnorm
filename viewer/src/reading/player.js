@@ -21,7 +21,7 @@ export function marksOf(step) {
 }
 
 // "[range]" in a report's text is what the outlines say, where they do; what isn't known stays for the reader.
-const filled = (report, facts) => report && Object.fromEntries(Object.entries(report).map(([key, text]) => [key, text.replace(/\[([a-z]+)\]/g, (all, name) => facts[name] ?? all)]));
+const filled = (report, facts) => report && Object.fromEntries(Object.entries(report).filter(([key]) => key !== "mark").map(([key, text]) => [key, text.replace(/\[([a-z]+)\]/g, (all, name) => facts[name] ?? all)]));
 
 export function createPlayer({ screen, onChange = () => {} }) {
   let run = null;
@@ -31,7 +31,8 @@ export function createPlayer({ screen, onChange = () => {} }) {
       if (need === "time" || need === "prior") {
         if (!facts[need]) return need;
       } else if (need === "outlines") {
-        const found = Object.values(marks).filter((mark) => mark && mark.from === "structure");
+        const own = marksOf(step).map((id) => marks[id]); // those that the step shows (screen.js)
+        const found = (own.length ? own : Object.values(marks)).filter((mark) => mark && mark.from === "structure");
         if (!found.some((mark) => step.outlines !== "all-times" || mark.along)) return need;
       } else if (marks[need] === null && protocol.marks[need].else === "skip") return need;
     }
@@ -69,9 +70,10 @@ export function createPlayer({ screen, onChange = () => {} }) {
     });
   }
 
-  // What the outlines say of the marks of a step: how far one moves, in mm.
+  // What the outlines say of the mark that a step is about: how far it moves, in mm. Nothing where it could be another one's.
   function factsOf(step) {
-    const mark = [...marksOf(step), ...Object.keys(run.marks)].map((id) => run.marks[id]).find((one) => one && one.rangeMm != null);
+    const moving = (step.report && step.report.mark ? [step.report.mark] : marksOf(step)).map((id) => run.marks[id]).filter((one) => one && one.rangeMm != null);
+    const mark = moving.length === 1 ? moving[0] : null;
     return mark ? { range: `${mark.rangeMm.toFixed(1)} mm` } : {};
   }
 
@@ -101,7 +103,7 @@ export function createPlayer({ screen, onChange = () => {} }) {
       tell();
       const back = anew ? null : kept.get(at);
       if (back) {
-        const isBack = await screen.restore(back, step, marks);
+        const isBack = await screen.restore(back, step, marks, isOn);
         if (!isOn()) return;
         if (isBack) {
           run.status = "reading";
@@ -126,7 +128,7 @@ export function createPlayer({ screen, onChange = () => {} }) {
         return tell();
       }
     }
-    await screen.place(step, marks);
+    await screen.place(step, marks, isOn);
     if (!isOn()) return;
     // The step is itself the one that asks where it is.
     if (step.ask && step.ask.mark && (!marks[step.ask.mark] || marks[step.ask.mark].from === "reader")) {

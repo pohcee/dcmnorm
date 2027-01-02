@@ -666,6 +666,7 @@ export const BUILTIN = Object.freeze([
         ],
         "outlines": "none",
         "report": {
+          "mark": "target",
           "findings": "Technique: 4D CT of the chest, [contrast], [phases] phases of the breathing cycle.\nBreathing: [breathing].\nTarget: [target], [diameter] in the axial plane.\nMotion: [range], mostly [direction], farthest at the [farthest] phase.\nOutlines: [outlines].\nOther: [other].",
           "impression": "[target], [diameter], moves [range] with breathing.\n[advice]\nDraft. Not read by a radiologist."
         },

@@ -33,6 +33,8 @@ const button = (text, title, run, className = "btn btn-default btn-xs") => {
   return el;
 };
 
+const isDraft = ({ review }) => !!review && review.status === "draft";
+
 /** What the reader is told of a step that is left out. */
 const skippedText = (reason, protocol) => {
   const said = { time: () => t("this is no scan over time"), prior: () => t("there is no prior study"), outlines: () => t("nothing is outlined") }[reason];
@@ -92,10 +94,11 @@ export function createReading({ grid, layoutState, hanging, savedStates, host = 
     if (!study()) throw new Error("no study is open");
     if (recording) throw new Error("a reading protocol is being recorded");
     const protocol = typeof given === "string" ? structuredClone(find(given).protocol) : read(given);
-    running = protocol;
     player.stop();
+    running = protocol;
     if (options.autoplay) autoplay.start();
     const isRunning = await player.start(protocol, options);
+    if (running && running !== protocol) return false; // another one was started meanwhile
     if (!isRunning) autoplay.end();
     if (!isRunning && live() && !player.state()) say(t("No step of {name} is for this study.", { name: protocol.name }));
     return isRunning;
@@ -112,12 +115,22 @@ export function createReading({ grid, layoutState, hanging, savedStates, host = 
   // The reader takes over with the first thing they do, but for the protocol's own buttons and its text.
   const own = (target) => [bar(), guide()].some((el) => el && el.contains(target));
   const takesOver = (event) => {
-    if (autoplay.state() === "playing" && DV.root && DV.root.contains(DV.eventElement(event)) && !own(DV.eventElement(event))) autoplay.pause();
+    const target = DV.eventElement(event);
+    if (autoplay.state() !== "playing" || !target || own(target)) return;
+    if (target.ownerDocument !== document || (DV.root && DV.root.contains(target))) autoplay.pause();
   };
-  for (const kind of TAKES_OVER) document.addEventListener(kind, takesOver, { capture: true, passive: true });
+  const heard = new Set(); // documents: the page's, and the viewer's windows on other screens
+  const listen = () => {
+    for (const doc of grid.documents) {
+      if (heard.has(doc)) continue;
+      heard.add(doc);
+      for (const kind of TAKES_OVER) doc.addEventListener(kind, takesOver, { capture: true, passive: true });
+    }
+  };
 
   function changed(given) {
     if (isClosed) return;
+    if (autoplay.state()) listen();
     const state = withAutoplay(given);
     const isNew = !was && !!state;
     if (!state) running = null;
@@ -281,6 +294,7 @@ export function createReading({ grid, layoutState, hanging, savedStates, host = 
     const dot = make("span", "reading-recording");
     dot.title = t("A reading protocol is being recorded");
     const step = button(t("New step"), t("Keeps what is on the screen now as step {n}", { n: count + 1 }), () => void newStep(), "btn btn-primary btn-xs");
+    step.disabled = !recording.isReady; // the outlines are looked through first
     const done = button(t("Finish"), "", () => void finish(), "btn btn-default btn-xs");
     done.disabled = !count;
     const cancel = button("\u00d7", t("Stop without keeping it"), () => endRecording());
@@ -293,11 +307,13 @@ export function createReading({ grid, layoutState, hanging, savedStates, host = 
     if (!study()) throw new Error("no study is open");
     if (recording) throw new Error("a reading protocol is being recorded already");
     player.stop();
-    const recorder = createRecorder({ DV, grid, hanging, screen, study: study(), onChange: () => recording && paintBar(null) });
+    const recorder = createRecorder({ DV, grid, hanging, screen, study: study(), patient: ((hanging.entry.metadata || {}).PatientName) || "", onChange: () => recording && paintBar(null) });
     const mine = (recording = { recorder, name: String(name || "").trim() });
     paintBar(null);
     await recorder.start();
     if (recording !== mine) return null;
+    mine.isReady = true;
+    paintBar(null);
     return { newStep, finish: (given = {}) => finish({ ...given, quiet: true }), cancel: endRecording };
   }
   function newStep(title) {
@@ -366,7 +382,7 @@ export function createReading({ grid, layoutState, hanging, savedStates, host = 
     const mine = all().filter((one) => fits(one.protocol));
     return [
       { header: t("Read step by step") },
-      ...mine.map((one) => ({ label: one.protocol.name, action: "reading", id: one.id, checked: !!running && running.id === one.protocol.id })),
+      ...mine.map((one) => ({ label: isDraft(one.protocol) ? `${one.protocol.name} (${t("Draft")})` : one.protocol.name, action: "reading", id: one.id, checked: !!running && running.id === one.protocol.id })),
       { label: t("Reading protocols..."), action: "reading-manage" },
     ];
   }
@@ -375,8 +391,10 @@ export function createReading({ grid, layoutState, hanging, savedStates, host = 
     else if (action === "reading-manage") manage();
   }
 
-  store.load();
+  const loaded = store.load();
   return {
+    /** The list has been read, or can't be. */
+    ready: () => loaded,
     list,
     start,
     next: player.next,
@@ -398,7 +416,7 @@ export function createReading({ grid, layoutState, hanging, savedStates, host = 
       if (find(id).scope === "builtin") throw new Error("a protocol of the viewer's can't be removed");
       await store.remove(id);
     },
-    toSkill: (id) => toSkill(byId(id)),
+    toSkill: (id) => toSkill(byId(id), { id }),
     menu,
     chosen,
     /** One of the two commands -> whether there was a step to go to. */
@@ -424,7 +442,7 @@ export function createReading({ grid, layoutState, hanging, savedStates, host = 
       player.stop();
       isClosed = true;
       autoplay.end();
-      for (const kind of TAKES_OVER) document.removeEventListener(kind, takesOver, { capture: true });
+      for (const doc of heard) for (const kind of TAKES_OVER) doc.removeEventListener(kind, takesOver, { capture: true });
       offStore();
       store.close();
       const el = bar();

@@ -1704,7 +1704,7 @@ export interface ReadingStep {
   ask?: { measure?: MeasureToolId extends `measure-${infer Type}` ? Type : never; mark?: string; pane?: number };
   keyImage?: boolean;
   /** Text that the reader may take over into the report. What is in brackets is theirs to fill in. */
-  report?: { findings?: string; impression?: string };
+  report?: { findings?: string; impression?: string; /** The mark that [range] is of, where the step is about more than one or another. */ mark?: string };
   guide?: { say: string; why?: string; sources?: { title: string; url?: string }[] };
 }
 

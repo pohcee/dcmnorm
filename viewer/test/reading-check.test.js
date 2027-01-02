@@ -81,3 +81,28 @@ test("the viewer's own protocols are right, drafts, and name their sources", asy
     for (const { url } of protocol.steps.flatMap((step) => step.guide.sources || [])) assert.match(url, /^https:\/\//);
   }
 });
+
+test("dates with slashes, addresses and names of marks are looked at too; the address of a source isn't", async () => {
+  const { validate } = await import("../src/reading/index.js");
+  for (const say of ["Compare with 03/05/2024", "Since 5.3.2024", "https://example.org/1.3.6.1.4.1.14519.5.2.1"]) assert.equal(validate(step({ guide: { say } })).valid, false, say);
+  assert.equal(validate(protocol({ marks: { ...protocol().marks, 20240305: { else: "ask" } } })).valid, false);
+  assert.match(validate(step({ hang: { ...protocol().steps[0].hang, patientId: "A" } })).errors.join(), /hang has no patientId/);
+});
+
+test("a pattern that could keep the page busy is refused", async () => {
+  const { validate } = await import("../src/reading/index.js");
+  const marks = (structure) => protocol({ marks: { ...protocol().marks, target: { structure, else: "ask" } } });
+  for (const structure of ["^(.+)+Z$", "(a|aa)+$", "a*a*a*a*b", "(?=.*x)y", "(a)\\1"]) assert.equal(validate(marks(structure)).valid, false, structure);
+  for (const structure of ["^(gtv|itv)[ _-]*\\d*", "^(r|l)?[ _-]*lungs?"]) assert.deepEqual(validate(marks(structure)).errors, [], structure);
+});
+
+test("members that are undefined are left out of what is read", async () => {
+  const { read } = await import("../src/reading/index.js");
+  assert.deepEqual(read(step({ report: { findings: undefined, impression: "x" } })).steps[0].report, { impression: "x" });
+});
+
+test("the text for an agent says which series, the first time point, and the id that the viewer has", async () => {
+  const { toSkill } = await import("../src/reading/index.js");
+  const text = toSkill(step({ outlines: "none", hang: { layout: "1x2", panes: [{ words: ["arterial"] }, { sameSeriesAs: 0 }] } }), { id: "reading-7" });
+  for (const part of ['the series with "arterial" in its description', "the series of pane 1", "at 0%", "Hide the outlines.", 'start("reading-7")']) assert.ok(text.includes(part), part);
+});
