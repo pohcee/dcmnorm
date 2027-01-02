@@ -512,7 +512,7 @@ A separate entry point (`dcmnorm-viewer/prepare`), with no DOM, WebGL or global 
 ```ts
 const preparer = createPreparer({ workers?: number, maxMemoryBytes?: number });
 
-preparer.formats();                                           // { index: "index/1", thumb: "thumb/1", ... }
+preparer.formats();                                           // { index: "index/2", thumb: "thumb/2", ... }
 preparer.plan(instances, headers, listing?, { volumes? }?): PrepareItem[];   // what is worth preparing, with estimates
 preparer.run(item, { handle, priority, signal }): Promise<PreparedAsset[]>;
 preparer.setLimits({ workers, maxMemoryBytes });              // may be called while working
@@ -542,13 +542,13 @@ interface PreparedAsset {
 
 - `plan` MUST leave out what isn't worth storing. Uncompressed frames are the main case: reading them from the source file is
   as fast as reading a copy. An 8-bit colour JPEG baseline or extended cine (a multi-frame instance) is planned (feature
-  `playback`), as `frames/1` RGBA8, with a low `savesMs` for its bytes; its frames are what the browser that prepares them
+  `playback`), as `frames/2` RGBA8, with a low `savesMs` for its bytes; its frames are what the browser that prepares them
   decodes (the viewer draws the same in that browser). 12-bit grey JPEG extended frames are planned too, with a low `savesMs`.
 - `headers` are `{ sop, dicom }` as `handle.headers` gives them. `plan` leaves out what it can't judge yet: an instance without a
   header, and the `index` of a series that lacks the header or `headerContent` of any instance. Plan again when there are more.
 - `volumes` names the series that will be opened in MPR or 3D: `"mpr"` for every series that makes a volume, or a list of
   Series Instance UIDs (`planOpen`'s `volumes` for the study, §6). Their `volume` is planned also where it is just their frames in
-  order (key without `params`, format `volume/1`, the same layout and `meta` as any volume), so MPR opens on it with nothing to
+  order (key without `params`, format `volume/2`, the same layout and `meta` as any volume), so MPR opens on it with nothing to
   build: a read and an upload. Without it only a volume that isn't the frames in order is planned (§5.2). It takes about twice
   its `bytes` while it is made (`memoryBytes`), and it counts against `maxVolumeBytes` as any volume: at 4 bytes a voxel, what
   is held while it is made, so a series between a quarter and a half of `maxVolumeBytes` opens in MPR but isn't prepared. A
@@ -1332,7 +1332,9 @@ host's CI runs both. What a host doesn't have to have (a prepared store: 4 and 5
 2. Every event lost: the study still completes.
 3. A multi-frame object shown while partial.
 4. Prepared and unprepared opening draw identical pixels, for every supported transfer syntax.
-5. An asset with an old format, `content` or `headerContent` is never used.
+5. An asset with an old format, `content` or `headerContent` is never used. So a host prepares again what a new version has another format of:
+   since 0.64.0 that is everything. An `index/1` may say that a file with unknown VRs can't be read, and a `thumb/1`, `frames/1` or
+   `volume/1` of JPEG Lossless or JPEG-LS images may have values that were cut off to BitsStored.
 6. Objects added while open: panes and measurements stay.
 7. `revoked` clears every window and releases every file.
 8. Changing study never shows two patients, including when a surface is slow.

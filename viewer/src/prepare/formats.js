@@ -4,8 +4,11 @@
 /**
  * The formats made and read. One changes whenever its layout or meaning does: another one's asset is never used. The
  * index's meaning is also indexFrames' output: what bumps frame-index-cache.js's KEY_VERSION bumps it.
+ *
+ * All are 2 since 0.64.0. An index/1 may say that a file with VRs that DICOM doesn't have can't be read, and it lacks
+ * overlayInPixels. The others may have JPEG Lossless or JPEG-LS samples that were cut off to BitsStored.
  */
-export const FORMATS = Object.freeze({ index: "index/1", thumb: "thumb/1", frames: "frames/1", volume: "volume/1" });
+export const FORMATS = Object.freeze({ index: "index/2", thumb: "thumb/2", frames: "frames/2", volume: "volume/2" });
 
 /** The viewport the viewer's series list asks a thumbnail for. */
 export const THUMB_VIEWPORT = Object.freeze({ width: 220, height: 120 });
