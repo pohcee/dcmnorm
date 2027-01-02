@@ -21,7 +21,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use dcmnorm_core::header::{DataElementHeader, Length};
-use dcmnorm_core::VR;
+use dcmnorm_core::value::PixelFragmentSequence;
+use dcmnorm_core::{DataElement, VR};
 use dcmnorm_dictionary::{tags, uids};
 use dcmnorm_encoding::adapters::PixelDataReader;
 use dcmnorm_encoding::transfer_syntax::{Codec, TransferSyntax, TransferSyntaxIndex};
@@ -35,6 +36,7 @@ use rayon::prelude::*;
 
 use crate::perf;
 
+use super::deep_samples::{self, is_jpeg_or_jpegls_transfer_syntax, Declared};
 use super::frame_decoder::{FrameDecodeMeta, SingleFramePixelDataObject};
 use super::io::{
     apply_jpeg2000_component_correction, apply_jpeg2000_precision_correction, codestream_uses_mct,
@@ -46,12 +48,13 @@ use super::io::{
     jpeg2000_codec_preference, jpeg2000_debug_log, jpeg2000_decoded_layout, kakadu_ffi_enabled,
     native_pixel_vr, nested_encapsulated_pixel_data, nested_pixel_data_refusal,
     normalize_decoded_pixel_data_attributes, normalize_transfer_syntax_uid, number_of_frames,
-    remove_encapsulation_sidecar_attributes, set_planar_configuration_interleaved,
+    remove_encapsulation_sidecar_attributes, set_bits_stored, set_planar_configuration_interleaved,
     Jpeg2000CodecPreference,
 };
 use super::jpeg_ls;
 use super::jpeg_xl;
 use super::missing_data::MissingImageData;
+use super::render::frame_warning;
 use super::types::TranscodeError;
 
 const EXPLICIT_VR_BIG_ENDIAN_UID: &str = "1.2.840.10008.1.2.2";
@@ -447,7 +450,19 @@ pub(super) fn try_transcode_dicom_file_streaming(
             .get(tags::PHOTOMETRIC_INTERPRETATION)
             .and_then(|e| e.to_str().ok())
             .map(|s| s.trim().to_owned()),
+        raised_from: None,
     };
+    if is_deeper_than_declared(
+        &mut input_file,
+        &object,
+        &source_mode,
+        &decode_meta,
+        source_ts,
+        nr_frames,
+        frame_len,
+    )? {
+        return Ok(false);
+    }
 
     // Capture planar configuration of the native frame handed to the encoder:
     // - for native input, it's whatever the source declares;
@@ -1115,6 +1130,64 @@ fn find_missing_image_data(
     Ok(missing)
 }
 
+/// Whether a frame of a JPEG or JPEG-LS source needs more bits than BitsStored: then the file isn't streamed, for its
+/// header is written first. Decodes those frames whose codestream is deeper.
+fn is_deeper_than_declared(
+    input_file: &mut File,
+    object: &DefaultDicomObject,
+    source_mode: &SourceMode<'_>,
+    decode_meta: &FrameDecodeMeta,
+    source_ts: &TransferSyntax,
+    nr_frames: usize,
+    frame_len: usize,
+) -> Result<bool, TranscodeError> {
+    let declared = Declared::of(object)
+        .filter(|_| is_jpeg_or_jpegls_transfer_syntax(&decode_meta.transfer_syntax_uid));
+    let (Some(declared), SourceMode::Encapsulated { .. }) = (declared, source_mode) else {
+        return Ok(false);
+    };
+    for frame in 0..nr_frames {
+        let batch = read_frame_batch(input_file, source_mode, frame..frame + 1, frame_len)?;
+        for input in batch {
+            let precision = deep_samples::precision(&input);
+            if precision.is_none_or(|bits| bits <= declared.bits_stored) {
+                continue;
+            }
+            let decoded =
+                decode_one_frame(input, source_mode, decode_meta, source_ts, frame_len, frame)?;
+            if declared.depth(&decoded, precision) > declared.bits_stored {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// For frames that come over a network, of which only the first is known before the header is written: gives `object` the
+/// bits of a JPEG or JPEG-LS codestream that is deeper than BitsStored. A single frame is decoded to tell whether it
+/// needs them; of more, a later one may. Returns what the header said, for the frames that keep to it.
+fn raise_bits_stored_for(
+    object: &mut DefaultDicomObject,
+    frame0: &[u8],
+    nr_frames: usize,
+) -> Option<Declared> {
+    let declared = Declared::of(object)
+        .filter(|_| is_jpeg_or_jpegls_transfer_syntax(object.meta().transfer_syntax()))?;
+    let precision = deep_samples::precision(frame0)
+        .filter(|bits| (declared.bits_stored + 1..=declared.bits_allocated).contains(bits))?;
+    if nr_frames == 1 {
+        let mut whole = object.clone();
+        whole.put(DataElement::new(
+            tags::PIXEL_DATA,
+            VR::OB,
+            PixelFragmentSequence::new(Vec::<u32>::new(), vec![frame0.to_vec()]),
+        ));
+        frame_warning(&whole, 0)?;
+    }
+    set_bits_stored(object, precision);
+    Some(declared)
+}
+
 fn decode_one_frame(
     input: Vec<u8>,
     source_mode: &SourceMode<'_>,
@@ -1185,6 +1258,11 @@ fn decode_one_frame(
                         decoded.len()
                     ),
                 });
+            }
+            let mut decoded = decoded;
+            if let Some(declared) = decode_meta.raised_from {
+                let depth = declared.depth(&decoded, deep_samples::precision(&input));
+                declared.extend(&mut decoded, depth);
             }
             Ok(decoded)
         }
@@ -2043,16 +2121,28 @@ pub(super) fn prepare_streaming_dataset_for_dimse(
                     .get(tags::PHOTOMETRIC_INTERPRETATION)
                     .and_then(|e| e.to_str().ok())
                     .map(|s| s.trim().to_owned()),
+                raised_from: None,
             };
-
-            normalize_decoded_pixel_data_attributes(&mut object, &source_uid, j2k_uses_mct);
-            remove_encapsulation_sidecar_attributes(&mut object);
-
             let source_mode = SourceMode::Encapsulated {
                 fragments,
                 frame_ranges,
                 decoder,
             };
+            if is_deeper_than_declared(
+                &mut input_file,
+                &object,
+                &source_mode,
+                &decode_meta,
+                source_ts,
+                nr_frames,
+                frame_len,
+            )? {
+                return Ok(None);
+            }
+
+            normalize_decoded_pixel_data_attributes(&mut object, &source_uid, j2k_uses_mct);
+            remove_encapsulation_sidecar_attributes(&mut object);
+
             let target_mode = TargetMode::Native {
                 big_endian: target_be,
             };
@@ -3195,6 +3285,7 @@ fn stream_wire_encapsulated_to_file<R: Read>(
     } else {
         None
     };
+    let raised_from = raise_bits_stored_for(object, &frame0, nr_frames);
 
     let rows = object
         .get(tags::ROWS)
@@ -3272,6 +3363,7 @@ fn stream_wire_encapsulated_to_file<R: Read>(
             .get(tags::PHOTOMETRIC_INTERPRETATION)
             .and_then(|e| e.to_str().ok())
             .map(|s| s.trim().to_owned()),
+        raised_from,
     };
     let encode_meta = FrameEncodeMeta {
         rows,

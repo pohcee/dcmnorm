@@ -24,6 +24,7 @@ use dcmnorm_jpeg2000::htj2k::{self, DecodeIntoError};
 use dcmnorm_object::{OpenFileOptions, ReadPreamble};
 use dcmnorm_transcode::TransferSyntaxRegistry;
 
+use super::deep_samples::{self, Declared};
 use super::frame_index::PixelFacts;
 use super::io::{
     holds_native_frames, is_htj2k_transfer_syntax, is_jpeg2000_transfer_syntax,
@@ -85,6 +86,10 @@ pub(crate) struct FrameDecodeMeta {
     pub(crate) bits_allocated: u16,
     pub(crate) bits_stored: u16,
     pub(crate) photometric_interpretation: Option<String>,
+    /// What the header said, if `bits_stored` was raised for frames that may be deeper (`deep_samples`): only
+    /// while a file is received.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(crate) raised_from: Option<Declared>,
 }
 
 /// Lightweight single-frame view implementing [`PixelDataObject`] for registry adapters so a
@@ -254,6 +259,7 @@ pub(super) fn decode_one_bit_frame(
         bits_allocated: facts.bits_allocated,
         bits_stored: facts.bits_stored,
         photometric_interpretation: Some(facts.photometric_interpretation.clone()),
+        raised_from: None,
     };
     let view = SingleFramePixelDataObject {
         meta: &meta,
@@ -285,6 +291,8 @@ pub struct FrameDecoder {
     scratch: Vec<u8>,
     /// What the header says; `meta` and `grey` have the depth of the frame's codestream if that is greater.
     declared_bits_stored: u16,
+    /// What the samples of JPEG and JPEG-LS are held against: they may be deeper.
+    declared: Option<Declared>,
     warning: Option<Defect>,
 }
 
@@ -392,18 +400,30 @@ impl FrameDecoder {
                 bits_allocated: facts.bits_allocated,
                 bits_stored,
                 photometric_interpretation: Some(facts.photometric_interpretation.clone()),
+                raised_from: None,
             },
             scratch: Vec::new(),
             declared_bits_stored: bits_stored,
+            declared: Some(Declared {
+                bits_allocated: facts.bits_allocated,
+                bits_stored,
+                signed,
+            })
+            .filter(|declared| {
+                declared.has_room()
+                    && !facts.overlay_in_pixels
+                    && deep_samples::is_jpeg_or_jpegls_transfer_syntax(&facts.transfer_syntax_uid)
+            }),
             warning: None,
         })
     }
 
     /// What was wrong with the last frame given to [`Self::decode_into`], which decoded it nevertheless:
     /// - `"end_marker_missing"`: its JPEG 2000 codestream lacks only the end marker (EOC). Its samples are right.
-    /// - `"bit_depth_uncertain"`: its JPEG 2000 codestream has deeper samples than BitsStored says, and some of them need
-    ///   the greater depth. They are given as the codestream has them (PS3.5 8.2.4), but the header, its window
-    ///   included, may be about other values. Nothing is said when all samples fit in BitsStored: then both agree.
+    /// - `"bit_depth_uncertain"`: its JPEG 2000, JPEG or JPEG-LS codestream has deeper samples than BitsStored says, and
+    ///   some of them need the greater depth. They are given as the codestream has them (PS3.5 8.2.4), but the header,
+    ///   its window included, may be about other values. Nothing is said when all samples fit in BitsStored: then both
+    ///   agree.
     /// - `"color_order_uncertain"`: the header says RGB with three samples of 8 bits, and the JPEG 2000 codestream has one
     ///   of 24 bits. Red is taken from the high byte, but red and blue may be swapped. Nothing is said of a frame in which
     ///   the three are equal in every pixel: it looks the same either way.
@@ -548,8 +568,7 @@ impl FrameDecoder {
                         depth = depth.max(precision);
                     }
                 }
-                self.meta.bits_stored = depth;
-                self.grey = GreyFix::new(depth, self.grey.signed);
+                self.set_depth(depth);
                 uses_mct = j2k_codestream::uses_mct(located.codestream);
                 self.warning = j2k_codestream::defect(located.codestream);
             }
@@ -558,6 +577,10 @@ impl FrameDecoder {
             }
         }
 
+        if self.declared.is_some() {
+            // Of this frame alone: see `settle_depth`.
+            self.set_depth(self.declared_bits_stored);
+        }
         let mut scratch = std::mem::take(&mut self.scratch);
         let result = self.decode_codestream(&codestream, uses_mct, &mut scratch, out);
         self.scratch = scratch;
@@ -577,6 +600,18 @@ impl FrameDecoder {
             self.warning = self.warning.max(Some(Defect::ColorOrderUncertain));
         }
         result
+    }
+
+    fn set_depth(&mut self, bits: u16) {
+        self.meta.bits_stored = bits;
+        self.grey = GreyFix::new(bits, self.grey.signed);
+    }
+
+    /// Takes the precision of a JPEG or JPEG-LS codestream for the depth if its decoded samples need it.
+    fn settle_depth(&mut self, codestream: &[u8], decoded: &[u8]) {
+        if let Some(declared) = self.declared {
+            self.set_depth(declared.depth(decoded, deep_samples::precision(codestream)));
+        }
     }
 
     /// Whether a decoded sample doesn't fit in the BitsStored of the header.
@@ -608,7 +643,7 @@ impl FrameDecoder {
     }
 
     fn decode_codestream(
-        &self,
+        &mut self,
         codestream: &[u8],
         uses_mct: Option<bool>,
         scratch: &mut Vec<u8>,
@@ -668,6 +703,7 @@ impl FrameDecoder {
             }
         };
 
+        self.settle_depth(codestream, decoded);
         if !self.colour() {
             return write_grey(decoded, self.meta.bits_allocated, false, self.grey, out);
         }

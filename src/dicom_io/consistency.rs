@@ -17,6 +17,7 @@ use dcmnorm_dictionary::{tags, uids};
 use dcmnorm_jpeg2000::codestream::{defect, Defect};
 use dcmnorm_object::DefaultDicomObject;
 
+use super::deep_samples::is_jpeg_or_jpegls_transfer_syntax;
 use super::io::{
     is_jpeg2000_transfer_syntax, is_mpeg_transfer_syntax, jpeg2000_decoded_layout,
     jpeg2000_frame_packs_rgb, normalize_transfer_syntax_uid,
@@ -251,40 +252,6 @@ fn check_uid_sanity(object: &DefaultDicomObject, findings: &mut Vec<ConsistencyF
 }
 
 // ---- pixel structure ----------------------------------------------------------------------
-
-/// JPEG Baseline/Extended/Lossless/JPEG-LS - all use a plain JPEG-style SOI (`FF D8`) at the
-/// start of the first fragment, regardless of which specific JPEG process they carry. JPEG 2000
-/// (checked separately via `is_jpeg2000_transfer_syntax`, including HTJ2K) uses a different
-/// container and is NOT included here.
-// Several of the hierarchical/progressive JPEG process UIDs below are marked deprecated in
-// `dcmnorm_dictionary::uids` (retired by DICOM) - but retired doesn't mean nonexistent: old files
-// using them are exactly the kind of thing this checker needs to recognize, not skip.
-#[allow(deprecated)]
-fn is_jpeg_or_jpegls_transfer_syntax(uid: &str) -> bool {
-    matches!(
-        normalize_transfer_syntax_uid(uid),
-        uids::JPEG_BASELINE8_BIT
-            | uids::JPEG_EXTENDED12_BIT
-            | uids::JPEG_EXTENDED35
-            | uids::JPEG_SPECTRAL_SELECTION_NON_HIERARCHICAL68
-            | uids::JPEG_SPECTRAL_SELECTION_NON_HIERARCHICAL79
-            | uids::JPEG_FULL_PROGRESSION_NON_HIERARCHICAL1012
-            | uids::JPEG_FULL_PROGRESSION_NON_HIERARCHICAL1113
-            | uids::JPEG_LOSSLESS
-            | uids::JPEG_LOSSLESS_NON_HIERARCHICAL15
-            | uids::JPEG_EXTENDED_HIERARCHICAL1618
-            | uids::JPEG_EXTENDED_HIERARCHICAL1719
-            | uids::JPEG_SPECTRAL_SELECTION_HIERARCHICAL2022
-            | uids::JPEG_SPECTRAL_SELECTION_HIERARCHICAL2123
-            | uids::JPEG_FULL_PROGRESSION_HIERARCHICAL2426
-            | uids::JPEG_FULL_PROGRESSION_HIERARCHICAL2527
-            | uids::JPEG_LOSSLESS_HIERARCHICAL28
-            | uids::JPEG_LOSSLESS_HIERARCHICAL29
-            | uids::JPEG_LOSSLESS_SV1
-            | uids::JPEGLS_LOSSLESS
-            | uids::JPEGLS_NEAR_LOSSLESS
-    )
-}
 
 /// Cheap, decode-free check that the first pixel-data fragment's leading bytes actually look
 /// like the codec the transfer syntax claims - no full codec run, just the container/marker a

@@ -5581,7 +5581,7 @@ fn frame_index_json(path: &Path, scan: bool) -> Result<JsonValue, Box<dyn std::e
             .collect()
     };
     let pixel = index.pixel.as_ref().map(|f| {
-        serde_json::json!({
+        let mut facts = serde_json::json!({
             "transferSyntaxUid": f.transfer_syntax_uid, "rows": f.rows, "columns": f.columns,
             "samplesPerPixel": f.samples_per_pixel, "bitsAllocated": f.bits_allocated,
             "bitsStored": f.bits_stored, "highBit": f.high_bit,
@@ -5590,7 +5590,11 @@ fn frame_index_json(path: &Path, scan: bool) -> Result<JsonValue, Box<dyn std::e
             "planarConfiguration": f.planar_configuration, "numberOfFrames": f.number_of_frames,
             "encapsulated": f.encapsulated, "hasIccProfile": f.has_icc_profile,
             "hasModalityLutSequence": f.has_modality_lut_sequence, "byteSwapped": f.byte_swapped,
-        })
+        });
+        if f.overlay_in_pixels {
+            facts["overlayInPixels"] = true.into();
+        }
+        facts
     });
     let frames = index.spans.as_ref().map(|spans| {
         spans

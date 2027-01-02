@@ -24,6 +24,7 @@ use dcmnorm_transcode::{one_bit, TransferSyntaxRegistry};
 use rayon::prelude::*;
 
 use super::common::{keyword_for_tag, tag_key};
+use super::deep_samples::settle_decoded_frames;
 use super::jpeg2000_openjpeg;
 use super::jpeg_ls;
 use super::jpeg_xl;
@@ -473,17 +474,15 @@ pub(super) fn apply_jpeg2000_precision_correction(
     jpeg2000_debug_log(format!(
         "codestream precision is {precision} bits, correcting BitsStored/HighBit before decode"
     ));
-    object.put(DataElement::new(
-        tags::BITS_STORED,
-        VR::US,
-        PrimitiveValue::from(precision),
-    ));
-    object.put(DataElement::new(
-        tags::HIGH_BIT,
-        VR::US,
-        PrimitiveValue::from(precision - 1),
-    ));
+    set_bits_stored(object, precision);
     Ok(())
+}
+
+/// BitsStored, and the HighBit that goes with it.
+pub(super) fn set_bits_stored(object: &mut DefaultDicomObject, bits: u16) {
+    let number = |tag, value: u16| DataElement::new(tag, VR::US, PrimitiveValue::from(value));
+    object.put(number(tags::BITS_STORED, bits));
+    object.put(number(tags::HIGH_BIT, bits - 1));
 }
 
 /// Returns the actual component count when it disagrees with a >1 declared
@@ -2114,7 +2113,8 @@ fn decode_pixel_data(
     // Try JPEG-LS decoding
     if is_jpeg_ls_transfer_syntax(source_ts.uid()) {
         match jpeg_ls::decode_jpeg_ls_pixel_data(object) {
-            Ok(decoded) => {
+            Ok(mut decoded) => {
+                settle_decoded_frames(object, &mut decoded);
                 replace_with_native_pixel_data(object, decoded)?;
                 normalize_decoded_pixel_data_attributes(object, source_ts.uid(), jpeg2000_uses_mct);
                 object.meta_mut().set_transfer_syntax(
@@ -2228,6 +2228,7 @@ fn decode_pixel_data(
         ));
     }
 
+    settle_decoded_frames(object, &mut decoded);
     replace_with_native_pixel_data(object, decoded)?;
     normalize_decoded_pixel_data_attributes(object, source_ts.uid(), jpeg2000_uses_mct);
     object.meta_mut().set_transfer_syntax(

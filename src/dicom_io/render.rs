@@ -19,6 +19,9 @@ use moxcms::{ColorProfile, Layout, ParsingOptions, RenderingIntent, TransformOpt
 #[cfg(not(target_arch = "wasm32"))]
 use rayon::prelude::*;
 
+use super::deep_samples::{
+    frame_depth, frame_precision, is_jpeg_or_jpegls_transfer_syntax, Declared,
+};
 use super::frame_decoder::FrameDecoder;
 use super::frame_index::pixel_facts;
 use super::grey_look::forget_stored_values;
@@ -28,7 +31,7 @@ use super::io::{
     is_jpeg2000_transfer_syntax, is_jpeg_ls_transfer_syntax, is_mpeg_transfer_syntax,
     jpeg2000_component_mismatch, jpeg2000_frame_packs_rgb, jpeg2000_frame_uses_mct,
     jpeg2000_precision_mismatch, kakadu_ffi_enabled, native_pixel_value_from_little_endian_bytes,
-    normalize_transfer_syntax_uid, transcode_dcmnorm_object, transcode_in_memory,
+    normalize_transfer_syntax_uid, set_bits_stored, transcode_dcmnorm_object, transcode_in_memory,
     JPEG2000_DEBUG_ENV_FLAG,
 };
 use super::redact::{self, FrameBoxes};
@@ -253,11 +256,7 @@ fn render_dicom_frames_impl(
     options: &RenderPipelineOptions,
     rendered_pixels: bool,
 ) -> Result<Vec<RenderFrameOutput>, RenderError> {
-    let mut outputs = render_requested_frame(object, output_format, options, rendered_pixels)?;
-    for output in &mut outputs {
-        output.warning = frame_warning(object, options.frame_index);
-    }
-    Ok(outputs)
+    render_requested_frame(object, output_format, options, rendered_pixels)
 }
 
 fn render_requested_frame(
@@ -278,7 +277,9 @@ fn render_requested_frame(
         if output_format == RenderOutputFormat::Raw && !rendered_pixels {
             let _raw_scope = perf::scope("render.raw_frame_extract");
             let on_frame = (&boxes, options.frame_index, true);
-            let raw = raw_frame_output(&frame_object, &metadata, 0, on_frame, options, overlays)?;
+            let mut raw =
+                raw_frame_output(&frame_object, &metadata, 0, on_frame, options, overlays)?;
+            raw.warning = decoded_frame_warning(object, options.frame_index, &metadata);
             return Ok(vec![raw]);
         }
 
@@ -301,6 +302,7 @@ fn render_requested_frame(
         let mut encoded = encode_rendered_frame(&frame, output_format, options.jpeg_quality)?;
         encoded.overlays = overlays;
         encoded.selected_overlay_index = selected_overlay;
+        encoded.warning = decoded_frame_warning(object, options.frame_index, &metadata);
         return Ok(vec![encoded]);
     }
 
@@ -313,7 +315,7 @@ fn render_requested_frame(
         let _raw_scope = perf::scope("render.raw_frame_extract");
         let index = options.frame_index;
         let on_frame = (&boxes, index, true);
-        let raw = raw_frame_output(
+        let mut raw = raw_frame_output(
             working.as_ref(),
             &metadata,
             index,
@@ -321,6 +323,7 @@ fn render_requested_frame(
             options,
             overlays,
         )?;
+        raw.warning = decoded_frame_warning(object, index, &metadata);
         return Ok(vec![raw]);
     }
 
@@ -348,6 +351,7 @@ fn render_requested_frame(
     let mut encoded = encode_rendered_frame(&frame, output_format, options.jpeg_quality)?;
     encoded.overlays = overlays;
     encoded.selected_overlay_index = selected_overlay;
+    encoded.warning = decoded_frame_warning(object, options.frame_index, &metadata);
     Ok(vec![encoded])
 }
 
@@ -440,11 +444,7 @@ pub fn render_all_dicom_frames(
     output_format: RenderOutputFormat,
     options: &RenderPipelineOptions,
 ) -> Result<Vec<RenderFrameOutput>, RenderError> {
-    let mut outputs = render_every_frame(object, output_format, options)?;
-    for (frame_index, output) in outputs.iter_mut().enumerate() {
-        output.warning = frame_warning(object, frame_index);
-    }
-    Ok(outputs)
+    render_every_frame(object, output_format, options)
 }
 
 fn render_every_frame(
@@ -466,14 +466,16 @@ fn render_every_frame(
             .map(|index| {
                 let overlays = overlays.clone();
                 let on_frame = (&boxes, index, index == 0);
-                raw_frame_output(
+                let mut raw = raw_frame_output(
                     working.as_ref(),
                     &metadata,
                     index,
                     on_frame,
                     options,
                     overlays,
-                )
+                )?;
+                raw.warning = decoded_frame_warning(object, index, &metadata);
+                Ok(raw)
             })
             .collect();
     }
@@ -496,6 +498,7 @@ fn render_every_frame(
         let mut encoded = encode_rendered_frame(&final_frame, output_format, options.jpeg_quality)?;
         encoded.overlays = overlays.clone();
         encoded.selected_overlay_index = selected_overlay;
+        encoded.warning = decoded_frame_warning(object, frame_index, &metadata);
         Ok(encoded)
     };
     #[cfg(not(target_arch = "wasm32"))]
@@ -565,7 +568,7 @@ pub(super) fn for_each_video_frame(
             bytes: final_frame.bytes,
             overlays: Vec::new(),
             selected_overlay_index: None,
-            warning: frame_warning(object, frame_index),
+            warning: decoded_frame_warning(object, frame_index, &metadata),
         })
     };
     #[cfg(not(target_arch = "wasm32"))]
@@ -2921,6 +2924,13 @@ fn embedded_overlay_bit(object: &DefaultDicomObject, group: u16) -> Option<u16> 
     (bit < bits_allocated && !is_image).then_some(bit)
 }
 
+/// Whether an overlay lies in bits of the samples that are no part of the image.
+pub(super) fn has_embedded_overlay(object: &DefaultDicomObject) -> bool {
+    (0x6000u16..=0x601E)
+        .step_by(2)
+        .any(|group| embedded_overlay_bit(object, group).is_some())
+}
+
 /// The overlay's pixels on one frame, row by row; `None` when the file has none for it. The two frame
 /// indices are `composite_overlay`'s.
 fn overlay_bitmap(
@@ -4496,7 +4506,9 @@ fn try_decode_single_frame_object(
         .then(|| jpeg2000_frame_uses_mct(object, frame_index))
         .flatten();
 
-    build_decoded_frame_object(decode_object, decoded, source_uid, jpeg2000_uses_mct).map(Some)
+    let depth = frame_depth(object, frame_index, &decoded);
+    build_decoded_frame_object(decode_object, decoded, source_uid, jpeg2000_uses_mct)
+        .map(|frame| Some(with_depth(frame, depth)))
 }
 
 /// `try_decode_single_frame_object` for JPEG-LS, which has no registry reader: decodes only
@@ -4532,7 +4544,17 @@ fn try_decode_single_jpeg_ls_frame_object(
         return Ok(None);
     };
 
-    build_decoded_frame_object(object, decoded, source_uid, None).map(Some)
+    let depth = frame_depth(object, frame_index, &decoded);
+    build_decoded_frame_object(object, decoded, source_uid, None)
+        .map(|frame| Some(with_depth(frame, depth)))
+}
+
+/// `frame` with the BitsStored that its samples need, if that isn't the one of its header.
+fn with_depth(mut frame: DefaultDicomObject, depth: Option<u16>) -> DefaultDicomObject {
+    if let Some(bits) = depth {
+        set_bits_stored(&mut frame, bits);
+    }
+    frame
 }
 
 /// `try_decode_single_frame_object` for video. The frame numbers are the stream's, whatever
@@ -4589,12 +4611,54 @@ fn clone_without_pixel_data(object: &DefaultDicomObject) -> DefaultDicomObject {
     working
 }
 
-/// What is wrong with frame `frame_index` of a JPEG 2000 object. `None` for any other transfer syntax, and for a frame
-/// that the object doesn't have.
-pub(crate) fn jpeg2000_frame_defect(
+/// [`frame_defect`] of a frame that was just decoded, with the metadata of the decoded object, which spares decoding the
+/// frame for it once more: nearly all files with a deep codestream have no sample that needs it.
+pub(crate) fn decoded_frame_defect(
+    object: &DefaultDicomObject,
+    frame_index: usize,
+    decoded: &RenderMetadata,
+) -> Option<dcmnorm_jpeg2000::codestream::Defect> {
+    let kept =
+        Declared::of(object).is_none_or(|declared| decoded.bits_stored <= declared.bits_stored);
+    if kept && is_jpeg_or_jpegls_transfer_syntax(object.meta().transfer_syntax()) {
+        return None;
+    }
+    frame_defect(object, frame_index)
+}
+
+fn decoded_frame_warning(
+    object: &DefaultDicomObject,
+    frame_index: usize,
+    decoded: &RenderMetadata,
+) -> Option<&'static str> {
+    decoded_frame_defect(object, frame_index, decoded)
+        .map(dcmnorm_jpeg2000::codestream::Defect::as_str)
+}
+
+/// `"bit_depth_uncertain"`, if the samples of a JPEG or JPEG-LS frame are deeper than BitsStored. Decodes the frame, but
+/// only if its codestream is deeper.
+fn deep_frame_defect(
     object: &DefaultDicomObject,
     frame_index: usize,
 ) -> Option<dcmnorm_jpeg2000::codestream::Defect> {
+    let declared = Declared::of(object)?;
+    if frame_precision(object, frame_index)? <= declared.bits_stored {
+        return None;
+    }
+    let decoded = try_decode_single_frame_object(object, frame_index).ok()??;
+    let bits = decoded.get(tags::BITS_STORED)?.uint16().ok()?;
+    (bits > declared.bits_stored).then_some(dcmnorm_jpeg2000::codestream::Defect::BitDepthUncertain)
+}
+
+/// What is wrong with frame `frame_index` of a JPEG 2000, JPEG or JPEG-LS object. `None` for any other transfer syntax,
+/// and for a frame that the object doesn't have.
+pub(crate) fn frame_defect(
+    object: &DefaultDicomObject,
+    frame_index: usize,
+) -> Option<dcmnorm_jpeg2000::codestream::Defect> {
+    if is_jpeg_or_jpegls_transfer_syntax(object.meta().transfer_syntax()) {
+        return deep_frame_defect(object, frame_index);
+    }
     if !is_jpeg2000_transfer_syntax(object.meta().transfer_syntax()) {
         return None;
     }
@@ -4667,11 +4731,11 @@ pub(super) fn jpeg2000_frame_bytes(
 
 /// What is wrong with the stored bytes of frame `frame_index` (from 0): the same as
 /// [`FrameDecoder::warning`](crate::dicom_io::FrameDecoder::warning) after that frame, but also given for a frame that a
-/// decoder refuses. `None` for a JPEG 2000 frame means that it was checked and has everything. Frames of other transfer
-/// syntaxes aren't checked: always `None`. Reads the frame's marker segments and packet headers, and decodes samples only
-/// of a frame whose codestream is deeper than BitsStored.
+/// decoder refuses. `None` for a JPEG 2000 frame means that it was checked and has everything. Of JPEG and JPEG-LS frames
+/// only the depth is checked, and those of other transfer syntaxes aren't: always `None`. Reads the frame's marker
+/// segments and packet headers, and decodes samples only of a frame whose codestream is deeper than BitsStored.
 pub fn frame_warning(object: &DefaultDicomObject, frame_index: usize) -> Option<&'static str> {
-    jpeg2000_frame_defect(object, frame_index).map(dcmnorm_jpeg2000::codestream::Defect::as_str)
+    frame_defect(object, frame_index).map(dcmnorm_jpeg2000::codestream::Defect::as_str)
 }
 
 /// A frame that is decoded although something is wrong with its stored bytes; see [`frame_warnings`].
@@ -4692,7 +4756,8 @@ pub struct FrameWarning {
 /// frames look whole, so what is wrong with them can't be found there any more. Where image data was missing, a transcode
 /// says so in the new object: see [`transcode_dcmnorm_object`](crate::dicom_io::transcode_dcmnorm_object).
 ///
-/// A JPEG 2000 frame that isn't listed was checked and has everything. Frames of other transfer syntaxes are not checked.
+/// A JPEG 2000 frame that isn't listed was checked and has everything. Of JPEG and JPEG-LS frames only the depth is
+/// checked, and those of other transfer syntaxes are not.
 /// Nor are frames listed that NumberOfFrames claims beyond the number of fragments: they have no data and can't be decoded.
 pub fn frame_warnings(object: &DefaultDicomObject) -> Vec<FrameWarning> {
     // Every frame has a fragment, whatever NumberOfFrames says.

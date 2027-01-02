@@ -362,6 +362,10 @@ codestream says (PS3.5 8.2.4), other software may cut them off. Deeper than `Bit
 codestream packs the three colors into one 24-bit component (`pixel/jpeg2000-packed-colors`) is shown with red from the high byte,
 but red and blue may be swapped.
 
+JPEG, JPEG Lossless and JPEG-LS samples can be deeper than `BitsStored` too. That isn't reported here: many files have a deeper
+codestream without using its bits, and only decoding tells. `dcmnorm` decodes such an image as it is coded, and says
+`"bit_depth_uncertain"` in the `warning` of the frames that it gives.
+
 A conversion to another transfer syntax takes such frames as they are shown, and the new file says so for good, since its
 frames look whole:
 

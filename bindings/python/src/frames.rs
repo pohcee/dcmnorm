@@ -168,6 +168,8 @@ pub struct PixelFacts {
     has_modality_lut_sequence: bool,
     /// Native 8-bit OW in Explicit VR Big Endian: bytes swapped within 16-bit words.
     byte_swapped: bool,
+    /// An overlay lies in the bits of each sample above BitsStored.
+    overlay_in_pixels: bool,
 }
 
 #[pymethods]
@@ -176,7 +178,7 @@ impl PixelFacts {
     #[pyo3(signature = (*, transfer_syntax_uid, rows, columns, samples_per_pixel, bits_allocated,
         bits_stored, high_bit, pixel_representation, photometric_interpretation,
         planar_configuration=0, number_of_frames=1, encapsulated=false, has_icc_profile=false,
-        has_modality_lut_sequence=false, byte_swapped=false))]
+        has_modality_lut_sequence=false, byte_swapped=false, overlay_in_pixels=false))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         transfer_syntax_uid: String,
@@ -194,6 +196,7 @@ impl PixelFacts {
         has_icc_profile: bool,
         has_modality_lut_sequence: bool,
         byte_swapped: bool,
+        overlay_in_pixels: bool,
     ) -> Self {
         PixelFacts {
             transfer_syntax_uid,
@@ -211,6 +214,7 @@ impl PixelFacts {
             has_icc_profile,
             has_modality_lut_sequence,
             byte_swapped,
+            overlay_in_pixels,
         }
     }
 
@@ -246,6 +250,7 @@ impl From<&DcmPixelFacts> for PixelFacts {
             has_icc_profile: f.has_icc_profile,
             has_modality_lut_sequence: f.has_modality_lut_sequence,
             byte_swapped: f.byte_swapped,
+            overlay_in_pixels: f.overlay_in_pixels,
         }
     }
 }
@@ -268,6 +273,7 @@ impl From<&PixelFacts> for DcmPixelFacts {
             has_icc_profile: f.has_icc_profile,
             has_modality_lut_sequence: f.has_modality_lut_sequence,
             byte_swapped: f.byte_swapped,
+            overlay_in_pixels: f.overlay_in_pixels,
         }
     }
 }
@@ -744,7 +750,7 @@ impl FrameDecoder {
 
     /// What was wrong with the last frame decoded, which was decoded nevertheless; None if nothing.
     /// 'end_marker_missing': its JPEG 2000 codestream lacks only the end marker (EOC), and its samples are right.
-    /// 'bit_depth_uncertain': its JPEG 2000 samples are deeper than BitsStored says, and some need that. They are given as the
+    /// 'bit_depth_uncertain': its JPEG 2000, JPEG or JPEG-LS samples are deeper than BitsStored says, and some need that. They are given as the
     /// codestream has them, but the window of the header may be about other values.
     /// 'color_order_uncertain': the header says RGB, and its JPEG 2000 codestream packs the colors into one 24-bit component.
     /// Red and blue may be swapped.

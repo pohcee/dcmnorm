@@ -91,8 +91,9 @@ frame.memoryview()                                         # shaped view; frame.
   `overlay_index`, `overlay_color`; pipeline as in [the Java guide](../java/GUIDE.md#3-frame-rendering).
   `RenderedPixels.data` is the one copy of the pixels; `memoryview()` / `to_numpy()` view it.
 - `frame_warnings(source)`: the frames whose stored bytes have something wrong with them, a list of
-  `FrameWarning(frame_index, warning)`, `warning` as `FrameDecoder.warning` (see "Frames"). Only JPEG 2000 frames are checked,
-  without decoding them; one that isn't listed has everything. `render_frame` and `render_pixels` give the `warning` of
+  `FrameWarning(frame_index, warning)`, `warning` as `FrameDecoder.warning` (see "Frames"). A JPEG 2000 frame that
+  isn't listed has everything. Of JPEG and JPEG-LS frames only the bit depth is checked, and others aren't. A frame is
+  decoded only if its codestream is deeper than BitsStored. `render_frame` and `render_pixels` give the `warning` of
   their frame.
 - `transcode_to(source, uid, output=None)`, `transfer_syntax_support()`, `keyword_of` /
   `vr_of` / `tag_for_keyword`.
@@ -396,7 +397,7 @@ samples = memoryview(frame.data).cast("H")                  # sample_format 'uin
   `decode(span) -> bytes`, `span` being the bytes of one `spans` entry; keeps its scratch buffer
   between frames. `warning` says what was wrong with the last frame, which was decoded nevertheless,
   and is None if nothing was: `'end_marker_missing'` (a JPEG 2000 codestream that lacks only its end marker; the samples are right),
-  `'bit_depth_uncertain'` (samples deeper than BitsStored, given as the JPEG 2000 codestream has them; the header's window may be about other values),
+  `'bit_depth_uncertain'` (samples deeper than BitsStored, given as the JPEG 2000, JPEG or JPEG-LS codestream has them; the header's window may be about other values),
   `'color_order_uncertain'` (RGB packed into one 24-bit JPEG 2000 component; red and blue may be swapped),
   `'completeness_unknown'` (it can't be told whether image data is missing) or `'image_data_missing'` (part of the JPEG 2000 image data isn't there: less detail than there should be, or blank
   parts, so say so wherever it is shown). A frame that is cut off gives this too, if a tile-part of it is there in
@@ -410,8 +411,8 @@ samples = memoryview(frame.data).cast("H")                  # sample_format 'uin
 - `PixelFacts(*, transfer_syntax_uid, rows, columns, samples_per_pixel, bits_allocated,
   bits_stored, high_bit, pixel_representation, photometric_interpretation,
   planar_configuration=0, number_of_frames=1, encapsulated=False, has_icc_profile=False,
-  has_modality_lut_sequence=False, byte_swapped=False)` - the layout a decoder needs, normally
-  `index.pixel`.
+  has_modality_lut_sequence=False, byte_swapped=False,
+  overlay_in_pixels=False)` - the layout a decoder needs, normally `index.pixel`.
 
 Failures raise `FrameError` (a `DcmnormError`) whose `code` is one of `DV_FRAMES_IMPOSSIBLE` (a
 NumberOfFrames the Pixel Data can't hold), `DV_FRAMES_IO` (reading the file failed),

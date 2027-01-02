@@ -24,7 +24,7 @@ use serde_json::json;
 use dcmnorm_jpeg2000::codestream::Defect;
 
 use super::render::{
-    decode_frame_grayscale_values, decode_frame_texture_rgb_values, jpeg2000_frame_defect,
+    decode_frame_grayscale_values, decode_frame_texture_rgb_values, decoded_frame_defect,
     resolve_default_window, resolve_grayscale_invert,
 };
 use super::types::RenderError;
@@ -856,17 +856,13 @@ pub fn pack_dicom_frame_texture(
         compression,
         invert,
     )?;
-    packed.meta.warning = jpeg2000_frame_defect(object, frame_index).map(Defect::as_str);
+    packed.meta.warning = decoded_frame_defect(object, frame_index, &metadata).map(Defect::as_str);
     Ok(packed)
 }
 
 impl TextureMeta {
-    /// `warning` and `layer_warnings` of a stack made of `sources`.
-    fn set_layer_warnings(&mut self, sources: &[(&dcmnorm_object::DefaultDicomObject, usize)]) {
-        let defects: Vec<Option<Defect>> = sources
-            .iter()
-            .map(|(object, frame_index)| jpeg2000_frame_defect(object, *frame_index))
-            .collect();
+    /// `warning` and `layer_warnings` of a stack, from what is wrong with each of its frames.
+    fn set_layer_warnings(&mut self, defects: &[Option<Defect>]) {
         let worst = defects.iter().flatten().max();
         self.warning = worst.map(|defect| defect.as_str());
         if worst.is_some() {
@@ -1015,8 +1011,10 @@ pub fn pack_dicom_frame_stack_texture(
     let mut invert = false;
     let mut layer_invert = Vec::with_capacity(sources.len());
     let mut decoded = Vec::with_capacity(sources.len());
+    let mut defects = Vec::with_capacity(sources.len());
     for (index, (object, frame_index)) in sources.iter().enumerate() {
         let (metadata, values) = decode_frame_grayscale_values(object, *frame_index)?;
+        defects.push(decoded_frame_defect(object, *frame_index, &metadata));
         if index == 0 {
             invert = resolve_grayscale_invert(object, &metadata.photometric_interpretation);
         }
@@ -1053,7 +1051,7 @@ pub fn pack_dicom_frame_stack_texture(
     packed.meta.layer_default_windows = layer_default_windows;
     packed.meta.layer_window_from_range = layer_window_from_range;
     packed.meta.layer_invert = layer_invert;
-    packed.meta.set_layer_warnings(sources);
+    packed.meta.set_layer_warnings(&defects);
     Ok(packed)
 }
 
@@ -1214,7 +1212,7 @@ pub fn pack_dicom_rgb_frame_texture(
         target_max_dim,
         compression,
     )?;
-    packed.meta.warning = jpeg2000_frame_defect(object, frame_index).map(Defect::as_str);
+    packed.meta.warning = decoded_frame_defect(object, frame_index, &metadata).map(Defect::as_str);
     Ok(packed)
 }
 
@@ -1307,8 +1305,10 @@ pub fn pack_dicom_rgb_frame_stack_texture(
     compression: TextureCompression,
 ) -> Result<PackedTexture, TextureExportError> {
     let mut decoded = Vec::with_capacity(sources.len());
+    let mut defects = Vec::with_capacity(sources.len());
     for (object, frame_index) in sources.iter() {
         let (metadata, bytes) = decode_frame_texture_rgb_values(object, *frame_index)?;
+        defects.push(decoded_frame_defect(object, *frame_index, &metadata));
         decoded.push(DecodedRgbFrame {
             bytes,
             width: metadata.cols as u32,
@@ -1316,7 +1316,7 @@ pub fn pack_dicom_rgb_frame_stack_texture(
         });
     }
     let mut packed = pack_rgb_frame_stack_texture(&decoded, compression)?;
-    packed.meta.set_layer_warnings(sources);
+    packed.meta.set_layer_warnings(&defects);
     Ok(packed)
 }
 

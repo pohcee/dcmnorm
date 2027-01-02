@@ -49,7 +49,7 @@ const TOUCH_MS = 60 * 1000;
 
 /** The fields of a CachedFrameIndex: indexFrames' FrameIndex minus `header`, plus `wasmVersion`. Nothing else is stored. */
 export const CACHED_FIELDS = Object.freeze(["version", "wasmVersion", "pixel", "pixelDataOffset", "valueOffset", "valueLength", "complete", "method", "spans", "fragments", "unsupported", "values"]);
-const PIXEL_FIELDS = ["transferSyntaxUid", "rows", "columns", "samplesPerPixel", "bitsAllocated", "bitsStored", "highBit", "pixelRepresentation", "photometricInterpretation", "planarConfiguration", "numberOfFrames", "encapsulated", "hasIccProfile", "hasModalityLutSequence", "byteSwapped"];
+const PIXEL_FIELDS = ["transferSyntaxUid", "rows", "columns", "samplesPerPixel", "bitsAllocated", "bitsStored", "highBit", "pixelRepresentation", "photometricInterpretation", "planarConfiguration", "numberOfFrames", "encapsulated", "hasIccProfile", "hasModalityLutSequence", "byteSwapped", "overlayInPixels"];
 const VALUES_FIELDS = ["slope", "intercept", "windowCenter", "windowWidth", "invert"];
 
 const pick = (object, fields) => {
