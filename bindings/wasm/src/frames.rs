@@ -482,7 +482,7 @@ pub fn frame_decoder_support_js(pixel: JsPixelFacts) -> Result<JsFrameDecoderSup
 }
 
 /// Decodes the frames of one source straight to stored samples (`uint16` / `int16` grey, masked
-/// to BitsStored and sign-extended) or `rgba8`. Keeps a scratch buffer between frames; call
+/// to BitsStored and sign-extended (JPEG 2000: to the depth of the codestream if that is greater)) or `rgba8`. Keeps a scratch buffer between frames; call
 /// `free()` when done.
 ///
 /// Error `code`s, for routing:

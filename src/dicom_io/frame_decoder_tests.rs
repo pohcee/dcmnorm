@@ -1293,6 +1293,16 @@ fn colors_packed_into_one_component_are_unpacked() {
 
             let object = read_dicom_bytes(&bytes).unwrap();
             assert_eq!(frame_warning(&object, 0), warning);
+            let mut other = object.clone();
+            other.remove_element(tags::BITS_STORED);
+            assert_eq!(frame_warning(&other, 0), warning, "as BitsAllocated");
+            // Nothing is decoded into a buffer that is not of the codestream's size.
+            other.put(DataElement::new(
+                tags::ROWS,
+                VR::US,
+                PrimitiveValue::from(30000u16),
+            ));
+            assert_eq!(frame_warning(&other, 0), None);
             let rules: Vec<_> = check_dicom_logic(&object)
                 .findings
                 .iter()

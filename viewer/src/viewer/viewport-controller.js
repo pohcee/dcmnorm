@@ -8001,6 +8001,7 @@ class ViewportController {
   _onTileModeDrawn({ firstWindow, isEmpty }) {
     if (this.segmentationLayer) this.segmentationLayer.render();
     if (this.onPainted) this.onPainted();
+    this._syncDataMissing(); // what is wrong with a tile is known once it is decoded
     if (this.$root.hasClass("nothing-shown") !== isEmpty) {
       this._nothingShown(isEmpty);
       this._updateTileQuality();

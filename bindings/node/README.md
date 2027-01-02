@@ -790,7 +790,7 @@ Buffer.
   `numberOfFrames`, `encapsulated`, `hasIccProfile`, `hasModalityLutSequence`, `byteSwapped`).
 - `decodeFrame(source, frame = 0, options?: { index? }): Promise<{ width, height, sampleFormat,
   data }>` (`dcmnorm.js`) — frame `frame` (0-based) as stored samples (`'uint16'` / `'int16'`
-  grey, little-endian, masked to BitsStored and sign-extended; no rescale or window applied) or
+  grey, little-endian, masked to BitsStored and sign-extended (JPEG 2000: to the depth of the codestream if that is greater); no rescale or window applied) or
   `'rgba8'`. Reads only that frame's span of a file, off the main thread. Pass `index` (from
   `indexFrames` of the same source) to decode many frames without re-indexing; without it, a
   `bad_span` from offset-table spans re-indexes by scanning once.

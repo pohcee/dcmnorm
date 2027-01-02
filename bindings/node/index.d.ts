@@ -142,7 +142,7 @@ export declare class FindScuHandle {
 
 /**
  * Decodes the frames of one source straight to stored samples ('uint16' / 'int16' grey,
- * little-endian, masked to BitsStored and sign-extended) or 'rgba8'. Keeps a scratch buffer
+ * little-endian, masked to BitsStored and sign-extended (JPEG 2000: to the depth of the codestream if that is greater)) or 'rgba8'. Keeps a scratch buffer
  * between frames. Synchronous: for a file, `decodeFrame` does the read and the decode off the
  * main thread.
  *

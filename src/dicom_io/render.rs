@@ -4618,8 +4618,17 @@ fn uncertain_samples(
 ) -> Option<dcmnorm_jpeg2000::codestream::Defect> {
     let facts = pixel_facts(object, object.meta().transfer_syntax().to_owned(), true);
     let codestream = dcmnorm_jpeg2000::codestream::locate(bytes)?.codestream;
-    let precision = dcmnorm_jpeg2000::codestream::read_siz(codestream)?.max_precision();
-    if facts.bits_stored == 0 || u16::from(precision) <= facts.bits_stored {
+    let siz = dcmnorm_jpeg2000::codestream::read_siz(codestream)?;
+    // As the decoder takes it if the header doesn't say.
+    let bits_stored = match facts.bits_stored {
+        0 => facts.bits_allocated,
+        bits => bits,
+    };
+    if u16::from(siz.max_precision()) <= bits_stored {
+        return None;
+    }
+    // The buffer has the size that the header gives. Nothing that large is made for a small codestream.
+    if (siz.width, siz.height) != (u32::from(facts.columns), u32::from(facts.rows)) {
         return None;
     }
     let mut decoder =

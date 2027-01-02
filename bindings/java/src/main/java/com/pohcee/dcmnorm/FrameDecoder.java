@@ -4,7 +4,7 @@ import java.util.Objects;
 
 /**
  * Decodes the frames of one source straight to stored samples ({@code "uint16"} / {@code
- * "int16"} grey, little-endian, masked to BitsStored and sign-extended) or {@code "rgba8"} - the
+ * "int16"} grey, little-endian, masked to BitsStored and sign-extended (JPEG 2000: to the depth of the codestream if that is greater)) or {@code "rgba8"} - the
  * decoder of the Node, Python and WebAssembly bindings. A span is the bytes of one {@link
  * FrameIndex} span, read from the source. Keeps a scratch buffer between frames.
  *

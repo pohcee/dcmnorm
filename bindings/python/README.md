@@ -388,7 +388,7 @@ samples = memoryview(frame.data).cast("H")                  # sample_format 'uin
   objects on every read, so `index.spans[i]` in a loop over 100k frames costs nothing extra.
 - `decode_frame(source, frame=0, *, index=None) -> DecodedFrame` - frame `frame` (0-based) as
   stored samples (`'uint16'` / `'int16'` grey, little-endian, masked to BitsStored and
-  sign-extended; no rescale or window applied) or `'rgba8'`: `width`, `height`, `sample_format`,
+  sign-extended (JPEG 2000: to the depth of the codestream if that is greater); no rescale or window applied) or `'rgba8'`: `width`, `height`, `sample_format`,
   `data` (bytes). Reads only that frame's span of a file, with the GIL released. Pass `index` to
   decode many frames without re-indexing; without it, a `bad_span` from offset-table spans
   re-indexes by scanning once.
