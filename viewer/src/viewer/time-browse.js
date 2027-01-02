@@ -175,6 +175,7 @@ class PaneTime {
     c.selectedSeriesImageIndex = image.imageIndex;
     c.selectedFrameIndex = image.frame;
     if (inPlanes) {
+      c.shownSopInstanceUID = image.sop; // more of the study comes: the pane stays at it (followShownImage)
       c.mprController.timePointChanged();
       if (isOther && !c.playbackTimer) c.onSelectionChanged();
       return Promise.resolve();
@@ -274,8 +275,11 @@ class PaneTime {
       return void c.setStatusText(t("{point} could not be loaded", { point: `${at.t + 1}/${scan.points.length}` }));
     }
     const state = mpr.timePointState();
-    if (state === "loading") return void this._waits();
-    if (state === "failed") volumes.failed.add(at.t);
+    if (state === "loading") {
+      mpr._reloadSelectedVolume(); // does nothing while it is on its way
+      return void this._waits();
+    }
+    if (state === "failed") volumes.passOver(at.t);
     else this.played = at;
     let next = at.t;
     do next = (next + 1) % scan.points.length;

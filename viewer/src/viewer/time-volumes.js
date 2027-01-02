@@ -8,7 +8,8 @@
  *
  *   isReady(t)   whether the volume of that time point can be drawn at once
  *   fill()       loads what is missing, the next one first, until all are there or there is no room. One run at a time
- *   failed       the time points that have no volume (a Set; of this run of the cine)
+ *   failed       the time points that have no volume (a Set; of this run of the cine). One whose load failed is passed over, and
+ *                asked for again every RETRY_MS while the others play: its images may still be on their way
  *   release()    lets go of all (the pane leaves MPR and 3D, or closes). The one that the pane draws is the pane's own
  *
  * Each is held by a GpuVolumeRenderer without a pane, through the texture registry of the window's shared context: panes that
@@ -22,6 +23,7 @@ class TimeVolumes {
   // What the volumes on the GPU may take together, those of every window of the viewer, before those of the cine make room for
   // each other; null: by the device.
   static limit = null;
+  static RETRY_MS = 5000;
   static _coming = new Map(); // one that loads -> the bytes that its volume will take: another pane may look for room meanwhile
 
   static limitBytes() {
@@ -52,6 +54,8 @@ class TimeVolumes {
   constructor(time) {
     this.time = time;
     this.failed = new Set();
+    this._retries = new Map(); // one of them whose load failed -> when it is asked for again
+    this._askedAgain = new Set(); // those whose request was cancelled once
     this._held = new Map(); // key of the volume -> its GpuVolumeRenderer
     this._bytes = 0; // _size
     this._filling = false;
@@ -87,6 +91,16 @@ class TimeVolumes {
     return !!entry && entry.state === "ready";
   }
 
+  // It has no volume now: until it is asked for again the others play without it.
+  passOver(t) {
+    this.failed.add(t);
+    this._retries.set(t, performance.now() + TimeVolumes.RETRY_MS);
+  }
+
+  _again(t) {
+    if (this._retries.delete(t)) this.failed.delete(t);
+  }
+
   async fill() {
     if (this._filling || !this.canHold) return;
     this._filling = true;
@@ -97,9 +111,14 @@ class TimeVolumes {
           await this._load(t, run);
         } catch (error) {
           if (run !== this._run) return;
+          // The request was shared with the prefetch, which was called off: it is the cine's own now.
+          if (error.code === "CANCELLED" && !this._askedAgain.has(t)) {
+            this._askedAgain.add(t);
+            continue;
+          }
           console.warn(`[viewer] the volume of time point ${t + 1} did not load`, error);
           // Out of memory: fewer are held from now on, and this one is asked for again once there is room for it.
-          if (!error.hadOthers) this.failed.add(t);
+          if (!error.hadOthers) this.passOver(t);
         }
         if (run !== this._run || !this.time.playsPlanes) return;
       }
@@ -121,7 +140,9 @@ class TimeVolumes {
     const size = this._size();
     for (let d = 0; d < count; d += 1) {
       const t = (at.t + d) % count;
-      if (this._held.has(keys[t]) || this.failed.has(t)) continue;
+      const isDue = this._retries.get(t) <= performance.now();
+      if (isDue && this._held.has(keys[t])) this._again(t); // it is here, and only the pane could not take it
+      if (this._held.has(keys[t]) || (this.failed.has(t) && !isDue)) continue;
       if (registry.get(keys[t])) return t; // there already: it takes no more room
       while (TimeVolumes.usedBytes(registry) + size > TimeVolumes.limitBytes()) {
         const [last] = [...this._held.keys()].sort((a, b) => ahead.get(b) - ahead.get(a));
@@ -170,6 +191,7 @@ class TimeVolumes {
       if (!meta || !isWanted()) return;
       holder.onContextLost = () => this._contextLost();
       this._held.set(key, holder);
+      this._again(t);
       kept = true;
     } finally {
       TimeVolumes._coming.delete(this);
@@ -199,6 +221,9 @@ class TimeVolumes {
 
   release() {
     this._run += 1;
+    this.failed.clear();
+    this._retries.clear();
+    this._askedAgain.clear();
     const held = [...this._held.values()];
     this._held.clear();
     TimeVolumes._coming.delete(this);
