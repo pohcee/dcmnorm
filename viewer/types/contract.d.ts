@@ -1725,6 +1725,8 @@ export interface ReadingState {
   /** `skipped`: what the study lacks for it. */
   steps: { id: string; title: string; skipped: null | "time" | "prior" | "outlines" | (string & {}) }[];
   mark: { id: string; label: string } | null;
+  /** The steps go on by themselves; "paused" once the reader did something, or the last step is shown. `null`: that wasn't asked for. */
+  autoplay: "playing" | "paused" | null;
 }
 
 // ---- how a reader uses the viewer (docs/viewer.md "How a reader uses the viewer"). Feature "use-recording" ------------
@@ -1777,4 +1779,4 @@ export type Feature =
   | "save" | "document-titles" | "layout-4x4" | "persistence" | "playback" | "mpr-volumes"
   | "compact-chrome" | "status-slot" | "linked-windows" | "quiet-open" | "touch-input" | "phone-layout" | "tablet-layout"
   | "languages" | "ranged-reads" | "paired-protocols" | "saved-states" | "protocol-files" | "protocol-changes"
-  | "own-annotations" | "image-renders" | "labeling" | "model-runs" | "label-reviews" | "segmentations" | "slide-regions" | "parametric-maps" | "page-view" | "slide-levels" | "all-frame-marks" | "colour-marks" | "start-sources" | "time-points" | "series-sets" | "measurement-reports" | "colour-states" | "cad-marks" | "settings-file" | "study-objects" | "findings-documents" | "overlay-rules" | "series-counts" | "frame-reads" | "filled-panes" | "overlay-planes" | "relevant-priors" | "updates" | "pane-control" | "reading-protocols" | "use-recording";
+  | "own-annotations" | "image-renders" | "labeling" | "model-runs" | "label-reviews" | "segmentations" | "slide-regions" | "parametric-maps" | "page-view" | "slide-levels" | "all-frame-marks" | "colour-marks" | "start-sources" | "time-points" | "series-sets" | "measurement-reports" | "colour-states" | "cad-marks" | "settings-file" | "study-objects" | "findings-documents" | "overlay-rules" | "series-counts" | "frame-reads" | "filled-panes" | "overlay-planes" | "relevant-priors" | "updates" | "pane-control" | "reading-protocols" | "use-recording" | "reading-autoplay";

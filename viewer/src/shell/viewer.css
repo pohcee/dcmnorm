@@ -3578,6 +3578,8 @@
 .dv-viewer:not(#_) .dv-search-field { flex: 1 1 200px; min-width: 0; }
 .dv-viewer:not(#_) .dv-search-field label { display: block; margin: 0 0 4px; color: var(--text-muted); font-size: 13px; font-weight: 400; }
 .dv-viewer:not(#_) .dv-search-field input[type="date"] { color-scheme: dark; }
+.dv-viewer:not(#_) .dv-search-reads { display: flex; flex-direction: column; gap: 8px; margin-bottom: 20px; }
+.dv-viewer:not(#_) .dv-search-heading { margin: 0; font-size: 15px; font-weight: 600; }
 .dv-viewer:not(#_) .dv-search-status { min-height: 20px; margin: 14px 0 8px; color: var(--text-muted); }
 .dv-viewer:not(#_) .dv-search-results { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
 .dv-viewer:not(#_) .dv-search-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 16px; width: 100%; padding: 10px 14px; border: 1px solid var(--border-color); border-radius: 6px; background: var(--card-bg); color: var(--text-light); text-align: left; }

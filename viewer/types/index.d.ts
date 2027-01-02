@@ -260,7 +260,16 @@ export interface ViewerSession {
      * Shows its first step, or `step`. "learning" opens the Guide beside the images. `false`: no step of it is for this study, or reading
      * protocols are switched off. Rejects with the code "not-a-reading-protocol" and `errors` when what is given can't be used.
      */
-    start(protocol: string | ReadingProtocol, options?: { mode?: "reading" | "learning"; step?: string }): Promise<boolean>;
+    start(protocol: string | ReadingProtocol, options?: {
+      mode?: "reading" | "learning";
+      step?: string;
+      /** Where marks of the protocol are, in the patient's coordinates, for who knows it: the reader isn't asked for them. */
+      marks?: Record<string, [number, number, number]>;
+      /** The steps go on by themselves, each shown as long as its text takes to read, until the reader does something in the viewer. */
+      autoplay?: boolean;
+    }): Promise<boolean>;
+    /** Lets the steps go on by themselves, or stops that -> whether a protocol runs. */
+    autoplay(on?: boolean): boolean;
     /** Past the last step the protocol ends, and the answer is `false`. */
     next(): Promise<boolean>;
     previous(): Promise<boolean>;

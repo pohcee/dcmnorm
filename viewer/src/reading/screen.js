@@ -193,6 +193,20 @@ export function createScreen({ DV, grid, layoutState, hanging, savedStates, live
     remember();
   }
 
+  /** Scrolls as the step says, for `ms`, as long as isOn(). */
+  async function sweep(step, marks, ms, isOn) {
+    const { pane, mark: id, mm: [from, to] } = step.scroll;
+    const mark = marks[id];
+    const point = mark && mark.at ? mark.at : middle();
+    const controller = panes()[pane];
+    if (!point || !controller) return;
+    for (const began = Date.now(); isOn() && live() && !controller.destroyed; await pause(LOOK_MS)) {
+      const share = Math.min(1, (Date.now() - began) / ms);
+      depthTo(controller, depthOf(controller, point, from + (to - from) * share), false);
+      if (share === 1) return;
+    }
+  }
+
   // The tool of the step, in the pane that it is for.
   function hands(step) {
     const { ask } = step;
@@ -243,6 +257,7 @@ export function createScreen({ DV, grid, layoutState, hanging, savedStates, live
     middle,
     hang,
     place,
+    sweep,
     point,
     pointed,
     keep: () => ({ state: savedStates.capture(), playing: panes().map((c) => !!c.playbackTimer) }),

@@ -2250,7 +2250,12 @@ globalThis.DVI18n.add("pt-BR", {
   "Not outlined: the middle of the scan": "Não delineado: o meio da aquisição",
   "Not outlined: leave its steps out": "Não delineado: omitir seus passos",
   "A date or an identifier can't be in a protocol: {where}": "Uma data ou um identificador não pode estar em um protocolo: {where}",
+  // src/sources/idc/reads.js
+  "Watch a read": "Assistir a uma leitura",
+  "plays by itself": "avança sozinha",
   // src/reading/session.js
+  "Pause": "Pausar",
+  "Play the steps": "Reproduzir os passos",
   "{what} is not outlined": "{what}: não está delineado",
   "this is no scan over time": "esta não é uma aquisição ao longo do tempo",
   "there is no prior study": "não há estudo anterior",

@@ -51,20 +51,20 @@ const isOff = window.DV_AUTOSTART === false || off(document.documentElement) || 
 const isPublic = !window.DV_BRANDING && !window.DV_DISC_CONTENT && location.protocol !== "file:";
 let sample = null; // its bar and its provider, also for "Try again"
 
-// The Imaging Data Commons (src/sources/idc), on the start screen and by ?idc=<StudyInstanceUID>[&series=<SeriesInstanceUID>]: where this page is built with it.
+// The Imaging Data Commons (src/sources/idc), on the start screen and by ?idc=<StudyInstanceUID>[&series=<SeriesInstanceUID>][&read=<reading protocol>, played]: where this page is built with it.
 const hasIdc = isPublic && !!document.querySelector('meta[name="dv-idc"][content="on"]');
 const sources = () => import("../src/sources/index.js");
 // This page's address with a study of it, or with none. The other words of it (?lang=) stay.
-function addressOf(study, series) {
+function addressOf(study, series, read) {
   const url = new URL(location.href);
-  for (const [name, uid] of [["idc", study], ["series", series]]) {
+  for (const [name, uid] of [["idc", study], ["series", series], ["read", read]]) {
     if (uid) url.searchParams.set(name, uid);
     else url.searchParams.delete(name);
   }
   return url.href;
 }
-async function openIdc({ study, series }) {
-  const { idcStudy } = await sources();
+async function openIdc({ study, series }, read) {
+  const { idcStudy, playRead } = await sources();
   const { storage, studyUid, credit, showSeries } = idcStudy({ studyUid: study, series });
   await load(element); // the sink is one of its scripts'
   const session = await start({
@@ -77,7 +77,7 @@ async function openIdc({ study, series }) {
     },
   });
   session.statusSlot().append(credit);
-  session.opened.then(() => showSeries(session)).catch((error) => console.warn(error.message));
+  session.opened.then(() => (read ? playRead(session, read) : showSeries(session))).catch((error) => console.warn(error.message));
   return session;
 }
 // The start screen, with the studies of other servers.
@@ -85,9 +85,9 @@ async function startScreen() {
   if (!hasIdc) return start();
   const { dicomweb, gcs, idc } = await sources();
   // A study that is opened here has its address, so that it can be passed on. "Open..." leads back to the start screen, not to the study again.
-  const onOpened = ({ studyUid, series }) => history.replaceState(history.state, "", addressOf(studyUid, series));
+  const onOpened = ({ studyUid, series, read }) => history.replaceState(history.state, "", addressOf(studyUid, series, read));
   const session = await start({
-    startScreen: { sources: ["folder", "files", idc({ onOpened }), gcs(), dicomweb(), "drop"] },
+    startScreen: { sources: ["folder", "files", idc({ onOpened, reads: true }), gcs(), dicomweb(), "drop"] },
     onOpen: async () => {
       if (!new URLSearchParams(location.search).has("idc")) location.reload();
       else if (await session.close()) location.assign(addressOf(null));
@@ -104,7 +104,7 @@ async function begin() {
   const id = query.get("sample");
   if (hasIdc && query.has("idc")) {
     const named = (await sources()).askedOf(query);
-    if (named) return openIdc(named);
+    if (named) return openIdc(named, query.get("read"));
     console.warn("?idc= names no study");
   }
   // The start screen doesn't wait for them.

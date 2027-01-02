@@ -16,7 +16,9 @@ export interface IdcOptions {
   /** Another address of IDC's DICOMweb service, up to "/studies": single tiles of slides come from there. null: slides are read from the buckets only, slowly. */
   dicomweb?: string | null;
   /** A study of the panel is open: for a page that gives it an address. `series`: the one it was asked for by, if any. */
-  onOpened?(study: { studyUid: string; series: string | null }): void;
+  onOpened?(study: { studyUid: string; series: string | null; /** The reading protocol that plays on it. */ read: string | null }): void;
+  /** Over the search: studies on which a reading protocol plays by itself. */
+  reads?: boolean;
   /** The pauses, in ms, before a request that failed is sent again. */
   retryMs?: readonly number[];
 }
@@ -39,6 +41,11 @@ export interface IdcStudy {
 
 /** One study of the Imaging Data Commons, for `mount` without the start screen. */
 export function idcStudy(options: { studyUid: string; series?: string | null; api?: string; dicomweb?: string | null; retryMs?: readonly number[] }): IdcStudy;
+
+/**
+ * Plays a reading protocol on the study that the session has open, once the phases and outlines it needs are there -> whether it runs. Never rejects.
+ */
+export function playRead(session: ViewerSession, protocol: string): Promise<boolean>;
 
 /** The study that an address asks for by `?idc=<StudyInstanceUID>[&series=<SeriesInstanceUID>]`; null: none. */
 export function askedOf(query: URLSearchParams): { study: string; series: string | null } | null;

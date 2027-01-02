@@ -17,8 +17,8 @@
 //                     extension's ctx.session.view
 //   session.playback  .start({ pane, fps }), .stop({ pane }), .state(pane): a pane's cine, through frames or through time
 //   session.commands  .run(id, { pane }) -> whether it did something: a command that has a key (config.shortcuts)
-//   session.reading   reading protocols (src/reading): .list(), .start(idOrProtocol, { mode, step }), .next(), .previous(), .goTo(stepId), .resume(),
-//                     .stop(), .state(), .record({ name }), .import(file), .export(id), .remove(id), .toSkill(id). session.on("reading-changed")
+//   session.reading   reading protocols (src/reading): .list(), .start(idOrProtocol, { mode, step, marks, autoplay }), .next(), .previous(), .goTo(stepId), .resume(),
+//                     .stop(), .state(), .autoplay(on), .record({ name }), .import(file), .export(id), .remove(id), .toSkill(id). session.on("reading-changed")
 //   session.useRecording  .start(), .stop() -> file, .state(): which controls and keys the reader uses and when, with config.allow.recordUse
 //   session.configure(partial)  changes options.config while the viewer runs: what `partial` names, the rest stays
 //   session.updates   .running, .latest, .check(), .reload(): whether the site has a newer version (updates.js)
@@ -517,6 +517,7 @@ export async function mount(element, options = {}) {
       resume: async () => !!reading() && reading().resume(),
       stop: () => void (reading() && reading().stop()),
       state: () => (reading() ? reading().state() : null),
+      autoplay: (on = true) => !!reading() && reading().autoplay(!!on),
       record: async (given) => needReading().record(given),
       import: async (given) => needReading().import(given),
       export: (id) => needReading().export(id),

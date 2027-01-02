@@ -232,6 +232,7 @@ session.features             // FEATURES of the package: see Versions
   | `pane-control` | what the reader does with the toolbar and the keys, for the page: `session.playback`, `session.commands` and `pane` of `session.view.open` ([docs/viewer.md](viewer.md#control-from-the-page)) |
   | `reading-protocols` | the steps of reading one kind of exam ([docs/viewer.md](viewer.md#reading-protocols)): `session.reading`, the event `reading-changed`, `stores.readings` (§9.2), `allow.reading`, the commands `reading-next-step` and `reading-previous-step`, `readings` of a settings file, and `dcmnorm-viewer/reading`. Also, a pane's `words` are looked for in the View Position |
   | `use-recording` | which controls and keys the reader uses ([docs/viewer.md](viewer.md#how-a-reader-uses-the-viewer)): `session.useRecording`, the event `use-recording-changed`, and `allow.recordUse`, which is off unless the host sets it |
+  | `reading-autoplay` | a reading protocol whose steps go on by themselves: `session.reading.start(id, { autoplay, marks })`, `session.reading.autoplay(on)`, and `reads` of `idc()` |
   | `series-counts` | `expected.series` of a snapshot (§3.1): what a study that is still being listed is laid out by |
 - 1.0: never published. Everything not listed under a later minor was already in it.
 

@@ -244,8 +244,9 @@ The feature is `start-sources`; a viewer without it ignores the option.
 
 **The Imaging Data Commons** (IDC) is a public archive of cancer images. `idc()` searches it, by words, collection, modality and body part, or takes a Study
 Instance UID or a link to a study in one of IDC's viewers. No account is needed. Options: `collections` and `modalities` keep it to those, `label` is the
-button's text, `api` another address of IDC's API, `dicomweb` one of its DICOMweb service (`null`: it is not asked), and `onOpened({ studyUid, series })`
-is called when a study of the panel is open, for a page that gives it an address. The page's policy needs its servers in `connect-src`: `idc.connect` lists them.
+button's text, `api` another address of IDC's API, `dicomweb` one of its DICOMweb service (`null`: it is not asked), and `onOpened({ studyUid, series, read })`
+is called when a study of the panel is open, for a page that gives it an address. With `reads: true` a few studies are listed over the search on which a
+[reading protocol](#reading-protocols) plays by itself (`read` is its id). The page's policy needs its servers in `connect-src`: `idc.connect` lists them.
 
 - What is searched for is sent to [IDC's API](https://api.imaging.datacommons.cancer.gov/v3/docs), which is a beta. The files come from IDC's public buckets in
   Google Cloud Storage, which have no limit on how much is read.
@@ -2396,7 +2397,14 @@ session.on("reading-changed", (state) => state && show(state.step)); // null: it
 const recorder = await session.reading.record({ name: "Mine" });
 recorder.newStep("Overview");
 const id = await session.reading.import(await recorder.finish()); // export(id), remove(id), toSkill(id)
+await session.reading.start("4d-lung-ct", { mode: "learning", autoplay: true }); // the steps go on by themselves
 ```
+
+With `autoplay: true` (feature `reading-autoplay`) each step is shown as long as its text takes to read, its scan is scrolled through, and the next one comes: for
+teaching and for showing what a protocol does, not for reading a patient's study. It pauses with the first thing the reader does in the viewer, when a place is to be
+pointed at, and at the last step; the button in the bottom bar or `session.reading.autoplay(true)` goes on. `marks: { target: [x, y, z] }` says where a
+mark of the protocol is, in the patient's coordinates, so that the reader isn't asked.
+
 
 `reading-next-step` and `reading-previous-step` are [commands](#configuration), so dictation or a foot pedal can move on with `session.commands.run("reading-next-step")`, and `shortcuts` gives
 them other keys. N and Shift+N are theirs only while a protocol runs, and only where no command and no extension has them. `stores.readings` keeps the reader's protocols with the host,

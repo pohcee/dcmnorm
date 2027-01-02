@@ -3,6 +3,7 @@
 //
 //   createReading({ grid, layoutState, hanging, savedStates, host, keep, live, say, onChange }) -> { list, start, next, previous, goTo, resume, stop,
 //     state, record, import, export, toSkill, remove, menu(), chosen(action, id), command(id), layoutChanged(), close() }
+import { createAutoplay } from "./autoplay.js";
 import { createPlayer } from "./player.js";
 import { createScreen } from "./screen.js";
 import { createRecorder, idOf, protocolFrom } from "./recorder.js";
@@ -52,12 +53,15 @@ function localStorageOf() {
   }
 }
 
+const TAKES_OVER = ["pointerdown", "wheel", "keydown"];
+
 export function createReading({ grid, layoutState, hanging, savedStates, host = null, keep: kept, live, say, onChange = () => {} }) {
   const store = createReadingStore({ host, storage: localStorageOf(), keep: kept, validate });
   const isOn = () => !DV.viewerConfig || DV.viewerConfig.allowed("reading");
   const study = () => hanging.entry && hanging.entry.studyInstanceUID;
   const screen = createScreen({ DV, grid, layoutState, hanging, savedStates, live });
-  const player = createPlayer({ screen, onChange: changed });
+  const player = createPlayer({ screen, onChange: (state) => changed(state) });
+  const autoplay = createAutoplay({ player, sweep: (step, ms, isOn) => screen.sweep(step, player.marks(), ms, isOn), onChange: () => player.state() && changed(player.state()) });
   let running = null; // the protocol that runs
   let recording = null; // { recorder, name }
   let isClosed = false;
@@ -89,7 +93,10 @@ export function createReading({ grid, layoutState, hanging, savedStates, host = 
     if (recording) throw new Error("a reading protocol is being recorded");
     const protocol = typeof given === "string" ? structuredClone(find(given).protocol) : read(given);
     running = protocol;
+    player.stop();
+    if (options.autoplay) autoplay.start();
     const isRunning = await player.start(protocol, options);
+    if (!isRunning) autoplay.end();
     if (!isRunning && live() && !player.state()) say(t("No step of {name} is for this study.", { name: protocol.name }));
     return isRunning;
   }
@@ -100,8 +107,18 @@ export function createReading({ grid, layoutState, hanging, savedStates, host = 
   const guide = () => DV.byId("sidebar-pane-reading");
   let was = null;
 
-  function changed(state) {
+  const withAutoplay = (state) => state && { ...state, autoplay: autoplay.state() };
+
+  // The reader takes over with the first thing they do, but for the protocol's own buttons and its text.
+  const own = (target) => [bar(), guide()].some((el) => el && el.contains(target));
+  const takesOver = (event) => {
+    if (autoplay.state() === "playing" && DV.root && DV.root.contains(DV.eventElement(event)) && !own(DV.eventElement(event))) autoplay.pause();
+  };
+  for (const kind of TAKES_OVER) document.addEventListener(kind, takesOver, { capture: true, passive: true });
+
+  function changed(given) {
     if (isClosed) return;
+    const state = withAutoplay(given);
     const isNew = !was && !!state;
     if (!state) running = null;
     if (isNew) tab(true);
@@ -112,6 +129,7 @@ export function createReading({ grid, layoutState, hanging, savedStates, host = 
     if (!state && was) tab(false);
     was = state;
     onChange(state);
+    if (autoplay.state()) autoplay.changed(given);
   }
 
   // The Guide is a tab only while there is something to guide through.
@@ -150,6 +168,14 @@ export function createReading({ grid, layoutState, hanging, savedStates, host = 
     return { back, next };
   }
 
+  function playButton(state) {
+    const isOn = state.autoplay === "playing";
+    const made = button("", isOn ? t("Pause") : t("Play the steps"), () => (isOn ? autoplay.pause() : autoplay.start()));
+    made.setAttribute("aria-label", made.title);
+    made.append(make("i", `fa ${isOn ? "fa-pause" : "fa-play"}`));
+    return made;
+  }
+
   // In the bottom bar, never over an image.
   function paintBar(state) {
     const el = bar();
@@ -164,6 +190,7 @@ export function createReading({ grid, layoutState, hanging, savedStates, host = 
     if (state.status === "pointing") parts.push(make("span", "reading-note", t("Click on {what} with the crosshair, then Next step", { what: state.mark.label })));
     else if (state.status === "paused" && state.step) parts.push(button(t("Return to step {n}", { n: state.step.index + 1 }), "", () => void player.resume(), "btn btn-primary btn-xs"));
     else if (state.status === "preparing") parts.push(make("span", "reading-note", t("Getting ready")));
+    if (state.autoplay) parts.push(playButton(state));
     const stop = button("\u00d7", t("End the reading protocol"), () => player.stop());
     stop.setAttribute("aria-label", t("End the reading protocol"));
     el.replaceChildren(...parts, stop);
@@ -179,7 +206,7 @@ export function createReading({ grid, layoutState, hanging, savedStates, host = 
     if (step) {
       const head = make("div", "reading-head");
       const { back, next } = controls(state);
-      head.append(make("span", "reading-at", t("Step {n} of {count}", { n: step.index + 1, count: step.count })), back, next);
+      head.append(make("span", "reading-at", t("Step {n} of {count}", { n: step.index + 1, count: step.count })), back, next, ...(state.autoplay ? [playButton(state)] : []));
       parts.push(head, make("h4", "reading-title", step.title));
       if (step.guide) parts.push(make("p", "reading-say", step.guide.say));
       const todo = [];
@@ -357,7 +384,13 @@ export function createReading({ grid, layoutState, hanging, savedStates, host = 
     goTo: player.goTo,
     resume: player.resume,
     stop: () => player.stop(),
-    state: player.state,
+    state: () => withAutoplay(player.state()),
+    autoplay(on) {
+      if (!player.state()) return false;
+      if (on) autoplay.start();
+      else autoplay.pause();
+      return true;
+    },
     record,
     import: async (given) => (await keep(read(given))).id,
     export: byId,
@@ -390,6 +423,8 @@ export function createReading({ grid, layoutState, hanging, savedStates, host = 
       if (recording) endRecording();
       player.stop();
       isClosed = true;
+      autoplay.end();
+      for (const kind of TAKES_OVER) document.removeEventListener(kind, takesOver, { capture: true });
       offStore();
       store.close();
       const el = bar();

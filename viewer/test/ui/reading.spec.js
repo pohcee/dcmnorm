@@ -163,3 +163,22 @@ test("a host switches reading protocols off", async ({ page }, testInfo) => {
   await openMenu(page);
   await expect(page.locator("#protocol-select-menu")).not.toContainText("Read step by step");
 });
+
+test("a protocol plays by itself until the reader does something, and goes on with the button", async ({ page }, testInfo) => {
+  await open(page, testInfo);
+  const scroll = { pane: 0, mark: "middle", mm: [-10, 10] };
+  const steps = [{ ...PROTOCOL.steps[0], scroll }, { ...PROTOCOL.steps[0], id: "second", title: "Again" }];
+  expect(await ask(page, (s, p) => s.reading.start(p, { mode: "learning", autoplay: true }), { ...PROTOCOL, steps })).toBe(true);
+  const slice = () => panes(page).first().locator(".hud-subtitle").textContent();
+  const first = await slice();
+  await expect.poll(slice).not.toBe(first); // it scrolls
+  const state = () => ask(page, (s) => s.reading.state().autoplay);
+  expect(await state()).toBe("playing");
+  await panes(page).first().locator(".viewport-area").click({ position: { x: 200, y: 200 } });
+  expect(await state()).toBe("paused");
+  await expect(bar(page)).toContainText("1 of 2");
+  await bar(page).getByRole("button", { name: "Play the steps" }).click();
+  await expect(bar(page)).toContainText("2 of 2", { timeout: 25000 });
+  await bar(page).getByRole("button", { name: "Pause" }).click();
+  expect(await state()).toBe("paused");
+});

@@ -1,11 +1,13 @@
 // Takes a reader through the steps of a reading protocol (docs/viewer.md "Reading protocols"). It knows nothing of the page: what the
 // steps do is asked of `screen` (screen.js in the viewer, a stand-in in the tests).
 //
-//   createPlayer({ screen, onChange }) -> { start(protocol, { mode, step }), next(), previous(), goTo(id), resume(), stop(), left(), state() }
+//   createPlayer({ screen, onChange }) -> { start(protocol, { mode, step, marks }), next(), previous(), goTo(id), resume(), stop(), left(), state() }
 //     state()   null when nothing runs, else { protocol: { id, name, status }, mode, status, step, steps, mark }
 //       status  "preparing" | "pointing" (the reader shows where `mark` is, then next()) | "reading" | "paused" (the reader went elsewhere)
 //       step    { id, title, index, count, guide?, ask?, tool?, scroll?, keyImage?, report?, facts }, index and count among the steps that aren't skipped
 //       steps   [{ id, title, skipped: null | "time" | "prior" | "outlines" | the id of a mark that isn't there }]
+//     marks: { id: [x, y, z] }, where a mark is, for who knows it already
+//     marks()   where they are: { id: { at, from } | null }
 //     left()    the panes show something else now that isn't of the step: it waits for resume()
 //
 //   screen: { facts() -> Promise<{ time, prior }>, find(mark) -> Promise<place | null>, middle() -> point | null, hang(step), place(step, marks),
@@ -127,7 +129,7 @@ export function createPlayer({ screen, onChange = () => {} }) {
     await screen.place(step, marks);
     if (!isOn()) return;
     // The step is itself the one that asks where it is.
-    if (step.ask && step.ask.mark && (!marks[step.ask.mark] || marks[step.ask.mark].from !== "structure")) {
+    if (step.ask && step.ask.mark && (!marks[step.ask.mark] || marks[step.ask.mark].from === "reader")) {
       Object.assign(run, { status: "pointing", pointing: step.ask.mark });
       screen.point(step);
       return tell();
@@ -136,7 +138,7 @@ export function createPlayer({ screen, onChange = () => {} }) {
     tell();
   }
 
-  async function start(protocol, { mode = "reading", step } = {}) {
+  async function start(protocol, { mode = "reading", step, marks: given = {} } = {}) {
     if (!MODES.includes(mode)) throw new TypeError(`reading: the mode is one of ${MODES.join(", ")}`);
     if (step !== undefined && !protocol.steps.some((one) => one.id === step)) throw new RangeError(`reading: there is no step "${step}"`);
     if (run) end();
@@ -148,7 +150,7 @@ export function createPlayer({ screen, onChange = () => {} }) {
       const facts = await screen.facts(protocol);
       if (!isOn()) return;
       for (const [id, mark] of Object.entries(protocol.marks || {})) {
-        marks[id] = mark.structure ? await screen.find(mark) : null;
+        marks[id] = given[id] ? { at: [...given[id]], from: "given" } : mark.structure ? await screen.find(mark) : null;
         if (!isOn()) return;
       }
       protocol.steps.forEach((one, i) => { steps[i].skipped = why(protocol, one, facts, marks); });
@@ -218,6 +220,7 @@ export function createPlayer({ screen, onChange = () => {} }) {
       Object.assign(run, { status: "paused", pointing: null });
       tell();
     },
+    marks: () => (run ? run.marks : {}),
     state,
   };
 }
