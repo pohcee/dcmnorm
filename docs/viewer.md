@@ -3432,7 +3432,8 @@ once and at least three quarters of all slices there at all time points. The tim
 series of its own: of the same frame of reference, slices, technique and name, but for words such as "arterial", "delayed" or "2nd pass" (just two series have to have such a word).
 What says the order is the first of these that tells all images at a position apart: Temporal Position Index or Identifier, Nominal Percentage of
 Cardiac Phase (or `TP80PC` in a CT's Scan Options), Trigger Time, Frame Reference Time, Acquisition Number, Acquisition Date and Time, Content Date and Time. Where each time point is a series, also
-the percentage in the series' names, if no image has another one, a word such as "gated", "phase" or "4D" is in them, they are otherwise the same, and at least four make a whole
+the percentage in the series' names, if no image has another one, a word such as "gated", "phase" or "4D" is in them, they are otherwise the same (but for one
+number that runs with the phases, as in "I00003, Gated, 0%", "I00004, Gated, 10%"), and at least four make a whole
 cycle in even steps ("Gated, 0%" to "Gated, 90%", as of a breathing-gated CT). A series whose images differ in something else at one
 position, as b-values, echoes, inversion times or kernels, isn't one: its [sets](#sets-of-one-series) are listed apart.
 
