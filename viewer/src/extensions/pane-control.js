@@ -1,15 +1,16 @@
 // What the page asks the viewer to do in a pane, as the reader would with the toolbar and the keys: session.playback and
 // session.commands (docs/viewer.md "Control from the page").
 //
-//   createPaneControl({ DV, gridOf }) -> { activate(pane), playback: { start, stop, state }, commands: { run } }
+//   createPaneControl({ DV, gridOf, extensionCommand }) -> { activate(pane), playback: { start, stop, state }, commands: { run } }
 //     gridOf  () -> the panes of the study that is open, or null
-//     pane    a pane's number (view.state().pane); without one the active pane
+//     pane    a pane's number (view.state().pane), the main window's first, then the other windows'; without one the active pane of all
+//     extensionCommand  ("<extension>/<command>") -> a function that runs it -> whether it could; null: there is no such command
 import { COMMAND_IDS } from "../config/schema.js";
 
 const isPane = (pane) => pane === undefined || (Number.isInteger(pane) && pane >= 0);
 const isRate = (fps) => fps === undefined || (Number.isFinite(fps) && fps > 0 && fps <= 120);
 
-export function createPaneControl({ DV, gridOf }) {
+export function createPaneControl({ DV, gridOf, extensionCommand = () => null }) {
   const checked = (pane, what) => {
     if (!isPane(pane)) throw new TypeError(`${what}: pane is a pane's number`);
     return pane;
@@ -56,10 +57,11 @@ export function createPaneControl({ DV, gridOf }) {
 
   const commands = Object.freeze({
     run(id, { pane } = {}) {
-      if (!COMMAND_IDS.includes(id)) throw new TypeError(`commands.run: there is no command "${id}"`);
+      const own = COMMAND_IDS.includes(id) ? null : extensionCommand(id);
+      if (!own && !COMMAND_IDS.includes(id)) throw new TypeError(`commands.run: there is no command "${id}"`);
       checked(pane, "commands.run");
       const grid = gridOf();
-      return !!grid && activate(pane) && grid.runCommand(id);
+      return !!grid && activate(pane) && (own ? own() : grid.runCommand(id));
     },
   });
 

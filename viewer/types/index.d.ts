@@ -243,7 +243,7 @@ export interface ViewerSession {
    * the active one. -> whether the command was for what the pane shows: `false` also for one that the config switches off. A name that is
    * no command's throws a TypeError. Feature "pane-control".
    */
-  readonly commands: { run(id: CommandId, options?: { pane?: number }): boolean };
+  readonly commands: { run(id: CommandId | `${string}/${string}`, options?: { pane?: number }): boolean };
   /** The segmentations of the study and of the priors that are open, as an extension has them. Feature "segmentations". */
   readonly segmentations: Segmentations;
   /** The parametric maps, likewise. Feature "parametric-maps". */

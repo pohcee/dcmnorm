@@ -802,7 +802,7 @@ class ViewportGrid {
       }
 
       const hotkeyTarget = TOOL_HOTKEYS[event.key.toLowerCase()];
-      if (hotkeyTarget) {
+      if (hotkeyTarget && !$(hotkeyTarget).is(":disabled, .disabled")) {
         // The toolbar lives on this (the owner) page, also for a key typed in another window.
         $(hotkeyTarget).trigger("click");
         event.preventDefault();

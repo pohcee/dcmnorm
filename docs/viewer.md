@@ -1072,7 +1072,8 @@ left. Each listener gets its own copy. These do have what the reader wrote (`tex
 ### Control from the page
 
 What the reader does with the toolbar and the keys, the page can do too (feature `pane-control`): for dictation, a foot pedal, a button
-of the host's. A pane is named by its number, as `session.view.state().pane` has it; without one it is the active pane.
+of the host's. A pane is named by its number, as `session.view.state().pane` has it: the main window's first, then those of
+the other screens; without one it is the active pane, on whichever screen. The viewer needs no focus for any of this.
 
 ```js
 await session.view.open({ series }, { pane: 1 });      // in that pane, which becomes the active one
@@ -1082,7 +1083,7 @@ session.playback.stop();                               // all panes; { pane: 1 }
 session.commands.run("measure-length", { pane: 0 });   // what its key does
 ```
 
-`commands.run` takes every name that `config.shortcuts` takes and answers whether the command was for what the pane shows. What the config switches
+`commands.run` takes every name that `config.shortcuts` takes, and an extension's command as `"<extension>/<command>"`, and answers whether the command was for what the pane shows. What the config switches
 off does nothing here either, and a name that is no command's throws a `TypeError`. `playback.start` answers `false` when there is nothing to play.
 
 ### Testing a host's storage

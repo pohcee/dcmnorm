@@ -66,6 +66,17 @@ const keyOf = (command) => {
   return bound ? viewerConfig.keyText(bound[0]) : "";
 };
 
+// A command of an extension's by "<the extension's id>/<its own>", as a function that runs it and says whether it can be used now; null: none.
+function extensionCommand(key) {
+  const command = session && session.registry.list("command").find((one) => one.key === key);
+  if (!command) return null;
+  return () => {
+    if (!isShown(session) || session.dismiss || !session.registry.enabled(command)) return false;
+    run(command);
+    return true;
+  };
+}
+
 // from: the window it was asked in. A browser lets only that one open another.
 function run(command, from = window) {
   const mine = session;
@@ -550,7 +561,7 @@ const pageView = (none, ask) => {
     return none;
   }
 };
-const control = createPaneControl({ DV, gridOf: () => session && session.grid });
+const control = createPaneControl({ DV, gridOf: () => session && session.grid, extensionCommand });
 const pageMaps = () => {
   if (!session || !session.grid) throw Object.assign(new Error("no study is open"), { code: "DV_PM_GRID" });
   return session.view.maps;
