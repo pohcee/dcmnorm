@@ -4,6 +4,8 @@
  * nothing is counted here. StudyArrival (study-arrival.js) makes one LoadStatus per study and closes it with the study.
  *
  *  - Waiting is not failed, and a host that refuses a study is not offline: only the browser's own word is called that.
+ *  - A study of which nothing more comes for a while (STALL_MS) isn't said to be loading, but that images are missing: a
+ *    host that never says what became of an image must not leave the reader waiting for a picture without knowing it.
  *  - An image whose header is only read again (`renewing`) is here: correcting details never takes the count back.
  */
 (function (DV) {
@@ -12,6 +14,7 @@ const { t, tn } = typeof DVI18n !== "undefined" ? DVI18n : require("./i18n.js");
 const FAILURES_NAMED = 8;
 const SETTLE_MS = 1000; // a state that lasts less isn't read aloud
 const QUIET_MS = 5000; // between two things that are
+const STALL_MS = 20000; // nothing came for so long: what is missing is said, not that it loads
 
 // One line per failure, for a title.
 function failureLines(failures, named = FAILURES_NAMED) {
@@ -36,10 +39,10 @@ function failureReason(failures) {
 const hereOf = (state) => state.complete + (state.renewing || 0);
 
 /**
- * What is said of a study, or null when all of it is here: {kind: "loading" | "failed" | "offline", text,
- * title, failed: how many}. state: the source's studyState.
+ * What is said of a study, or null when all of it is here: {kind: "loading" | "stalled" | "failed" | "offline", text,
+ * title, failed: how many}. state: the source's studyState. isStalled: nothing of it has come for a while.
  */
-function loadText(state, { isOffline = false } = {}) {
+function loadText(state, { isOffline = false, isStalled = false } = {}) {
   if (!state || state.done) return null;
   const { total, failed, failures } = state;
   const here = hereOf(state);
@@ -50,6 +53,11 @@ function loadText(state, { isOffline = false } = {}) {
   if (isOffline && (isComing || failed)) {
     const missing = [...state.series.values()].filter((series) => hereOf(series) < series.total).length;
     return told("offline", missing ? tn("Offline. {n} series not loaded.", "Offline. {n} series not loaded.", missing) : t("Offline. The study is not complete."));
+  }
+  if (isComing && isStalled) {
+    const missing = total - here;
+    const counted = missing > 0 ? tn("{missing} of {n} image can't be shown", "{missing} of {n} images can't be shown", total, { missing }) : t("The study may be incomplete");
+    return told("stalled", t("{counted}. Nothing more has come for a while.", { counted }));
   }
   if (isComing) {
     if (!total) return told("loading", t("Loading the list of images"));
@@ -82,19 +90,38 @@ function seriesLoad(state) {
 }
 
 class LoadStatus {
-  // say(words): reads them aloud. onConnection(): the browser went offline, or is back.
+  // say(words): reads them aloud. onConnection(): the browser went offline, or is back, or nothing more comes (isStalled).
   constructor({ say, onConnection, win = globalThis.window, clock = { now: () => Date.now(), setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (id) => clearTimeout(id) } }) {
     Object.assign(this, { say, onConnection, win, clock });
     this._timer = null;
     this._saidAt = -Infinity;
     this._said = ""; // the state that was read aloud last
     this._next = null; // {key, words} to be read aloud
+    this.isStalled = false; // nothing of the study has come for STALL_MS, and it isn't all here
+    this._progress = ""; // what was here when something last came
+    this._stall = null; // the timer
     this._heard = () => this.onConnection();
     for (const type of ["online", "offline"]) win.addEventListener(type, this._heard);
   }
 
   get isOffline() {
     return !!this.win.navigator && this.win.navigator.onLine === false;
+  }
+
+  // The state as it is now, before anything is said of it: whether something came since the last one. Once nothing has for
+  // STALL_MS, onConnection() has it said again.
+  watch(state) {
+    const isComing = !!state && ["loading", "stalled"].includes((loadText(state) || {}).kind);
+    const progress = isComing ? JSON.stringify([state.total, hereOf(state), state.failed, state.received, state.listing]) : "";
+    if (progress === this._progress) return;
+    this._progress = progress;
+    this.isStalled = false;
+    this.clock.clearTimeout(this._stall);
+    this._stall = !isComing ? null : this.clock.setTimeout(() => {
+      this._stall = null;
+      this.isStalled = true;
+      this.onConnection();
+    }, STALL_MS);
   }
 
   // The state as it is now. Aloud only what kind of state it is, and only once it has lasted: not the count of images.
@@ -132,6 +159,7 @@ class LoadStatus {
 
   close() {
     this._drop();
+    this.clock.clearTimeout(this._stall);
     for (const type of ["online", "offline"]) this.win.removeEventListener(type, this._heard);
   }
 }
