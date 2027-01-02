@@ -12,6 +12,7 @@ use dcmnorm_core::value::Value;
 use dcmnorm_core::{DataElement, PrimitiveValue, Tag, VR};
 use dcmnorm_dictionary::{tags, uids};
 use dcmnorm_encoding::adapters::EncodeOptions;
+use dcmnorm_encoding::decode::{length_form, LengthForm};
 use dcmnorm_encoding::transfer_syntax::{Codec, TransferSyntaxIndex};
 use dcmnorm_object::ReadPreamble;
 use dcmnorm_object::{
@@ -347,18 +348,38 @@ pub(super) fn codestream_uses_mct(fragment: &[u8]) -> Option<bool> {
     j2k_codestream::uses_mct(codestream)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-pub(super) fn codestream_component_count(fragment: &[u8]) -> Option<u16> {
-    let codestream = j2k_codestream::locate(fragment)?.codestream;
-    Some(j2k_codestream::read_siz(codestream)?.components())
+/// The number of components of a frame of `object`, and their bit depth, as they are after decoding: those of its
+/// codestream, but three of 8 bits if that packs the colors into one of 24, which the decoder unpacks.
+pub(super) fn jpeg2000_decoded_layout(
+    object: &DefaultDicomObject,
+    fragment: &[u8],
+) -> Option<(u16, u16)> {
+    let siz = j2k_codestream::read_siz(j2k_codestream::locate(fragment)?.codestream)?;
+    Some(if packs_rgb(object, &siz) {
+        (3, 8)
+    } else {
+        (siz.components(), u16::from(siz.max_precision()))
+    })
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-pub(super) fn codestream_precision(fragment: &[u8]) -> Option<u16> {
-    let codestream = j2k_codestream::locate(fragment)?.codestream;
-    Some(u16::from(
-        j2k_codestream::read_siz(codestream)?.max_precision(),
-    ))
+fn packs_rgb(object: &DefaultDicomObject, siz: &j2k_codestream::Siz) -> bool {
+    let number = |tag| object.get(tag).and_then(|element| element.uint16().ok());
+    let photometric = object
+        .get(tags::PHOTOMETRIC_INTERPRETATION)
+        .and_then(|element| element.to_str().ok());
+    siz.packs_rgb(
+        number(tags::SAMPLES_PER_PIXEL).unwrap_or(1),
+        number(tags::BITS_ALLOCATED).unwrap_or(0),
+        photometric.as_deref(),
+    )
+}
+
+/// Whether the codestream of a frame packs its colors into one component ([`j2k_codestream::Siz::packs_rgb`]). Kakadu is
+/// not given these: only the built-in decoder unpacks them.
+pub(super) fn jpeg2000_frame_packs_rgb(object: &DefaultDicomObject, frame_index: usize) -> bool {
+    jpeg2000_frame_codestream(object, frame_index)
+        .and_then(j2k_codestream::read_siz)
+        .is_some_and(|siz| packs_rgb(object, &siz))
 }
 
 /// Determines the true number of components a JPEG 2000 codestream carries
@@ -376,7 +397,8 @@ pub(super) fn jpeg2000_frame_component_count(
     object: &DefaultDicomObject,
     frame_index: usize,
 ) -> Option<u16> {
-    Some(j2k_codestream::read_siz(jpeg2000_frame_codestream(object, frame_index)?)?.components())
+    jpeg2000_decoded_layout(object, jpeg2000_frame_fragment(object, frame_index)?)
+        .map(|(components, _)| components)
 }
 
 /// The first fragment of a frame.
@@ -409,8 +431,8 @@ fn jpeg2000_frame_codestream(object: &DefaultDicomObject, frame_index: usize) ->
 
 /// The widest component precision (bit depth) in a frame's SIZ marker segment.
 fn jpeg2000_frame_precision(object: &DefaultDicomObject, frame_index: usize) -> Option<u16> {
-    let siz = j2k_codestream::read_siz(jpeg2000_frame_codestream(object, frame_index)?)?;
-    Some(u16::from(siz.max_precision()))
+    jpeg2000_decoded_layout(object, jpeg2000_frame_fragment(object, frame_index)?)
+        .map(|(_, precision)| precision)
 }
 
 /// Returns the codestream's precision when it is greater than the declared BitsStored but still
@@ -1019,21 +1041,8 @@ fn parse_probe_element_header(
         }
 
         let vr_bytes = [source[position + 4], source[position + 5]];
-        let vr = VR::from_binary(vr_bytes).unwrap_or(VR::UN);
-        if matches!(
-            vr,
-            VR::OB
-                | VR::OD
-                | VR::OF
-                | VR::OL
-                | VR::OV
-                | VR::OW
-                | VR::SQ
-                | VR::UC
-                | VR::UR
-                | VR::UT
-                | VR::UN
-        ) {
+        let after = &source[position + 6..source.len().min(position + 12)];
+        if length_form(tag, vr_bytes, after, little_endian) == LengthForm::Long {
             if position + 12 > source.len() {
                 return Err(ProbeParseError::NeedMore);
             }
@@ -2043,7 +2052,8 @@ fn decode_pixel_data(
     // (verified empirically) - and OpenHTJ2K is the faster HTJ2K decoder regardless (see
     // docs/jpeg2000-codec-evaluation.md).
     let is_htj2k = is_htj2k_transfer_syntax(source_ts.uid());
-    let kakadu_can_decode = kakadu_ffi_enabled() && !is_htj2k;
+    let kakadu_can_decode =
+        kakadu_ffi_enabled() && !is_htj2k && !jpeg2000_frame_packs_rgb(object, 0);
 
     if is_jpeg2000_transfer_syntax(source_ts.uid())
         && kakadu_can_decode

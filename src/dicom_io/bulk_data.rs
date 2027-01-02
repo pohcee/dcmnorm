@@ -3,6 +3,7 @@ use base64::Engine as _;
 use dcmnorm_core::value::{PixelFragmentSequence, Value as DicomValue};
 use dcmnorm_core::{PrimitiveValue, Tag, VR};
 use dcmnorm_dictionary::{tags, uids};
+use dcmnorm_encoding::decode::{length_form, LengthForm};
 use serde_json::{Map as JsonMap, Value as JsonValue};
 use std::fs;
 
@@ -964,21 +965,8 @@ fn parse_element_header(
         }
 
         let vr_bytes = [source[position + 4], source[position + 5]];
-        let vr = VR::from_binary(vr_bytes).unwrap_or(VR::UN);
-        if matches!(
-            vr,
-            VR::OB
-                | VR::OD
-                | VR::OF
-                | VR::OL
-                | VR::OV
-                | VR::OW
-                | VR::SQ
-                | VR::UC
-                | VR::UR
-                | VR::UT
-                | VR::UN
-        ) {
+        let after = &source[position + 6..source.len().min(position + 12)];
+        if length_form(tag, vr_bytes, after, little_endian) == LengthForm::Long {
             if position + 12 > source.len() {
                 return Err(DicomJsonError::InvalidBulkDataUri(
                     "truncated extended explicit-VR element header".to_owned(),

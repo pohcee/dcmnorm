@@ -2420,7 +2420,7 @@ struct TextureExportResult {
     layer_window_from_range: Vec<bool>,
     layer_invert: Vec<bool>,
     /// What was wrong with a source frame that was decoded nevertheless, as `FrameDecoder.warning` (the worst, if there
-    /// are several: 'image_data_missing', 'completeness_unknown', 'end_marker_missing'). None if nothing.
+    /// are several: 'image_data_missing', 'completeness_unknown', 'color_order_uncertain', 'bit_depth_uncertain', 'end_marker_missing'). None if nothing.
     warning: Option<String>,
     /// `framestack` only: `warning` of each layer. Empty if none has one.
     layer_warnings: Vec<Option<String>>,

@@ -9,6 +9,7 @@
 
 use dcmnorm_encoding::adapters::{decode_error, DecodeResult, PixelDataObject, PixelDataReader};
 use dcmnorm_encoding::snafu::prelude::*;
+use dcmnorm_jpeg2000::codestream::unpack_rgb;
 use dcmnorm_jpeg2000::htj2k::{self, DecodeIntoError};
 use dcmnorm_jpeg2000::{openjpeg, DecodedImage};
 use std::borrow::Cow;
@@ -29,6 +30,8 @@ struct FrameLayout {
     samples_per_pixel: u16,
     bytes_per_sample: usize,
     base_offset: usize,
+    /// PhotometricInterpretation is RGB.
+    rgb: bool,
 }
 
 /// Validates the header, appends a zeroed slot for one frame to `dst`, and returns that frame's
@@ -79,6 +82,9 @@ fn prepare_frame<'a>(
         samples_per_pixel,
         bytes_per_sample,
         base_offset,
+        rgb: src
+            .photometric_interpretation()
+            .is_some_and(|photometric| photometric.trim() == "RGB"),
     };
     Ok((layout, frame_codestream(src, frame, nr_frames)?))
 }
@@ -137,6 +143,16 @@ fn write_components(image: &DecodedImage, layout: &FrameLayout, dst: &mut [u8]) 
     let spp = layout.samples_per_pixel as usize;
     let bps = layout.bytes_per_sample;
     let frame_end = layout.base_offset + spp * bps * layout.cols as usize * layout.rows as usize;
+    if let [component] = image.components.as_slice() {
+        // As `Siz::packs_rgb`, which callers use to tell that the header is to be left as it is.
+        if layout.rgb && spp == 3 && bps == 1 && component.precision == 24 && !component.signed {
+            let pixels = dst[layout.base_offset..frame_end].chunks_exact_mut(3);
+            for (pixel, &sample) in pixels.zip(&component.data) {
+                pixel.copy_from_slice(&unpack_rgb(sample));
+            }
+            return;
+        }
+    }
     for (component_i, component) in image.components.iter().enumerate() {
         if component_i >= spp {
             warn!(

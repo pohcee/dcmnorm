@@ -227,6 +227,124 @@ fn reads_element_with_nonstandard_ambiguous_vr_shorthand_ox_as_other_word() {
     assert_eq!(element.header().vr(), VR::OW);
 }
 
+/// The VRs "xs" and "lt" of some writers, in the length forms they may take: what follows is read.
+#[test]
+fn reads_on_after_a_vr_that_dicom_does_not_have() {
+    let short =
+        |vr: [u8; 2], value: &[u8]| [&vr[..], &(value.len() as u16).to_le_bytes(), value].concat();
+    let long = |vr: [u8; 2], value: &[u8]| {
+        [&vr[..], &[0, 0], &(value.len() as u32).to_le_bytes(), value].concat()
+    };
+    let value = [0x12, 0x34];
+    let mut failed = Vec::new();
+    for (name, element) in [
+        ("xs short", short(*b"xs", &value)),
+        ("xs long", long(*b"xs", &value)),
+        ("xs short empty", short(*b"xs", &[])),
+        ("lt short", short(*b"lt", &value)),
+        ("lt long", long(*b"lt", &value)),
+        ("lt short empty", short(*b"lt", &[])),
+        ("lt long empty", long(*b"lt", &[])),
+        ("?? short", short(*b"??", &value)),
+    ] {
+        let mut source = fixture_bytes(fixture_path("dx.dcm"));
+        source.extend_from_slice(&[0x28, 0x00, 0x06, 0x30]); // LUT Data
+        source.extend_from_slice(&element);
+        append_explicit_vr_header(&mut source, Tag(0x0040, 0xA30A), *b"DS", 2);
+        source.extend_from_slice(b"7 ");
+        let read = read_dicom_bytes(&source).ok().and_then(|object| {
+            let after = object
+                .element(Tag(0x0040, 0xA30A))
+                .ok()?
+                .to_int::<u16>()
+                .ok()?;
+            let bytes = object
+                .element(Tag(0x0028, 0x3006))
+                .ok()?
+                .to_bytes()
+                .ok()?
+                .to_vec();
+            Some((after, bytes))
+        });
+        let wanted = if name.ends_with("empty") {
+            vec![]
+        } else {
+            value.to_vec()
+        };
+        if read != Some((7, wanted)) {
+            failed.push((name, read));
+        }
+    }
+    assert!(failed.is_empty(), "{failed:?}");
+}
+
+/// The same inside items, where delimiters and the ends of items and sequences follow an empty element; the values get the
+/// VR of the dictionary, also in a saved copy.
+#[test]
+fn a_vr_that_dicom_does_not_have_is_replaced_by_the_one_of_the_dictionary() {
+    let sequence = Tag(0x0028, 0x3010); // VOI LUT Sequence
+    let empty = [&[0x28, 0x00, 0x06, 0x30][..], b"lt", &[0, 0]].concat();
+    let mut source = fixture_bytes(fixture_path("dx.dcm"));
+    // Implicit sizes: an item that ends with the empty element, twice.
+    append_explicit_vr_header(&mut source, sequence, *b"SQ", 32);
+    for _ in 0..2 {
+        append_item_header(&mut source, 8);
+        source.extend_from_slice(&empty);
+    }
+    append_explicit_vr_header(&mut source, Tag(0x0040, 0xA730), *b"SQ", u32::MAX);
+    append_item_header(&mut source, u32::MAX);
+    source.extend_from_slice(&empty);
+    append_item_delimitation(&mut source);
+    append_sequence_delimitation(&mut source);
+    for (element, vr, value) in [
+        (0x0002, b"lt", &[9u8, 0][..]), // a private element
+        (0x0004, b"zz", &[1, 2, 3, 4]),
+    ] {
+        append_tag_and(&mut source, Tag(0x0041, element), *vr, value);
+    }
+    // At the very end of the file.
+    source.extend_from_slice(&[0x50, 0x00, 0x04, 0x00]);
+    source.extend_from_slice(b"xs\0\0");
+
+    let object = read_dicom_bytes(&source).unwrap();
+    let copy = {
+        let mut object = object.clone();
+        read_dicom_bytes(write_dicom_bytes(&mut object).unwrap()).unwrap()
+    };
+    for object in [&object, &copy] {
+        let items = object.element(sequence).unwrap().items().unwrap();
+        assert_eq!(items.len(), 2);
+        for item in items {
+            let lut = item.element(Tag(0x0028, 0x3006)).unwrap();
+            assert_eq!((lut.vr(), lut.to_bytes().unwrap().len()), (VR::OW, 0));
+        }
+        let content = object.element(Tag(0x0040, 0xA730)).unwrap();
+        assert_eq!(content.items().unwrap().len(), 1);
+        let private = object.element(Tag(0x0041, 0x0002)).unwrap();
+        assert_eq!(private.vr(), VR::UN);
+        assert_eq!(private.to_bytes().unwrap()[..], [9, 0]);
+        assert_eq!(
+            object
+                .element(Tag(0x0041, 0x0004))
+                .unwrap()
+                .to_bytes()
+                .unwrap()[..],
+            [1, 2, 3, 4]
+        );
+        let last = object.element(Tag(0x0050, 0x0004)).unwrap();
+        assert_eq!(last.to_bytes().unwrap().len(), 0);
+    }
+}
+
+/// A short-form element with any two bytes as its VR.
+fn append_tag_and(bytes: &mut Vec<u8>, tag: Tag, vr: [u8; 2], value: &[u8]) {
+    bytes.extend_from_slice(&tag.group().to_le_bytes());
+    bytes.extend_from_slice(&tag.element().to_le_bytes());
+    bytes.extend_from_slice(&vr);
+    bytes.extend_from_slice(&(value.len() as u16).to_le_bytes());
+    bytes.extend_from_slice(value);
+}
+
 fn append_nested_icc_profile_sequence(bytes: &mut Vec<u8>, payload: &[u8]) {
     let sequence_tag = Tag(0x0048, 0x0105); // OpticalPathSequence
     let icc_profile_tag = Tag(0x0028, 0x2000); // ICCProfile

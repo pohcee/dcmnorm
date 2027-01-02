@@ -1,6 +1,7 @@
 //! Explicit VR Little Endian syntax transfer implementation
 
 use crate::decode::basic::LittleEndianBasicDecoder;
+use crate::decode::nonstandard_vr::{self, decode_nonstandard_header};
 use crate::decode::{
     BadSequenceHeaderSnafu, BasicDecode, Decode, DecodeFrom, ReadHeaderTagSnafu,
     ReadItemHeaderSnafu, ReadItemLengthSnafu, ReadLengthSnafu, ReadReservedSnafu, ReadTagSnafu,
@@ -42,7 +43,15 @@ impl Decode for ExplicitVRLittleEndianDecoder {
 
         // retrieve explicit VR
         source.read_exact(&mut buf[0..2]).context(ReadVrSnafu)?;
-        let vr = VR::from_binary([buf[0], buf[1]]).unwrap_or(VR::UN);
+        let written = [buf[0], buf[1]];
+        if !nonstandard_vr::is_standard(written) {
+            return decode_nonstandard_header::<_, LittleEndian>(
+                source,
+                Tag(group, element),
+                written,
+            );
+        }
+        let vr = VR::from_binary(written).unwrap_or(VR::UN);
         let bytes_read;
 
         // retrieve data length

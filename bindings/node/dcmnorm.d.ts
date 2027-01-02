@@ -186,7 +186,7 @@ export interface RenderedPixels {
   overlays: Array<{ index: number; group: number; rows: number; columns: number; overlayType?: string; label?: string }>;
   selectedOverlayIndex?: number;
   /** As `FrameDecoder.warning`: what was wrong with the frame, which was decoded nevertheless. Absent if nothing was. */
-  warning?: "end_marker_missing" | "completeness_unknown" | "image_data_missing";
+  warning?: "end_marker_missing" | "bit_depth_uncertain" | "color_order_uncertain" | "completeness_unknown" | "image_data_missing";
 }
 
 /** A frame whose stored bytes have something wrong with them. */
@@ -194,7 +194,7 @@ export interface FrameWarning {
   /** From 0. */
   frameIndex: number;
   /** As `FrameDecoder.warning`. */
-  warning: "end_marker_missing" | "completeness_unknown" | "image_data_missing";
+  warning: "end_marker_missing" | "bit_depth_uncertain" | "color_order_uncertain" | "completeness_unknown" | "image_data_missing";
 }
 
 export declare function read(source: DicomSource, options?: ReadOptions): Promise<DicomDataset>;
@@ -246,7 +246,7 @@ export interface DecodedFrame {
   /** width * height * (2 | 4) bytes. */
   data: Buffer;
   /** As `FrameDecoder.warning`: what was wrong with the frame, which was decoded nevertheless; null if nothing. */
-  warning: "end_marker_missing" | "completeness_unknown" | "image_data_missing" | null;
+  warning: "end_marker_missing" | "bit_depth_uncertain" | "color_order_uncertain" | "completeness_unknown" | "image_data_missing" | null;
 }
 
 /**

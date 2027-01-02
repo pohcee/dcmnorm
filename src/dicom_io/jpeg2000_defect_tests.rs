@@ -528,7 +528,14 @@ fn whole_files_have_no_warnings() {
             continue;
         };
         if super::io::is_jpeg2000_transfer_syntax(object.meta().transfer_syntax()) {
-            assert_eq!(frame_warnings(&object), [], "{name}");
+            // Its data is all there, too.
+            let warning =
+                (name == "sc_rgb_in_one_component.dcm").then_some((0, "color_order_uncertain"));
+            let listed = frame_warnings(&object)
+                .iter()
+                .map(|w| (w.frame_index, w.warning))
+                .collect::<Vec<_>>();
+            assert_eq!(listed, Vec::from_iter(warning), "{name}");
             checked += 1;
         }
     }

@@ -50,7 +50,8 @@ pub enum FrameDecodeError {
     /// The decoder doesn't handle this layout; the caller takes the legacy route. One of
     /// `"bits_allocated"`, `"samples_per_pixel"`, `"photometric"`, `"transfer_syntax"`,
     /// `"byteswapped"` (an odd-sized byte-swapped 8-bit frame) or (from
-    /// `decode_into`) `"codestream_mismatch"`.
+    /// `decode_into`) `"codestream_mismatch"`: a JPEG 2000 codestream with another number of components than
+    /// SamplesPerPixel (but see [`FrameDecoder::warning`], `"color_order_uncertain"`), or with samples deeper than BitsAllocated.
     Unsupported(&'static str),
     /// The span isn't one frame's bytes.
     BadSpan(String),
@@ -282,7 +283,9 @@ pub struct FrameDecoder {
     /// Native 8-bit samples swapped within 16-bit words ([`PixelFacts::byte_swapped`]).
     byte_swapped: bool,
     scratch: Vec<u8>,
-    warning: Option<&'static str>,
+    /// What the header says; `meta` and `grey` have the depth of the frame's codestream if that is greater.
+    declared_bits_stored: u16,
+    warning: Option<Defect>,
 }
 
 /// Masking to BitsStored and sign extension from it, as `render.rs decode_grayscale_values`
@@ -391,17 +394,29 @@ impl FrameDecoder {
                 photometric_interpretation: Some(facts.photometric_interpretation.clone()),
             },
             scratch: Vec::new(),
+            declared_bits_stored: bits_stored,
             warning: None,
         })
     }
 
     /// What was wrong with the last frame given to [`Self::decode_into`], which decoded it nevertheless:
     /// - `"end_marker_missing"`: its JPEG 2000 codestream lacks only the end marker (EOC). Its samples are right.
+    /// - `"bit_depth_uncertain"`: its JPEG 2000 codestream has deeper samples than BitsStored says, and some of them need
+    ///   the greater depth. They are given as the codestream has them (PS3.5 8.2.4), but the header, its window
+    ///   included, may be about other values. Nothing is said when all samples fit in BitsStored: then both agree.
+    /// - `"color_order_uncertain"`: the header says RGB with three samples of 8 bits, and the JPEG 2000 codestream has one
+    ///   of 24 bits. Red is taken from the high byte, but red and blue may be swapped. Nothing is said of a frame in which
+    ///   the three are equal in every pixel: it looks the same either way.
     /// - `"completeness_unknown"`: whether its JPEG 2000 image data is all there couldn't be told.
     /// - `"image_data_missing"`: part of its JPEG 2000 image data isn't there. It has less detail than it should, or
     ///   blank parts, and nothing in the samples tells: say so wherever it is shown. A codestream that is cut off gives
     ///   this too, if a tile-part of it is there in full.
     pub fn warning(&self) -> Option<&'static str> {
+        self.warning.map(Defect::as_str)
+    }
+
+    /// [`Self::warning`].
+    pub(super) fn defect(&self) -> Option<Defect> {
         self.warning
     }
 
@@ -511,17 +526,32 @@ impl FrameDecoder {
         };
 
         let mut uses_mct = None;
+        let mut packed = false;
         if self.is_jpeg2000 {
             if let Some(located) = j2k_codestream::locate(&codestream) {
+                let mut depth = self.declared_bits_stored;
                 if let Some(siz) = j2k_codestream::read_siz(located.codestream) {
-                    if siz.components() != self.meta.samples_per_pixel
-                        || u16::from(siz.max_precision()) > self.meta.bits_stored
-                    {
-                        return Err(FrameDecodeError::Unsupported("codestream_mismatch"));
+                    let precision = u16::from(siz.max_precision());
+                    packed = siz.packs_rgb(
+                        self.meta.samples_per_pixel,
+                        self.meta.bits_allocated,
+                        Some(&self.photometric),
+                    );
+                    if !packed {
+                        if siz.components() != self.meta.samples_per_pixel
+                            || precision > self.meta.bits_allocated
+                        {
+                            return Err(FrameDecodeError::Unsupported("codestream_mismatch"));
+                        }
+                        // Masking to fewer bits than the codestream has would change the values
+                        // (pohcee/dcmnorm#29).
+                        depth = depth.max(precision);
                     }
                 }
+                self.meta.bits_stored = depth;
+                self.grey = GreyFix::new(depth, self.grey.signed);
                 uses_mct = j2k_codestream::uses_mct(located.codestream);
-                self.warning = j2k_codestream::defect(located.codestream).map(Defect::as_str);
+                self.warning = j2k_codestream::defect(located.codestream);
             }
             if let Some(left) = j2k_codestream::whole_part_of_cut_off(&codestream) {
                 codestream = Cow::Owned(left);
@@ -533,8 +563,48 @@ impl FrameDecoder {
         self.scratch = scratch;
         if result.is_err() {
             self.warning = None;
+        } else if self.meta.bits_stored > self.declared_bits_stored
+            && self.exceeds_declared_bits(out)
+        {
+            self.warning = self.warning.max(Some(Defect::BitDepthUncertain));
+        } else if packed
+            && out
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|&[red, green, blue, _]| red != green || green != blue)
+        {
+            self.warning = self.warning.max(Some(Defect::ColorOrderUncertain));
         }
         result
+    }
+
+    /// Whether a decoded sample doesn't fit in the BitsStored of the header.
+    fn exceeds_declared_bits(&self, out: &[u8]) -> bool {
+        let bits = u32::from(self.declared_bits_stored);
+        match self.format {
+            FrameSampleFormat::Uint16 => {
+                let words = out.as_chunks::<2>().0;
+                words
+                    .iter()
+                    .any(|&word| u32::from(u16::from_le_bytes(word)) >> bits != 0)
+            }
+            FrameSampleFormat::Int16 => {
+                let limit = 1i32 << (bits - 1);
+                let words = out.as_chunks::<2>().0;
+                words
+                    .iter()
+                    .any(|&word| !(-limit..limit).contains(&i32::from(i16::from_le_bytes(word))))
+            }
+            FrameSampleFormat::Rgba8 => {
+                let pixels = out.as_chunks::<4>().0;
+                pixels.iter().any(|pixel| {
+                    pixel[..3]
+                        .iter()
+                        .any(|&value| u32::from(value) >> bits != 0)
+                })
+            }
+        }
     }
 
     fn decode_codestream(

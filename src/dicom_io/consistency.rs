@@ -18,7 +18,8 @@ use dcmnorm_jpeg2000::codestream::{defect, Defect};
 use dcmnorm_object::DefaultDicomObject;
 
 use super::io::{
-    is_jpeg2000_transfer_syntax, is_mpeg_transfer_syntax, normalize_transfer_syntax_uid,
+    is_jpeg2000_transfer_syntax, is_mpeg_transfer_syntax, jpeg2000_decoded_layout,
+    jpeg2000_frame_packs_rgb, normalize_transfer_syntax_uid,
 };
 use super::mpeg;
 
@@ -544,6 +545,44 @@ fn check_pixel_structure(object: &DefaultDicomObject, findings: &mut Vec<Consist
                 }
             }
             if is_jpeg2000_transfer_syntax(transfer_syntax_uid) {
+                let layout = fragments
+                    .first()
+                    .and_then(|fragment| jpeg2000_decoded_layout(object, fragment));
+                let precision = layout.map(|(_, precision)| precision);
+                if jpeg2000_frame_packs_rgb(object, 0) {
+                    push(
+                        findings,
+                        Severity::Warning,
+                        "pixel/jpeg2000-packed-colors",
+                        "the JPEG 2000 codestream has one 24-bit component, and the header says RGB with three \
+                         samples of 8 bits; dcmnorm takes red from the high byte, but red and blue may be swapped, and \
+                         other software may refuse the image"
+                            .to_owned(),
+                        vec![tags::SAMPLES_PER_PIXEL, tags::PIXEL_DATA],
+                    );
+                }
+                let bits_stored = u16_value(object, tags::BITS_STORED).unwrap_or(bits_allocated);
+                if let Some(precision) = precision.filter(|&precision| precision > bits_stored) {
+                    let (severity, outcome) = if precision > bits_allocated {
+                        (Severity::Error, "the image can't be decoded")
+                    } else {
+                        (
+                            Severity::Warning,
+                            "dcmnorm decodes the image as the codestream says, but other software may \
+                             cut off the values",
+                        )
+                    };
+                    push(
+                        findings,
+                        severity,
+                        "pixel/jpeg2000-deeper-than-bits-stored",
+                        format!(
+                            "the JPEG 2000 codestream has {precision}-bit samples, more than BitsStored \
+                             ({bits_stored}) of BitsAllocated ({bits_allocated}); {outcome}"
+                        ),
+                        vec![tags::BITS_STORED, tags::PIXEL_DATA],
+                    );
+                }
                 let defects: Vec<Defect> = if number_of_frames == 1 {
                     defect(&fragments.concat()).into_iter().collect()
                 } else if fragments.len() == number_of_frames {

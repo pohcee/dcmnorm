@@ -209,7 +209,16 @@ test("constructor and decodeInto errors carry stable codes", async () => {
   // a J2K codestream whose SIZ disagrees with the facts: use the legacy route
   const j2k = F.transcodedMultiframe(wasm, "1.2.840.10008.1.2.4.90");
   const j2kIndex = wasm.indexFrames(j2k);
-  const wrong = new wasm.FrameDecoder({ ...j2kIndex.pixel, bitsStored: 8 });
+  const deeper = new wasm.FrameDecoder({ ...j2kIndex.pixel, bitsStored: 8 });
+  const right = new wasm.FrameDecoder(j2kIndex.pixel);
+  const [got, want] = [deeper, right].map((d) => {
+    const samples = new Uint8Array(d.frameBytes);
+    d.decodeInto(frameSpan(j2k, j2kIndex, 0), samples);
+    return samples;
+  });
+  assert.deepEqual(got, want, "a codestream deeper than BitsStored: the samples as they are stored");
+  assert.deepEqual([deeper.warning, right.warning], ["bit_depth_uncertain", undefined]);
+  const wrong = new wasm.FrameDecoder({ ...j2kIndex.pixel, samplesPerPixel: 3, bitsAllocated: 8, bitsStored: 8, photometricInterpretation: "RGB" });
   assert.throws(() => wrong.decodeInto(frameSpan(j2k, j2kIndex, 0), new Uint8Array(wrong.frameBytes)), (e) => e.code === "unsupported:codestream_mismatch");
 });
 

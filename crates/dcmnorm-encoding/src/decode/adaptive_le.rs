@@ -9,6 +9,7 @@
 //! it switches to implicit VR.
 
 use crate::decode::basic::LittleEndianBasicDecoder;
+use crate::decode::nonstandard_vr::{self, length_form, LengthForm};
 use crate::decode::{
     BadSequenceHeaderSnafu, BasicDecode, Decode, DecodeFrom, ReadHeaderTagSnafu,
     ReadItemHeaderSnafu, ReadItemLengthSnafu, ReadLengthSnafu, ReadReservedSnafu, ReadTagSnafu,
@@ -22,7 +23,7 @@ use dcmnorm_dictionary::StandardDataDictionary;
 use snafu::ResultExt;
 use std::cell::Cell;
 use std::fmt;
-use std::io::Read;
+use std::io::{self, Read};
 
 /// An AdaptiveVRLittleEndianDecoder which uses the standard data dictionary.
 pub type StandardAdaptiveVRLittleEndianDecoder =
@@ -50,6 +51,8 @@ pub struct AdaptiveVRLittleEndianDecoder<D> {
     dict: D,
     basic: LittleEndianBasicDecoder,
     state: Cell<VrState>,
+    /// The next tag, if it was read already to tell the length of an element with an unknown VR.
+    next_tag: Cell<Option<Tag>>,
 }
 
 impl<D> fmt::Debug for AdaptiveVRLittleEndianDecoder<D> {
@@ -69,6 +72,7 @@ impl AdaptiveVRLittleEndianDecoder<StandardDataDictionary> {
             dict: StandardDataDictionary,
             basic: LittleEndianBasicDecoder,
             state: Cell::new(VrState::Unknown),
+            next_tag: Cell::new(None),
         }
     }
 
@@ -94,7 +98,68 @@ where
             dict: dictionary,
             basic: LittleEndianBasicDecoder,
             state: Cell::new(VrState::Unknown),
+            next_tag: Cell::new(None),
         }
+    }
+
+    fn read_tag<S>(&self, source: &mut S) -> io::Result<Tag>
+    where
+        S: ?Sized + Read,
+    {
+        match self.next_tag.take() {
+            Some(tag) => Ok(tag),
+            None => self.basic.decode_tag(source),
+        }
+    }
+
+    /// The rest of the header of an explicit VR element whose VR bytes, `written`, are no VR of DICOM.
+    fn decode_nonstandard_header<S>(
+        &self,
+        source: &mut S,
+        tag: Tag,
+        written: [u8; 2],
+    ) -> Result<(DataElementHeader, usize)>
+    where
+        S: ?Sized + Read,
+    {
+        let mut after = [0u8; 6];
+        source
+            .read_exact(&mut after[..2])
+            .context(ReadLengthSnafu)?;
+        let mut known = 2;
+        if after[..2] == [0, 0] {
+            // At the end of the data set there may be no more.
+            let mut rest = [0u8; 4];
+            let mut read = 0;
+            while read < 4 {
+                match source.read(&mut rest[read..]) {
+                    Ok(0) => break,
+                    Ok(n) => read += n,
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                    Err(e) => return Err(e).context(ReadLengthSnafu),
+                }
+            }
+            if read != 0 && read != 4 {
+                return Err(io::Error::from(io::ErrorKind::UnexpectedEof)).context(ReadLengthSnafu);
+            }
+            after[2..].copy_from_slice(&rest);
+            known += read;
+        }
+        let (length, bytes_read) = match length_form(tag, written, &after[..known], true) {
+            LengthForm::Short => {
+                if known == 6 {
+                    self.next_tag.set(Some(Tag(
+                        LittleEndian::read_u16(&after[2..4]),
+                        LittleEndian::read_u16(&after[4..6]),
+                    )));
+                }
+                (u32::from(LittleEndian::read_u16(&after[..2])), 8)
+            }
+            LengthForm::Long => (LittleEndian::read_u32(&after[2..6]), 12),
+        };
+        let vr = nonstandard_vr::resolve(&self.dict, tag, written, length);
+        nonstandard_vr::warn(tag, written, vr);
+        Ok((DataElementHeader::new(tag, vr, Length(length)), bytes_read))
     }
 
     /// Resolve VR for implicit mode using the data dictionary.
@@ -134,10 +199,7 @@ where
         S: ?Sized + Read,
     {
         // retrieve tag
-        let Tag(group, element) = self
-            .basic
-            .decode_tag(&mut source)
-            .context(ReadHeaderTagSnafu)?;
+        let Tag(group, element) = self.read_tag(&mut source).context(ReadHeaderTagSnafu)?;
 
         let mut buf = [0u8; 4];
 
@@ -155,7 +217,16 @@ where
         let state = self.state.get();
 
         match state {
-            VrState::Explicit => decode_explicit_header(&mut source, tag, &mut buf),
+            VrState::Explicit => {
+                source.read_exact(&mut buf[0..2]).context(ReadVrSnafu)?;
+                let written = [buf[0], buf[1]];
+                if !nonstandard_vr::is_standard(written) {
+                    return self.decode_nonstandard_header(source, tag, written);
+                }
+                let vr = VR::from_binary(written).unwrap_or(VR::UN);
+                let (len, bytes_read) = decode_explicit_length(&mut source, vr, &mut buf)?;
+                Ok((DataElementHeader::new(tag, vr, Length(len)), bytes_read))
+            }
             VrState::Implicit => {
                 let (vr, len, bytes) = decode_implicit_length(&mut source, tag, self, &mut buf)?;
                 Ok((DataElementHeader::new(tag, vr, Length(len)), bytes))
@@ -224,12 +295,11 @@ where
         S: ?Sized + Read,
     {
         // item headers are the same regardless of VR mode
-        let mut buf = [0u8; 8];
+        let mut buf = [0u8; 4];
+        let tag = self.read_tag(source).context(ReadItemHeaderSnafu)?;
         source.read_exact(&mut buf).context(ReadItemHeaderSnafu)?;
-        let group = LittleEndian::read_u16(&buf[0..2]);
-        let element = LittleEndian::read_u16(&buf[2..4]);
-        let len = LittleEndian::read_u32(&buf[4..8]);
-        SequenceItemHeader::new((group, element), Length(len)).context(BadSequenceHeaderSnafu)
+        let len = LittleEndian::read_u32(&buf);
+        SequenceItemHeader::new(tag, Length(len)).context(BadSequenceHeaderSnafu)
     }
 
     #[inline]
@@ -237,23 +307,8 @@ where
     where
         S: ?Sized + Read,
     {
-        self.basic.decode_tag(source).context(ReadTagSnafu)
+        self.read_tag(source).context(ReadTagSnafu)
     }
-}
-
-/// Decode an explicit VR element header after the tag has been read.
-fn decode_explicit_header<S>(
-    source: &mut S,
-    tag: Tag,
-    buf: &mut [u8; 4],
-) -> Result<(DataElementHeader, usize)>
-where
-    S: ?Sized + Read,
-{
-    source.read_exact(&mut buf[0..2]).context(ReadVrSnafu)?;
-    let vr = VR::from_binary([buf[0], buf[1]]).unwrap_or(VR::UN);
-    let (len, bytes_read) = decode_explicit_length(source, vr, buf)?;
-    Ok((DataElementHeader::new(tag, vr, Length(len)), bytes_read))
 }
 
 /// Read the length field for an explicit VR element.
