@@ -313,7 +313,7 @@ function cyclesByName(members) {
     return ({ member }) => !taken.has(member);
   };
   let left = gated.filter(take(gated, isWhole));
-  const numbersIn = ({ name }) => [...name.matchAll(/\d+/g)];
+  const numbersIn = ({ name }) => [...name.matchAll(/\d+(?:\.\d+)*/g)];
   // Which of the numbers it is, each tried in its turn: all others have to be the same.
   for (let n = 0; n < Math.max(0, ...left.map((one) => numbersIn(one).length)); n++) {
     const counted = left.flatMap((one) => {

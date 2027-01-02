@@ -78,6 +78,7 @@ test("a breathing-gated CT whose phases only the series' names tell, and percent
   assert.deepEqual([scan(counted, 0).points.length, scan(counted, 0).at("1.9.2"), scan(counted, 0).at("1.0.2"), scan(counted, 10).at("1.12.1")], [10, { t: 0, k: 2 }, { t: 9, k: 2 }, { t: 2, k: 1 }]);
   assert.equal(scan(study(...numbered(12, -1))).points.length, 10, "counted down");
   not("numbers that don't run with the phases", ...numbered(3).map((one, i) => ({ ...one, description: one.description.replace(/I\d+/, `I${[5, 9, 2, 7, 1, 8, 3, 6, 4, 0][i]}`) })));
+  not("decimals", ...[0, 25, 50, 75].map((p, i) => phase(`I0.${i + 1} Gated ${p}%`)));
   not("two numbers that run", ...[0, 25, 50, 75].map((p, i) => phase(`S${i} I${i} Gated ${p}%`)));
   not("a cycle with a phase missing", ...[0, 10, 20, 40, 50, 60, 70, 80, 90].map((p) => phase(`Gated ${p}%`)));
 });
