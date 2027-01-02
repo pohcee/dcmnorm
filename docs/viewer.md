@@ -826,11 +826,17 @@ What a reader sees while a study is arriving:
   takes nothing back and says nothing: the new details are shown where they stand once they are read.
 - With failures the status row says so ("Loading the study. Some images failed.", then "3 of 400 images failed"). Its
   label is a button: it lists the images that failed, and why.
+- When nothing of the study has come for 20 seconds and not all of it is here, the status row no longer says that it is loading, but in the
+  color of a warning what is missing: "1 of 2 images can't be shown. Nothing more has come for a while." So an image of which the host never
+  says what became of it isn't missed. It is taken back as soon as something comes. Images that failed are among those counted. A host SHOULD
+  say so itself as soon as it knows that it can't read or get an image (`bytes: "failed"` with an `error`, [host
+  contract](viewer-host-contract.md#3-storage)): the reader is then told at once, with the reason.
 - While the browser says that it is offline: "Offline. 3 series not loaded.", as long as something is missing. A lost
   connection that the browser doesn't know of shows in the reasons the host gives. A source that isn't a storage, and
   says that its connection is gone, has "No connection to the images". A connection that works is never mentioned.
 - These are read aloud in a few words, politely and only once a state has lasted a second: that the study is loading,
-  that images failed, that the viewer is offline, that the study is loaded. The counts aren't.
+  that images failed, that nothing more comes, that the viewer is offline, that the study is loaded. The counts aren't, but for the images
+  that can't be shown.
 - An image that isn't there is named in its pane ("Image 3 of 40 has not arrived yet"); no other image is shown instead,
   nor the measurements of the one that is missing; a tile says it in its place, and the other tiles stay as they are. The
   frames of a multi-frame object are shown as soon as they are there. MPR, 3D and fusion wait for the whole series; a pane
