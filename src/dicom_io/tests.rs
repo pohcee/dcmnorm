@@ -235,18 +235,25 @@ fn reads_on_after_a_vr_that_dicom_does_not_have() {
     let long = |vr: [u8; 2], value: &[u8]| {
         [&vr[..], &[0, 0], &(value.len() as u32).to_le_bytes(), value].concat()
     };
-    let value = [0x12, 0x34];
+    // Also as long as a real lookup table of 4096 entries: read as a long length, it swallows the rest.
+    let values = [2, 16, 8192].map(|n| (0..n).map(|i| (i * 7 + 1) as u8).collect::<Vec<u8>>());
     let mut failed = Vec::new();
-    for (name, element) in [
-        ("xs short", short(*b"xs", &value)),
-        ("xs long", long(*b"xs", &value)),
-        ("xs short empty", short(*b"xs", &[])),
-        ("lt short", short(*b"lt", &value)),
-        ("lt long", long(*b"lt", &value)),
-        ("lt short empty", short(*b"lt", &[])),
-        ("lt long empty", long(*b"lt", &[])),
-        ("?? short", short(*b"??", &value)),
-    ] {
+    for (name, value, element) in values.iter().flat_map(|value| {
+        [
+            ("xs short", value, short(*b"xs", value)),
+            ("xs long", value, long(*b"xs", value)),
+            ("xs short empty", value, short(*b"xs", &[])),
+            ("lt short", value, short(*b"lt", value)),
+            ("lt long", value, long(*b"lt", value)),
+            ("lt short empty", value, short(*b"lt", &[])),
+            ("lt long empty", value, long(*b"lt", &[])),
+            ("?? short", value, short(*b"??", value)),
+        ]
+    }) {
+        // No "US or SS" value is that long, and its length looks like the tag after an empty one.
+        if name == "xs long" && value.len() == 8192 {
+            continue;
+        }
         let mut source = fixture_bytes(fixture_path("dx.dcm"));
         source.extend_from_slice(&[0x28, 0x00, 0x06, 0x30]); // LUT Data
         source.extend_from_slice(&element);
@@ -272,7 +279,11 @@ fn reads_on_after_a_vr_that_dicom_does_not_have() {
             value.to_vec()
         };
         if read != Some((7, wanted)) {
-            failed.push((name, read));
+            failed.push((
+                name,
+                value.len(),
+                read.map(|(after, bytes)| (after, bytes.len())),
+            ));
         }
     }
     assert!(failed.is_empty(), "{failed:?}");

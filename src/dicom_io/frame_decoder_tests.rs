@@ -1235,6 +1235,17 @@ fn an_x_ray_with_unknown_vrs_and_a_deeper_codestream_opens() {
     let object = read_dicom_bytes(&bytes).unwrap();
     let largest = object.element(tags::LARGEST_IMAGE_PIXEL_VALUE).unwrap();
     assert_eq!((largest.vr(), largest.uint16().unwrap()), (VR::US, 4095));
+    let luts = object.element(tags::VOILUT_SEQUENCE).unwrap();
+    let [lut] = luts.items().unwrap() else {
+        panic!("one item");
+    };
+    let descriptor = lut.element(tags::LUT_DESCRIPTOR).unwrap();
+    assert_eq!(descriptor.to_multi_int::<u16>().unwrap(), [4096, 0, 16]);
+    // The table as it is in the file, after its header.
+    let header = [&[0x28, 0, 0x06, 0x30][..], b"lt", &[0, 0x20]].concat();
+    let at = bytes.windows(8).position(|w| w == header).unwrap() + 8;
+    let table = lut.element(tags::LUT_DATA).unwrap();
+    assert_eq!(table.to_bytes().unwrap()[..], bytes[at..at + 8192]);
     let (decoder, _) = decode(&bytes, &index_of(&bytes), 0);
     assert_eq!(decoder.warning(), None, "every sample fits in 12 bits");
     assert_grey_matches("dx_unknown_vrs_deep_codestream.dcm", &bytes);
