@@ -138,7 +138,7 @@ const same = (a, b, what) => F.assertBytesEqual(new Uint8Array(a), new Uint8Arra
 
 test("formats: a format by kind; a video is in none", (t) => {
   const formats = preparerOf(t).formats();
-  assert.deepEqual(formats, { index: "index/1", thumb: "thumb/1", frames: "frames/1", volume: "volume/1" });
+  assert.deepEqual(formats, { index: "index/2", thumb: "thumb/2", frames: "frames/2", volume: "volume/2" });
 });
 
 test("uncompressed frames are not planned, nor what decodes as fast as it reads", (t) => {
@@ -511,7 +511,7 @@ test("volume asked for MPR (`volumes`): also one that is its frames in order, wi
     const [item] = byKind(preparer.plan(study.instances, study.headers, LISTED, { volumes: "mpr" }), "volume");
     const [asset] = await runs(preparer, item, study);
     assert.deepEqual(asset.key, { kind: "volume", uid: series }, name);
-    assert.equal(asset.format, "volume/1");
+    assert.equal(asset.format, "volume/2");
     assert.ok(item.memoryBytes >= 2 * item.produces[0].bytes && item.memoryBytes < 4 * item.produces[0].bytes + 64 * 1024 * 1024, name);
     const source = await sourceOf(t, files);
     const of = { studyInstanceUID: JSON.parse(wasm.readJson(files[0].bytes)).StudyInstanceUID, seriesInstanceUID: series };

@@ -149,8 +149,9 @@ public final class Dcmnorm {
 
     /**
      * The frames of a file whose stored bytes have something wrong with them, in the order of the frames. Ask this of the
-     * source of a transcode: its frames look whole. Only JPEG 2000 frames are checked, without decoding them; one that
-     * isn't listed has everything.
+     * source of a transcode: its frames look whole. A JPEG 2000 frame that isn't listed has everything. Of JPEG and
+     * JPEG-LS frames only the bit depth is checked, and others aren't. A frame is decoded only if its codestream is
+     * deeper than BitsStored.
      */
     public static List<FrameWarning> frameWarnings(Path input) throws DcmnormException {
         return parseFrameWarnings(nativeFrameWarnings(input.toString(), null, null));

@@ -14,6 +14,7 @@ pub mod dataset_api;
 #[cfg(test)]
 mod dataset_conformance_tests;
 pub mod dataset_tree;
+mod deep_samples;
 mod derived_object;
 mod dicomdir;
 #[cfg(not(target_arch = "wasm32"))]

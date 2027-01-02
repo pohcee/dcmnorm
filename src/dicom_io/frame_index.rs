@@ -23,7 +23,9 @@ use super::io::{
     is_htj2k_transfer_syntax, is_jpeg2000_transfer_syntax, is_jpeg_ls_transfer_syntax,
     is_jpeg_xl_transfer_syntax, normalize_transfer_syntax_uid,
 };
-use super::render::{resolve_default_window, resolve_grayscale_invert, resolve_rescale};
+use super::render::{
+    has_embedded_overlay, resolve_default_window, resolve_grayscale_invert, resolve_rescale,
+};
 use super::types::ReadError;
 
 /// How `index_frames` reads the source.
@@ -93,6 +95,8 @@ pub struct PixelFacts {
     /// Native 8-bit Pixel Data stored as OW in Explicit VR Big Endian: each 16-bit word's two
     /// bytes are swapped (samples 0 and 1 stored as `[s1, s0]`). The decoders undo it.
     pub byte_swapped: bool,
+    /// An overlay lies in the bits of each sample above BitsStored (retired in 2004). They are no part of the value.
+    pub overlay_in_pixels: bool,
 }
 
 /// Per-frame grey values: one entry per frame; NaN for an absent window.
@@ -1541,6 +1545,7 @@ pub(super) fn pixel_facts(
         has_icc_profile: has_bytes(object.get(tags::ICC_PROFILE)) || optical_path_icc,
         has_modality_lut_sequence: object.get(tags::MODALITY_LUT_SEQUENCE).is_some(),
         byte_swapped: false,
+        overlay_in_pixels: has_embedded_overlay(object),
     }
 }
 

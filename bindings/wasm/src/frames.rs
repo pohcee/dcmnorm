@@ -44,6 +44,8 @@ export interface PixelFacts {
   encapsulated: boolean; hasIccProfile: boolean; hasModalityLutSequence: boolean;
   /** Native 8-bit OW in Explicit VR Big Endian: bytes swapped within 16-bit words (absent = false). */
   byteSwapped?: boolean;
+  /** An overlay lies in the bits of each sample above BitsStored (absent = false). */
+  overlayInPixels?: boolean;
 }
 
 /** Grey only; one entry per frame; NaN = absent. */
@@ -204,6 +206,8 @@ struct FactsJs {
     has_modality_lut_sequence: bool,
     #[serde(default)]
     byte_swapped: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    overlay_in_pixels: bool,
 }
 
 impl From<&PixelFacts> for FactsJs {
@@ -224,6 +228,7 @@ impl From<&PixelFacts> for FactsJs {
             has_icc_profile: f.has_icc_profile,
             has_modality_lut_sequence: f.has_modality_lut_sequence,
             byte_swapped: f.byte_swapped,
+            overlay_in_pixels: f.overlay_in_pixels,
         }
     }
 }
@@ -246,6 +251,7 @@ impl From<FactsJs> for PixelFacts {
             has_icc_profile: f.has_icc_profile,
             has_modality_lut_sequence: f.has_modality_lut_sequence,
             byte_swapped: f.byte_swapped,
+            overlay_in_pixels: f.overlay_in_pixels,
         }
     }
 }
@@ -552,7 +558,7 @@ impl JsFrameDecoder {
 
     /// What was wrong with the last frame given to `decodeInto`, which decoded it nevertheless; `undefined` if nothing.
     /// `"end_marker_missing"`: its JPEG 2000 codestream lacks only the end marker (EOC), and its samples are right.
-    /// `"bit_depth_uncertain"`: its JPEG 2000 samples are deeper than BitsStored says, and some need that. They are given as the
+    /// `"bit_depth_uncertain"`: its JPEG 2000, JPEG or JPEG-LS samples are deeper than BitsStored says, and some need that. They are given as the
     /// codestream has them, but the window of the header may be about other values.
     /// `"color_order_uncertain"`: the header says RGB, and its JPEG 2000 codestream packs the colors into one 24-bit component.
     /// Red and blue may be swapped.

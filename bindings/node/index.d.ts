@@ -165,7 +165,7 @@ export declare class FrameDecoder {
   /**
    * What was wrong with the last frame decoded, which was decoded nevertheless; null if nothing.
    * `'end_marker_missing'`: its JPEG 2000 codestream lacks only the end marker (EOC), and its samples are right.
-   * `'bit_depth_uncertain'`: its JPEG 2000 samples are deeper than BitsStored says, and some need that. They are given as the
+   * `'bit_depth_uncertain'`: its JPEG 2000, JPEG or JPEG-LS samples are deeper than BitsStored says, and some need that. They are given as the
    * codestream has them, but the window of the header may be about other values.
    * `'color_order_uncertain'`: the header says RGB, and its JPEG 2000 codestream packs the colors into one 24-bit component.
    * Red and blue may be swapped.
@@ -1004,6 +1004,8 @@ export interface PixelFacts {
    * false).
    */
   byteSwapped?: boolean
+  /** An overlay lies in the bits of each sample above BitsStored (absent = false). */
+  overlayInPixels?: boolean
 }
 
 /** An object made of points: its description and all points in one list. */

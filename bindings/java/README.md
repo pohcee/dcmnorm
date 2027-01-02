@@ -162,8 +162,9 @@ be inside each other; more are a `DcmnormException` too.
   Converting a video corrects NumberOfFrames to the frames that are there, without a warning;
   ask `videoFrameCountNote` about the file first if you need to know about missing frames.
 - `Dcmnorm.frameWarnings(Path | byte[] | InputStream) -> List<FrameWarning>` - the frames whose stored bytes have something
-  wrong with them: `getFrameIndex()` and `getWarning()`, as that of `FrameDecoder`. Only JPEG 2000 frames are checked,
-  without decoding them; one that isn't listed has everything. `RenderedFrame` and `RenderedPixels` have the
+  wrong with them: `getFrameIndex()` and `getWarning()`, as that of `FrameDecoder`. A JPEG 2000 frame that isn't
+  listed has everything. Of JPEG and JPEG-LS frames only the bit depth is checked, and others aren't. A frame is
+  decoded only if its codestream is deeper than BitsStored. `RenderedFrame` and `RenderedPixels` have the
   `getWarning()` of their frame.
 - `Dcmnorm.videoFrameCountNote(filePath) -> String` - what to know before relying on the frames of
   a video: that NumberOfFrames is not the number the video stream holds (the one that counts when
@@ -397,7 +398,7 @@ ShortBuffer samples = ByteBuffer.wrap(frame.getData()).order(ByteOrder.LITTLE_EN
   between frames; holds native memory, so close it (try-with-resources), like
   `DicomVolumeHandle`. `getWarning()` says what was wrong with the last frame, which was decoded
   nevertheless, and is null if nothing was: `"end_marker_missing"` (a JPEG 2000 codestream that lacks only its end marker; the samples are right),
-  `"bit_depth_uncertain"` (samples deeper than BitsStored, given as the JPEG 2000 codestream has them; the header's window may be about other values),
+  `"bit_depth_uncertain"` (samples deeper than BitsStored, given as the JPEG 2000, JPEG or JPEG-LS codestream has them; the header's window may be about other values),
   `"color_order_uncertain"` (RGB packed into one 24-bit JPEG 2000 component; red and blue may be swapped),
   `"completeness_unknown"` (it can't be told whether image data is missing) or `"image_data_missing"` (part of the JPEG 2000 image data isn't there: less detail than there should be, or blank
   parts, so say so wherever it is shown). A frame that is cut off gives this too, if a tile-part of it is there in

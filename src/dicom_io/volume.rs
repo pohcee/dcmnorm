@@ -27,8 +27,8 @@ use super::io::{read_dicom_file, read_dicom_file_deferring_bulk_data};
 #[cfg(not(target_arch = "wasm32"))]
 use super::render::RenderMetadata;
 use super::render::{
-    apply_explicit_window, decode_frame_grayscale_values, encode_rendered_frame,
-    ensure_native_render_object, jpeg2000_frame_defect, RenderedFramePixels,
+    apply_explicit_window, decode_frame_grayscale_values, decoded_frame_defect,
+    encode_rendered_frame, ensure_native_render_object, RenderedFramePixels,
 };
 pub use super::render::{RenderFrameOutput, RenderOutputFormat};
 use super::types::{ReadError, RenderError};
@@ -551,7 +551,7 @@ fn read_source_slice(path: &Path) -> Result<(SourceSlice, Vec<f32>), VolumeError
     let series_instance_uid = read_optional_str(&object, tags::SERIES_INSTANCE_UID);
     let study_instance_uid = read_optional_str(&object, tags::STUDY_INSTANCE_UID);
     let (metadata, values) = decode_frame_grayscale_values(&object, 0)?;
-    let defect = jpeg2000_frame_defect(&object, 0);
+    let defect = decoded_frame_defect(&object, 0, &metadata);
     drop(object);
     if !matches!(
         metadata.photometric_interpretation.as_str(),
@@ -581,19 +581,9 @@ fn read_source_slice(path: &Path) -> Result<(SourceSlice, Vec<f32>), VolumeError
     ))
 }
 
-/// Adds what is wrong with the frames of `object` that `planes` are to be filled from.
-fn note_defects(
-    object: &DefaultDicomObject,
-    planes: &[(usize, &mut [f32])],
-    defects: &Mutex<Vec<Option<Defect>>>,
-) {
-    let found = planes
-        .iter()
-        .map(|(frame, _)| jpeg2000_frame_defect(object, *frame))
-        .filter(Option::is_some)
-        .collect::<Vec<_>>();
-    if let (false, Ok(mut defects)) = (found.is_empty(), defects.lock()) {
-        defects.extend(found);
+fn note_defect(defect: Option<Defect>, defects: &Mutex<Vec<Option<Defect>>>) {
+    if let (Some(_), Ok(mut defects)) = (defect, defects.lock()) {
+        defects.push(defect);
     }
 }
 
@@ -1168,16 +1158,17 @@ pub fn build_volume_from_objects(objects: &[&DefaultDicomObject]) -> Result<Volu
 
         let decode_file =
             |(file, planes): (usize, Vec<(usize, &mut [f32])>)| -> Result<(), VolumeError> {
-                note_defects(objects[file], &planes, &defects);
+                let source = objects[file];
                 let object = if planes.len() > 1 {
-                    ensure_native_render_object(objects[file])?
+                    ensure_native_render_object(source)?
                 } else {
-                    std::borrow::Cow::Borrowed(objects[file])
+                    std::borrow::Cow::Borrowed(source)
                 };
                 let object = object.as_ref();
                 let decode_frame =
                     |(frame, plane): (usize, &mut [f32])| -> Result<(), VolumeError> {
                         let (metadata, values) = decode_frame_grayscale_values(object, frame)?;
+                        note_defect(decoded_frame_defect(source, frame, &metadata), &defects);
                         if !matches!(
                             metadata.photometric_interpretation.as_str(),
                             "MONOCHROME1" | "MONOCHROME2"
@@ -1350,19 +1341,19 @@ fn build_volume_from_frames<P: AsRef<Path> + Sync>(
             .enumerate()
             .filter(|(_, planes)| !planes.is_empty())
             .try_for_each(|(file, planes)| -> Result<(), VolumeError> {
-                let object = read_dicom_file(file_paths[file].as_ref())?;
-                note_defects(&object, &planes, &defects);
+                let source = &read_dicom_file(file_paths[file].as_ref())?;
                 // A compressed multi-frame object is decompressed once, not once per frame.
                 let object = if planes.len() > 1 {
-                    ensure_native_render_object(&object)?
+                    ensure_native_render_object(source)?
                 } else {
-                    std::borrow::Cow::Borrowed(&object)
+                    std::borrow::Cow::Borrowed(source)
                 };
                 let object = object.as_ref();
                 planes
                     .into_par_iter()
                     .try_for_each(|(frame, plane)| -> Result<(), VolumeError> {
                         let (metadata, values) = decode_frame_grayscale_values(object, frame)?;
+                        note_defect(decoded_frame_defect(source, frame, &metadata), &defects);
                         if !matches!(
                             metadata.photometric_interpretation.as_str(),
                             "MONOCHROME1" | "MONOCHROME2"
