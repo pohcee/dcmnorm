@@ -320,7 +320,15 @@ function cyclesByName(members) {
       const found = numbersIn(one)[n];
       return found ? [{ ...one, count: Number(found[0]), name: `${one.name.slice(0, found.index)}#${one.name.slice(found.index + found[0].length)}` }] : [];
     });
-    left = left.filter(take(counted, (cycle) => isWhole(cycle) && runs(cycle)));
+    // Two cycles may be numbered one after the other: the next one starts where the number jumps or the percentage starts over.
+    counted.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : a.count - b.count));
+    let cycle = 0;
+    const apart = counted.map((one, i) => {
+      const last = counted[i - 1];
+      if (last && (one.name !== last.name || one.count !== last.count + 1 || Math.abs(one.percent - last.percent) > 50)) cycle += 1;
+      return { ...one, name: cycle };
+    });
+    left = left.filter(take(apart, (phases) => isWhole(phases) && runs(phases)));
   }
   return whole.map((cycle) => cycle.map(({ member, percent }) => [member, percent]));
 }

@@ -77,6 +77,10 @@ test("a breathing-gated CT whose phases only the series' names tell, and percent
   const counted = study(...numbered(3).reverse(), ...numbered(13, 1, 301));
   assert.deepEqual([scan(counted, 0).points.length, scan(counted, 0).at("1.9.2"), scan(counted, 0).at("1.0.2"), scan(counted, 10).at("1.12.1")], [10, { t: 0, k: 2 }, { t: 9, k: 2 }, { t: 2, k: 1 }]);
   assert.equal(scan(study(...numbered(12, -1))).points.length, 10, "counted down");
+  for (const [name, ...two] of [["one after the other", numbered(3), numbered(13)], ["with a gap", numbered(103), numbered(3)], ["both down", numbered(12, -1), numbered(22, -1)]]) {
+    const after = study(...two.flat());
+    assert.deepEqual([scan(after, 0).at("1.9.2"), scan(after, 0).at("1.10.2"), scan(after, 10).at("1.10.2"), scan(after, 10).at("1.19.2")], [{ t: 9, k: 2 }, null, { t: 0, k: 2 }, { t: 9, k: 2 }], `two cycles, ${name}`);
+  }
   not("numbers that don't run with the phases", ...numbered(3).map((one, i) => ({ ...one, description: one.description.replace(/I\d+/, `I${[5, 9, 2, 7, 1, 8, 3, 6, 4, 0][i]}`) })));
   not("decimals", ...[0, 25, 50, 75].map((p, i) => phase(`I0.${i + 1} Gated ${p}%`)));
   not("two numbers that run", ...[0, 25, 50, 75].map((p, i) => phase(`S${i} I${i} Gated ${p}%`)));
