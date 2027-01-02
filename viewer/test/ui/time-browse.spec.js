@@ -323,6 +323,49 @@ test("a window that nobody gave stays while the volume plays", async ({ page }, 
   expect(await center()).toBe(before);
 });
 
+for (const [name, files] of Object.entries(KINDS)) {
+  if (name === "one enhanced object") continue;
+  test(`more of the study comes while its volume is stepped and played: the pane stays at its time point, ${name}`, async ({ page }, testInfo) => {
+    await open(page, testInfo, await files(await kit()));
+    await enter(page, "coronal");
+    // What the grid does with each pane when the study's metadata was read again (reindexStudySeries).
+    const arrive = () => inPane(page, (c) => { c.followShownImage(); return c.time.place().t; });
+    await bar(page).locator(".time-next").click();
+    await bar(page).locator(".time-next").click();
+    await says(page, "Time 3/5");
+    expect(await arrive()).toBe(2);
+    await noteVolumes(page);
+    await inPane(page, (c) => {
+      c.playbackFps = 20;
+      c.comes = setInterval(() => c.followShownImage(), 30);
+    });
+    await bar(page).locator(".time-play").click();
+    await expect.poll(async () => (await seenVolumes(page)).length, { timeout: 20000 }).toBeGreaterThan(11);
+    expect(inTurn(await seenVolumes(page), 5)).toBe(true);
+    await inPane(page, (c) => clearInterval(c.comes));
+  });
+}
+
+test("playing asks for a volume that is neither there nor on its way", async ({ page }, testInfo) => {
+  const { timeScan } = await kit();
+  await open(page, testInfo, timeScan());
+  await enter(page, "coronal");
+  await noteVolumes(page);
+  await inPane(page, (c) => { c.playbackFps = 20; });
+  await bar(page).locator(".time-play").click();
+  await expect.poll(async () => (await seenVolumes(page)).length, { timeout: 20000 }).toBeGreaterThan(5);
+  // Another time point is chosen without a word to MPR.
+  await expect.poll(() => inPane(page, (c) => {
+    const { mprController: m, time } = c;
+    if (m.timePointState() !== "shown") return false;
+    const { scan } = time;
+    c.selectedSeriesImageIndex = scan.image((time.place().t + 2) % 5, 0).imageIndex;
+    c.seenVolumes = [];
+    return m.timePointState() === "loading";
+  })).toBe(true);
+  await expect.poll(async () => (await seenVolumes(page)).length, { timeout: 20000 }).toBeGreaterThan(5);
+});
+
 test("playing waits for the first volume, and stops where there is none", async ({ page }, testInfo) => {
   const { timeScan } = await kit();
   await open(page, testInfo, timeScan());
@@ -451,6 +494,34 @@ test("playing in MPR passes over a time point that has no volume", async ({ page
   const seen = await seenVolumes(page);
   expect(seen).not.toContain(2);
   expect(new Set(seen)).toEqual(new Set([0, 1, 3, 4]));
+  // It can be had after all: it takes its place while the others play on.
+  await inPane(page, (c) => {
+    delete c.mprController.fetchVolume;
+    DV.TimeVolumes.RETRY_MS = 0;
+    c.seenVolumes = [];
+  });
+  await expect.poll(async () => (await seenVolumes(page)).includes(2), { timeout: 20000 }).toBe(true);
+});
+
+test("a prefetch that is called off takes no time point from the cine", async ({ page }, testInfo) => {
+  const { timeScan } = await kit();
+  await open(page, testInfo, timeScan());
+  await enter(page, "coronal");
+  await noteVolumes(page);
+  await inPane(page, (c) => {
+    c.playbackFps = 20;
+    const fetchVolume = c.mprController.fetchVolume;
+    const cancelled = new Set();
+    c.mprController.fetchVolume = function (series, slices, options) {
+      const { sop } = slices[0];
+      if (cancelled.has(sop)) return fetchVolume.call(this, series, slices, options);
+      cancelled.add(sop);
+      return Promise.reject(Object.assign(new Error("cancelled"), { code: "CANCELLED" }));
+    };
+  });
+  await bar(page).locator(".time-play").click();
+  await expect.poll(async () => (await seenVolumes(page)).length, { timeout: 20000 }).toBeGreaterThan(8);
+  expect(inTurn(await seenVolumes(page), 5)).toBe(true);
 });
 
 test("a time point whose volume can't be made says so, and the others go on", async ({ page }, testInfo) => {
