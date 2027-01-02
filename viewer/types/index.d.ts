@@ -2,6 +2,7 @@
 import type {
   AnnotationLabel,
   AnnotationSummary,
+  CommandId,
   Feature,
   HostStation,
   Identity,
@@ -33,7 +34,9 @@ import type {
   OverlayRulesChange,
   StudyRoleWords,
   ViewerStores,
+  ViewPart,
   ViewPlace,
+  ViewReference,
   WorkerReadable,
 } from "./contract.js";
 
@@ -219,7 +222,28 @@ export interface ViewerSession {
     focusAll(): void;
   };
   /** What the panes show, as an extension has it. Feature "page-view". */
-  readonly view: PaneViews;
+  readonly view: PaneViews & {
+    /** `pane`: that pane, which becomes the active one; `false` when there is none of that number. Feature "pane-control". */
+    open(reference: ViewReference, options?: { onMissing?(parts: ViewPart[]): void; pane?: number }): Promise<boolean>;
+  };
+  /**
+   * A pane's cine, through the frames of its image or the time points of its scan, also in MPR and 3D. `pane`: its number, as
+   * `view.state().pane`; without one the active pane. Feature "pane-control".
+   */
+  readonly playback: {
+    /** -> whether it plays: `false` when there is nothing to play. `fps`: images or time points a second, up to 120; else the pane's own rate. */
+    start(options?: { pane?: number; fps?: number }): boolean;
+    /** Without `pane`: all of them. */
+    stop(options?: { pane?: number }): void;
+    /** `index`: from 0. null when there is no such pane. */
+    state(pane?: number): { playing: boolean; canPlay: boolean; of: "time" | "frames"; index: number; count: number; fps: number | null } | null;
+  };
+  /**
+   * Does what a key does (`config.shortcuts`), by the command's name: for dictation, a foot pedal, a button of the host's. `pane` becomes
+   * the active one. -> whether the command was for what the pane shows: `false` also for one that the config switches off. A name that is
+   * no command's throws a TypeError. Feature "pane-control".
+   */
+  readonly commands: { run(id: CommandId, options?: { pane?: number }): boolean };
   /** The segmentations of the study and of the priors that are open, as an extension has them. Feature "segmentations". */
   readonly segmentations: Segmentations;
   /** The parametric maps, likewise. Feature "parametric-maps". */

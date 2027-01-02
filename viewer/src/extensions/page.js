@@ -16,6 +16,7 @@
 //
 // The host listens to the same (the session's own `on`, hear()), with extensions or without, and is given what there is to
 // read: first as it is, then whenever it is another, of one study after the other.
+import { createPaneControl } from "./pane-control.js";
 import { viewerConfig } from "../config/apply.js";
 import { keyOfEvent } from "../config/schema.js";
 import { createRegistry, OPENED } from "./registry.js";
@@ -549,6 +550,7 @@ const pageView = (none, ask) => {
     return none;
   }
 };
+const control = createPaneControl({ DV, gridOf: () => session && session.grid });
 const pageMaps = () => {
   if (!session || !session.grid) throw Object.assign(new Error("no study is open"), { code: "DV_PM_GRID" });
   return session.view.maps;
@@ -715,8 +717,10 @@ const api = {
   /** What the panes show, for the page (session.view), as ctx.session.view. */
   view: Object.freeze({
     state: (pane) => pageView(null, ({ view }) => structuredClone(view.state(structuredClone(pane)))),
-    open: async (reference, { onMissing } = {}) => {
+    open: async (reference, { onMissing, pane } = {}) => {
       if (onMissing !== undefined && typeof onMissing !== "function") throw new TypeError("view.open: onMissing is not a function");
+      if (pane !== undefined && !(Number.isInteger(pane) && pane >= 0)) throw new TypeError("view.open: pane is a pane's number");
+      if (pane !== undefined && !control.activate(pane)) return false;
       const given = structuredClone(reference);
       const failed = (error) => console.error("[viewer] onMissing of session.view.open failed:", error);
       const told = (parts) => {
@@ -733,6 +737,10 @@ const api = {
       return pageView(null, (mine) => mine.askView.capture(given).catch(failedAs(null)));
     },
   }),
+
+  /** What the reader does with the toolbar and the keys, for the page (session.playback, session.commands). */
+  playback: control.playback,
+  commands: control.commands,
 
   /** The segmentations for the page around the viewer (session.segmentations), as ctx.session.segmentations. */
   segmentations: Object.freeze({
