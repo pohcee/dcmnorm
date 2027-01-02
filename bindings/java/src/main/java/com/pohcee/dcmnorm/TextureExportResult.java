@@ -209,7 +209,7 @@ public final class TextureExportResult {
 
     /** What was wrong with a source frame that was decoded nevertheless, as {@link
      * FrameDecoder#getWarning()} (the worst, if there are several: {@code "image_data_missing"}
-     * before {@code "completeness_unknown"} before {@code "end_marker_missing"}); null if nothing. */
+     * before {@code "completeness_unknown"} before {@code "color_order_uncertain"} before {@code "bit_depth_uncertain"} before {@code "end_marker_missing"}); null if nothing. */
     public String getWarning() {
         return warning;
     }

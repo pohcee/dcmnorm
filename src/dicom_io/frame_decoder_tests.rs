@@ -12,6 +12,7 @@ use dcmnorm_dictionary::{tags, uids};
 use dcmnorm_encoding::transfer_syntax::TransferSyntaxIndex;
 use dcmnorm_object::DefaultDicomObject;
 
+use super::consistency::check_dicom_logic;
 use super::frame_decoder::{
     frame_decoder_support, single_frame_part10, FrameDecodeError, FrameDecoder, FrameSampleFormat,
 };
@@ -22,7 +23,7 @@ use super::frame_index::{index_frames, FrameIndex, IndexFramesOptions, PixelFact
 use super::io::{read_dicom_bytes, transcode_dicom_bytes, write_dicom_bytes};
 use super::render::{
     decode_frame_grayscale_values, decode_frame_rgb_values, decode_frame_texture_rgb_values,
-    render_dicom_frame, RenderOutputFormat, RenderPipelineOptions,
+    frame_warning, render_dicom_frame, RenderOutputFormat, RenderPipelineOptions,
 };
 use super::test_support::{
     native_part10, write_synthetic_enhanced, SyntheticStack, EXPLICIT_VR_BIG_ENDIAN,
@@ -113,16 +114,6 @@ fn assert_grey_matches(name: &str, bytes: &[u8]) {
     }
 }
 
-/// Whether `decode_into` turns frame 0 down as `codestream_mismatch`.
-fn codestream_mismatch(bytes: &[u8], index: &FrameIndex) -> bool {
-    let mut decoder = FrameDecoder::new(index.pixel.as_ref().unwrap()).unwrap();
-    let mut out = vec![0u8; decoder.frame_bytes()];
-    matches!(
-        decoder.decode_into(&span_bytes(bytes, index, 0), &mut out),
-        Err(FrameDecodeError::Unsupported("codestream_mismatch"))
-    )
-}
-
 #[test]
 fn matches_legacy_grayscale() {
     let required = [
@@ -133,10 +124,11 @@ fn matches_legacy_grayscale() {
         "mr_jpeg2000_lossless.dcm",
         "jpeg_extended_12bit.dcm",
         "dx.dcm",
+        // BitsStored 14 over a deeper JPEG 2000 codestream.
+        "dx2.dcm",
     ];
     let mut checked = Vec::new();
     let mut lut_skipped = Vec::new();
-    let mut mismatched = Vec::new();
     for path in dcm_fixtures() {
         let name = path.file_name().unwrap().to_str().unwrap().to_owned();
         let bytes = std::fs::read(&path).unwrap();
@@ -163,12 +155,6 @@ fn matches_legacy_grayscale() {
             // Today's path can't decode it either (a damaged fixture).
             continue;
         }
-        if codestream_mismatch(&bytes, &index) {
-            // The legacy route corrects the attributes first (dx2.dcm: BitsStored 14 over a
-            // wider codestream).
-            mismatched.push(name);
-            continue;
-        }
         assert_grey_matches(&name, &bytes);
         checked.push(name);
     }
@@ -179,7 +165,6 @@ fn matches_legacy_grayscale() {
         lut_skipped.iter().any(|n| n == "modality_lut_sequence.dcm"),
         "{lut_skipped:?}"
     );
-    assert_eq!(mismatched, ["dx2.dcm"]);
 
     for name in ["mr.dcm", "ct.dcm"] {
         let source = std::fs::read(fixture(name)).unwrap();
@@ -246,12 +231,10 @@ fn native_signed_8bit_matches_legacy() {
 
 #[cfg(feature = "render")]
 #[test]
-fn dx2_takes_the_legacy_route() {
-    // dx2.dcm declares BitsStored 14 over a wider JPEG 2000 codestream: decode_into turns it
-    // down, and the frame as its own object renders as the whole file's frame does.
+fn dx2_renders_the_same_as_its_own_object() {
+    // dx2.dcm declares BitsStored 14 over a wider JPEG 2000 codestream.
     let bytes = std::fs::read(fixture("dx2.dcm")).unwrap();
     let index = index_of(&bytes);
-    assert!(codestream_mismatch(&bytes, &index));
     let facts = index.pixel.as_ref().unwrap();
     let single =
         single_frame_part10(&index.header, 0, &span_bytes(&bytes, &index, 0), facts).unwrap();
@@ -1188,4 +1171,173 @@ fn single_frame_part10_gives_a_full_frame_of_the_second_path_that_paths_profile(
     assert_eq!(promoted_profile(&object, 19), b"profile-A!");
     assert_eq!(promoted_profile(&object, 20), b"profile-B!");
     assert_eq!(promoted_profile(&object, 39), b"profile-B!");
+}
+
+/// 16-bit samples as JPEG 2000 (`uid`) whose header then says 12 bits stored.
+fn sixteen_bit_codestream_over_twelve(samples: &[u16], signed: bool, uid: &str) -> Vec<u8> {
+    let mut object = read_dicom_bytes(native_part10(1, samples.len() as u16, 16, 1)).unwrap();
+    let number = |tag, value: u16| DataElement::new(tag, VR::US, PrimitiveValue::from(value));
+    object.put(number(tags::PIXEL_REPRESENTATION, u16::from(signed)));
+    object.put(DataElement::new(
+        tags::PIXEL_DATA,
+        VR::OW,
+        PrimitiveValue::U16(samples.iter().copied().collect()),
+    ));
+    let native = write_dicom_bytes(&mut object).unwrap();
+    let mut object = read_dicom_bytes(transcode_dicom_bytes(native, uid).unwrap()).unwrap();
+    object.put(number(tags::BITS_STORED, 12));
+    object.put(number(tags::HIGH_BIT, 11));
+    write_dicom_bytes(&mut object).unwrap()
+}
+
+#[test]
+fn a_codestream_deeper_than_bits_stored_is_decoded_as_the_codestream_says() {
+    for uid in [J2K, HTJ2K] {
+        let uncertain = Some("bit_depth_uncertain");
+        for (samples, signed, warning) in [
+            (vec![0u16, 1, 2048, 4095], false, None),
+            (vec![0, 1, 4096, 65535], false, uncertain),
+            (vec![0, 1, 2047, 0xF800], true, None),
+            (vec![0, 1, 2048, 0xFFFF], true, uncertain),
+            (vec![0, 1, 0xF7FF, 0x8000], true, uncertain),
+        ] {
+            let bytes = sixteen_bit_codestream_over_twelve(&samples, signed, uid);
+            let index = index_of(&bytes);
+            let (decoder, out) = decode(&bytes, &index, 0);
+            assert_eq!(decoder.warning(), warning, "{uid} {samples:?}");
+            let object = read_dicom_bytes(&bytes).unwrap();
+            assert_eq!(frame_warning(&object, 0), warning);
+            let report = check_dicom_logic(&object);
+            let found = report.findings.iter().map(|finding| finding.rule_id);
+            assert!(
+                found
+                    .collect::<Vec<_>>()
+                    .contains(&"pixel/jpeg2000-deeper-than-bits-stored"),
+                "{uid}"
+            );
+            let got: Vec<u16> = out
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&c| u16::from_le_bytes(c))
+                .collect();
+            assert_eq!(got, samples, "{uid} signed={signed}");
+            assert_grey_matches(uid, &bytes);
+        }
+    }
+}
+
+/// A made-up X-ray with the faults of files that some converters write: 16-bit samples in the codestream over BitsStored
+/// 12, and the VRs "xs" and "lt" with 2-byte lengths.
+#[test]
+fn an_x_ray_with_unknown_vrs_and_a_deeper_codestream_opens() {
+    let bytes = std::fs::read(fixture("dx_unknown_vrs_deep_codestream.dcm")).unwrap();
+    let object = read_dicom_bytes(&bytes).unwrap();
+    let largest = object.element(tags::LARGEST_IMAGE_PIXEL_VALUE).unwrap();
+    assert_eq!((largest.vr(), largest.uint16().unwrap()), (VR::US, 4095));
+    let luts = object.element(tags::VOILUT_SEQUENCE).unwrap();
+    let [lut] = luts.items().unwrap() else {
+        panic!("one item");
+    };
+    let descriptor = lut.element(tags::LUT_DESCRIPTOR).unwrap();
+    assert_eq!(descriptor.to_multi_int::<u16>().unwrap(), [4096, 0, 16]);
+    // The table as it is in the file, after its header.
+    let header = [&[0x28, 0, 0x06, 0x30][..], b"lt", &[0, 0x20]].concat();
+    let at = bytes.windows(8).position(|w| w == header).unwrap() + 8;
+    let table = lut.element(tags::LUT_DATA).unwrap();
+    assert_eq!(table.to_bytes().unwrap()[..], bytes[at..at + 8192]);
+    let (decoder, _) = decode(&bytes, &index_of(&bytes), 0);
+    assert_eq!(decoder.warning(), None, "every sample fits in 12 bits");
+    assert_grey_matches("dx_unknown_vrs_deep_codestream.dcm", &bytes);
+}
+
+/// RGB in the header, and one component of 24 bits in the codestream.
+#[test]
+fn colors_packed_into_one_component_are_unpacked() {
+    let color = |x: u8, y: u8| [x, y, ((u16::from(x) + u16::from(y)) / 2) as u8];
+    let uncertain = Some("color_order_uncertain");
+    for (name, warning) in [
+        ("sc_rgb_in_one_component.dcm", uncertain),
+        ("sc_grey_rgb_in_one_component.dcm", None),
+    ] {
+        let mut expected = Vec::new();
+        for y in 0..160 {
+            for x in 0..192 {
+                let [red, green, mean] = color(x, y);
+                expected.extend(if warning.is_some() {
+                    [red, green, mean]
+                } else {
+                    [mean; 3]
+                });
+            }
+        }
+        let classic = std::fs::read(fixture(name)).unwrap();
+        let mut ht = read_dicom_bytes(&classic).unwrap();
+        let codestream = include_bytes!(
+            "../../crates/dcmnorm-jpeg2000/src/testdata/rgb-in-one-component-htj2k.j2k"
+        );
+        ht.put(DataElement::new(
+            tags::PIXEL_DATA,
+            VR::OB,
+            PixelFragmentSequence::new(Vec::<u32>::new(), vec![codestream.to_vec()]),
+        ));
+        ht.meta_mut().set_transfer_syntax(
+            dcmnorm_transcode::TransferSyntaxRegistry
+                .get(HTJ2K)
+                .unwrap(),
+        );
+        let mut files = vec![classic];
+        if warning.is_some() {
+            files.push(write_dicom_bytes(&mut ht).unwrap());
+        }
+        for bytes in files {
+            let (decoder, out) = decode(&bytes, &index_of(&bytes), 0);
+            assert_eq!(decoder.warning(), warning, "{name}");
+            let rgb: Vec<u8> = out
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .flat_map(|pixel| [pixel[0], pixel[1], pixel[2]])
+                .collect();
+            assert!(rgb == expected, "{name}");
+            assert_rgb_matches(name, &bytes);
+
+            let object = read_dicom_bytes(&bytes).unwrap();
+            assert_eq!(frame_warning(&object, 0), warning);
+            let mut other = object.clone();
+            other.remove_element(tags::BITS_STORED);
+            assert_eq!(frame_warning(&other, 0), warning, "as BitsAllocated");
+            // Nothing is decoded into a buffer that is not of the codestream's size.
+            other.put(DataElement::new(
+                tags::ROWS,
+                VR::US,
+                PrimitiveValue::from(30000u16),
+            ));
+            assert_eq!(frame_warning(&other, 0), None);
+            let rules: Vec<_> = check_dicom_logic(&object)
+                .findings
+                .iter()
+                .map(|finding| finding.rule_id)
+                .collect();
+            assert!(rules.contains(&"pixel/jpeg2000-packed-colors"), "{rules:?}");
+            assert!(!rules.contains(&"pixel/jpeg2000-deeper-than-bits-stored"));
+
+            let native = transcode_dicom_bytes(bytes, uids::EXPLICIT_VR_LITTLE_ENDIAN).unwrap();
+            let native = read_dicom_bytes(native).unwrap();
+            assert_eq!(
+                native
+                    .element(tags::SAMPLES_PER_PIXEL)
+                    .unwrap()
+                    .uint16()
+                    .unwrap(),
+                3
+            );
+            let stored = native
+                .element(tags::PIXEL_DATA)
+                .unwrap()
+                .to_bytes()
+                .unwrap();
+            assert!(stored[..] == expected[..], "{name}");
+        }
+    }
 }

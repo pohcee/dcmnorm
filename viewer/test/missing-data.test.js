@@ -86,3 +86,16 @@ test("prepared frames keep it, and one without has none", async () => {
   assert.equal("warnings" in A.encodeFrames(0, frames.slice(0, 1)).meta, false);
   assert.throws(() => read({ ...asset, meta: { ...asset.meta, warnings: [null] } }, 1), { code: "DV_ASSET_INVALID" });
 });
+
+test("colors packed into one number are decoded, and said to be uncertain unless they are all gray", async (t) => {
+  for (const [name, study, warnings] of [
+    ["sc_rgb_in_one_component.dcm", "2.25.270102992.1", [{ frameIndex: 0, warning: "color_order_uncertain" }]],
+    ["sc_grey_rgb_in_one_component.dcm", "2.25.270102991.1", null],
+  ]) {
+    const source = await open(t, [{ path: name, bytes: F.repoFile(name) }]);
+    const sop = study.replace(/1$/, "3");
+    const { texture } = await source.wsRequest("studies.imageTexture", { studyInstanceUID: study, sopInstanceUID: sop, frameIndex: 0 });
+    assert.equal(texture.warning, warnings ? "color_order_uncertain" : undefined);
+    assert.deepEqual(source.frameWarnings(study, sop), warnings);
+  }
+});

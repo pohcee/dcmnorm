@@ -4,7 +4,7 @@ import java.util.Objects;
 
 /**
  * Decodes the frames of one source straight to stored samples ({@code "uint16"} / {@code
- * "int16"} grey, little-endian, masked to BitsStored and sign-extended) or {@code "rgba8"} - the
+ * "int16"} grey, little-endian, masked to BitsStored and sign-extended (JPEG 2000: to the depth of the codestream if that is greater)) or {@code "rgba8"} - the
  * decoder of the Node, Python and WebAssembly bindings. A span is the bytes of one {@link
  * FrameIndex} span, read from the source. Keeps a scratch buffer between frames.
  *
@@ -88,7 +88,11 @@ public final class FrameDecoder implements AutoCloseable {
     /**
      * What was wrong with the last frame decoded, which was decoded nevertheless; null if nothing.
      * {@code "end_marker_missing"}: its JPEG 2000 codestream lacks only the end marker (EOC), and
-     * its samples are right. {@code "completeness_unknown"}: it can't be told whether part of its
+     * its samples are right. {@code "bit_depth_uncertain"}: its JPEG 2000 samples are deeper than
+     * BitsStored says, and some need that; they are given as the codestream has them, but the window of
+     * the header may be about other values. {@code "color_order_uncertain"}: the header says RGB, and its
+     * JPEG 2000 codestream packs the colors into one 24-bit component; red and blue may be swapped.
+     * {@code "completeness_unknown"}: it can't be told whether part of its
      * JPEG 2000 image data is missing. {@code "image_data_missing"}: part of its JPEG 2000 image data isn't
      * there, so it has less detail than it should or blank parts. Say so wherever it is shown.
      */

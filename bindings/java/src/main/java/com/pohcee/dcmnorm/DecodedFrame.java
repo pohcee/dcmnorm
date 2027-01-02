@@ -2,7 +2,7 @@ package com.pohcee.dcmnorm;
 
 /**
  * One frame from {@link Dcmnorm#decodeFrame}: stored samples ({@code "uint16"} / {@code "int16"}
- * grey, little-endian, masked to BitsStored and sign-extended; no rescale or window applied) or
+ * grey, little-endian, masked to BitsStored and sign-extended (JPEG 2000: to the depth of the codestream if that is greater); no rescale or window applied) or
  * {@code "rgba8"} (R, G, B, 255 per pixel).
  */
 public final class DecodedFrame {

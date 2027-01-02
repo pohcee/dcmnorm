@@ -111,6 +111,22 @@ impl Siz {
     pub fn max_precision(&self) -> u8 {
         self.precisions.iter().copied().max().unwrap_or(0)
     }
+
+    /// Whether the red, green and blue of each pixel are packed into one 24-bit sample, in a codestream of an image that
+    /// the header says is RGB with three samples of 8 bits. Some writers make such files. PS3.5 8.2.4 doesn't allow it,
+    /// and nothing in the file tells which end of the sample is red: see [`unpack_rgb`].
+    pub fn packs_rgb(
+        &self,
+        samples_per_pixel: u16,
+        bits_allocated: u16,
+        photometric: Option<&str>,
+    ) -> bool {
+        samples_per_pixel == 3
+            && bits_allocated == 8
+            && photometric.is_some_and(|photometric| photometric.trim() == "RGB")
+            && self.precisions == [24]
+            && self.signed == [false]
+    }
 }
 
 /// Reads the SIZ marker segment, which T.800 A.5.1 places right after SOC. Layout: FF51, Lsiz
@@ -144,6 +160,14 @@ pub fn read_siz(codestream: &[u8]) -> Option<Siz> {
         precisions: ssiz.clone().map(|s| (s & 0x7F) + 1).collect(),
         signed: ssiz.map(|s| s & 0x80 != 0).collect(),
     })
+}
+
+/// The red, green and blue of a 24-bit sample (see [`Siz::packs_rgb`]), with red in the high byte (0xRRGGBB), as packed
+/// colors are usually written. Red and blue are the other way round if the writer took the bytes R, G, B for a
+/// little-endian number. So the colors are certain only where red and blue are equal.
+pub fn unpack_rgb(sample: i32) -> [u8; 3] {
+    let [_, red, green, blue] = sample.to_be_bytes();
+    [red, green, blue]
 }
 
 /// The Multiple Component Transformation flag of the main header's COD marker segment (T.800
@@ -347,6 +371,12 @@ pub enum Defect {
     /// It lacks its end marker (EOC) and nothing else, so its samples are right: the tile-part headers prove it (see
     /// [`missing_end_marker`]), or every packet is there.
     EndMarkerMissing,
+    /// Its samples are deeper than BitsStored says, and some need more than that. [`defect`] doesn't give this: it takes
+    /// the header and the samples to tell.
+    BitDepthUncertain,
+    /// The red, green and blue of its pixels are packed into one sample, and which end is red can't be told: red and
+    /// blue may be swapped. [`defect`] doesn't give this either.
+    ColorOrderUncertain,
     /// Whether part of the image is missing can't be told: its headers can't be read. A decoder refuses most of these.
     CompletenessUnknown,
     /// Part of the image isn't there: see [`lacks_image_data`] and [`whole_part_of_cut_off`]. Its samples are not those
@@ -355,10 +385,13 @@ pub enum Defect {
 }
 
 impl Defect {
-    /// `"end_marker_missing"`, `"completeness_unknown"` or `"image_data_missing"`.
+    /// `"end_marker_missing"`, `"bit_depth_uncertain"`, `"color_order_uncertain"`, `"completeness_unknown"` or
+    /// `"image_data_missing"`.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::EndMarkerMissing => "end_marker_missing",
+            Self::BitDepthUncertain => "bit_depth_uncertain",
+            Self::ColorOrderUncertain => "color_order_uncertain",
             Self::CompletenessUnknown => "completeness_unknown",
             Self::ImageDataMissing => "image_data_missing",
         }

@@ -15,7 +15,7 @@ public final class FrameWarning {
         return frameIndex;
     }
 
-    /** {@code "image_data_missing"}, {@code "completeness_unknown"} or {@code "end_marker_missing"}, as {@link
+    /** {@code "image_data_missing"}, {@code "completeness_unknown"}, {@code "color_order_uncertain"}, {@code "bit_depth_uncertain"} or {@code "end_marker_missing"}, as {@link
      * FrameDecoder#getWarning()}. */
     public String getWarning() {
         return warning;

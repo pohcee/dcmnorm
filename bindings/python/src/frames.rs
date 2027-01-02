@@ -628,7 +628,7 @@ fn decode_span(
 }
 
 /// Frame `frame` (0-based) of `source` (a path, or bytes-like) decoded to stored samples
-/// ('uint16' / 'int16' grey, little-endian, masked to BitsStored and sign-extended; no rescale
+/// ('uint16' / 'int16' grey, little-endian, masked to BitsStored and sign-extended (JPEG 2000: to the depth of the codestream if that is greater); no rescale
 /// or window applied) or 'rgba8'. Reads only that frame's span of a file. Pass `index` (from
 /// `index_frames` of the same source) to decode many frames without re-indexing; without it a
 /// 'bad_span' from offset-table spans re-indexes by scanning once. Raises `FrameError`.
@@ -696,7 +696,7 @@ fn frame_decoder_support(pixel: PyRef<'_, PixelFacts>) -> Option<&'static str> {
 }
 
 /// Decodes the frames of one source straight to stored samples ('uint16' / 'int16' grey,
-/// little-endian, masked to BitsStored and sign-extended) or 'rgba8'. Keeps a scratch buffer
+/// little-endian, masked to BitsStored and sign-extended (JPEG 2000: to the depth of the codestream if that is greater)) or 'rgba8'. Keeps a scratch buffer
 /// between frames. The constructor raises `FrameError` with code 'unsupported:<reason>' for a
 /// layout it doesn't handle (render those frames instead) or 'codec' (a frame too large).
 #[pyclass(module = "dcmnorm")]
@@ -744,6 +744,10 @@ impl FrameDecoder {
 
     /// What was wrong with the last frame decoded, which was decoded nevertheless; None if nothing.
     /// 'end_marker_missing': its JPEG 2000 codestream lacks only the end marker (EOC), and its samples are right.
+    /// 'bit_depth_uncertain': its JPEG 2000 samples are deeper than BitsStored says, and some need that. They are given as the
+    /// codestream has them, but the window of the header may be about other values.
+    /// 'color_order_uncertain': the header says RGB, and its JPEG 2000 codestream packs the colors into one 24-bit component.
+    /// Red and blue may be swapped.
     /// 'completeness_unknown': it can't be told whether part of its JPEG 2000 image data is missing.
     /// 'image_data_missing': part of its JPEG 2000 image data isn't there, so it has less detail than it should or
     /// blank parts. Say so wherever it is shown.

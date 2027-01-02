@@ -1807,29 +1807,39 @@ class ViewportController {
     return Array.from({ length: rows * cols }, (_, i) => tiles.cellPosition(i)).some((p) => p && images[p.imageIndex] && test(images[p.imageIndex], p.frameIndex || 0));
   }
 
-  // Says that the picture is of images whose files lack part of their data (the source's frameWarnings). They are shown, as
-  // what is there may be needed, but never without this. It is known once a frame is decoded, so it's asked with every paint.
+  // Says what is wrong with the files of the images that the picture is of (the source's frameWarnings): part of their data is
+  // missing, or their colors or values can't be told for certain. They are shown, as what is there may be needed, but never without
+  // this. It is known once a frame is decoded, so it's asked with every paint. Of several faults, the first here is named.
   _syncDataMissing() {
     const { source } = this;
-    const lacksData = (studyUid, sop, frameIndex) => {
+    const hasFault = (fault, studyUid, sop, frameIndex) => {
       const frames = studyUid && typeof source.frameWarnings === "function" ? source.frameWarnings(studyUid, sop) : null;
-      return !!frames && frames.some((f) => f.warning === "image_data_missing" && (frameIndex === null || f.frameIndex === frameIndex));
+      return !!frames && frames.some((f) => f.warning === fault && (frameIndex === null || f.frameIndex === frameIndex));
     };
     const slide = this.slideViewport && this.slideViewport.active ? this.slideViewport : null;
+    const isOne = !slide && !(this.mprController && this.mprController.active) && !(this.tileMode && this.tileMode.active);
+    const shows = (fault) => {
+      if (slide) return slide.shownTiles.some(({ sop, frame }) => hasFault(fault, this.studyEntry && this.studyEntry.studyInstanceUID, sop, frame));
+      return !!this._currentDisplayMode && !!source && this._showsImageThat((image, frameIndex) => hasFault(fault, image.studyInstanceUID, image.sopInstanceUID, frameIndex));
+    };
+    let label = null;
     let text = null;
-    if (slide) {
-      const studyUid = this.studyEntry && this.studyEntry.studyInstanceUID;
-      if (slide.shownTiles.some(({ sop, frame }) => lacksData(studyUid, sop, frame))) text = t("The file of this slide lacks part of its image data. Areas may be blurred or blank, and detail may be lost.");
-    } else if (this._currentDisplayMode && source && this._showsImageThat((image, frameIndex) => lacksData(image.studyInstanceUID, image.sopInstanceUID, frameIndex))) {
-      const isOne = !(this.mprController && this.mprController.active) && !(this.tileMode && this.tileMode.active);
-      text = isOne
-        ? t("The file lacks part of this image's data. Areas may be blurred or blank, and detail may be lost.")
-        : t("The files of some of these images lack part of their data. Areas may be blurred or blank, and detail may be lost.");
+    if (shows("image_data_missing")) {
+      label = t("Image data missing");
+      if (slide) text = t("The file of this slide lacks part of its image data. Areas may be blurred or blank, and detail may be lost.");
+      else if (isOne) text = t("The file lacks part of this image's data. Areas may be blurred or blank, and detail may be lost.");
+      else text = t("The files of some of these images lack part of their data. Areas may be blurred or blank, and detail may be lost.");
+    } else if (shows("color_order_uncertain")) {
+      label = t("Colors uncertain");
+      text = t("The colors are stored in a way that DICOM doesn't have. Red and blue may be swapped.");
+    } else if (shows("bit_depth_uncertain")) {
+      label = t("Values uncertain");
+      text = t("The file says two different things about the bit depth. The values are shown as they are stored, but the window and what is measured may be off.");
     }
     if (text === this._dataMissing) return; // the same text again would be read out again (role="status")
     this._dataMissing = text;
     const el = this.$root.find(".viewer-data-missing");
-    el.find(".data-missing-label").attr("title", text);
+    el.find(".data-missing-label").attr("title", text).text(label || "");
     el.find(".data-missing-more").text(text || "");
     if (!text) this._openNote(el.find(".data-missing-label")[0], false);
     el.prop("hidden", !text);
@@ -7991,6 +8001,7 @@ class ViewportController {
   _onTileModeDrawn({ firstWindow, isEmpty }) {
     if (this.segmentationLayer) this.segmentationLayer.render();
     if (this.onPainted) this.onPainted();
+    this._syncDataMissing(); // what is wrong with a tile is known once it is decoded
     if (this.$root.hasClass("nothing-shown") !== isEmpty) {
       this._nothingShown(isEmpty);
       this._updateTileQuality();

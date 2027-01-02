@@ -791,7 +791,7 @@ test("frame op: a bad span is FRAME_SPAN_INVALID; a codestream mismatch retries 
   const j2k = wasm.transcode(files.find((f) => f.path === "DISC/DICOM/A1S2/I1").bytes, "1.2.840.10008.1.2.4.90");
   const job = frameJob(j2k, 1);
   // The facts disagree with the codestream's SIZ: FrameDecoder refuses, the legacy route reads the header's own facts.
-  const { result } = await frameHandler().handle("frame", { ...job.msg, pixel: { ...job.msg.pixel, bitsStored: 8 } });
+  const { result } = await frameHandler().handle("frame", { ...job.msg, pixel: { ...job.msg.pixel, samplesPerPixel: 3, bitsAllocated: 8, bitsStored: 8, photometricInterpretation: "RGB" } });
   assert.equal(result.route, "legacy");
   const want = Worker.toTextureResponse(wasm.exportFrameTexture(j2k, { frameIndex: 1, compression: "none" }));
   F.assertBytesEqual(Buffer.from(result.dataBytes), Buffer.from(want.dataBytes), "bytes differ");

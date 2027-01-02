@@ -66,6 +66,20 @@ fn native_plane_to_i32(plane: &j2k::J2kNativeComponentPlane) -> Result<Vec<i32>,
                 }
             })
             .collect()),
+        3 => Ok(data
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|&[lo, mid, hi]| {
+                // The sign is in the highest byte.
+                let value = i32::from_le_bytes([0, lo, mid, hi]);
+                if signed {
+                    value >> 8
+                } else {
+                    (value as u32 >> 8) as i32
+                }
+            })
+            .collect()),
         4 => Ok(data
             .as_chunks::<4>()
             .0

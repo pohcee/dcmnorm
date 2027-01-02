@@ -790,7 +790,7 @@ Buffer.
   `numberOfFrames`, `encapsulated`, `hasIccProfile`, `hasModalityLutSequence`, `byteSwapped`).
 - `decodeFrame(source, frame = 0, options?: { index? }): Promise<{ width, height, sampleFormat,
   data }>` (`dcmnorm.js`) — frame `frame` (0-based) as stored samples (`'uint16'` / `'int16'`
-  grey, little-endian, masked to BitsStored and sign-extended; no rescale or window applied) or
+  grey, little-endian, masked to BitsStored and sign-extended (JPEG 2000: to the depth of the codestream if that is greater); no rescale or window applied) or
   `'rgba8'`. Reads only that frame's span of a file, off the main thread. Pass `index` (from
   `indexFrames` of the same source) to decode many frames without re-indexing; without it, a
   `bad_span` from offset-table spans re-indexes by scanning once.
@@ -799,6 +799,8 @@ Buffer.
   `decode(span): Buffer`, `span` being the bytes of one `spans` entry. Keeps its scratch buffer
   between frames. `warning` says what was wrong with the last frame, which was decoded nevertheless,
   and is null if nothing was: `"end_marker_missing"` (a JPEG 2000 codestream that lacks only its end marker; the samples are right),
+  `"bit_depth_uncertain"` (samples deeper than BitsStored, given as the JPEG 2000 codestream has them; the header's window may be about other values),
+  `"color_order_uncertain"` (RGB packed into one 24-bit JPEG 2000 component; red and blue may be swapped),
   `"completeness_unknown"` (it can't be told whether image data is missing) or `"image_data_missing"` (part of the JPEG 2000 image data isn't there: less detail than there should be, or blank
   parts, so say so wherever it is shown). A frame that is cut off gives this too, if a tile-part of it is there in
   full; transcoding such a frame is an error.

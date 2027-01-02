@@ -13,6 +13,9 @@ pub mod basic;
 pub mod explicit_be;
 pub mod explicit_le;
 pub mod implicit_le;
+mod nonstandard_vr;
+
+pub use self::nonstandard_vr::{length_form, LengthForm};
 
 /// Module-level error type:
 /// for errors which may occur while decoding DICOM data.
