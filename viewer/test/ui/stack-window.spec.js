@@ -89,7 +89,7 @@ for (const [name, loop] of [
     const file = F.untaggedLoop(wasm, { frames: 4, ...loop }).bytes;
     const instance = new wasm.DicomInstance(file);
     const own = [0, 1, 2, 3].map((k) => instance.renderFrameRgba({ frameIndex: k }).data[4 * (16 * 32 + 16)]);
-    await openLoop(page, testInfo, { late: 1500, file });
+    await openLoop(page, testInfo, { late: 5000, file }); // longer than a slow machine needs to draw the four frames alone
     const stacked = () => page.evaluate(() => !!DV.viewportGrid.controllers[0].mprController.gpuRenderer.stackTexture);
     const seen = async () => {
       const out = [];
@@ -99,7 +99,7 @@ for (const [name, loop] of [
     const alone = await seen();
     expect(await stacked()).toBe(false);
     if (name === "ranges from 0.1 to 0.16") await expect(page.locator(".hud-windowlevel").first()).toHaveText("WL 0.08 / WW 0.16");
-    await expect.poll(stacked, { timeout: 10000 }).toBe(true);
+    await expect.poll(stacked, { timeout: 20000 }).toBe(true);
     for (const shown of [alone, await seen()]) shown.forEach((value, k) => expect(Math.abs(value - own[k]), `frame ${k + 1}: ${shown}, dcmnorm ${own}`).toBeLessThanOrEqual(1));
   });
 }
