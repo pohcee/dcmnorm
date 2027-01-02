@@ -152,8 +152,15 @@ test("no bar for a volume taken once, for diffusion b-values, in a grid of tiles
 
 // ---- MPR and 3D ----
 
+// 3D is drawn as during a drag here: without a GPU a full picture takes the page up to a second, and a click of the test waits for
+// several of them.
 const enter = async (page, view) => {
-  await inPane(page, (c, v) => c.setMprView(v), view);
+  await inPane(page, (c, v) => {
+    const { mprController: m } = c;
+    const draw = m._volumeDraw;
+    m._volumeDraw = function () { return draw.call(this, true); };
+    c.setMprView(v);
+  }, view);
   await page.waitForFunction(() => { const { mprController: m } = DV.viewportGrid.controllers[0]; return m.active && !m.buildingVolume && m.gpuMode && m.controller.time.pointLine() && m.timePointState() === "shown"; });
 };
 // The value of the drawn plane at a place of the patient, read from the picture (WL 400, WW 800). The square is at (23, 23, any).

@@ -61,6 +61,15 @@ test("an instance is behind from the news of it until the metadata was read agai
   }
 });
 
+test("what the page draws in its turn after the metadata was read is no longer behind", async () => {
+  const { made, reloads, tell } = arrival();
+  tell({ layout: true, corrected: new Set(["1.1"]) });
+  await turn();
+  reloads[0].done();
+  for (let i = 0; i < 5; i += 1) await Promise.resolve(); // before the next task
+  assert.equal(made.isBehind("1", "1.1"), false);
+});
+
 test("it stays behind when the metadata could not be read, until it could", async () => {
   const { made, reloads, warned, tell } = arrival();
   tell({ layout: true, corrected: new Set(["1.1"]) });
