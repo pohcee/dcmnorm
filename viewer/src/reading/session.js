@@ -345,7 +345,7 @@ export function createReading({ grid, layoutState, hanging, savedStates, host = 
   function manage() {
     openManager({
       list: () => all().map((one) => ({ ...one, fits: fits(one.protocol) })),
-      onStart: (id, mode) => void start(id, { mode }).catch(failed),
+      onStart: (id, mode, autoplay = false) => void start(id, { mode, autoplay }).catch(failed),
       onEdit: (one) => openEditor({ protocol: structuredClone(one.protocol), isNew: one.scope === "builtin", onSave: (made) => keep(made, one.scope === "builtin" ? null : one), say }),
       onRemove: (id) => store.remove(id),
       onImport: async (text) => keep(read(text)),

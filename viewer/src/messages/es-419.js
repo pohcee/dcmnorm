@@ -2211,6 +2211,8 @@ globalThis.DVI18n.add("es-419", {
   "Go on": "Continuar",
   "{n} rule was imported. Save to keep it.": { one: "Se importó {n} regla. Guarde para conservarla.", other: "Se importaron {n} reglas. Guarde para conservarlas." },
   // src/reading/dialogs.js
+  "Watch": "Ver",
+  "The steps go on by themselves. Whatever you do in the viewer stops them": "Los pasos avanzan solos. Lo que usted haga en el visor los detiene",
   "Modalities, any of them": "Modalidades, cualquiera de ellas",
   "It was changed elsewhere meanwhile. Open it again.": "Se modificó en otro lugar mientras tanto. Ábralo de nuevo.",
   "Reading protocols": "Protocolos de lectura",

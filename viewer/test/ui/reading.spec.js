@@ -182,3 +182,12 @@ test("a protocol plays by itself until the reader does something, and goes on wi
   await bar(page).getByRole("button", { name: "Pause" }).click();
   expect(await state()).toBe("paused");
 });
+
+test("a protocol that was imported is watched from the list", async ({ page }, testInfo) => {
+  await open(page, testInfo);
+  await ask(page, (s, p) => s.reading.import(p), PROTOCOL);
+  await choose(page, "Reading protocols...");
+  await page.locator(".reading-row", { hasText: "Two steps" }).getByRole("button", { name: "Watch" }).click();
+  await expect(bar(page)).toContainText("1 of 2");
+  await expect(bar(page).getByRole("button", { name: "Pause" })).toBeVisible();
+});

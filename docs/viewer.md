@@ -2400,7 +2400,7 @@ const id = await session.reading.import(await recorder.finish()); // export(id),
 await session.reading.start("4d-lung-ct", { mode: "learning", autoplay: true }); // the steps go on by themselves
 ```
 
-With `autoplay: true` (feature `reading-autoplay`) each step is shown as long as its text takes to read, its scan is scrolled through, and the next one comes: for
+With `autoplay: true` (feature `reading-autoplay`), or **Watch** in the list of reading protocols, each step is shown as long as its text takes to read, its scan is scrolled through, and the next one comes: for
 teaching and for showing what a protocol does, not for reading a patient's study. It pauses with the first thing the reader does in the viewer, when a place is to be
 pointed at, and at the last step; the button in the bottom bar or `session.reading.autoplay(true)` goes on. `marks: { target: [x, y, z] }` says where a
 mark of the protocol is, in the patient's coordinates, so that the reader isn't asked.

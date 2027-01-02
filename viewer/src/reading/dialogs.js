@@ -16,8 +16,9 @@ const make = (tag, className, text) => {
   if (text !== undefined) el.textContent = text;
   return el;
 };
-const button = (text, run, className = "btn btn-default btn-xs") => {
+const button = (text, run, className = "btn btn-default btn-xs", title = "") => {
   const el = make("button", className, text);
+  if (title) el.title = title;
   el.type = "button";
   el.addEventListener("click", run);
   return el;
@@ -79,6 +80,7 @@ export function openManager({ list, onStart, onEdit, onRemove, onImport, onRecor
     acts.append(
       button(t("Start"), () => (close(), onStart(id, "reading")), "btn btn-primary btn-xs"),
       button(t("Learn"), () => (close(), onStart(id, "learning"))),
+      button(t("Watch"), () => (close(), onStart(id, "learning", true)), undefined, t("The steps go on by themselves. Whatever you do in the viewer stops them")),
       button(scope === "builtin" ? t("Change a copy") : t("Edit"), () => (close(), onEdit(one))),
       button(t("Export"), () => download(`${protocol.id}-reading-protocol.json`, JSON.stringify(protocol, null, 2), "application/json")),
       button(t("Export for an agent"), () => download("SKILL.md", toSkill(protocol), "text/markdown")),
