@@ -172,6 +172,7 @@ class StudyArrival {
         if (reload) {
           try {
             await this.studyStore.reloadStudyMetadata(studyUid, { turn });
+            this._taking.delete(studyUid); // it is in: what is drawn in the page's turn is of the new metadata (isBehind)
             await turn();
           } catch (error) {
             this._keepFailed(studyUid, news);
