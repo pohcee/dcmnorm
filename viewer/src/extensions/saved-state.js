@@ -8,6 +8,7 @@
 //     load()        reads them; never rejects
 //     save(name)    what is on screen -> the state; rejects when nothing is, or as the store does
 //     remove(id)
+//     capture()     the same without keeping it, or null
 //     open(state)   -> { panes: [numbers of the panes that aren't as they were], screens: how many had no window }, or null
 //                   when something else was hung meanwhile. A protocol that is in force ends, as with session.layout.set }
 //
@@ -176,7 +177,7 @@ export function createSavedStates({ grid, layoutState, hanging, store, live, onC
     return { panes: lacking, screens: Math.max(0, state.screens.length - here.length) };
   }
 
-  return { list: () => list.slice(), load, save, remove, open };
+  return { list: () => list.slice(), load, save, remove, open, capture };
 }
 
 DV.createSavedStates = createSavedStates;

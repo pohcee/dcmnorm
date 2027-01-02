@@ -39,10 +39,12 @@
   const rulesOf = ({ name, ...rest }) => JSON.stringify(sorted({ enabled: true, auto: true, link: false, match: {}, ...contentOf(rest) }));
   const mineOf = (store) => store.list().filter((p) => p && p.scope === "personal");
 
-  async function make(store) {
+  // readings: the reader's reading protocols (src/reading/session.js), or null.
+  async function make(store, readings = null) {
     const settings = await DV.viewerConfig.settings();
     await store.refresh(); // the list may be on its way still; without it there is no file rather than one that lacks them
-    return { type: TYPE, version: VERSION, settings, protocols: structuredClone(mineOf(store).map(contentOf)) };
+    const mine = readings ? readings.list().filter((one) => one.scope === "personal").map(({ id }) => readings.export(id)) : [];
+    return { type: TYPE, version: VERSION, settings, protocols: structuredClone(mineOf(store).map(contentOf)), ...(mine.length ? { readings: mine } : {}) };
   }
 
   const refuse = (code) => {
@@ -59,13 +61,13 @@
     }
     if (!isObject(file) || file.type !== TYPE || !Number.isInteger(file.version) || file.version < 1) refuse("not-settings");
     if (file.version > VERSION) refuse("newer-settings");
-    return { settings: isObject(file.settings) ? file.settings : {}, protocols: Array.isArray(file.protocols) ? file.protocols : [] };
+    return { settings: isObject(file.settings) ? file.settings : {}, protocols: Array.isArray(file.protocols) ? file.protocols : [], readings: Array.isArray(file.readings) ? file.readings : [] };
   }
 
   // One file after the other: what the first brings is there when the second is compared with it.
   const taking = new WeakMap(); // store -> the last one's end
-  function take(given, store) {
-    const run = (taking.get(store) || Promise.resolve()).then(() => takeNow(given, store));
+  function take(given, store, readings = null) {
+    const run = (taking.get(store) || Promise.resolve()).then(() => takeNow(given, store, readings));
     taking.set(store, run.catch(() => {}));
     return run;
   }
@@ -85,7 +87,7 @@
     }
   }
 
-  async function takeNow(given, store) {
+  async function takeNow(given, store, readings) {
     const file = read(given);
     const skipped = [];
     const { used, unused, rules } = await DV.viewerConfig.putSettings(file.settings);
@@ -120,12 +122,27 @@
     if (protocols.length) {
       await arrange(store, protocols).catch((error) => console.warn("[viewer] the imported protocols could not be put in their order:", error && error.message ? error.message : error));
     }
-    return { settings: used, protocols, skipped, notes };
+    let added = 0;
+    if (readings) {
+      const have = new Set(readings.list().map(({ id }) => JSON.stringify(sorted(readings.export(id)))));
+      for (const one of file.readings.slice(0, MOST_PROTOCOLS).reverse()) {
+        if (have.has(JSON.stringify(sorted(one)))) continue;
+        try {
+          await readings.import(one);
+          added += 1;
+        } catch (error) {
+          const name = isObject(one) && typeof one.name === "string" && one.name.trim() ? one.name.slice(0, 200) : t("without a name");
+          skipped.push(t("The reading protocol {name} can't be used: {why}", { name, why: ((error && error.errors) || [error && error.message]).slice(0, 3).join("; ").slice(0, 300) }));
+        }
+      }
+    }
+    if (added) notes.push(tn("{n} reading protocol was added.", "{n} reading protocols were added.", added));
+    return { settings: used, protocols, skipped, notes, ...(added ? { readings: added } : {}) };
   }
 
-  function said({ settings, protocols, skipped, notes = [] }) {
+  function said({ settings, protocols, skipped, notes = [], readings = 0 }) {
     const parts = [];
-    if (settings.length || protocols.length) parts.push(t("Your settings were imported."));
+    if (settings.length || protocols.length || readings) parts.push(t("Your settings were imported."));
     else if (!skipped.length) parts.push(t("You have these settings already."));
     if (protocols.length) parts.push(tn("{n} hanging protocol was added.", "{n} hanging protocols were added.", protocols.length));
     const more = skipped.length - MOST_SAID;
@@ -136,7 +153,7 @@
     "newer-settings": () => t("These settings are of a newer version of the viewer."),
   }[error && error.code] || (() => t("That did not work. Try again.")))();
 
-  function menu({ store, setStatus }) {
+  function menu({ store, readings = () => null, setStatus }) {
     const $export = $("#btn-settings-export");
     const $import = $("#btn-settings-import");
     const $file = $("<input type='file' id='settings-import-file' accept='.json,application/json'>").css("display", "none").insertAfter($import);
@@ -145,7 +162,7 @@
     $export.on("click.settings", async (event) => {
       event.preventDefault();
       try {
-        const text = JSON.stringify(await make(store), null, 2);
+        const text = JSON.stringify(await make(store, readings()), null, 2);
         if (closed) return;
         const name = "viewer-settings.json";
         DVHangingFiles.download({ name, bytes: text, type: "application/json" }); // eslint-disable-line no-undef
@@ -167,7 +184,7 @@
       try {
         if (file.size > MOST_BYTES) refuse("not-settings");
         const text = await file.text();
-        if (!closed) say(said(await take(text, store)));
+        if (!closed) say(said(await take(text, store, readings())));
       } catch (error) {
         console.warn("[viewer] the settings could not be imported:", error && error.message ? error.message : error);
         say(errorText(error));

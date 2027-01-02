@@ -1100,14 +1100,15 @@
       return true;
     }
 
-    setStyle(change) {
+    // keep: false for a while only, as a step of a reading protocol has it: it isn't remembered.
+    setStyle(change, { keep = true } = {}) {
       const next = { ...this.style, ...change };
       if (!MODES.includes(next.mode)) next.mode = DEFAULT_STYLE.mode;
       next.width = Math.max(1, Math.min(6, Number(next.width) || DEFAULT_STYLE.width));
       next.opacity = Math.max(0, Math.min(1, Number.isFinite(Number(next.opacity)) ? Number(next.opacity) : DEFAULT_STYLE.opacity));
       this.style = next;
       try {
-        if (this.storage) this.storage().setItem(STYLE_KEY, JSON.stringify(next));
+        if (keep && this.storage) this.storage().setItem(STYLE_KEY, JSON.stringify(next));
       } catch {
         // a private window: it isn't remembered
       }

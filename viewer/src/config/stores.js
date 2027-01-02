@@ -26,6 +26,7 @@ const METHODS = {
   preferences: ["load", "save"],
   identity: ["current"],
   overlays: ["load", "save"],
+  readings: ["list", "create", "update", "remove"],
 };
 export { DEADLINES };
 
@@ -610,6 +611,7 @@ export function adaptStores(given, deps) {
   const preferences = stores.preferences ? preferencesOf(stores.preferences, deps, deadlines) : null;
   const plugins = {};
   if (stores.protocols) plugins.protocolStore = protocolStore(stores.protocols, deps, deadlines);
+  if (stores.readings) plugins.readingHost = stores.readings; // as it is: src/reading/store.js waits for it and checks what it gives
   if (stores.states) plugins.stateStore = stateStore(stores.states, deadlines);
   if (stores.registrations) plugins.registrationStore = registrationStore(stores.registrations, deps, deadlines);
   if (stores.identity) plugins.identity = identityOf(stores.identity, deps, deadlines);
@@ -619,7 +621,7 @@ export function adaptStores(given, deps) {
     overlays: stores.overlays || null,
     problems,
     close() {
-      for (const part of [...Object.values(plugins), preferences]) if (part && part.close) part.close();
+      for (const part of [...Object.values(plugins).filter((one) => one !== stores.readings), preferences]) if (part && part.close) part.close();
     },
   };
 }

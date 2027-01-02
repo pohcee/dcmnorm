@@ -11,7 +11,7 @@ const HIDE = [
 const HIDE_PAINTING = ["segment-shape", "segment-copy"];
 // "Back" and "Next" have B and N, the viewer's brush and eraser get the keys of tools that aren't there.
 const PAINT_KEYS = { "measure-count": null, "measure-ellipse": null, "segment-brush": "D", "segment-eraser": "E" };
-const ALLOW = { save: false, keyImages: false, registrationStore: false, editOrgProtocols: false, exportMovie: false };
+const ALLOW = { save: false, keyImages: false, registrationStore: false, editOrgProtocols: false, exportMovie: false, reading: false, recordUse: false };
 
 // One image at a time, whatever protocols the reader's browser has.
 const PROTOCOL = { id: "labeling", name: "Labeling", scope: "org", version: 1, layout: "1x1", auto: true, enabled: true, match: {}, panes: [{ study: "current", active: true }] };

@@ -708,6 +708,7 @@ name may change in any release.
 | `dcmnorm-viewer/labeling` | `labeling.js` | [Labeling](#labeling); `FEATURES` too |
 | `dcmnorm-viewer/sources` | `sources.js` | [The start screen's sources](#the-start-screens-sources): `idc`, `dicomweb`, `gcs`; `FEATURES` too |
 | `dcmnorm-viewer/overlay-rules` | `overlay-rules.js` | [Text on the images](#text-on-the-images) without a viewer: `validate`, `resolve`, `studyRole`, the viewer's own rules; `FEATURES` too |
+| `dcmnorm-viewer/reading` | `reading.js` | [Reading protocols](#the-file) without a viewer: `validate`, `read`, `toSkill`, `BUILTIN`; `FEATURES` too |
 | `dcmnorm-viewer/model` | `model.js` | [Asking a model](#asking-a-model); `FEATURES` too |
 | `dcmnorm-viewer/surface` | `surface.js` | the page for a second screen ([More than one screen](#more-than-one-screen)), as a module; `dcmnorm-viewer/surface/index.html` is the page |
 | none | `classic/dcmnorm-viewer.js` | the viewer for a page opened from disk, below |
@@ -1063,6 +1064,7 @@ without, and have all of it, so nothing has to be asked for:
 | `parametric-maps-changed` | `{ study, parametricMaps }`: the list as [`parametricMaps.list()`](#maps-from-code) gives it |
 | `objects-changed` | `{ study, objects }`: what the study has [beside its images](#on-this-image), as `objects.list()` gives it, when one came, went, or was turned on or off |
 | `tool-changed` | What the left button does in the active pane: `{ study, tool }`, as an extension's `tools.current()` |
+| `reading-changed` | Where the reader is in a [reading protocol](#reading-protocols), as `session.reading.state()`; `null` when it ended. Not told to a listener that comes later |
 | `view-changed` | What the active pane shows: `{ pane, study, series, sop, frame, window, layout, view }`, as `view.state()` |
 
 ```js
@@ -1415,7 +1417,7 @@ config: {
   | `segment-undo` | Ctrl+Z, Meta+Z | `segment-eraser` | R |
   | `segment-redo` | Ctrl+Shift+Z, Meta+Shift+Z | `segment-freehand`, `segment-polygon`, `segment-grow`, `segment-shape` | none |
   | `segment-interpolate` | none | `segment-copy-previous`, `segment-copy-next` | none |
-  | `segment-islands`, `segment-holes`, `segment-smooth` | none | | |
+  | `segment-islands`, `segment-holes`, `segment-smooth` | none | `reading-next-step`, `reading-previous-step` | N, Shift+N while a [reading protocol](#reading-protocols) runs |
 
   Enter closes a polygon being drawn; it is no command and can't be given another key.
 
@@ -1450,7 +1452,7 @@ config: {
   - `encoding` of new segmentations: `"binary"` (the default), `"labelmap"`, `"fractional"` or `"rtstruct"` (contours).
   - `shown`: `true` has the study's segmentations over the images from the start. Without it the reader [turns each on](#on-this-image).
 - **`notice`** is the line in the top bar, before that of `branding`; `null` is none.
-- **`allow`**, each true unless it is set to false (`editOrgOverlays` the other way round). It hides the feature; it is no access control, which is the host's,
+- **`allow`**, each true unless it is set to false (`editOrgOverlays` and `recordUse` the other way round). It hides the feature; it is no access control, which is the host's,
   behind its sink and stores.
   - `save`: nothing goes to the sink, drafts neither, and there is no Report tab.
   - `measure`: no measuring tools; what was drawn stays.
@@ -1459,9 +1461,11 @@ config: {
   - `registrationStore`: registrations are kept for the page only, and not offered to the study.
   - `editOrgProtocols`: the organisation's hanging protocols can be used, not made or changed.
   - `editOverlays`: no **Text on the images** in the menu, and the reader's own [rules](#text-on-the-images) don't count.
-  - `editOrgOverlays`, the only one that is false unless it is set to true: this reader may change the organisation's rules. It needs
+  - `editOrgOverlays`, false unless it is set to true: this reader may change the organisation's rules. It needs
     `stores.overlays`.
   - `exportImage`, `exportMovie`: no Save Image, no Save Movie.
+  - `reading`: no [reading protocols](#reading-protocols).
+  - `recordUse`, false unless it is set to true: [how the reader uses the viewer](#how-a-reader-uses-the-viewer) can be recorded.
 
 **On other screens** ([More than one screen](#more-than-one-screen)) all of it holds too: in the windows' toolbars, panes,
 menus, keys and mouse, also in one that opens later. Two things it doesn't change there. A window whose toolbar leaves the
@@ -1541,6 +1545,7 @@ stores: {
   registrations?: { list(studyUids: string[]); put(r); remove(id, version); storeToStudy?(id) },
   preferences?:   { load(): Promise<object>; save(partial): Promise<void>; onChange?(listener) },
   overlays?:      { load(): Promise<{ org?, personal? }>; save(scope, set, version): Promise<version>; onChange?(listener) },
+  readings?:      { list(): Promise<{ id, version?, protocol }[]>; create(protocol); update(id, protocol, version); remove(id); onChange?(listener) },
   identity?:      { current(): { name: string; id?: string } | null },
 }
 ```
@@ -1553,6 +1558,8 @@ stores: {
   `accepts: ["emptyPanes", "priors"]` says that the store takes those members too ([No blank panes](#no-blank-panes),
   [Prior studies](#prior-studies)); one that isn't named the viewer doesn't offer and never writes, so a server that refuses unknown
   members goes on working.
+- **`readings`**: the reader's [reading protocols](#reading-protocols), each in a record with its `id` and `version`. Answers, `status: 409` and `onChange` are as for
+  `protocols`.
 - **`states`**: the screens of one patient as a reader left them ([Hanging protocols](#hanging-protocols-and-saved-states)). A
   state names its studies by their UIDs (`studies`), so it is patient data, unlike a protocol: keep it with the reader and
   the patient, not with the settings. `list` is asked for the open study and answers with the reader's states that have it in
@@ -1723,7 +1730,7 @@ start from. A rule that is wrong is named on the console and left out; the other
 
 ### Settings that travel
 
-**Info > Export my settings** downloads `viewer-settings.json`: the reader's settings (above), own hanging protocols and own rules of the text on the images. **Import
+**Info > Export my settings** downloads `viewer-settings.json`: the reader's settings (above), own hanging protocols, own [reading protocols](#reading-protocols) (`readings`) and own rules of the text on the images. **Import
 my settings** takes such a file over on another computer. The settings of the file replace those there. Its protocols are added: one with the
 same rules isn't added again, and one with a name that is taken gets a number. What can't be used is said, and the rest
 is used. Of a file up to 200 protocols are taken. The reader is told how many rules of the text on the images changed, and when the file switches the viewer's own text off. The file never has the reader's name (a colleague's work would be signed with it), the sidebar's width (it depends on the monitors), saved states, drafts or
@@ -2322,6 +2329,93 @@ rules on other attributes, a fifth study, further presentation groups, tiled and
 other VOI types, procedure codes, and priors by their age (they are taken by their order). Its places on the screen go to the
 nearest of the viewer's layouts. A protocol that names no modality or body part isn't applied automatically until the reader
 says so.
+
+## Reading protocols
+
+A hanging protocol says how images are laid out once. A reading protocol goes through a whole read: a list of steps, each with a layout, the
+place to go to, what plays, the tool to use, what to look at and why. Feature `reading-protocols`.
+
+**To read by one**, take it from the Protocol menu, **Read step by step**, which lists those that fit the study. The bottom bar says which step it is.
+**N** goes to the next step and **Shift+N** to the previous one, which is as the reader left it. The Guide tab in the sidebar has what the step is about,
+the reason, the sources and the list of steps. Nothing is drawn over the images. A step that the study has nothing for is left out, and the Guide says why: no scan over
+time, no prior, nothing outlined. Whoever lays the panes out otherwise, or puts another series in one, has left the step: the bar then offers
+**Return to step**. What was measured stays in any case. **Learn**, in **Reading protocols...**, opens the Guide from the start.
+
+**Two come with the viewer**: *4D CT of the lung* and *Chest x-ray, two views*. Both are drafts made from published sources, which each step names, and no radiologist has reviewed them
+yet; the Guide says so. They are in English. The chest protocol finds the frontal and the lateral image by their series description or View Position (`PA`, `AP`, `LAT`, `LL`, ...); where neither
+says it, the images are in the order of the series.
+
+**To record one**, choose **Reading protocols...** and **Record a new one**, read as always, and press **New step** in the bottom bar each time the screen is as the step should show it. It notes the layout, the windows, MPR and 3D, what plays, a
+scroll through the scan, the kind of measurement that was drawn and whether a key image was marked. **Finish** opens the editor: give each step a name, say what to look at, join,
+move or delete steps, and save. Places are kept in a form that suits the next patient too: a structure that is outlined (`GTV`, `Lungs`), the point last shown with the crosshair, which the next
+reader is asked for, or the distance from the middle of the scan. A measurement's value, a note's text, names, dates and UIDs are not recorded, and a protocol with a date or a UID in
+its text isn't saved.
+
+**Reading protocols...** has all of them: start, learn, edit, export and import as a JSON file, and **Export for an agent**, the same steps as a `SKILL.md`. They are also in
+the file of [Export my settings](#settings-that-travel).
+
+### The file
+
+```json
+{
+  "type": "dcmnorm-reading-protocol", "version": 1, "id": "lung-target", "name": "Lung target",
+  "match": { "modalities": ["CT"], "overTime": true },
+  "review": { "status": "draft" },
+  "marks": { "target": { "label": "the tumor", "structure": "^(gtv|itv)", "else": "ask" } },
+  "steps": [{
+    "id": "watch-it-move", "title": "Watch it move", "needs": ["time"],
+    "hang": { "layout": "1x2", "panes": [{ "study": "current", "modality": "CT", "view": "coronal" }, { "study": "current", "sameSeriesAs": 0, "view": "sagittal" }] },
+    "panes": [{ "at": { "mark": "target", "centered": true }, "zoom": 2 }, { "at": { "mark": "target" }, "time": "farthest" }],
+    "play": [{ "pane": 0 }], "ask": { "measure": "length", "pane": 1 },
+    "guide": { "say": "Which way does it go, and how far?", "why": "Lung tumors mostly move head to foot." }
+  }]
+}
+```
+
+- **`match`** is for which studies it is offered: `modalities`, `bodyParts` and `descriptions`, of each any of the words, and `overTime: true` for a scan over time only.
+- **`hang`** is the `layout`, `panes`, `link`, `studies` and `priors` of a [hanging protocol](#hanging-protocols-and-saved-states).
+- **`marks`** are the places. `structure` is a regular expression for the name of an outlined structure, `all: true` takes every one that fits as one place. Where there is none, `else`
+  counts: `"ask"` (the reader clicks on it with the crosshair), `"middle"` of the scan, or `"skip"`, which leaves out the steps about it. In a scan over time with the structure
+  outlined at each time point, `time: "farthest"` is where it has moved the most, and the Guide says how far.
+- **`panes`** says for each pane of `hang` the place (`at`, with `offsetMm` to the head, front or left), `zoom` and `time`, in percent.
+- **`needs`**: `"time"`, `"prior"`, `"outlines"` or a mark. Without it the step is left out.
+- **`outlines`**: `"none"`, `"mark"` (that of the first time point) or `"all-times"`. How the reader had them comes back at the end.
+- **`play`**, **`scroll`**, **`tool`**, **`ask`** (`measure` or `mark`), **`keyImage`**: what happens in the step, and what the reader does.
+- **`report`**: `findings` and `impression`, text that the reader can add to the Report tab with a button. What is in brackets is theirs to fill in; `[range]` is filled in from the outlines.
+- **`guide`**: `say`, `why` and `sources` (`{ title, url? }`).
+
+`dcmnorm-viewer/reading` checks a file without a viewer: `validate(protocol)`, `read(text)`, `toSkill(protocol)`, and `BUILTIN`, those of the viewer.
+
+### Reading protocols from code
+
+```js
+session.reading.list();                                        // [{ id, name, scope, fits, status, steps }]
+await session.reading.start("4d-lung-ct", { mode: "learning" }); // or a protocol of your own, which isn't stored
+await session.reading.next();                                  // previous(), goTo(stepId), resume(), stop(), state()
+session.on("reading-changed", (state) => state && show(state.step)); // null: it ended
+const recorder = await session.reading.record({ name: "Mine" });
+recorder.newStep("Overview");
+const id = await session.reading.import(await recorder.finish()); // export(id), remove(id), toSkill(id)
+```
+
+`reading-next-step` and `reading-previous-step` are [commands](#configuration), so dictation or a foot pedal can move on with `session.commands.run("reading-next-step")`, and `shortcuts` gives
+them other keys. N and Shift+N are theirs only while a protocol runs, and only where no command and no extension has them. `stores.readings` keeps the reader's protocols with the host,
+`allow.reading: false` takes all of it away, and a [labeling](#labeling) viewer doesn't have it.
+
+### How a reader uses the viewer
+
+To find out where the viewer costs a reader time, it can record which controls and keys they use, and when. Feature `use-recording`.
+
+It is off unless the host sets `allow.recordUse: true`. The reader then finds **Record how I use the viewer...** in the Protocol menu and gets a JSON file when they stop, or the page calls `session.useRecording.start()` and gets the
+file from `stop()`, or from the event `use-recording-changed` when the reader stopped it. While it runs the bottom bar says "Your use is recorded", with a button to stop it, whoever started it. It ends when the study is
+closed or another one opened. The viewer sends the file to nobody.
+
+**What is in it.** For each event the time since the start, and: the command of a key, the name of a control in the viewer's markup, the tool, the layout, the pane, wheel steps, the length of a drag, the way of the mouse, the
+step of a reading protocol. **What isn't:** anything of the patient or the study, the text on a control, what is typed, keys that are no command, screenshots, the reader's name, and what happens on the page outside the viewer. It
+does say when something was done to the millisecond from the start, so treat it as data about the reader, and ask them.
+
+`summary` has what to look at first: the time without breaks, how often each key and control was used and how long each tool, `repeats` (the same key or control three times or more in a row, often a sign of a missing shortcut or a
+wrong default), changes of scroll direction, how far the mouse travelled and how much of that off the images, and all of it by step when a reading protocol ran.
 
 ## Prior studies
 

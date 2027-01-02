@@ -461,6 +461,13 @@ class LayoutState {
     const { hanging } = this;
     const protocol = hanging.store.list().concat(DV.BUILTIN_PROTOCOLS).find((p) => p && p.id === id);
     if (!protocol) throw new RangeError(`there is no hanging protocol "${id}"`);
+    return this.hang(protocol);
+  }
+
+  // A protocol that needn't be kept anywhere, as a step of a reading protocol.
+  async hang(protocol) {
+    await this._ready();
+    const { hanging } = this;
     hanging.pick(protocol);
     const placed = (controller) => {
       const planned = hanging.assignmentOf(controller);

@@ -653,5 +653,5 @@
     $m.modal("show");
   }
 
-  return { openSave, openSaveState, openManage, configChanged, saveAs, splitWords, defaultName };
+  return { modal, openSave, openSaveState, openManage, configChanged, saveAs, splitWords, defaultName };
 });

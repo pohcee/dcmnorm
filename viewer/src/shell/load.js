@@ -11,6 +11,8 @@ import "../core/movie/movie-encoder.js";
 import "../config/apply.js"; // DV.viewerConfig, which the scripts ask
 import "../extensions/page.js"; // DV.viewerExtensions, the same
 import "../extensions/saved-state.js"; // DV.createSavedStates
+import "../reading/session.js"; // DV.createReading
+import "../use-recording/recorder.js"; // DV.createUseRecording
 import { $ } from "./jquery-private.js";
 import { watchSilence } from "../core/waiting.js";
 import { loadFailed, nameOf, preload } from "./loading.js";

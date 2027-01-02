@@ -310,7 +310,8 @@ export type CommandId = MeasureToolId | SegmentToolId
   | "tool-zoom" | "tool-pan" | "tool-crosshair" | "delete-measurement" | "cancel" | "window-auto"
   | "window-default" | "key-image" | "link-group" | "volume-3d" | "fusion-toggle" | "fusion-less" | "fusion-more"
   | "count-next-class"
-  | "previous-slide" | "next-slide";
+  | "previous-slide" | "next-slide"
+  | "reading-next-step" | "reading-previous-step";
 export type PanelId = "series" | "findings" | "segments" | "report" | "documents";
 export type PatientField = "name" | "id" | "sex" | "birthDate" | "accession";
 /** The first four are the pane's own values, the others plain text. */
@@ -321,7 +322,8 @@ export type ThemeToken =
   | "primary" | "background" | "backgroundDeep" | "text" | "textMuted" | "border" | "card" | "bar" | "font";
 export type DateFormat = "YYYYMMDD" | "YYYY-MM-DD" | "MM/DD/YYYY" | "DD/MM/YYYY";
 export type AllowId =
-  | "save" | "measure" | "segment" | "keyImages" | "registrationStore" | "editOrgProtocols" | "editOverlays" | "editOrgOverlays" | "exportImage" | "exportMovie";
+  | "save" | "measure" | "segment" | "keyImages" | "registrationStore" | "editOrgProtocols" | "editOverlays" | "editOrgOverlays" | "exportImage" | "exportMovie"
+  | "reading" | "recordUse";
 export type Corner = "tl" | "tr" | "bl" | "br";
 /** A value, or `null` for the viewer's own again. */
 type OrOwn<T> = { [K in keyof T]?: T[K] | null };
@@ -405,8 +407,8 @@ export interface ViewerConfig {
   updates?: boolean | null;
   notice?: string | null;
   /**
-   * `false` hides the feature. It is no access control: that is the host's, behind its sink and stores. `editOrgOverlays` alone
-   * is off unless it is `true`, and needs `stores.overlays`.
+   * `false` hides the feature. It is no access control: that is the host's, behind its sink and stores. `editOrgOverlays` is off
+   * unless it is `true`, and needs `stores.overlays`; so is `recordUse` (feature "use-recording").
    */
   allow?: OrOwn<Record<AllowId, boolean>> | null;
 }
@@ -468,6 +470,20 @@ export interface ViewerStores {
     save(partial: Partial<ReaderSettings>): Promise<unknown>;
     /** The host calls `listener` when they were changed elsewhere: they are loaded again. -> a function that ends it. */
     onChange?(listener: () => void): () => void;
+  };
+  /**
+   * The reader's reading protocols (docs/viewer.md "Reading protocols"). Without this store they are kept in the browser. Feature
+   * "reading-protocols".
+   */
+  readings?: {
+    list(): Promise<StoredReadingProtocol[]>;
+    /** `create` and `update` without an answer: the list is read again. */
+    create(protocol: ReadingProtocol): Promise<StoredReadingProtocol | void>;
+    /** Reject with `status: 409` when the stored one is newer than `version`. */
+    update(id: string, protocol: ReadingProtocol, version?: number): Promise<StoredReadingProtocol | void>;
+    remove(id: string): Promise<unknown>;
+    /** Call `listener` when they were changed by anyone else. -> ends it. */
+    onChange?(listener: () => void): (() => void) | void;
   };
   /**
    * The rules of the text on the images, the organisation's and the reader's. Without this store the reader's are among
@@ -603,6 +619,8 @@ export interface SettingsFile {
   };
   /** The reader's own hanging protocols, without `id` and `version`. */
   protocols: Partial<Protocol>[];
+  /** The reader's own reading protocols. Feature "reading-protocols". */
+  readings?: ReadingProtocol[];
 }
 
 /** A saved state as the viewer makes it. Opaque but for these. */
@@ -1499,7 +1517,7 @@ export interface SeriesSelector {
   viewPosition?: string;
   /** Anywhere in the series' description or protocol name; any of them. */
   descriptions?: string[];
-  /** 1.3: whole words of them; any of them. */
+  /** 1.3: whole words of them, or of the View Position; any of them. */
   words?: string[];
   /** 1.3: values of Image Type, all of them. */
   imageTypes?: string[];
@@ -1638,10 +1656,125 @@ export interface StudySink {
   ): () => void;
 }
 
+// ---- reading protocols (docs/viewer.md "Reading protocols"). Feature "reading-protocols" ------------------------------
+
+/**
+ * The steps of reading one kind of exam. It is for any patient: no UID, no date, no position; places are said by `marks`. Every name that
+ * is an id has small letters, digits and hyphens.
+ */
+export interface ReadingProtocol {
+  type: "dcmnorm-reading-protocol";
+  version: 1;
+  id: string;
+  name: string;
+  /** The studies it is offered for: of each member any of the words. */
+  match?: { modalities?: string[]; bodyParts?: string[]; descriptions?: string[]; /** Only for a scan over time. */ overTime?: boolean };
+  /** "draft": shown as such. */
+  review?: { status: "draft" | "reviewed"; by?: string; note?: string };
+  marks?: Record<string, ReadingMark>;
+  steps: ReadingStep[];
+}
+
+/** A place that steps are about: a structure outlined in the study, by its name (a regular expression, any case), else what `else` says. */
+export interface ReadingMark {
+  /** In words, as in "Click on ...". */
+  label?: string;
+  structure?: string;
+  /** Every structure that fits is one place (both lungs), not the first alone. */
+  all?: boolean;
+  /** "ask" the reader (the default), the "middle" of the scan, or "skip" the steps that are about it. */
+  else?: "ask" | "middle" | "skip";
+}
+
+export interface ReadingStep {
+  id: string;
+  title: string;
+  /** What the study must have, or the step is left out: a mark, or one of these. */
+  needs?: ("time" | "prior" | "outlines" | (string & {}))[];
+  /** How the panes are laid out: as in a hanging protocol. */
+  hang: Partial<Pick<Protocol, "link" | "studies" | "priors">> & Pick<Protocol, "layout" | "panes">;
+  /** By pane of `hang`. `time`: percent of the cycle or the scan, or the time point at which the mark is farthest from where it is at the first. */
+  panes?: ({ at?: { mark: string; /** To the head, the front or the left. */ offsetMm?: number; centered?: boolean }; zoom?: number; time?: number | "farthest" } | null)[];
+  outlines?: "none" | "mark" | "all-times";
+  play?: { pane: number; fps?: number }[];
+  /** What the reader scrolls through, in mm from the mark. */
+  scroll?: { pane: number; mark?: string; mm: [number, number] };
+  tool?: "scroll" | "window" | "zoom" | "pan" | "crosshair";
+  /** What the reader does: a measurement, or showing where a mark is. */
+  ask?: { measure?: MeasureToolId extends `measure-${infer Type}` ? Type : never; mark?: string; pane?: number };
+  keyImage?: boolean;
+  /** Text that the reader may take over into the report. What is in brackets is theirs to fill in. */
+  report?: { findings?: string; impression?: string };
+  guide?: { say: string; why?: string; sources?: { title: string; url?: string }[] };
+}
+
+export interface StoredReadingProtocol {
+  id: string;
+  version?: number;
+  protocol: ReadingProtocol;
+}
+
+/** Where a reader is in a reading protocol: session.reading.state() and the event "reading-changed". */
+export interface ReadingState {
+  protocol: { id: string; name: string; status: "draft" | "reviewed" | null };
+  mode: "reading" | "learning";
+  /** "pointing": the reader is to show where `mark` is. "paused": they laid the panes out otherwise; `resume()` goes back. */
+  status: "preparing" | "pointing" | "reading" | "paused";
+  /** `index` and `count` are of the steps that aren't left out. `facts.range`: how far the mark moves by the outlines ("7.5 mm"). */
+  step: (Pick<ReadingStep, "id" | "title"> & { index: number; count: number; guide: ReadingStep["guide"] | null; ask: ReadingStep["ask"] | null; tool: ReadingStep["tool"] | null; scroll: ReadingStep["scroll"] | null; keyImage: boolean; report: ReadingStep["report"] | null; facts: { range?: string } }) | null;
+  /** `skipped`: what the study lacks for it. */
+  steps: { id: string; title: string; skipped: null | "time" | "prior" | "outlines" | (string & {}) }[];
+  mark: { id: string; label: string } | null;
+}
+
+// ---- how a reader uses the viewer (docs/viewer.md "How a reader uses the viewer"). Feature "use-recording" ------------
+
+/** Which controls and keys were used and when. Nothing of the patient and no text. */
+export interface UseRecording {
+  type: "dcmnorm-use-recording";
+  version: 1;
+  /** The viewer's version. */
+  viewer: string | null;
+  /** `ms` since the start. Later versions may have other kinds and members. */
+  events: ({ ms: number } & (
+    | { kind: "key"; command: string }
+    | { kind: "control"; control: string }
+    | { kind: "tool"; tool: string }
+    | { kind: "layout"; layout: string }
+    | { kind: "pane"; pane: number }
+    | { kind: "scroll"; pane: number; steps: number; lasted: number }
+    | { kind: "drag"; pane: number; tool: string; px: number; lasted: number }
+    | { kind: "travel"; px: number; outsidePx: number; lasted: number }
+    | { kind: "step"; step: number | null }
+    | { kind: "away" | "back" }
+  ))[];
+  summary: {
+    ms: number;
+    /** Without breaks of more than 30 seconds. */
+    activeMs: number;
+    keys: Record<string, number>;
+    controls: Record<string, number>;
+    /** How long each tool was the active pane's. */
+    tools: Record<string, number>;
+    layouts: Record<string, number>;
+    panes: number;
+    /** `turns`: how often the direction changed. */
+    scroll: { steps: number; turns: number };
+    drags: Record<string, number>;
+    travelPx: number;
+    /** That part of it off the images. */
+    outsidePx: number;
+    /** The same key or control three times or more in a row. */
+    repeats: { of: string; most: number; times: number }[];
+    /** By step of a reading protocol. */
+    steps: { step: number; ms: number; keys: number; controls: number; scroll: number; travelPx: number }[];
+  };
+}
+
 /** What an optional part of the contract is called in `FEATURES` (docs/viewer-host-contract.md "Versions"). */
 export type Feature =
   | "draft-base" | "kept-fusion" | "shown-values" | "pane-state" | "annotation-links" | "work-events" | "start-screen" | "disc"
   | "save" | "document-titles" | "layout-4x4" | "persistence" | "playback" | "mpr-volumes"
   | "compact-chrome" | "status-slot" | "linked-windows" | "quiet-open" | "touch-input" | "phone-layout" | "tablet-layout"
   | "languages" | "ranged-reads" | "paired-protocols" | "saved-states" | "protocol-files" | "protocol-changes"
-  | "own-annotations" | "image-renders" | "labeling" | "model-runs" | "label-reviews" | "segmentations" | "slide-regions" | "parametric-maps" | "page-view" | "slide-levels" | "all-frame-marks" | "colour-marks" | "start-sources" | "time-points" | "series-sets" | "measurement-reports" | "colour-states" | "cad-marks" | "settings-file" | "study-objects" | "findings-documents" | "overlay-rules" | "series-counts" | "frame-reads" | "filled-panes" | "overlay-planes" | "relevant-priors" | "updates" | "pane-control";
+  | "own-annotations" | "image-renders" | "labeling" | "model-runs" | "label-reviews" | "segmentations" | "slide-regions" | "parametric-maps" | "page-view" | "slide-levels" | "all-frame-marks" | "colour-marks" | "start-sources" | "time-points" | "series-sets" | "measurement-reports" | "colour-states" | "cad-marks" | "settings-file" | "study-objects" | "findings-documents" | "overlay-rules" | "series-counts" | "frame-reads" | "filled-panes" | "overlay-planes" | "relevant-priors" | "updates" | "pane-control" | "reading-protocols" | "use-recording";

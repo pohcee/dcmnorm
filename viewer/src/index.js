@@ -17,6 +17,9 @@
 //                     extension's ctx.session.view
 //   session.playback  .start({ pane, fps }), .stop({ pane }), .state(pane): a pane's cine, through frames or through time
 //   session.commands  .run(id, { pane }) -> whether it did something: a command that has a key (config.shortcuts)
+//   session.reading   reading protocols (src/reading): .list(), .start(idOrProtocol, { mode, step }), .next(), .previous(), .goTo(stepId), .resume(),
+//                     .stop(), .state(), .record({ name }), .import(file), .export(id), .remove(id), .toSkill(id). session.on("reading-changed")
+//   session.useRecording  .start(), .stop() -> file, .state(): which controls and keys the reader uses and when, with config.allow.recordUse
 //   session.configure(partial)  changes options.config while the viewer runs: what `partial` names, the rest stays
 //   session.updates   .running, .latest, .check(), .reload(): whether the site has a newer version (updates.js)
 //   session.hanging   .edit(id) shows a hanging protocol in the viewer's dialog -> whether there is one;
@@ -498,6 +501,33 @@ export async function mount(element, options = {}) {
       start: (given) => !closing && playback.start(given),
       stop: (given) => void (closing || playback.stop(given)),
       state: (pane) => (closing ? null : playback.state(pane)),
+    });
+    // A viewer that is closing, or has no study yet, has none.
+    const reading = () => (closing ? null : DV.reading);
+    const needReading = () => {
+      if (!reading()) throw new Error(closing ? "the viewer is closed" : "no study is open");
+      return reading();
+    };
+    session.reading = Object.freeze({
+      list: () => (reading() ? reading().list() : []),
+      start: async (given, how) => needReading().start(given, how),
+      next: async () => !!reading() && reading().next(),
+      previous: async () => !!reading() && reading().previous(),
+      goTo: async (stepId) => !!reading() && reading().goTo(stepId),
+      resume: async () => !!reading() && reading().resume(),
+      stop: () => void (reading() && reading().stop()),
+      state: () => (reading() ? reading().state() : null),
+      record: async (given) => needReading().record(given),
+      import: async (given) => needReading().import(given),
+      export: (id) => needReading().export(id),
+      remove: async (id) => needReading().remove(id),
+      toSkill: (id) => needReading().toSkill(id),
+    });
+    const use = () => (closing ? null : DV.useRecording);
+    session.useRecording = Object.freeze({
+      start: () => !!use() && use().start(),
+      stop: () => (use() ? use().stop() : null),
+      state: () => (use() ? use().state() : { recording: false, ms: 0, events: 0 }),
     });
     session.commands = Object.freeze({ run: (id, given) => !closing && commands.run(id, given) });
     session.segmentations = viewerExtensions.segmentations;

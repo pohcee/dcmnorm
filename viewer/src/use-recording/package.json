@@ -1,0 +1,5 @@
+{
+  "type": "module",
+  "private": true,
+  "description": "Reading protocols are ES modules; this tells Node so."
+}

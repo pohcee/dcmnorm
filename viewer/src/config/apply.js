@@ -12,6 +12,7 @@ import {
   MEASURE_TOOLS,
   PANEL_IDS,
   PATIENT_FIELDS,
+  READING_KEYS,
   SEGMENT_TOOLS,
   THEME,
   TOOL_IDS,
@@ -134,7 +135,19 @@ const warn = (text) => console.warn(`[viewer] ${text}`);
 const isObject = (value) => !!value && typeof value === "object";
 const why = (error) => (error && error.message ? error.message : error);
 
-const ONLY_GIVEN = ["editOrgOverlays"]; // off unless the host says so
+function commandOfEvent(event) {
+  const pressed = keyOfEvent(event);
+  if (!pressed) return null;
+  let id = binding.commands.get(pressed);
+  let shift = false;
+  if (!id && /^Shift\+[^+]+$/.test(pressed) && !COMMAND_IDS.some((c) => COMMANDS[c].includes(pressed))) {
+    id = binding.commands.get(pressed.slice("Shift+".length));
+    shift = !!id;
+  }
+  return !id || commandOff(id) ? null : { id, pressed, shift };
+}
+
+const ONLY_GIVEN = ["editOrgOverlays", "recordUse"]; // off unless the host says so
 const allowed = (name) => (ONLY_GIVEN.includes(name) ? !!(config.allow && config.allow[name]) : !(config.allow && config.allow[name] === false));
 const panelOff = (id) =>
   !!(config.panels && config.panels.hide && config.panels.hide.includes(id)) || (id === "report" && !allowed("save"));
@@ -571,23 +584,30 @@ const api = {
    * knows it by; null when it is no command's.
    */
   command(event) {
-    const pressed = keyOfEvent(event);
-    if (!pressed) return null;
-    let id = binding.commands.get(pressed);
-    let shift = false;
-    if (!id && /^Shift\+[^+]+$/.test(pressed) && !COMMAND_IDS.some((c) => COMMANDS[c].includes(pressed))) {
-      id = binding.commands.get(pressed.slice("Shift+".length));
-      shift = !!id;
-    }
-    if (!id || commandOff(id)) return null;
-    return keyEvent(id, pressed, shift, () => event.preventDefault());
+    const found = commandOfEvent(event);
+    return found && keyEvent(found.id, found.pressed, found.shift, () => event.preventDefault());
   },
+
+  /** The command that a pressed key is, by name; null: none, or one that is switched off. */
+  commandFor: (event) => (commandOfEvent(event) || { id: null }).id,
 
   /** The same for a command by its name; null when it is switched off. `done` is called once it has done something. */
   eventOf: (id, done) => (commandOff(id) ? null : keyEvent(id, null, false, done)),
 
   /** The command with the key `key` ("Shift+N"), or null. */
   commandOf: (key) => binding.commands.get(key) || null,
+
+  /** The command that a pressed key is while a reading protocol runs, where nothing else has that key; null: none. */
+  readingCommand(event) {
+    const pressed = keyOfEvent(event);
+    if (!pressed || binding.commands.has(pressed)) return null;
+    return Object.keys(READING_KEYS).find((id) => !Object.hasOwn(binding.shortcuts, id) && READING_KEYS[id] === pressed) || null;
+  },
+  /** The key of one of the two, as it is shown; "" for none. */
+  readingKey(id) {
+    const key = Object.hasOwn(binding.shortcuts, id) ? binding.shortcuts[id] : binding.commands.has(READING_KEYS[id]) ? "" : READING_KEYS[id];
+    return key ? shownKey(key) : "";
+  },
 
   /** A key as it is shown: "↑" for "ArrowUp". */
   keyText: (key) => shownKey(key),
