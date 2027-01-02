@@ -279,7 +279,7 @@ class PaneTime {
       mpr._reloadSelectedVolume(); // does nothing while it is on its way
       return void this._waits();
     }
-    if (state === "failed") volumes.failed.add(at.t);
+    if (state === "failed") volumes.passOver(at.t);
     else this.played = at;
     let next = at.t;
     do next = (next + 1) % scan.points.length;

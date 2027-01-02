@@ -91,6 +91,16 @@ class TimeVolumes {
     return !!entry && entry.state === "ready";
   }
 
+  // It has no volume now: until it is asked for again the others play without it.
+  passOver(t) {
+    this.failed.add(t);
+    this._retries.set(t, performance.now() + TimeVolumes.RETRY_MS);
+  }
+
+  _again(t) {
+    if (this._retries.delete(t)) this.failed.delete(t);
+  }
+
   async fill() {
     if (this._filling || !this.canHold) return;
     this._filling = true;
@@ -108,10 +118,7 @@ class TimeVolumes {
           }
           console.warn(`[viewer] the volume of time point ${t + 1} did not load`, error);
           // Out of memory: fewer are held from now on, and this one is asked for again once there is room for it.
-          if (!error.hadOthers) {
-            this.failed.add(t);
-            this._retries.set(t, performance.now() + TimeVolumes.RETRY_MS);
-          }
+          if (!error.hadOthers) this.passOver(t);
         }
         if (run !== this._run || !this.time.playsPlanes) return;
       }
@@ -133,7 +140,9 @@ class TimeVolumes {
     const size = this._size();
     for (let d = 0; d < count; d += 1) {
       const t = (at.t + d) % count;
-      if (this._held.has(keys[t]) || (this.failed.has(t) && !(this._retries.get(t) <= performance.now()))) continue;
+      const isDue = this._retries.get(t) <= performance.now();
+      if (isDue && this._held.has(keys[t])) this._again(t); // it is here, and only the pane could not take it
+      if (this._held.has(keys[t]) || (this.failed.has(t) && !isDue)) continue;
       if (registry.get(keys[t])) return t; // there already: it takes no more room
       while (TimeVolumes.usedBytes(registry) + size > TimeVolumes.limitBytes()) {
         const [last] = [...this._held.keys()].sort((a, b) => ahead.get(b) - ahead.get(a));
@@ -182,7 +191,7 @@ class TimeVolumes {
       if (!meta || !isWanted()) return;
       holder.onContextLost = () => this._contextLost();
       this._held.set(key, holder);
-      if (this._retries.delete(t)) this.failed.delete(t);
+      this._again(t);
       kept = true;
     } finally {
       TimeVolumes._coming.delete(this);
@@ -212,6 +221,7 @@ class TimeVolumes {
 
   release() {
     this._run += 1;
+    this.failed.clear();
     this._retries.clear();
     this._askedAgain.clear();
     const held = [...this._held.values()];

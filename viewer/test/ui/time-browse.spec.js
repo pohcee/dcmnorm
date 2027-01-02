@@ -503,6 +503,31 @@ test("playing in MPR passes over a time point that has no volume", async ({ page
   await expect.poll(async () => (await seenVolumes(page)).includes(2), { timeout: 20000 }).toBe(true);
 });
 
+test("a time point that the pane could not take, and one that failed before the GPU was lost, come back to the cine", async ({ page }, testInfo) => {
+  const { timeScan } = await kit();
+  await open(page, testInfo, timeScan());
+  await enter(page, "coronal");
+  await noteVolumes(page);
+  await inPane(page, (c) => {
+    DV.TimeVolumes.RETRY_MS = 300;
+    c.playbackFps = 20;
+  });
+  await bar(page).locator(".time-play").click();
+  await expect.poll(() => inPane(page, (c) => c.time.volumes._held.size)).toBe(5);
+  await inPane(page, (c) => {
+    c.time.volumes.passOver(2);
+    c.seenVolumes = [];
+  });
+  await expect.poll(async () => (await seenVolumes(page)).includes(2), { timeout: 20000 }).toBe(true);
+  expect(await inPane(page, (c) => {
+    c.time.volumes.passOver(3);
+    c.time.volumes.release();
+    c.seenVolumes = [];
+    return c.time.volumes.failed.size;
+  })).toBe(0);
+  await expect.poll(async () => (await seenVolumes(page)).includes(3), { timeout: 20000 }).toBe(true);
+});
+
 test("a prefetch that is called off takes no time point from the cine", async ({ page }, testInfo) => {
   const { timeScan } = await kit();
   await open(page, testInfo, timeScan());
