@@ -122,7 +122,11 @@ export const COMMANDS = Object.freeze({
   "fusion-more": ["]"],
   "previous-slide": [","],
   "next-slide": ["."],
+  "reading-next-step": [],
+  "reading-previous-step": [],
 });
+/** The keys of commands that only mean something while a reading protocol runs: any other command, and an extension's, has them first. */
+export const READING_KEYS = Object.freeze({ "reading-next-step": "N", "reading-previous-step": "Shift+N" });
 export const COMMAND_IDS = frozen(Object.keys(COMMANDS));
 
 /** The tool a command belongs to: hidden, its keys do nothing. The keys that move through the images have none. */
@@ -189,6 +193,8 @@ export const ALLOW = frozen([
   "editOrgOverlays",
   "exportImage",
   "exportMovie",
+  "reading",
+  "recordUse",
 ]);
 
 // ---- keys ----

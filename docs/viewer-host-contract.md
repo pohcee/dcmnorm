@@ -230,6 +230,9 @@ session.features             // FEATURES of the package: see Versions
   | `relevant-priors` | only relevant priors hang by themselves ([docs/viewer.md](viewer.md#prior-studies)): `priors` of a protocol, for a store whose `accepts` has it (§9.2), `priorRelevance` and the third argument of `selectPrior`, and `anatomy` and `sides` of a `StudySummary`; `planOpen` passes over a candidate whose headers show another body part (§6). Without it any limb is a prior of any other, and a study whose body part isn't known hangs without a warning |
   | `updates` | the viewer says when the site has a newer version of it ([docs/viewer.md](viewer.md#newer-versions)): `mount`'s `updates: { latest, reload }`, `config.updates`, `session.updates`, the event `update-available`, the `closed` reason `"reload"`, `updates` in `stores.preferences`, and the export `VERSION` |
   | `pane-control` | what the reader does with the toolbar and the keys, for the page: `session.playback`, `session.commands` and `pane` of `session.view.open` ([docs/viewer.md](viewer.md#control-from-the-page)) |
+  | `reading-protocols` | the steps of reading one kind of exam ([docs/viewer.md](viewer.md#reading-protocols)): `session.reading`, the event `reading-changed`, `stores.readings` (§9.2), `allow.reading`, the commands `reading-next-step` and `reading-previous-step`, `readings` of a settings file, and `dcmnorm-viewer/reading`. Also, a pane's `words` are looked for in the View Position |
+  | `use-recording` | which controls and keys the reader uses ([docs/viewer.md](viewer.md#how-a-reader-uses-the-viewer)): `session.useRecording`, the event `use-recording-changed`, and `allow.recordUse`, which is off unless the host sets it |
+  | `reading-autoplay` | a reading protocol whose steps go on by themselves: `session.reading.start(id, { autoplay, marks })`, `session.reading.autoplay(on)`, and `reads` of `idc()` |
   | `series-counts` | `expected.series` of a snapshot (§3.1): what a study that is still being listed is laid out by |
 - 1.0: never published. Everything not listed under a later minor was already in it.
 
@@ -923,7 +926,7 @@ interface ViewerConfig {
   English text, before the catalog's; a missing one is English. Both are read when the viewer is mounted, and hold in the
   windows on other screens. The viewer never chooses a language by itself. Data, units, codes, what the host gives and what
   is written into saved objects are never translated ([docs/viewer.md](viewer.md#languages)).
-- `allow` hides the feature, it doesn't grey it out. Each is true by default but `editOrgOverlays`, which a host turns on for those who may. It isn't access control: that's the host's, behind its sink and stores.
+- `allow` hides the feature, it doesn't grey it out. Each is true by default but `editOrgOverlays`, which a host turns on for those who may, and `recordUse`. It isn't access control: that's the host's, behind its sink and stores.
 - Every ID (`ToolId`, `CommandId`, `PanelId`, ...) is listed in the package's types. Renaming one is a major contract change.
 
 ### 9.2 Stores
@@ -939,6 +942,8 @@ stores: {
                     onChange?(listener: () => void): () => void },                                        // onChange: 1.4
   overlays?:      { load(): Promise<{ org?, personal? }>; save(scope, set, version): Promise<version>;    // feature overlay-rules
                     onChange?(listener: () => void): () => void },
+  readings?:      { list(): Promise<{ id, version?, protocol }[]>; create(protocol); update(id, protocol, version); remove(id);
+                    onChange?(listener: () => void): () => void },                                        // feature reading-protocols
   identity?:      { current(): { name: string; id?: string } | null },
 }
 ```

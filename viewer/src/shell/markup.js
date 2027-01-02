@@ -411,6 +411,9 @@ export const MARKUP = `
         <button type="button" class="btn btn-default btn-sm" role="tab" id="sidebar-tab-report" data-sidebar-tab="report"
           aria-selected="false" aria-controls="sidebar-pane-report" tabindex="-1"
           title="A basic report, saved to the study" hidden>Report</button>
+        <button type="button" class="btn btn-default btn-sm" role="tab" id="sidebar-tab-reading" data-sidebar-tab="reading"
+          aria-selected="false" aria-controls="sidebar-pane-reading" tabindex="-1"
+          title="The steps of the reading protocol" hidden>Guide</button>
       </div>
       <div class="sidebar-pane" id="sidebar-pane-series" role="tabpanel" aria-labelledby="sidebar-tab-series">
         <div class="card-header">
@@ -434,6 +437,8 @@ export const MARKUP = `
         <div id="maps-list"></div>
         <div id="segments-list"></div>
       </div>
+      <!-- The steps of the reading protocol that runs (src/reading/session.js). -->
+      <div class="sidebar-pane reading-guide" id="sidebar-pane-reading" role="tabpanel" aria-labelledby="sidebar-tab-reading" hidden></div>
       <!-- Report (src/viewer/report-tab.js): shown when the session can save an SR and the host has no reporting of its own. -->
       <div class="sidebar-pane report-tab" id="sidebar-pane-report" role="tabpanel" aria-labelledby="sidebar-tab-report" hidden>
         <!-- Other unsaved or saved texts of the user's report that this one doesn't know, to choose from. -->
@@ -941,6 +946,10 @@ export const MARKUP = `
       <span id="unreadable-status" class="label label-danger" hidden></span>
       <span id="local-files-status" class="label label-warning" hidden></span>
       <span id="extensions-status" class="label label-warning" role="status" hidden></span>
+      <!-- The step of the reading protocol that runs, or the recorder (src/reading/session.js). -->
+      <div id="reading-status" class="reading-status" role="group" aria-label="Reading protocol" hidden></div>
+      <!-- Shown for as long as the reader's use is recorded (src/use-recording/recorder.js). -->
+      <div id="use-recording-status" class="reading-status" role="status" hidden></div>
     </div>
     <div class="status-right">
       <span class="status-text" id="status-text" aria-live="polite"></span>

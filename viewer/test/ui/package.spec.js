@@ -135,6 +135,7 @@ const NOT_ASKED = [
   [/^((src\/)?(labeling|model)(\/[\w-]+)?\.js)$/, "for labeling, and a host that asks a model (labeling.spec.js)"],
   [/^(src\/)?sources(\/[\w-]+)*\.js$/, "for a page whose start screen has more than the files of this computer (idc.spec.js)"],
   [/^(overlay-rules|src\/overlay-rules\/index)\.js$/, "the rules of the text on the images without a viewer (overlay-rules.test.js)"],
+  [/^(reading|src\/reading\/index)\.js$/, "reading protocols checked without a viewer (reading-check.test.js)"],
   [/^surface\.js$/, "for a page of the host's own on a second screen"],
   [/^src\/core\/movie\/movie-(worker|writer)\.js$/, "the worker of Save movie (movie.spec.js)"],
   [/^src\/core\/decode\/registration-(worker|match|volume)\.js$/, "the worker that registers a prior (registration.spec.js)"],

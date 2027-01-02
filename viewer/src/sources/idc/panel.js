@@ -3,6 +3,7 @@ import "../../viewer/i18n.js";
 import { choices, findStudies } from "./api.js";
 import { pastedStudy } from "./address.js";
 import { button, countText, element, fill, labelled, rowOf, select, sizeText, statusLine, submitButton, textField } from "../panel-parts.js";
+import { playRead, readsListed } from "./reads.js";
 import { NAME, idcStudy } from "./study.js";
 
 const { t, tn } = globalThis.DVI18n;
@@ -15,7 +16,7 @@ function resultOf(found, names, press) {
   }, press);
 }
 
-/** given: {api, dicomweb, retryMs, onOpened, collections, modalities}, idc()'s. ctx: the panel's (docs/viewer.md "The start screen's sources"). */
+/** given: {api, dicomweb, retryMs, onOpened, reads, collections, modalities}, idc()'s. ctx: the panel's (docs/viewer.md "The start screen's sources"). */
 export function renderSearch(panel, ctx, given) {
   const { api, dicomweb, retryMs, onOpened } = given;
   const names = new Map(); // collection -> its name
@@ -37,6 +38,17 @@ export function renderSearch(panel, ctx, given) {
   more.hidden = true;
   const note = element("p", "dv-search-note", t("What you search for is sent to the {archive}, a public archive of de-identified cancer images. Its studies are not for diagnosis.", { archive: NAME }));
   root.append(form, status, results, more, note);
+  if (given.reads) {
+    const watch = element("section", "dv-search-reads");
+    const heading = element("h2", "dv-search-heading", t("Watch a read"));
+    const rows = readsListed().map(({ study, protocol, name, about }) => {
+      const row = rowOf({ name, facts: about }, () => open(study, null, protocol));
+      row.dataset.read = protocol;
+      return row;
+    });
+    watch.append(heading, ...rows);
+    root.prepend(watch);
+  }
   panel.append(root);
 
   let search = null; // {given, stop}: the last one
@@ -44,12 +56,12 @@ export function renderSearch(panel, ctx, given) {
     status.textContent = t("The {archive} didn't answer", { archive: NAME }) + ` (${error.message})`;
   };
 
-  function open(studyUid, series) {
+  function open(studyUid, series, read = null) {
     const { storage, credit, showSeries } = idcStudy({ studyUid, series, api, dicomweb, retryMs });
     // What goes wrong is said by the start screen, over this panel.
     ctx.open({ storage, studyUid, credit }).then((session) => {
-      if (onOpened) onOpened({ studyUid, series });
-      return showSeries(session);
+      if (onOpened) onOpened({ studyUid, series, read });
+      return read ? playRead(session, read) : showSeries(session);
     }).catch((error) => console.warn(error.message));
   }
 

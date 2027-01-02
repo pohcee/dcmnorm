@@ -34,7 +34,7 @@
   const TAB_KEY = "dv-viewer-sidebar-tab";
   // The tabs there are, in order: Series always, the others only once enabled (enableTab: the Report tab,
   // src/viewer/report-tab.js, when the session can save a report). A remembered tab that isn't there reads as Series.
-  const OPTIONAL_TABS = ["segments", "report"];
+  const OPTIONAL_TABS = ["segments", "report", "reading"];
   const enabled = new Set();
   const tabs = () => ["series", ...OPTIONAL_TABS.filter((t) => enabled.has(t))];
   const normalizeTab = (v) => (tabs().includes(v) ? v : "series");
@@ -149,7 +149,13 @@
     if (onEnable) onEnable(name);
   }
 
-  const api = { TAB_KEY, normalizeTab, tabs, enableTab, imageLabel, seriesHeading, groupMeasurements, byFile, byObject };
+  // The Guide (src/reading/session.js) is there only while a reading protocol runs.
+  function disableTab(name) {
+    if (!enabled.delete(name)) return;
+    if (onEnable) onEnable(name);
+  }
+
+  const api = { TAB_KEY, normalizeTab, tabs, enableTab, disableTab, imageLabel, seriesHeading, groupMeasurements, byFile, byObject };
 
   if (typeof window === "undefined" || typeof document === "undefined") return api;
 

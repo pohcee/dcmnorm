@@ -8,7 +8,7 @@
  *   scan                 the TimeScan of the pane's series, or null: none, the tool is off (config tools.hide "time"), or a grid of
  *                        tiles is shown (all images, in the series' order)
  *   place()              {t, k} of the selected image, or null
- *   step(delta)          to an earlier or later time point, the slice stays -> whether it moved
+ *   step(delta)          to an earlier or later time point, the slice stays; stops playing -> whether it moved or stopped
  *   stepSlice(delta)     to another slice at this time point -> whether it moved
  *   goTo(t, k)           both; a slice that was not taken at that time is the nearest that was
  *   edge(last)           the first or last slice at this time point
@@ -131,9 +131,11 @@ class PaneTime {
     const scan = this.scan;
     const at = this.place(scan);
     if (!at || this.fixed) return false;
+    // Also at the first and the last one: whoever steps while it plays wants it to stop.
+    const played = !!this.controller.playbackTimer;
+    if (played) this.controller.stopMultiframePlayback();
     const next = at.t + delta;
-    if (next < 0 || next >= scan.points.length) return false;
-    if (this.controller.playbackTimer) this.controller.stopMultiframePlayback();
+    if (next < 0 || next >= scan.points.length) return played;
     this.goTo(next, at.k);
     return true;
   }
@@ -408,8 +410,8 @@ class PaneTime {
     this.range.style.setProperty("--done", `${(100 * at.t) / (count - 1)}%`);
     this.range.setAttribute("aria-label", word);
     this.range.setAttribute("aria-valuetext", this.text(scan, at.t));
-    this.previous.disabled = fixed || at.t === 0;
-    this.next.disabled = fixed || at.t === count - 1;
+    this.previous.disabled = fixed || (!playing && at.t === 0); // while it plays either one stops it
+    this.next.disabled = fixed || (!playing && at.t === count - 1);
     this.playButton.hidden = (this._inPlanes && !this.plays) || (!!DV.viewerConfig && DV.viewerConfig.toolOff("cine"));
     const title = playing ? t("Stop") : scan.slices > 1 && !this._inPlanes ? t("Play this slice through time") : t("Play through time");
     this.playButton.title = title;

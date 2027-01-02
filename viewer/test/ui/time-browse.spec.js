@@ -446,6 +446,11 @@ const ENDS = {
   "it is stopped": (page) => bar(page).locator(".time-play").click(),
   "the pane leaves MPR": (page) => inPane(page, (c) => c.exitMpr()),
   "the reader steps": (page) => bar(page).locator(".time-previous").click(),
+  "the reader steps back at the first time point": (page) => inPane(page, (c) => {
+    c.time.goTo(0, c.time.place().k);
+    c.time.update();
+    c.time.el.querySelector(".time-previous").click();
+  }),
   "no other time point can be had": (page) => inPane(page, (c) => { for (let t = 0; t < 5; t += 1) c.time.volumes.failed.add(t); }),
   "the pane gets another series": (page) => inPane(page, (c) => { c.clearViewport(); }),
   "the pane closes": (page) => inPane(page, (c) => c.destroy()),
@@ -470,7 +475,7 @@ for (const view of ["coronal", "3d"]) {
         .toEqual({ playing: false, started: false, panes: 0, buffering: false });
       await page.waitForTimeout(300);
       expect(await page.evaluate(() => window.told.at(-1).playing)).toBe(false);
-      const stays = ["it is stopped", "the reader steps", "no other time point can be had"].includes(name);
+      const stays = ["it is stopped", "the reader steps", "the reader steps back at the first time point", "no other time point can be had"].includes(name);
       if (!stays) expect(await page.evaluate(() => window.volumes._held.size)).toBe(0);
     });
   }

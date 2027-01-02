@@ -437,6 +437,8 @@ function followConfig(mine, changed) {
     setStatusText(t("Not saved: saving movies was switched off"));
   }
   DVHangingDialogs.configChanged();
+  if (DV.useRecording) DV.useRecording.configChanged();
+  if (DV.reading) DV.reading.configChanged();
   DVDocumentsWindow.refresh();
   viewportGrid.paneLink.registration.configChanged();
   viewportGrid.paneLink.refreshOverlays();
@@ -649,12 +651,39 @@ function startViewer(source, studyUid, { station = null, events = null, askedAt 
     onChange: () => { if (mine.live()) hangingController.renderMenu(); },
   });
   mine.savedStates = savedStates;
+  const reading = DV.reading = DV.createReading({
+    grid: viewportGrid,
+    layoutState,
+    hanging: hangingController,
+    savedStates,
+    host: plugins.readingHost || null,
+    keep: persistence === "none" ? "page" : undefined,
+    live: mine.live,
+    say: mine.say,
+    onChange: (state) => { if (events && (mine.live() || !state)) events.emit("reading-changed", state); },
+  });
+  const useRecording = DV.useRecording = DV.createUseRecording({
+    grid: viewportGrid,
+    version: DV.viewerVersion || null,
+    live: mine.live,
+    say: mine.say,
+    onChange: (state) => {
+      if (events) events.emit("use-recording-changed", state);
+      if (mine.live()) hangingController.renderMenu();
+    },
+  });
+  hangingController.readings = () => [...reading.menu(), ...useRecording.menu()];
+  hangingController.onReading = (action, id) => (action === "use-recording" ? useRecording.chosen() : reading.chosen(action, id));
   viewportGrid.onLayoutChosen = () => {
     if (!mine.live()) return;
     hangingController.layoutChosen();
     hangingController.keepCurrent();
   };
-  viewportGrid.onLayoutChanged = () => { if (mine.live()) layoutState.changed(); };
+  viewportGrid.onLayoutChanged = () => {
+    if (!mine.live()) return;
+    layoutState.changed();
+    reading.layoutChanged();
+  };
   const windowsReady = surfaceManager.prepare().catch((error) => {
     console.warn("[screens] the other screens are not used:", error && error.message ? error.message : error);
   });
@@ -666,7 +695,7 @@ function startViewer(source, studyUid, { station = null, events = null, askedAt 
     DVDateFormat.onChange(() => followDateFormat(mine)),
   ];
   initStudyTools(mine);
-  const settingsMenu = DVSettingsFile.menu({ store: hangingStore, setStatus: mine.say });
+  const settingsMenu = DVSettingsFile.menu({ store: hangingStore, readings: () => DV.reading, setStatus: mine.say });
   DVDocumentsWindow.init({ grid: viewportGrid, studyStore, source: studySource, setStatus: mine.say });
 
   let pageLeaving = false;
@@ -746,6 +775,8 @@ function startViewer(source, studyUid, { station = null, events = null, askedAt 
       () => studyArrival && studyArrival.close(),
       () => loadEvents && loadEvents.close(),
       () => revealGate && revealGate.close(),
+      () => DV.useRecording && DV.useRecording.close(),
+      () => DV.reading && DV.reading.close(),
       () => hangingController && hangingController.close(),
       () => settingsMenu.close(),
       () => protocolChanges.close(),
@@ -773,7 +804,7 @@ function startViewer(source, studyUid, { station = null, events = null, askedAt 
     openStudyUid = "";
     DV.sidebar = studySource = studyStore = seriesPanel = sidebarWidth = viewportGrid = surfaceManager = hangingController = layoutState = studyArrival = null;
     loadEvents = revealGate = null;
-    DV.toolbarOverflow = DV.diagnostics = DV.segmentations = DV.segmentationEditor = DV.parametricMaps = DV.overlayPlanes = null;
+    DV.toolbarOverflow = DV.diagnostics = DV.segmentations = DV.segmentationEditor = DV.parametricMaps = DV.overlayPlanes = DV.reading = DV.useRecording = null;
     return windows;
   }
 }
@@ -900,11 +931,11 @@ async function importProtocol(bytes, given) {
 // session.settings: the reader's settings and protocols as a file has them (settings-file.js), and taken from one.
 async function exportSettings() {
   if (!hangingController) throw new Error("no study is open");
-  return DVSettingsFile.make(hangingController.store);
+  return DVSettingsFile.make(hangingController.store, DV.reading);
 }
 async function importSettings(file) {
   if (!hangingController) throw new Error("no study is open");
-  return DVSettingsFile.take(file, hangingController.store);
+  return DVSettingsFile.take(file, hangingController.store, DV.reading);
 }
 
 // What other files use.

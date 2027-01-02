@@ -486,7 +486,7 @@ class HangingController {
   // the host asked to open it. While the whole protocol is in force the answer is yes: a window that was closed may be
   // opened again, and shows it then.
   _isPriorNeeded(role) {
-    if (!this.finishing) return true;
+    if (!this.finishing || (this._isPriorAhead && role === "prior")) return true;
     const sections = this._priorSections.get(role) || new Set();
     return [...this.grid.surfaces.values()].some((surface) => sections.has(this.finishing.sections.get(surface)));
   }
@@ -563,6 +563,21 @@ class HangingController {
       const { study, refused } = this._slot(role);
       if (!study && !refused) this._loadPrior(role);
     }
+  }
+
+  // The most recent prior is loaded ahead, for a reading protocol that will need it (src/reading/screen.js). -> whether there is one.
+  loadPriors() {
+    if (this.relatedState !== "settled" || !this.priorRow) return false;
+    this._isPriorAhead = true;
+    const { study, refused } = this._slot("prior");
+    if (!study && !refused) this._loadPrior("prior");
+    return !refused;
+  }
+
+  // What became of it: "here", "loading" (or still to come), "none".
+  priorAhead() {
+    const { row, study, refused } = this._slot("prior");
+    return study ? "here" : row && !refused ? "loading" : "none";
   }
 
   // The main grid's layout by the fit; one the grid does not know (a protocol saved by a newer page) is 1x1.
@@ -1603,6 +1618,7 @@ class HangingController {
     else if (action === "manage") this.onManage();
     else if (action === "state") this.states.open(protocolId);
     else if (action === "save-state") this.states.onSave();
+    else if (this.onReading) this.onReading(action, protocolId);
   }
 
   renderMenu() {
@@ -1630,6 +1646,9 @@ class HangingController {
       header(t("Others"));
       others.forEach((p) => item(DV.protocolLabel(p), "protocol", p.id, p.id === activeId));
     }
+    const readings = this.readings ? this.readings() : [];
+    if (readings.length) divider();
+    for (const one of readings) one.header ? header(one.header) : item(one.label, one.action, one.id, one.checked);
     divider();
     item(t("Compare to prior"), "compare", null, activeId === HangingController.COMPARE_ID);
     item(t("MPR quad"), "mpr", null, activeId === HangingController.MPR_QUAD_ID);
@@ -1666,7 +1685,8 @@ class HangingController {
 
   // What hanging-save.js makes a protocol of: every cell of every window that has a pane with a series, main first, as it is
   // now. With panes on more than one window `screens` holds each one's layout, and a pane says which it is on.
-  screenForSave() {
+  // asShown: without the panes that are missing for want of a prior.
+  screenForSave({ asShown = false } = {}) {
     const { paneLink } = this.grid;
     const isShown = (controller) => !!controller.studyEntry && controller.seriesIndex >= 0 && !!controller.selectedSeries;
     const windows = this._windowsForSave().filter((window, i) => i === 0 || window.controllers.some(isShown));
@@ -1698,7 +1718,8 @@ class HangingController {
       if (controller.displayRule) pane.display = controller.displayRule;
       return pane;
     }));
-    const own = this._withDropped(panes.splice(0, windows[0].controllers.length), multi ? { screen: 0 } : {}, windows);
+    const shown = panes.splice(0, windows[0].controllers.length);
+    const own = asShown ? { panes: shown, layout: windows[0].layout } : this._withDropped(shown, multi ? { screen: 0 } : {}, windows);
     panes.unshift(...own.panes);
     return {
       open: this.entry.studyInstanceUID,

@@ -641,10 +641,12 @@ class ViewportGrid {
       // From here on the keys are the commands' own: what the host's config gave a command stands for it.
       const event = DV.viewerConfig ? DV.viewerConfig.command(pressed) : pressed;
       if (event) this._runKey(event);
+      else if (DV.reading && DV.reading.isRunning() && DV.reading.command(DV.viewerConfig.readingCommand(pressed))) pressed.preventDefault();
     };
 
     // A command, named by the key it has by default, in the active pane. It says that it did something by event.preventDefault().
     this._runKey = (event) => {
+      if (DV.reading && DV.reading.command(event.key)) return void event.preventDefault();
       // Tools by viewport kind (viewport-kinds.js): a key that stands for a control the active pane's kind can't use
       // does nothing there, before any tool, measuring, key image or navigation dispatch below.
       if (typeof DV.ViewportKinds !== "undefined") {

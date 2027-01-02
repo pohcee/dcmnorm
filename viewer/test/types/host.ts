@@ -8,8 +8,10 @@ import type {
 } from "dcmnorm-viewer";
 import { canDecode, createPreparer, WORKERS_UNAVAILABLE } from "dcmnorm-viewer/prepare";
 import { describe, planOpen, selectPrior, selectProtocol, validate } from "dcmnorm-viewer/hanging";
+import { read as readReading, toSkill, validate as checkReading } from "dcmnorm-viewer/reading";
 import { DEFAULT_RULES, EXAMPLES, resolve, studyRole, validate as checkRules } from "dcmnorm-viewer/overlay-rules";
 import type { OverlaySet } from "dcmnorm-viewer/overlay-rules";
+import type { ReadingProtocol } from "dcmnorm-viewer/reading";
 import { conformanceReport, createFakeStorage, part10, runConformance, syntheticStudy, uid, withLevels } from "dcmnorm-viewer/testing";
 import type { ConformanceHost } from "dcmnorm-viewer/testing";
 import { dicomweb, dicomwebStudy, gcs, idc, idcStudy } from "dcmnorm-viewer/sources";
@@ -238,6 +240,15 @@ export async function show(element: Element, storage: StudyStorage, files: File[
     if (session.features.includes("status-slot")) session.statusSlot().append(document.createElement("button"));
     session.windows.focusAll();
     if (await session.view.open({ series: "1.2.3.4" }, { pane: 1 })) session.playback.start({ pane: 1, fps: 5 });
+    const steps: ReadingProtocol = { type: "dcmnorm-reading-protocol", version: 1, id: "a", name: "A", marks: { target: { structure: "^gtv", else: "ask" } }, steps: [{ id: "one", title: "One", hang: { layout: "1x1", panes: [{ study: "current", view: "coronal" }] }, panes: [{ at: { mark: "target" }, time: "farthest" }], ask: { measure: "length" } }] };
+    if (checkReading(steps).valid && readReading(JSON.stringify(steps)).steps.length && (await session.reading.start(steps, { mode: "learning" }))) await session.reading.next();
+    session.on("reading-changed", (state) => state && console.log(state.status, state.step?.facts.range));
+    const recorder = await session.reading.record({ name: "Mine" });
+    recorder?.newStep("First");
+    if (recorder) console.log(toSkill(await recorder.finish()));
+    session.on("use-recording-changed", ({ file }) => file && console.log(file.summary.repeats.length, file.events.filter((event) => event.kind === "key").map((event) => event.command)));
+    session.configure({ allow: { recordUse: true, reading: null }, shortcuts: { "reading-next-step": "Shift+J" } });
+    if (session.useRecording.start()) session.useRecording.stop();
     if (session.playback.state(1)?.of === "time") session.playback.stop();
     session.commands.run("host.tools/send");
     if (!session.commands.run("measure-length", { pane: 0 })) console.warn("nothing to measure");

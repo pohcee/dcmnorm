@@ -66,6 +66,21 @@ test("a study is searched for and opened, and the page says where it is from", a
   await expect(page.locator("#arrival-status")).toBeHidden({ timeout: 20000 });
 });
 
+test("reads to watch are listed over the search, and an address opens a study with one playing", async ({ page, consoleErrors }) => {
+  test.setTimeout(90000);
+  const studies = await synthetic();
+  await withArchive(page, consoleErrors, { studies });
+  await page.goto(PAGE());
+  await search(page);
+  const reads = page.locator("#viewer [data-read]");
+  await expect(reads).toHaveCount(2);
+  await expect(reads.first()).toContainText("4D CT of the lung");
+  await expect(reads.first()).toContainText("8 steps");
+  await page.goto(`${PAGE()}?idc=${studies[0].studyUid}&read=4d-lung-ct`); // which waits for a scan over time, and does without
+  await expect(page.locator("#reading-status")).toContainText("1 of", { timeout: 40000 });
+  expect(await page.evaluate(() => DcmnormViewer.session.reading.state().autoplay)).toBe("playing");
+});
+
 test("a link opens one series of a study", async ({ page, consoleErrors }) => {
   const [study] = await synthetic();
   await withArchive(page, consoleErrors, { studies: [study] });

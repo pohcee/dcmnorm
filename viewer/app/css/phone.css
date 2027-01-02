@@ -31,8 +31,8 @@ body.dv-phone.dv-phone-land.local-opened {
   --dv-status-h: 20px;
 }
 
-/* A host's buttons in the status row (session.statusSlot()): as high as a finger needs. */
-body.dv-phone.local-opened:has(.status-slot button:not([hidden])) {
+/* A host's buttons in the status row (session.statusSlot()), or those of a reading protocol: as high as a finger needs. */
+body.dv-phone.local-opened:has(.status-slot button:not([hidden]), .reading-status:not([hidden])) {
   --dv-status-h: 40px;
 }
 
@@ -904,6 +904,12 @@ body.dv-phone.local-opened .viewer-statusbar .status-slot .btn {
 
 body.dv-phone.local-opened .viewer-statusbar .status-slot button {
   min-height: 32px;
+}
+
+body.dv-phone.local-opened .viewer-statusbar .reading-status button {
+  min-width: 40px;
+  min-height: 32px;
+  font-size: 13px;
 }
 
 body.dv-phone.local-opened #arrival-details {

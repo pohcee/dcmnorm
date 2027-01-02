@@ -1233,7 +1233,7 @@ function hpSelectorMatches(pane, series, plane) {
     if (!pane.descriptions.some((rule) => text.includes(String(rule).toLowerCase()))) return false;
   }
   if (pane.words && pane.words.length) {
-    const words = `${hpText(series.seriesDescription)} ${hpText(series.protocolName)}`.toLowerCase().split(/[^a-z0-9]+/);
+    const words = `${hpText(series.seriesDescription)} ${hpText(series.protocolName)} ${hpText(series.viewPosition)}`.toLowerCase().split(/[^a-z0-9]+/);
     if (!pane.words.some((rule) => words.includes(String(rule).toLowerCase()))) return false;
   }
   return true;

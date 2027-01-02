@@ -160,6 +160,19 @@
   color-scheme: dark; /* the browser's calendar button */
 }
 
+.dv-search-reads {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 20px;
+}
+
+.dv-search-heading {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
 .dv-search-status {
   min-height: 20px;
   margin: 14px 0 8px;

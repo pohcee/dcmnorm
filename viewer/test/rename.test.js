@@ -7,8 +7,8 @@ const path = require("node:path");
 const root = path.join(__dirname, "..");
 const EXT = /\.(js|mjs|html|css|json|webmanifest|svg)$/;
 const SKIP_DIRS = new Set(["vendor", "node_modules", "artifacts"]);
-// Built from pieces so this file does not trip itself.
-const OLD_IDENT = new RegExp("\\bS" + "B[A-Z][A-Za-z]+\\b|\\bS" + "B_[A-Z]|[\"'.#`(\\s-]s" + "b-|\\bs" + "b[A-Z][A-Za-z]*");
+// Built from pieces so this file does not trip itself. SBRT is a kind of radiotherapy.
+const OLD_IDENT = new RegExp("\\bS" + "B(?!RT\\b)[A-Z][A-Za-z]+\\b|\\bS" + "B_[A-Z]|[\"'.#`(\\s-]s" + "b-|\\bs" + "b[A-Z][A-Za-z]*");
 
 function walk(dir, out) {
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {

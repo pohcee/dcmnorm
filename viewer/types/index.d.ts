@@ -22,6 +22,9 @@ import type {
   SavedState,
   StoredObject,
   PriorRule,
+  ReadingProtocol,
+  ReadingState,
+  ReadingStep,
   StudyRule,
   StudySink,
   StudyStorage,
@@ -33,6 +36,7 @@ import type {
   OverlayRuleScope,
   OverlayRulesChange,
   StudyRoleWords,
+  UseRecording,
   ViewerStores,
   ViewPart,
   ViewPlace,
@@ -207,6 +211,10 @@ export interface ViewerSession {
    * listener off. Feature "overlay-rules".
    */
   on(event: "overlay-rules-changed", listener: (event: OverlayRulesChange) => void): () => void;
+  /** A reading protocol went on, ended (`null`), or the reader left its step. Feature "reading-protocols". */
+  on(event: "reading-changed", listener: (event: ReadingState | null) => void): () => void;
+  /** The reader's use is recorded now, or no more: then with the file, whoever stopped it. Feature "use-recording". */
+  on(event: "use-recording-changed", listener: (event: { recording: boolean; file: UseRecording | null }) => void): () => void;
   /** `set` and `applyProtocol` wait for a study that is being opened, and answer with what was applied. */
   readonly layout: {
     get(): LayoutState;
@@ -244,6 +252,59 @@ export interface ViewerSession {
    * no command's throws a TypeError. Feature "pane-control".
    */
   readonly commands: { run(id: CommandId | `${string}/${string}`, options?: { pane?: number }): boolean };
+  /** Reading protocols: the steps of reading one kind of exam (docs/viewer.md "Reading protocols"). Feature "reading-protocols". */
+  readonly reading: {
+    /** The reader's own and the viewer's. `fits`: for the open study. Empty with `config.allow.reading: false`. */
+    list(): { id: string; version?: number; name: string; scope: "personal" | "builtin"; fits: boolean; status: "draft" | "reviewed" | null; steps: number }[];
+    /**
+     * Shows its first step, or `step`. "learning" opens the Guide beside the images. `false`: no step of it is for this study, or reading
+     * protocols are switched off. Rejects with the code "not-a-reading-protocol" and `errors` when what is given can't be used.
+     */
+    start(protocol: string | ReadingProtocol, options?: {
+      mode?: "reading" | "learning";
+      step?: string;
+      /** Where marks of the protocol are, in the patient's coordinates, for who knows it: the reader isn't asked for them. */
+      marks?: Record<string, [number, number, number]>;
+      /** The steps go on by themselves, each shown as long as its text takes to read, until the reader does something in the viewer. */
+      autoplay?: boolean;
+    }): Promise<boolean>;
+    /** Lets the steps go on by themselves, or stops that -> whether a protocol runs. */
+    autoplay(on?: boolean): boolean;
+    /** Past the last step the protocol ends, and the answer is `false`. */
+    next(): Promise<boolean>;
+    previous(): Promise<boolean>;
+    goTo(stepId: string): Promise<boolean>;
+    /** Back to the step that the reader left by laying the panes out otherwise. */
+    resume(): Promise<boolean>;
+    stop(): void;
+    state(): ReadingState | null;
+    /** Makes a protocol of what the reader does from now on, with the sign of it in the bottom bar; `null` when that was given up meanwhile. */
+    record(options?: { name?: string }): Promise<{
+      /** What is on screen now is a step; `null` when no image is. */
+      newStep(title?: string): ReadingStep | null;
+      /** The protocol, which isn't stored: `import` does that. */
+      finish(): Promise<ReadingProtocol>;
+      cancel(): void;
+    } | null>;
+    /** Stores it as the reader's own -> its id. */
+    import(protocol: ReadingProtocol | string): Promise<string>;
+    export(id: string): ReadingProtocol;
+    /** One of the reader's own. */
+    remove(id: string): Promise<void>;
+    /** The same steps as instructions for an agent: the text of a SKILL.md file. */
+    toSkill(id: string): string;
+  };
+  /**
+   * Which controls and keys the reader uses, and when, for those who design the viewer (docs/viewer.md "How a reader uses the viewer"). Only with
+   * `config.allow.recordUse: true`; the reader sees that it is on and can stop it. The viewer never sends it. Feature "use-recording".
+   */
+  readonly useRecording: {
+    /** -> whether it records. */
+    start(): boolean;
+    /** `null`: it wasn't on. */
+    stop(): UseRecording | null;
+    state(): { recording: boolean; ms: number; events: number };
+  };
   /** The segmentations of the study and of the priors that are open, as an extension has them. Feature "segmentations". */
   readonly segmentations: Segmentations;
   /** The parametric maps, likewise. Feature "parametric-maps". */

@@ -1051,7 +1051,7 @@ body:is(.dv-phone, .dv-touch) .sidebar-fold {
 
 /* The Protocol menu: as many protocols as an org keeps must still fit on screen. */
 #protocol-select-menu {
-  max-height: 70vh;
+  max-height: max(70vh, calc(100vh - 140px));
   overflow-y: auto;
 }
 
@@ -4778,4 +4778,170 @@ body.dv-chrome-compact > .navbar {
   max-width: 420px;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* ---- Reading protocols (src/reading/session.js) ---- */
+.reading-status {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.reading-status[hidden] {
+  display: none;
+}
+
+.reading-status .btn-xs {
+  min-width: 20px;
+  padding: 0 6px;
+  line-height: 18px;
+}
+
+button.reading-at {
+  border: 0;
+  background: none;
+  color: inherit;
+}
+
+.reading-at {
+  font-variant-numeric: tabular-nums;
+}
+
+.reading-note {
+  overflow: hidden;
+  max-width: 46vw;
+  color: var(--text-muted);
+  text-overflow: ellipsis;
+}
+
+.reading-recording {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #e5484d;
+}
+
+.reading-guide {
+  overflow: auto;
+  padding: 8px 10px 16px;
+  line-height: 1.45;
+}
+
+.reading-guide[hidden] {
+  display: none;
+}
+
+.reading-guide h4 {
+  margin: 4px 0 6px;
+  font-weight: 600;
+  font-size: 15px;
+}
+
+.reading-guide h5 {
+  margin: 14px 0 4px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.reading-name {
+  font-weight: 600;
+}
+
+.reading-draft,
+.reading-why {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.reading-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 10px;
+}
+
+.reading-head .reading-at {
+  flex: 1;
+}
+
+.reading-say {
+  font-size: 14px;
+}
+
+.reading-report {
+  white-space: pre-line;
+}
+
+.reading-todo,
+.reading-sources,
+.reading-steps,
+.reading-panes {
+  margin: 0 0 8px;
+  padding-left: 18px;
+}
+
+.reading-go {
+  padding: 1px 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  text-align: left;
+}
+
+.reading-go:hover {
+  text-decoration: underline;
+}
+
+.reading-go[aria-current] {
+  font-weight: 600;
+}
+
+.reading-skipped > span {
+  display: block;
+  opacity: 0.75;
+}
+
+.reading-row-head,
+.reading-row-acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.reading-row-acts {
+  margin-top: 6px;
+}
+
+.reading-edit-step {
+  margin-bottom: 12px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.reading-edit-step .form-group {
+  margin: 6px 0;
+}
+
+.reading-words {
+  display: inline-block;
+  width: 240px;
+  margin-left: 8px;
+}
+
+.reading-mark {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.reading-mark .form-group {
+  flex: 1;
+  margin: 0;
+}
+
+.reading-mark select {
+  flex: 1;
 }

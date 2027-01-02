@@ -16,7 +16,7 @@
  */
 (function (DV) {
 class SessionEvents {
-  static NAMES = ["study-opening", "study-laid-out", "first-image", "layout-ready", "study-complete", "study-incomplete", "study-changed", "layout-changed", "windows-closed", "playback", "protocols-changed"];
+  static NAMES = ["study-opening", "study-laid-out", "first-image", "layout-ready", "study-complete", "study-incomplete", "study-changed", "layout-changed", "windows-closed", "playback", "protocols-changed", "reading-changed", "use-recording-changed"];
 
   constructor() {
     this._listeners = new Map(); // name -> Set({fn})
@@ -88,11 +88,11 @@ class SessionEvents {
     }
   }
 
-  // What is still queued is not told, but for a cine's stop ("playback" with playing false): a host that waits for it to
+  // What is still queued is not told, but for the file of a use recording, which there is once, and a cine's stop ("playback" with playing false): a host that waits for it to
   // go on with its own work hears it also when the session closes while a cine plays (the panes are torn down first).
   close() {
     this._closed = true;
-    this._queue = this._queue.filter((call) => call.name === "playback" && call.detail && call.detail.playing === false);
+    this._queue = this._queue.filter((call) => (call.name === "playback" && call.detail && call.detail.playing === false) || (call.name === "use-recording-changed" && call.detail && call.detail.file));
     if (!this._queue.length) {
       clearTimeout(this._timer);
       this._timer = null;
