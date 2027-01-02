@@ -207,6 +207,30 @@ test.describe("buttons in another screen's toolbar", () => {
     await expect(button(two, "off")).toBeEnabled();
   });
 
+  test("the page runs commands in a pane of that window by its number, with the focus elsewhere", async ({ page, context }) => {
+    const two = await open(page, context, tools);
+    const there = await page.evaluate(() => globalThis.DV.viewportGrid.controllers.findIndex((c) => c.surfaceId !== "main"));
+    await page.evaluate(() => {
+      const field = document.body.appendChild(document.createElement("input"));
+      field.focus();
+    });
+    const run = (id, pane) => page.evaluate(([name, n]) => window.__host.session.commands.run(name, n === null ? {} : { pane: n }), [id, pane]);
+    await setActive(page, 0);
+    expect(await run("host.tools/send", there)).toBe(true);
+    await expect.poll(() => calls(page)).toEqual([["send", there]]);
+    expect(await run("host.tools/off", there)).toBe(false);
+    await page.evaluate(() => (window.__on = true));
+    expect(await run("host.tools/off", null)).toBe(true); // in the active pane, which is on that screen
+    await expect.poll(() => calls(page)).toEqual([["send", there], ["off", there]]);
+    await expect(run("host.tools/none", there)).rejects.toThrow(/there is no command/);
+    // A tool that the toolbar shows disabled for what the pane shows.
+    expect(await run("tool-window", there)).toBe(true);
+    await page.evaluate(() => (document.querySelector("#btn-tool-window").disabled = true));
+    expect(await run("tool-window", there)).toBe(false);
+    expect(await page.evaluate(() => document.activeElement.tagName)).toBe("INPUT");
+    await expect(two.locator(".viewport-pane").first()).toBeVisible();
+  });
+
   test("a window that a command opens is that of the click, the menu entry or the key", async ({ page, context }) => {
     const two = await open(page, context, () => {
       const run = ({ window: from }) => from.open("about:blank", "", "popup,width=300,height=200");

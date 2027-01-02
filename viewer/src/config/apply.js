@@ -152,6 +152,13 @@ function toolOff(id) {
   return false;
 }
 
+// What the viewer's code knows a command by: the key that was pressed if it is one of its own, else its first.
+function keyEvent(id, pressed, shift, done) {
+  const known = COMMANDS[id].includes(pressed) ? pressed : COMMANDS[id][0] || id; // one without a key of its own: its name
+  const key = known.replace(/^Shift\+/, "");
+  return { key, shiftKey: shift || known !== key, preventDefault: done };
+}
+
 const commandOff = (id) =>
   id === "delete-measurement" && drawnFor && allowed("measure") ? false : id === "key-image" ? !allowed("keyImages") : !!COMMAND_TOOL[id] && toolOff(COMMAND_TOOL[id]);
 
@@ -573,10 +580,11 @@ const api = {
       shift = !!id;
     }
     if (!id || commandOff(id)) return null;
-    const known = COMMANDS[id].includes(pressed) ? pressed : COMMANDS[id][0] || id; // one without a key of its own: its name
-    const key = known.replace(/^Shift\+/, "");
-    return { key, shiftKey: shift || known !== key, preventDefault: () => event.preventDefault() };
+    return keyEvent(id, pressed, shift, () => event.preventDefault());
   },
+
+  /** The same for a command by its name; null when it is switched off. `done` is called once it has done something. */
+  eventOf: (id, done) => (commandOff(id) ? null : keyEvent(id, null, false, done)),
 
   /** The command with the key `key` ("Shift+N"), or null. */
   commandOf: (key) => binding.commands.get(key) || null,

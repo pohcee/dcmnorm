@@ -15,6 +15,8 @@
 //                     study has come (viewer/load-events.js, docs/viewer.md "Events")
 //   session.view      .state(pane), .open(reference, { onMissing }), .capture(pane): what the panes show, as an
 //                     extension's ctx.session.view
+//   session.playback  .start({ pane, fps }), .stop({ pane }), .state(pane): a pane's cine, through frames or through time
+//   session.commands  .run(id, { pane }) -> whether it did something: a command that has a key (config.shortcuts)
 //   session.configure(partial)  changes options.config while the viewer runs: what `partial` names, the rest stays
 //   session.updates   .running, .latest, .check(), .reload(): whether the site has a newer version (updates.js)
 //   session.hanging   .edit(id) shows a hanging protocol in the viewer's dialog -> whether there is one;
@@ -491,6 +493,13 @@ export async function mount(element, options = {}) {
       open: async (reference, options) => (closing ? false : view.open(reference, options)),
       capture: async (pane) => (closing ? null : view.capture(pane)),
     });
+    const { playback, commands } = viewerExtensions;
+    session.playback = Object.freeze({
+      start: (given) => !closing && playback.start(given),
+      stop: (given) => void (closing || playback.stop(given)),
+      state: (pane) => (closing ? null : playback.state(pane)),
+    });
+    session.commands = Object.freeze({ run: (id, given) => !closing && commands.run(id, given) });
     session.segmentations = viewerExtensions.segmentations;
     session.parametricMaps = viewerExtensions.parametricMaps;
     const { objects } = viewerExtensions;

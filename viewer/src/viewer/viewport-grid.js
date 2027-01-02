@@ -640,7 +640,11 @@ class ViewportGrid {
       }
       // From here on the keys are the commands' own: what the host's config gave a command stands for it.
       const event = DV.viewerConfig ? DV.viewerConfig.command(pressed) : pressed;
-      if (!event) return;
+      if (event) this._runKey(event);
+    };
+
+    // A command, named by the key it has by default, in the active pane. It says that it did something by event.preventDefault().
+    this._runKey = (event) => {
       // Tools by viewport kind (viewport-kinds.js): a key that stands for a control the active pane's kind can't use
       // does nothing there, before any tool, measuring, key image or navigation dispatch below.
       if (typeof DV.ViewportKinds !== "undefined") {
@@ -798,12 +802,22 @@ class ViewportGrid {
       }
 
       const hotkeyTarget = TOOL_HOTKEYS[event.key.toLowerCase()];
-      if (hotkeyTarget) {
+      if (hotkeyTarget && !$(hotkeyTarget).is(":disabled, .disabled")) {
         // The toolbar lives on this (the owner) page, also for a key typed in another window.
         $(hotkeyTarget).trigger("click");
         event.preventDefault();
       }
     };
+  }
+
+  // A command by its name (src/config/schema.js COMMANDS), as its key does it. -> whether it did something: not one that is switched
+  // off, and not one that the active pane's kind has no use for.
+  runCommand(id) {
+    if (!DV.viewerConfig || (typeof DVMovieSave !== "undefined" && DVMovieSave.isOpen())) return false;
+    let done = false;
+    const event = DV.viewerConfig.eventOf(id, () => { done = true; });
+    if (event) this._runKey(event);
+    return done;
   }
 
   get activeController() {

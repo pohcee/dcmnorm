@@ -237,6 +237,12 @@ export async function show(element: Element, storage: StudyStorage, files: File[
     if (!(await session.drafted())) console.warn("the draft could not be written");
     if (session.features.includes("status-slot")) session.statusSlot().append(document.createElement("button"));
     session.windows.focusAll();
+    if (await session.view.open({ series: "1.2.3.4" }, { pane: 1 })) session.playback.start({ pane: 1, fps: 5 });
+    if (session.playback.state(1)?.of === "time") session.playback.stop();
+    session.commands.run("host.tools/send");
+    if (!session.commands.run("measure-length", { pane: 0 })) console.warn("nothing to measure");
+    // @ts-expect-error no command's name
+    session.commands.run("measure-everything");
     session.on("windows-closed", ({ reason, screen }) => console.log(reason === "reader" ? screen : "host"));
     if (await session.openStudy("1.2.4")) await session.openStudy("1.2.5", { ask: false });
     // @ts-expect-error which study?
