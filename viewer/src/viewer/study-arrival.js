@@ -100,7 +100,7 @@ class StudyArrival {
     $("#arrival-status").on("click keydown", this._onDetails);
     seriesPanel.seriesTextOf = (uid, series) => this.seriesText(uid, series);
     seriesPanel.arrivalOf = (uid) => this.stateOf(uid);
-    seriesPanel.loadTextOf = (uid) => DV.loadText(this.stateOf(uid), this.status);
+    seriesPanel.loadTextOf = (uid) => DV.loadText(this.stateOf(uid), { isOffline: this.status.isOffline, isStalled: uid === this.studyUid && this.status.isStalled });
     seriesPanel.tryAgain = (uid, series) => source.tryAgain(uid, series.seriesInstanceUID);
     this.status = new DV.LoadStatus({ say: (words) => $("#load-announced").text(words), onConnection: () => this.refresh() });
     seriesPanel.patientDetailsOf = (study) => grid.patientDetailsOf(study);
@@ -296,11 +296,12 @@ class StudyArrival {
   refresh() {
     if (this.closed) return;
     const state = this.stateOf(this.studyUid);
+    this.status.watch(state);
     const text = DV.statusText(state, this.status);
     this._say($("#arrival-status"), text);
     const button = $("#arrival-status")[0];
     if (button) button.style.setProperty("--dv-arrived", text && text.share !== undefined ? `${Math.round(text.share * 1000) / 10}%` : "0%");
-    const isWrong = !!text && (text.failed > 0 || text.kind === "offline");
+    const isWrong = !!text && (text.failed > 0 || text.kind === "offline" || text.kind === "stalled");
     $("#arrival-status").toggleClass("label-danger", !!text && text.failed > 0).toggleClass("label-warning", isWrong && !text.failed).toggleClass("label-default", !isWrong);
     this.status.tell(state);
     this._showDetails(!!text && !$("#arrival-details").prop("hidden"));

@@ -582,3 +582,18 @@ test("with a window on another screen: both say what failed, and a press in eith
   await expect(page.locator("#viewer .try-again:visible")).toHaveCount(0);
   await expect(other.locator(".try-again:visible")).toHaveCount(0);
 });
+
+test("an image that never comes, and of which the host says nothing, is said to be missing", async ({ page }) => {
+  await page.clock.install();
+  await storagePage(page);
+  await arrive(page, 0);
+  await page.evaluate(() => window.__s.open());
+  await expect(status(page)).toHaveText("Loading the study", { timeout: 20000 });
+  await page.clock.runFor(25000);
+  await expect(status(page)).toHaveText("6 of 7 images can't be shown. Nothing more has come for a while.");
+  await expect(status(page)).toHaveClass(/label-warning/);
+  await arrive(page, 1);
+  await expect(status(page)).toHaveText("Loading the study");
+  await arrive(page, 2, 3, 4, 5, 6);
+  await expect(status(page)).toBeHidden();
+});

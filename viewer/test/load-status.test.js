@@ -175,3 +175,50 @@ test("a study that is here at once isn't talked about, and nothing is said once 
   win.dispatchEvent(new Event("offline"));
   assert.deepEqual([said, heard], [[], 0]);
 });
+
+test("a study of which nothing more comes says how many images are missing, until something does", () => {
+  const { clock, run } = fakeClock();
+  const said = [];
+  const win = Object.assign(new EventTarget(), { navigator: { onLine: true } });
+  let state = null;
+  let shown = null;
+  const look = (next = state) => {
+    state = next;
+    status.watch(state);
+    shown = statusText(state, status);
+    status.tell(state);
+  };
+  const status = new LoadStatus({ say: (words) => said.push(words), clock, win, onConnection: () => look() });
+  const missing = "1 of 2 images can't be shown. Nothing more has come for a while.";
+  look(tally({ total: 2, complete: 1, arriving: 1, received: 0 }));
+  run(19000);
+  assert.equal(shown.text, "Loading the study");
+  // Bytes of a large file are something that comes.
+  look(tally({ total: 2, complete: 1, arriving: 1, received: 5000 }));
+  run(19000);
+  assert.equal(shown.text, "Loading the study");
+  run(1000);
+  assert.deepEqual([shown.kind, shown.text], ["stalled", missing]);
+  run(6000);
+  assert.deepEqual(said, ["Loading the study", missing]);
+  // The same state again is no news; the image is.
+  look();
+  assert.equal(shown.text, missing);
+  look(tally({ total: 2, complete: 2, done: true }));
+  assert.equal(shown, null);
+  run(60000);
+  assert.equal(status.isStalled, false);
+  // One that the host expects and never lists, and a list that is never said to be complete.
+  look(tally({ listing: "partial", total: 2, complete: 1 }));
+  run(20000);
+  assert.equal(shown.text, missing);
+  look(tally({ listing: "partial", total: 2, complete: 2 }));
+  run(20000);
+  assert.equal(shown.text, "The study may be incomplete. Nothing more has come for a while.");
+  // What failed is among those that can't be shown, each with its reason.
+  look(tally({ total: 4, complete: 2, arriving: 1, failed: 1, failures: [failure(3)] }));
+  run(20000);
+  assert.match(shown.title, /Image 3: the archive refused it/);
+  assert.equal(shown.text, "2 of 4 images can't be shown. Nothing more has come for a while.");
+  status.close();
+});
