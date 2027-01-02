@@ -18,8 +18,8 @@ name = "dcmnorm_encoding"
 path = "src/lib.rs"
 
 [dependencies]
-dcmnorm-core = { path = "../dcmnorm-core", version = "=0.63.1" }
-dcmnorm-dictionary = { path = "../dcmnorm-dictionary", version = "=0.63.1" }
+dcmnorm-core = { path = "../dcmnorm-core", version = "=0.63.2" }
+dcmnorm-dictionary = { path = "../dcmnorm-dictionary", version = "=0.63.2" }
 encoding = "0.2.33"
 encoding-index-japanese = "1.20141219.5"
 byteordered = "0.6"
