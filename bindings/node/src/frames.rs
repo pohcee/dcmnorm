@@ -148,6 +148,8 @@ pub struct PixelFacts {
     /// Native 8-bit OW in Explicit VR Big Endian: bytes swapped within 16-bit words (absent =
     /// false).
     pub byte_swapped: Option<bool>,
+    /// An overlay lies in the bits of each sample above BitsStored (absent = false).
+    pub overlay_in_pixels: Option<bool>,
 }
 
 impl From<&DcmPixelFacts> for PixelFacts {
@@ -168,6 +170,7 @@ impl From<&DcmPixelFacts> for PixelFacts {
             has_icc_profile: f.has_icc_profile,
             has_modality_lut_sequence: f.has_modality_lut_sequence,
             byte_swapped: Some(f.byte_swapped),
+            overlay_in_pixels: f.overlay_in_pixels.then_some(true),
         }
     }
 }
@@ -197,6 +200,7 @@ impl TryFrom<&PixelFacts> for DcmPixelFacts {
             has_icc_profile: f.has_icc_profile,
             has_modality_lut_sequence: f.has_modality_lut_sequence,
             byte_swapped: f.byte_swapped.unwrap_or(false),
+            overlay_in_pixels: f.overlay_in_pixels.unwrap_or(false),
         })
     }
 }
@@ -618,7 +622,7 @@ impl FrameDecoder {
 
     /// What was wrong with the last frame decoded, which was decoded nevertheless; null if nothing.
     /// `'end_marker_missing'`: its JPEG 2000 codestream lacks only the end marker (EOC), and its samples are right.
-    /// `'bit_depth_uncertain'`: its JPEG 2000 samples are deeper than BitsStored says, and some need that. They are given as the
+    /// `'bit_depth_uncertain'`: its JPEG 2000, JPEG or JPEG-LS samples are deeper than BitsStored says, and some need that. They are given as the
     /// codestream has them, but the window of the header may be about other values.
     /// `'color_order_uncertain'`: the header says RGB, and its JPEG 2000 codestream packs the colors into one 24-bit component.
     /// Red and blue may be swapped.

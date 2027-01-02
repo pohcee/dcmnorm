@@ -935,7 +935,7 @@ Of several faults, missing data is named first, then the colors.
 `"image_data_missing"`, `"completeness_unknown"`, `"color_order_uncertain"`, `"bit_depth_uncertain"` or `"end_marker_missing"`, as dcmnorm's `FrameDecoder.warning`. A source of a host's own that has this
 method (it is optional) gets the words too. The textures of the source say the same: `texture.warning`, a stack's
 `texture.layerWarnings`, and a volume's `texture.sliceWarnings` in the order of its slices. Assets that were
-[prepared](viewer-host-contract.md) with an earlier version say nothing of it: prepare those of JPEG 2000 images again.
+[prepared](viewer-host-contract.md) before 0.64.0 may say nothing of it, and aren't used any more.
 
 **Diagnostics.** For whoever looks into a slow study, **Info > Diagnostics** opens a row above the status bar: how long
 the start, the headers and the last image took, how many frames came out of prepared assets and how many out of files,
@@ -2624,10 +2624,10 @@ read whole is an unreadable instance in its series' index.
 
 | Kind | Key | Holds | Read with |
 | --- | --- | --- | --- |
-| `index/1` | series | each instance's flat metadata (the file's with the host's header merged in) and frame index, the volume plan, a slide's layout | `decodeIndex(meta, bytes)` |
-| `thumb/1` | series, `params`: the picture's SOP | the JPEG the series list draws. A series that is listed in several parts has one for each. | `decodeThumb(meta, bytes)` |
-| `frames/1` | SOP, `params`: `"<first frame>+<count>"` | decoded samples (uint16 or int16 stored values, RGBA8 for colour) of at most 16 MiB of frames, one after the other with a fixed stride | `frameRange(meta, k)` gives the [offset, length] of frame `k`; `decodeFrame(meta, k, thoseBytes, {values})` |
-| `volume/1` | series, `params`: `"2048"` if downsampled to that | the finished volume, where it isn't the frames in order: tilted, unevenly spaced, or larger than 2048 on a side; and a series' volume as it is, where `volumes` asks for it | `decodeVolume(meta, bytes)` |
+| `index/2` | series | each instance's flat metadata (the file's with the host's header merged in) and frame index, the volume plan, a slide's layout | `decodeIndex(meta, bytes)` |
+| `thumb/2` | series, `params`: the picture's SOP | the JPEG the series list draws. A series that is listed in several parts has one for each. | `decodeThumb(meta, bytes)` |
+| `frames/2` | SOP, `params`: `"<first frame>+<count>"` | decoded samples (uint16 or int16 stored values, RGBA8 for colour) of at most 16 MiB of frames, one after the other with a fixed stride | `frameRange(meta, k)` gives the [offset, length] of frame `k`; `decodeFrame(meta, k, thoseBytes, {values})` |
+| `volume/2` | series, `params`: `"2048"` if downsampled to that | the finished volume, where it isn't the frames in order: tilted, unevenly spaced, or larger than 2048 on a side; and a series' volume as it is, where `volumes` asks for it | `decodeVolume(meta, bytes)` |
 
 `values` is the instance's `frameIndex.values` from its index; a grey frame can't be read without them. Each of these
 functions checks the asset against its `meta` and throws `DV_ASSET_INVALID` for one that is cut short or damaged.
@@ -2637,11 +2637,11 @@ series attributes are in no asset but the index.
 Not planned, so these are still decoded from the file when a study opens: frames that decode about as fast as a copy is read
 (uncompressed, deflated, RLE, 8-bit grey JPEG, a colour JPEG still), the tiles of a whole
 slide image, and videos. `formats()` has no `video`. The frames of an 8-bit colour JPEG baseline or extended cine (a
-multi-frame instance, such as an ultrasound loop) are planned, as `frames/1` RGBA8 like any colour frames: its `savesMs` for
+multi-frame instance, such as an ultrasound loop) are planned, as `frames/2` RGBA8 like any colour frames: its `savesMs` for
 each byte is low (they decode fast and are about 25 times the file's size), so a host that ranks within a budget prepares them
 last, and one that has them plays the cine from its first frame without a decode. They are as this browser decodes the
 codestream (its own JPEG decoder where it gives the colours DICOM means, else dcmnorm-wasm's), the same as the viewer in the
-same browser draws. 12-bit grey JPEG extended frames (1.2.840.10008.1.2.4.51, stills too) are planned as well, as `frames/1`
+same browser draws. 12-bit grey JPEG extended frames (1.2.840.10008.1.2.4.51, stills too) are planned as well, as `frames/2`
 like other grey frames, with a `savesMs` a little higher than a colour cine's.
 
 `run` rejects with `DV_DATA_PENDING` (bytes or a header that aren't there yet; `needBytes` where it is known),

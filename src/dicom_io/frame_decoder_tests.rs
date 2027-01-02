@@ -23,7 +23,8 @@ use super::frame_index::{index_frames, FrameIndex, IndexFramesOptions, PixelFact
 use super::io::{read_dicom_bytes, transcode_dicom_bytes, write_dicom_bytes};
 use super::render::{
     decode_frame_grayscale_values, decode_frame_rgb_values, decode_frame_texture_rgb_values,
-    frame_warning, render_dicom_frame, RenderOutputFormat, RenderPipelineOptions,
+    frame_warning, frame_warnings, overlay_planes, render_all_dicom_frames, render_dicom_frame,
+    RenderOutputFormat, RenderPipelineOptions,
 };
 use super::test_support::{
     native_part10, write_synthetic_enhanced, SyntheticStack, EXPLICIT_VR_BIG_ENDIAN,
@@ -1338,6 +1339,310 @@ fn colors_packed_into_one_component_are_unpacked() {
                 .to_bytes()
                 .unwrap();
             assert!(stored[..] == expected[..], "{name}");
+        }
+    }
+}
+
+const JPEG_LOSSLESS_14: &str = "1.2.840.10008.1.2.4.57";
+
+/// One row of 16-bit samples as JPEG Lossless, each predicted from the one before it (selection value 1).
+fn jpeg_lossless_16bit(samples: &[u16]) -> Vec<u8> {
+    // The 17 categories of differences as codes of 5 bits, 0 to 16.
+    let mut stream = vec![0xFF, 0xD8, 0xFF, 0xC4, 0, 36, 0];
+    stream.extend([0, 0, 0, 0, 17, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    stream.extend(0..=16u8);
+    stream.extend([0xFF, 0xC3, 0, 11, 16, 0, 1]);
+    stream.extend((samples.len() as u16).to_be_bytes());
+    stream.extend([1, 1, 0x11, 0, 0xFF, 0xDA, 0, 8, 1, 1, 0, 1, 0, 0]);
+    let mut bits = String::new();
+    let mut previous = 0x8000u16;
+    for &sample in samples {
+        let difference = i32::from(sample.wrapping_sub(previous) as i16);
+        previous = sample;
+        let category = (32 - difference.unsigned_abs().leading_zeros()) as usize;
+        bits += &format!("{category:05b}");
+        if category > 0 && category < 16 {
+            let low = if difference < 0 {
+                difference - 1 + (1 << category)
+            } else {
+                difference
+            };
+            bits += &format!("{low:0category$b}");
+        }
+    }
+    while !bits.len().is_multiple_of(8) {
+        bits.push('1');
+    }
+    for byte in bits.as_bytes().chunks(8) {
+        let byte = u8::from_str_radix(std::str::from_utf8(byte).unwrap(), 2).unwrap();
+        stream.push(byte);
+        if byte == 0xFF {
+            stream.push(0);
+        }
+    }
+    stream.extend([0xFF, 0xD9]);
+    stream
+}
+
+/// One row of 16-bit samples a frame, in a compressed file whose header says 12 bits stored.
+fn sixteen_bits_over_twelve(frames: &[&[u16]], signed: bool, uid: &str) -> Vec<u8> {
+    let cols = frames[0].len() as u16;
+    let mut object = read_dicom_bytes(native_part10(1, cols, 16, 1)).unwrap();
+    let number = |tag, value: u16| DataElement::new(tag, VR::US, PrimitiveValue::from(value));
+    object.put(number(tags::PIXEL_REPRESENTATION, u16::from(signed)));
+    object.put(number(tags::BITS_STORED, 12));
+    object.put(number(tags::HIGH_BIT, 11));
+    object.put(DataElement::new(
+        tags::NUMBER_OF_FRAMES,
+        VR::IS,
+        PrimitiveValue::from(frames.len().to_string()),
+    ));
+    let fragments = frames.iter().map(|samples| {
+        let mut stream = if uid == JPEG_LS_LOSSLESS {
+            let bytes: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+            super::jpeg_ls::encode_jpeg_ls_frame(&bytes, 1, cols, 1, 16, 0, true).unwrap()
+        } else {
+            jpeg_lossless_16bit(samples)
+        };
+        if !stream.len().is_multiple_of(2) {
+            stream.push(0);
+        }
+        stream
+    });
+    let fragments: Vec<Vec<u8>> = fragments.collect();
+    let mut offsets = vec![0u32];
+    for fragment in &fragments[..fragments.len() - 1] {
+        offsets.push(offsets[offsets.len() - 1] + 8 + fragment.len() as u32);
+    }
+    object.put(DataElement::new(
+        tags::PIXEL_DATA,
+        VR::OB,
+        PixelFragmentSequence::new(offsets, fragments),
+    ));
+    object
+        .meta_mut()
+        .set_transfer_syntax(dcmnorm_transcode::TransferSyntaxRegistry.get(uid).unwrap());
+    write_dicom_bytes(&mut object).unwrap()
+}
+
+fn words(bytes: &[u8]) -> Vec<u16> {
+    let words = bytes.as_chunks::<2>().0;
+    words.iter().map(|&word| u16::from_le_bytes(word)).collect()
+}
+
+const DEEP: [&str; 3] = [JPEG_LOSSLESS_SV1, JPEG_LOSSLESS_14, JPEG_LS_LOSSLESS];
+
+/// JPEG Lossless and JPEG-LS don't say whether samples are signed, and nothing forbids other data above BitsStored. So
+/// the greater depth is taken only if a sample needs it.
+#[test]
+fn jpeg_lossless_and_jpeg_ls_deeper_than_bits_stored_give_what_is_coded() {
+    let uncertain = Some("bit_depth_uncertain");
+    for uid in DEEP {
+        for (samples, signed, expected, warning) in [
+            ([0u16, 1, 2048, 4095], false, [0u16, 1, 2048, 4095], None),
+            ([0, 1, 4096, 65535], false, [0, 1, 4096, 65535], uncertain),
+            ([0, 1, 2047, 0xF800], true, [0, 1, 2047, 0xF800], None),
+            // Negative in 12 bits, not extended to 16: right as it is.
+            ([0, 1, 0x0800, 0x0FFF], true, [0, 1, 0xF800, 0xFFFF], None),
+            (
+                [0, 1, 0x1800, 0xFFFF],
+                true,
+                [0, 1, 0x1800, 0xFFFF],
+                uncertain,
+            ),
+            (
+                [0, 1, 0xE7FF, 0x8000],
+                true,
+                [0, 1, 0xE7FF, 0x8000],
+                uncertain,
+            ),
+        ] {
+            let bytes = sixteen_bits_over_twelve(&[&samples], signed, uid);
+            let (decoder, out) = decode(&bytes, &index_of(&bytes), 0);
+            let case = format!("{uid} signed={signed} {samples:04x?}");
+            assert_eq!(words(&out), expected, "{case}");
+            assert_eq!(decoder.warning(), warning, "{case}");
+            assert_grey_matches(&case, &bytes);
+            let object = read_dicom_bytes(&bytes).unwrap();
+            assert_eq!(frame_warning(&object, 0), warning, "{case}");
+        }
+    }
+}
+
+/// The frames of one file may differ: each is read as its own samples tell, also when the file is converted, sent or
+/// received, and the header of the new file fits all of them.
+#[test]
+fn deep_frames_keep_their_values_in_every_conversion() {
+    let frames: [&[u16]; 3] = [
+        &[0, 1, 0x0800, 0x0FFF], // negative in 12 bits
+        &[0, 1, 0x1800, 0xFFFF],
+        &[5, 6, 7, 8],
+    ];
+    let signed = [0i32, 1, -2048, -1, 0, 1, 0x1800, -1, 5, 6, 7, 8];
+    let unsigned = [0i32, 1, 0x0800, 0x0FFF, 0, 1, 0x1800, 0xFFFF, 5, 6, 7, 8];
+    for uid in DEEP {
+        for (is_signed, expected) in [(true, signed), (false, unsigned)] {
+            let bytes = sixteen_bits_over_twelve(&frames, is_signed, uid);
+            let object = read_dicom_bytes(&bytes).unwrap();
+            let uncertain: Vec<_> = frame_warnings(&object)
+                .iter()
+                .map(|warning| (warning.frame_index, warning.warning))
+                .collect();
+            assert_eq!(uncertain, [(1, "bit_depth_uncertain")]);
+            let options = RenderPipelineOptions::default();
+            let drawn = render_all_dicom_frames(&object, RenderOutputFormat::Raw, &options);
+            let warnings: Vec<_> = drawn.unwrap().iter().map(|frame| frame.warning).collect();
+            assert_eq!(warnings, [None, Some("bit_depth_uncertain"), None]);
+
+            // One decoder for all frames: what one of them needs isn't kept for the next.
+            let index = index_of(&bytes);
+            let mut decoder = FrameDecoder::new(index.pixel.as_ref().unwrap()).unwrap();
+            let mut out = vec![0; decoder.frame_bytes()];
+            for (frame, expected) in expected.chunks(4).enumerate() {
+                decoder
+                    .decode_into(&span_bytes(&bytes, &index, frame), &mut out)
+                    .unwrap();
+                let got: Vec<i32> = words(&out)
+                    .iter()
+                    .map(|&word| {
+                        if is_signed {
+                            i32::from(word as i16)
+                        } else {
+                            i32::from(word)
+                        }
+                    })
+                    .collect();
+                assert_eq!(got, expected);
+                assert_eq!(decoder.warning().is_some(), frame == 1);
+            }
+
+            for target in [
+                uids::EXPLICIT_VR_LITTLE_ENDIAN,
+                HTJ2K,
+                J2K,
+                JPEG_LS_LOSSLESS,
+            ] {
+                if target == uid {
+                    continue;
+                }
+                let case = format!("{uid} to {target} signed={is_signed}");
+                for (way, file) in converted(&bytes, uid, target) {
+                    let object = read_dicom_bytes(&file).unwrap();
+                    assert_eq!(object.meta().transfer_syntax(), target, "{case} {way}");
+                    let number = |tag| object.element(tag).unwrap().uint16().unwrap();
+                    assert_eq!(number(tags::BITS_STORED), 16, "{case} {way}");
+                    assert_eq!(number(tags::HIGH_BIT), 15, "{case} {way}");
+                    let values: Vec<i32> = (0..3)
+                        .flat_map(|frame| decode_frame_grayscale_values(&object, frame).unwrap().1)
+                        .map(|value| value as i32)
+                        .collect();
+                    assert_eq!(values, expected, "{case} {way}");
+                }
+            }
+        }
+    }
+}
+
+/// The header of a file is left as it is when all samples fit.
+#[test]
+fn a_deep_codestream_whose_samples_fit_keeps_its_header() {
+    for uid in DEEP {
+        let bytes = sixteen_bits_over_twelve(&[&[0, 1, 2048, 4095]], false, uid);
+        for (way, file) in converted(&bytes, uid, uids::EXPLICIT_VR_LITTLE_ENDIAN) {
+            let object = read_dicom_bytes(&file).unwrap();
+            let bits = object.element(tags::BITS_STORED).unwrap().uint16().unwrap();
+            assert_eq!(bits, 12, "{uid} {way}");
+        }
+    }
+}
+
+/// `bytes` converted in memory, from file to file, for sending and while it is received.
+fn converted(bytes: &[u8], uid: &str, target: &str) -> Vec<(&'static str, Vec<u8>)> {
+    use super::streaming_transcode::{
+        prepare_streaming_dataset_for_dimse, receive_and_transcode_stream_to_file,
+    };
+    static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let count = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let name = format!("dcmnorm-deep-{}-{count}", std::process::id());
+    let directory = std::env::temp_dir().join(name);
+    std::fs::create_dir_all(&directory).unwrap();
+    let (input, output) = (directory.join("in.dcm"), directory.join("out.dcm"));
+    std::fs::write(&input, bytes).unwrap();
+    let mut files = vec![("memory", transcode_dicom_bytes(bytes, target).unwrap())];
+
+    super::io::transcode_dicom_file(&input, &output, target).unwrap();
+    files.push(("file", std::fs::read(&output).unwrap()));
+
+    use dcmnorm_transcode::TransferSyntaxRegistry;
+    let sending = prepare_streaming_dataset_for_dimse(&input, target).unwrap();
+    if let Some(sending) = sending {
+        // Only where nothing has to change but the encoding.
+        let mut dataset = Vec::new();
+        sending.write_to(&mut dataset).unwrap();
+        let sent = dcmnorm_object::InMemDicomObject::read_dataset_with_ts(
+            &dataset[..],
+            TransferSyntaxRegistry.get(target).unwrap(),
+        )
+        .unwrap();
+        let mut sent = sent
+            .with_meta(dcmnorm_object::FileMetaTableBuilder::new().transfer_syntax(target))
+            .unwrap();
+        files.push(("sent", write_dicom_bytes(&mut sent).unwrap()));
+    }
+
+    let mut dataset = Vec::new();
+    let source = TransferSyntaxRegistry.get(uid).unwrap();
+    read_dicom_bytes(bytes)
+        .unwrap()
+        .write_dataset_with_ts(&mut dataset, source)
+        .unwrap();
+    let mut received = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .truncate(true)
+        .open(&output)
+        .unwrap();
+    receive_and_transcode_stream_to_file(
+        &mut &dataset[..],
+        source,
+        target,
+        "1.2.840.10008.5.1.4.1.1.7",
+        "1.2.3",
+        &mut |_| Ok(()),
+        &mut received,
+        &output,
+    )
+    .unwrap();
+    files.push(("received", std::fs::read(&output).unwrap()));
+    std::fs::remove_dir_all(&directory).unwrap();
+    files
+}
+
+/// An overlay in the bits above BitsStored, as older files have it, is no part of the values.
+#[test]
+fn an_overlay_above_bits_stored_is_not_taken_for_deeper_samples() {
+    for uid in DEEP {
+        let bytes = sixteen_bits_over_twelve(&[&[0x8000, 1, 0x8FFF, 0x0800]], false, uid);
+        let mut object = read_dicom_bytes(bytes).unwrap();
+        for (element, value) in [(0x0010, 1u16), (0x0011, 4), (0x0100, 16), (0x0102, 15)] {
+            object.put(DataElement::new(
+                dcmnorm_core::Tag(0x6000, element),
+                VR::US,
+                PrimitiveValue::from(value),
+            ));
+        }
+        let bytes = write_dicom_bytes(&mut object).unwrap();
+        let index = index_of(&bytes);
+        assert!(index.pixel.as_ref().unwrap().overlay_in_pixels);
+        let (decoder, out) = decode(&bytes, &index, 0);
+        assert_eq!(words(&out), [0, 1, 0x0FFF, 0x0800], "{uid}");
+        assert_eq!(decoder.warning(), None);
+        assert_grey_matches(uid, &bytes);
+        assert_eq!(frame_warning(&object, 0), None);
+        for (way, file) in converted(&bytes, uid, uids::EXPLICIT_VR_LITTLE_ENDIAN) {
+            let object = read_dicom_bytes(&file).unwrap();
+            let overlay = &overlay_planes(&object, &[0])[0];
+            assert_eq!(overlay.frames, [Some(vec![0b0101])], "{uid} {way}");
         }
     }
 }

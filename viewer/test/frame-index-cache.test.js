@@ -268,15 +268,15 @@ test("idbBackend: a VersionError (another tab upgraded first) reopens versionles
   assert.deepEqual(idb.opens, [undefined, 3, undefined]);
 });
 
-test("the key carries KEY_VERSION (3 since the scan groups by the codec's own start marker)", async () => {
-  assert.equal(C.KEY_VERSION, 3);
+test("the key carries KEY_VERSION (4 since files with unknown VRs are indexed, and overlayInPixels)", async () => {
+  assert.equal(C.KEY_VERSION, 4);
   const hash = async (version) => {
     const data = new TextEncoder().encode(JSON.stringify([version, "0.26.0", entry.path, entry.size, entry.lastModified, ""]));
     return Buffer.from(await globalThis.crypto.subtle.digest("SHA-256", data)).toString("hex");
   };
   const key = await C.frameIndexKey(entry, "0.26.0");
-  assert.equal(key, await hash(3));
-  assert.notEqual(key, await hash(2), "a record cached under the old version is a miss");
+  assert.equal(key, await hash(4));
+  assert.notEqual(key, await hash(3), "a record cached under the old version is a miss");
 });
 
 test("toCachedFrameIndex keeps PixelFacts.byteSwapped", () => {

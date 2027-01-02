@@ -169,6 +169,8 @@ struct FactsJson {
     has_modality_lut_sequence: bool,
     #[serde(default)]
     byte_swapped: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    overlay_in_pixels: bool,
 }
 
 impl From<&PixelFacts> for FactsJson {
@@ -189,6 +191,7 @@ impl From<&PixelFacts> for FactsJson {
             has_icc_profile: f.has_icc_profile,
             has_modality_lut_sequence: f.has_modality_lut_sequence,
             byte_swapped: f.byte_swapped,
+            overlay_in_pixels: f.overlay_in_pixels,
         }
     }
 }
@@ -211,6 +214,7 @@ impl From<FactsJson> for PixelFacts {
             has_icc_profile: f.has_icc_profile,
             has_modality_lut_sequence: f.has_modality_lut_sequence,
             byte_swapped: f.byte_swapped,
+            overlay_in_pixels: f.overlay_in_pixels,
         }
     }
 }

@@ -103,8 +103,9 @@ const newHeader = await writeHeader(header.toBuilder().set(Tag.PatientID, VR.LO,
   `overlayIndex`, `overlayColor`, `region` (`{ x, y, width, height }`, see `renderFrame`). The pipeline is the one described in
   [the Java guide](../java/GUIDE.md#3-frame-rendering).
 - `frameWarnings(source)`: the frames whose stored bytes have something wrong with them, `[{ frameIndex, warning }]`,
-  `warning` as `FrameDecoder.warning` (see "Frames"). Only JPEG 2000 frames are checked, without decoding them; one that isn't
-  listed has everything. `renderFrame` and `renderPixels` give the `warning` of their frame.
+  `warning` as `FrameDecoder.warning` (see "Frames"). A JPEG 2000 frame that isn't listed has everything. Of JPEG and
+  JPEG-LS frames only the bit depth is checked, and others aren't. A frame is decoded only if its codestream is deeper
+  than BitsStored. `renderFrame` and `renderPixels` give the `warning` of their frame.
 - `transcodeTo(source, uid, path?)`, `transferSyntaxSupport()`, `keywordOf` / `vrOf` /
   `tagForKeyword`, `sopClassName(uid)`.
 - Generated constants: `Tag`, `VR`, `VR_KIND`, `TransferSyntax`, `TRANSFER_SYNTAX_INFO`
@@ -787,7 +788,8 @@ Buffer.
   (the bytes before Pixel Data; empty without it) }`. `PixelFacts` is the layout a decoder needs
   (`transferSyntaxUid`, `rows`, `columns`, `samplesPerPixel`, `bitsAllocated`, `bitsStored`,
   `highBit`, `pixelRepresentation`, `photometricInterpretation`, `planarConfiguration`,
-  `numberOfFrames`, `encapsulated`, `hasIccProfile`, `hasModalityLutSequence`, `byteSwapped`).
+  `numberOfFrames`, `encapsulated`, `hasIccProfile`, `hasModalityLutSequence`, `byteSwapped`,
+  and `overlayInPixels: true` if an overlay lies in the bits above `bitsStored`).
 - `decodeFrame(source, frame = 0, options?: { index? }): Promise<{ width, height, sampleFormat,
   data }>` (`dcmnorm.js`) — frame `frame` (0-based) as stored samples (`'uint16'` / `'int16'`
   grey, little-endian, masked to BitsStored and sign-extended (JPEG 2000: to the depth of the codestream if that is greater); no rescale or window applied) or
@@ -799,7 +801,7 @@ Buffer.
   `decode(span): Buffer`, `span` being the bytes of one `spans` entry. Keeps its scratch buffer
   between frames. `warning` says what was wrong with the last frame, which was decoded nevertheless,
   and is null if nothing was: `"end_marker_missing"` (a JPEG 2000 codestream that lacks only its end marker; the samples are right),
-  `"bit_depth_uncertain"` (samples deeper than BitsStored, given as the JPEG 2000 codestream has them; the header's window may be about other values),
+  `"bit_depth_uncertain"` (samples deeper than BitsStored, given as the JPEG 2000, JPEG or JPEG-LS codestream has them; the header's window may be about other values),
   `"color_order_uncertain"` (RGB packed into one 24-bit JPEG 2000 component; red and blue may be swapped),
   `"completeness_unknown"` (it can't be told whether image data is missing) or `"image_data_missing"` (part of the JPEG 2000 image data isn't there: less detail than there should be, or blank
   parts, so say so wherever it is shown). A frame that is cut off gives this too, if a tile-part of it is there in

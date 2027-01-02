@@ -212,8 +212,9 @@ export declare function renderPixels(source: DicomSource, frameIndex?: number, p
 export declare function transcodeTo(source: DicomSource, transferSyntaxUid: string, outputPath: string): Promise<void>;
 export declare function transcodeTo(source: DicomSource, transferSyntaxUid: string, outputPath?: null): Promise<Buffer>;
 /**
- * The frames that have a warning, in order. Ask this of the source of a transcode: its frames look whole. Only JPEG 2000
- * frames are checked, without decoding them; one that isn't listed has everything.
+ * The frames that have a warning, in order. Ask this of the source of a transcode: its frames look whole. A JPEG 2000
+ * frame that isn't listed has everything. Of JPEG and JPEG-LS frames only the bit depth is checked, and others
+ * aren't. A frame is decoded only if its codestream is deeper than BitsStored.
  */
 export declare function frameWarnings(source: DicomSource): Promise<FrameWarning[]>;
 export declare function sopClassName(uid: string): string | null;

@@ -39,9 +39,10 @@ const ANSWER_MS = 5000;
 // located differently, a file newly refused or newly indexed) without a dcmnorm-wasm version bump, as in dev builds:
 // the old records then miss instead of being trusted. 2: PixelFacts.byteSwapped (big-endian 8-bit OW), the scan's
 // absolute fragment ceiling, and offset-table starts checked for a frame marker. 3: the scan groups fragments by the
-// transfer syntax's own start marker only. A prepared index holds the same output: its format (src/prepare/formats.js)
+// transfer syntax's own start marker only. 4: files with VRs that DICOM doesn't have are indexed, and
+// PixelFacts.overlayInPixels. A prepared index holds the same output: its format (src/prepare/formats.js)
 // changes with this.
-export const KEY_VERSION = 3;
+export const KEY_VERSION = 4;
 const SALT_BYTES = 32;
 const SALT_KEY = "salt";
 // A hit refreshes its record's recency at most this often (not a write per hit).
@@ -49,7 +50,7 @@ const TOUCH_MS = 60 * 1000;
 
 /** The fields of a CachedFrameIndex: indexFrames' FrameIndex minus `header`, plus `wasmVersion`. Nothing else is stored. */
 export const CACHED_FIELDS = Object.freeze(["version", "wasmVersion", "pixel", "pixelDataOffset", "valueOffset", "valueLength", "complete", "method", "spans", "fragments", "unsupported", "values"]);
-const PIXEL_FIELDS = ["transferSyntaxUid", "rows", "columns", "samplesPerPixel", "bitsAllocated", "bitsStored", "highBit", "pixelRepresentation", "photometricInterpretation", "planarConfiguration", "numberOfFrames", "encapsulated", "hasIccProfile", "hasModalityLutSequence", "byteSwapped"];
+const PIXEL_FIELDS = ["transferSyntaxUid", "rows", "columns", "samplesPerPixel", "bitsAllocated", "bitsStored", "highBit", "pixelRepresentation", "photometricInterpretation", "planarConfiguration", "numberOfFrames", "encapsulated", "hasIccProfile", "hasModalityLutSequence", "byteSwapped", "overlayInPixels"];
 const VALUES_FIELDS = ["slope", "intercept", "windowCenter", "windowWidth", "invert"];
 
 const pick = (object, fields) => {

@@ -26,6 +26,7 @@ public final class PixelFacts {
     private final boolean hasIccProfile;
     private final boolean hasModalityLutSequence;
     private final boolean byteSwapped;
+    private final boolean overlayInPixels;
 
     PixelFacts(Map<String, Object> m) {
         this.transferSyntaxUid = Json.asString(m.get("transferSyntaxUid"));
@@ -44,6 +45,8 @@ public final class PixelFacts {
         this.hasModalityLutSequence = Json.asBoolean(m.get("hasModalityLutSequence"));
         Object swapped = m.get("byteSwapped");
         this.byteSwapped = swapped != null && Json.asBoolean(swapped);
+        Object overlay = m.get("overlayInPixels");
+        this.overlayInPixels = overlay != null && Json.asBoolean(overlay);
     }
 
     /** Facts from their JSON form (as {@link #toJson()} writes it, or another binding's). */
@@ -53,13 +56,14 @@ public final class PixelFacts {
 
     /** The facts as JSON, camelCase keys. */
     public String toJson() {
-        return Json.object().put("transferSyntaxUid", transferSyntaxUid).put("rows", rows).put("columns", columns)
+        Json.ObjectBuilder json = Json.object().put("transferSyntaxUid", transferSyntaxUid).put("rows", rows).put("columns", columns)
             .put("samplesPerPixel", samplesPerPixel).put("bitsAllocated", bitsAllocated)
             .put("bitsStored", bitsStored).put("highBit", highBit).put("pixelRepresentation", pixelRepresentation)
             .put("photometricInterpretation", photometricInterpretation)
             .put("planarConfiguration", planarConfiguration).put("numberOfFrames", numberOfFrames)
             .put("encapsulated", encapsulated).put("hasIccProfile", hasIccProfile)
-            .put("hasModalityLutSequence", hasModalityLutSequence).put("byteSwapped", byteSwapped).build();
+            .put("hasModalityLutSequence", hasModalityLutSequence).put("byteSwapped", byteSwapped);
+        return (overlayInPixels ? json.put("overlayInPixels", true) : json).build();
     }
 
     public String getTransferSyntaxUid() {
@@ -123,6 +127,11 @@ public final class PixelFacts {
     /** Native 8-bit OW in Explicit VR Big Endian: bytes swapped within 16-bit words. */
     public boolean isByteSwapped() {
         return byteSwapped;
+    }
+
+    /** An overlay lies in the bits of each sample above Bits Stored. */
+    public boolean hasOverlayInPixels() {
+        return overlayInPixels;
     }
 
     @Override
